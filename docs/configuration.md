@@ -91,12 +91,15 @@ run inside a container or on a remote machine without having `devacp` installed
 alongside the agent:
 
 ```bash
-# Agent inside a Podman container talking to host devacp HTTP MCP
+# Agent inside a Podman container talking to host devacp HTTP MCP.
+# `--tmpfs "$PWD:..."` lets Podman/crun auto-create a matching empty directory
+# inside the container for ACP `session/new` without bind-mounting host files
+# (unlike `-w`, which fails if the directory does not exist in the image).
 devacp \
   --mcp-transport http \
   --mcp-bind 0.0.0.0:9100 \
   --mcp-advertise-url http://host.containers.internal:9100/mcp \
-  --agent-cmd "podman run -i --rm my-opencode-image opencode acp"
+  --agent-cmd "podman run -i --rm --tmpfs '$PWD:rw,noexec,nosuid,size=16m,mode=1777' ghcr.io/anomalyco/opencode:2.0.0 acp"
 
 # Remote agent over SSH reverse port forwarding
 devacp \

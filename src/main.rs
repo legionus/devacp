@@ -13,13 +13,15 @@ mod status_bar;
 mod theme;
 mod tui;
 
-use crate::acp::client::{AcpClient, attach_embedded_mcp};
+use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpTransportMode};
 use crate::repo::RepoContext;
 use crate::tui::runner::{TuiMcpOptions, TuiUiConfig};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -255,8 +257,33 @@ async fn run_check(
         preset.args.join(" ")
     );
 
-    let (client, _rx) = AcpClient::spawn(&preset, &repo_ctx.root)?;
-    let init = client.initialize().await?;
+    let (client, mut rx) = AcpClient::spawn(&preset, &repo_ctx.root)?;
+    let stderr_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let stderr_collector = Arc::clone(&stderr_lines);
+    let stderr_task = tokio::spawn(async move {
+        const MAX_STDERR_LINES: usize = 50;
+        while let Some(ev) = rx.recv().await {
+            if let AcpEvent::StderrLine(line) = ev {
+                let clean = sanitize::sanitize_single_line(&line);
+                if !clean.is_empty() {
+                    let mut buf = stderr_collector.lock().await;
+                    if buf.len() < MAX_STDERR_LINES {
+                        buf.push(clean);
+                    }
+                }
+            }
+        }
+    });
+
+    let init = match client.initialize().await {
+        Ok(v) => v,
+        Err(err) => {
+            let err = report_check_error(err, &stderr_lines).await;
+            client.shutdown().await;
+            stderr_task.abort();
+            return Err(err);
+        }
+    };
     let agent_name = sanitize::sanitize_single_line(
         init.agent_info
             .as_ref()
@@ -290,7 +317,18 @@ async fn run_check(
         None => println!("Embedded MCP    : {}", attached.label),
     }
 
-    let sess = client.session_new(&repo_ctx, attached.servers).await?;
+    let sess = match client.session_new(&repo_ctx, attached.servers).await {
+        Ok(s) => s,
+        Err(err) => {
+            let err = report_check_error(err, &stderr_lines).await;
+            client.shutdown().await;
+            if let Some(srv) = attached.http_server {
+                srv.shutdown().await;
+            }
+            stderr_task.abort();
+            return Err(err);
+        }
+    };
     println!("Session created : {}", sanitize::sanitize_single_line(&sess.session_id));
     let (current_mode, available_modes) = sess.resolved_modes();
     if !available_modes.is_empty() {
@@ -322,5 +360,21 @@ async fn run_check(
     if let Some(srv) = attached.http_server {
         srv.shutdown().await;
     }
+    stderr_task.abort();
     Ok(())
+}
+
+async fn report_check_error(
+    err: anyhow::Error,
+    stderr_lines: &Arc<tokio::sync::Mutex<Vec<String>>>,
+) -> anyhow::Error {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let lines = stderr_lines.lock().await;
+    if !lines.is_empty() {
+        eprintln!("Agent stderr:");
+        for line in lines.iter() {
+            eprintln!("  {line}");
+        }
+    }
+    err
 }

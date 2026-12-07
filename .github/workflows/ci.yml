@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Rust checks & repository rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check repository rules
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Every .rs file in src/ and tests/ must start with the GPL-2.0-or-later SPDX header.
+          while IFS= read -r -d '' file; do
+            first_line="$(head -n 1 "$file" || true)"
+            if [[ "$first_line" != "// SPDX-License-Identifier: GPL-2.0-or-later" ]]; then
+              echo "Missing SPDX header in $file" >&2
+              exit 1
+            fi
+          done < <(find src tests -type f -name '*.rs' -print0)
+
+          # 2. Keep unit test implementations out of src/ (use tests/unit/*.rs via #[path]).
+          if grep -rn 'mod tests[[:space:]]*{' src/; then
+            echo "Found inline 'mod tests {' inside src/ (move test body to tests/unit/)" >&2
+            exit 1
+          fi
+
+          # 3. Ensure all relative markdown links in README.md and docs/*.md resolve.
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path('.').resolve()
+          files = [root / 'README.md'] + sorted((root / 'docs').glob('*.md'))
+          link_re = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)')
+          missing = []
+          for f in files:
+              text = f.read_text(encoding='utf-8')
+              for target in link_re.findall(text):
+                  if target.startswith(('http://', 'https://')):
+                      continue
+                  resolved = (f.parent / target).resolve()
+                  if not resolved.exists():
+                      missing.append((str(f.relative_to(root)), target))
+          if missing:
+              print('Broken markdown links:', missing, file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Release build
+        run: cargo build --release
+
+  podman-acp:
+    name: Podman ACP & HTTP MCP check
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build devacp
+        run: cargo build
+
+      - name: Ensure Podman is installed
+        run: |
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+          podman --version
+
+      - name: Pull OpenCode image
+        run: |
+          podman pull ghcr.io/anomalyco/opencode:2.0.0
+          podman run --rm ghcr.io/anomalyco/opencode:2.0.0 --version
+
+      - name: Verify ACP & HTTP MCP in Podman
+        run: |
+          set -euo pipefail
+          timeout 60 ./target/debug/devacp check \
+            --config devacp.toml.example \
+            --repo "$PWD" \
+            --mcp-transport http \
+            --mcp-bind 127.0.0.1:0 \
+            --agent-cmd "podman run -i --rm --network=host --tmpfs '$PWD:rw,noexec,nosuid,size=16m,mode=1777' ghcr.io/anomalyco/opencode:2.0.0 acp" \
+            | tee /tmp/devacp-podman-check.out
+
+          grep -q "ACP initialized : OpenCode" /tmp/devacp-podman-check.out
+          grep -q "Embedded MCP    : http (http://127.0.0.1:" /tmp/devacp-podman-check.out
+          grep -q "Session created :" /tmp/devacp-podman-check.out
