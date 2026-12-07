@@ -18,8 +18,11 @@ mod util;
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
 use crate::repo::RepoContext;
-use crate::sessions::SessionStore;
-use crate::tui::runner::{ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
+use crate::sessions::{SessionSort, SessionStore, build_threaded_rows};
+use crate::tui::runner::{
+    ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiStartMode, TuiUiConfig,
+};
+use crate::util::{format_unix_datetime, truncate_chars};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -43,7 +46,7 @@ struct Cli {
 
 #[derive(Debug, Args)]
 struct CommonAgentArgs {
-    /// Repository or workspace directory (defaults to current directory; resolves git root)
+    /// Repository or workspace directory (filters Sessions Index; defaults to CWD for new/check)
     #[arg(long, value_name = "PATH")]
     repo: Option<PathBuf>,
 
@@ -110,6 +113,8 @@ struct TuiArgs {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Start a new interactive chat session directly (skipping the Sessions Index)
+    New(TuiArgs),
     /// Run the embedded MCP stdio server (`devacp-repo`) for a repository
     McpServe {
         /// Repository or workspace directory
@@ -125,11 +130,23 @@ enum Commands {
         #[command(flatten)]
         common: CommonAgentArgs,
     },
-    /// List saved devacp sessions for the repository
+    /// List saved devacp sessions (or export a session to JSONL)
     Sessions {
-        /// Repository or workspace directory
+        /// Repository or workspace directory (omit to list across all repositories)
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
+
+        /// List sessions across all repositories
+        #[arg(long)]
+        all: bool,
+
+        /// Mutt-style limit query (supports ~a, ~r, ~m, ~b, and free text)
+        #[arg(long, value_name = "QUERY")]
+        query: Option<String>,
+
+        /// Export matching session ID (or unique prefix) as JSONL to stdout
+        #[arg(long, value_name = "ID")]
+        export: Option<String>,
 
         /// Explicit path to devacp TOML config file
         #[arg(long, value_name = "PATH")]
@@ -142,6 +159,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Some(Commands::New(args)) => launch_tui(args, true).await,
         Some(Commands::McpServe { repo, log_file }) => {
             init_logging(log_file.as_deref(), true)?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
@@ -151,48 +169,74 @@ async fn main() -> Result<()> {
             init_logging(None, false)?;
             run_check(common).await
         }
-        Some(Commands::Sessions { repo, config }) => {
+        Some(Commands::Sessions {
+            repo,
+            all,
+            query,
+            export,
+            config,
+        }) => {
             init_logging(None, false)?;
-            run_list_sessions(repo.as_deref(), config.as_deref())
-        }
-        None => {
-            init_logging(cli.tui.log_file.as_deref(), false)?;
-            let cfg = AppConfig::load(cli.tui.common.config.as_deref())?;
-            let (agent_label, preset) = cfg.resolve_agent(
-                cli.tui.common.agent.as_deref(),
-                cli.tui.common.agent_cmd.as_deref(),
-            )?;
-            let repo_ctx = RepoContext::discover(cli.tui.common.repo.as_deref())?;
-            let mcp_opts = cli.tui.common.resolve_mcp_options(&cfg.mcp);
-
-            let ui_cfg = TuiUiConfig {
-                keybindings: cfg.keybindings,
-                theme: cfg.theme,
-                status_bar: cfg.status_bar,
-            };
-
-            let resume = match cli.tui.resume {
-                None => ResumeTarget::None,
-                Some(ref id) if id.trim().is_empty() => ResumeTarget::Latest,
-                Some(id) => ResumeTarget::Id(id),
-            };
-            let sess_opts = TuiSessionOptions {
-                config: cfg.sessions,
-                resume,
-                initial_mode: cli.tui.mode,
-            };
-
-            tui::runner::run_tui(
-                repo_ctx,
-                agent_label,
-                preset,
-                mcp_opts,
-                ui_cfg,
-                sess_opts,
+            run_list_sessions(
+                repo.as_deref(),
+                all,
+                query.as_deref(),
+                export.as_deref(),
+                config.as_deref(),
             )
-            .await
         }
+        None => launch_tui(cli.tui, false).await,
     }
+}
+
+async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
+    init_logging(args.log_file.as_deref(), false)?;
+    let cfg = AppConfig::load(args.common.config.as_deref())?;
+    let (agent_label, preset) =
+        cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
+    let explicit_repo = match args.common.repo.as_deref() {
+        Some(p) => Some(RepoContext::discover(Some(p))?),
+        None => None,
+    };
+    let cwd_repo = RepoContext::discover(None).ok();
+    let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp);
+
+    let ui_cfg = TuiUiConfig {
+        keybindings: cfg.keybindings,
+        theme: cfg.theme,
+        status_bar: cfg.status_bar,
+    };
+
+    let start = if force_new {
+        let repo = match explicit_repo {
+            Some(r) => r,
+            None => RepoContext::discover(None)?,
+        };
+        TuiStartMode::NewSession { repo }
+    } else if let Some(ref raw_resume) = args.resume {
+        let target = if raw_resume.trim().is_empty() {
+            ResumeTarget::Latest
+        } else {
+            ResumeTarget::Id(raw_resume.clone())
+        };
+        TuiStartMode::ResumeSession {
+            repo: explicit_repo,
+            target,
+        }
+    } else {
+        TuiStartMode::Index {
+            initial_repo: explicit_repo,
+        }
+    };
+
+    let sess_opts = TuiSessionOptions {
+        config: cfg.sessions,
+        start,
+        initial_mode: args.mode,
+        cwd_repo,
+    };
+
+    tui::runner::run_tui(agent_label, preset, mcp_opts, ui_cfg, sess_opts).await
 }
 
 fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()> {
@@ -362,27 +406,64 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
 
 fn run_list_sessions(
     repo_path: Option<&std::path::Path>,
+    all: bool,
+    query: Option<&str>,
+    export: Option<&str>,
     config_path: Option<&std::path::Path>,
 ) -> Result<()> {
     let cfg = AppConfig::load(config_path)?;
-    let repo_ctx = RepoContext::discover(repo_path)?;
-    let store = SessionStore::from_config(&cfg.sessions);
-    let list = store.list_for_repo(&repo_ctx.root)?;
+    let store = SessionStore::from_config(&cfg.sessions)?;
+    let repo_ctx = if all {
+        None
+    } else if let Some(p) = repo_path {
+        Some(RepoContext::discover(Some(p))?)
+    } else {
+        None
+    };
+
+    if let Some(export_query) = export {
+        let sid = store.resolve_session(
+            repo_ctx.as_ref().map(|r| r.root.as_path()),
+            Some(export_query),
+        )?;
+        let stdout = std::io::stdout();
+        let mut handle = stdout.lock();
+        return store.export_jsonl(&sid, &mut handle);
+    }
+
+    let list = store.list_sessions(
+        repo_ctx.as_ref().map(|r| r.root.as_path()),
+        query.unwrap_or(""),
+    )?;
     if list.is_empty() {
-        println!("No saved sessions for {}.", repo_ctx.root.display());
+        match &repo_ctx {
+            Some(r) => println!("No saved sessions for {}.", r.root.display()),
+            None => println!("No saved sessions."),
+        }
         return Ok(());
     }
-    println!("Saved sessions for {}:", repo_ctx.root.display());
-    for s in list {
-        let model = if s.model.is_empty() { "-" } else { &s.model };
-        let preview = if s.preview.is_empty() {
-            "(no messages)"
+
+    let rows = build_threaded_rows(list, SessionSort::Threads);
+    println!(
+        "{:<19} {:<16} {:<14} {:<18} {:>4}  SUBJECT",
+        "ID", "UPDATED", "REPO", "AGENT/MODEL", "MSGS"
+    );
+    for row in rows {
+        let s = &row.summary;
+        let agent_model = if s.model.is_empty() {
+            s.agent.clone()
         } else {
-            &s.preview
+            format!("{}/{}", s.agent, s.model)
         };
         println!(
-            "  {}  agent={}  model={}  msgs={}  \"{}\"",
-            s.id, s.agent, model, s.message_count, preview
+            "{:<19} {:<16} {:<14} {:<18} {:>4}  {}{}",
+            s.id,
+            format_unix_datetime(s.updated_ts),
+            truncate_chars(&s.repo_name, 14),
+            truncate_chars(&agent_model, 18),
+            s.message_count,
+            row.tree_prefix,
+            s.display_subject(),
         );
     }
     Ok(())

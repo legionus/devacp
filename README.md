@@ -7,7 +7,7 @@ coding agents with an embedded, git-aware, read-only **Model Context Protocol
 ## Features
 
 - **Universal ACP v1 client:** Works with `agy acp`, `opencode acp`, `gemini --acp`, `claude-acp`, `codex-acp`, or any custom `--agent-cmd`, without touching agent OAuth tokens.
-- **Terminal-first TUI:** Borderless transcript and prompt framed by subtle `─` dividers, colored 1-column left status gutters, mutt-style `F1` help popup, and configurable `[keybindings]`, `[theme]`, and tmux-style `[status_bar]`.
+- **Terminal-first mutt-style TUI:** Starts in a repository-grouped Sessions Index with threaded branches (`parent_session_id`), FTS5 body filtering, lazy per-repo agent lifecycle, borderless chat transcripts, colored 1-column left status gutters, and configurable `[keybindings]`, `[theme]`, and tmux-style `[status_bar]`.
 - **Embedded `devacp-repo` MCP (`http` & `stdio`):** Serves read-only AST/ripgrep/git tools directly over Streamable HTTP MCP (enabling `podman` and `ssh -R` setups) or falls back cleanly to `stdio`.
 - **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, stateful terminal escape/BiDi sanitization, bounded I/O, and `#![forbid(unsafe_code)]`.
 
@@ -20,12 +20,16 @@ cargo build --release
 # Verify ACP handshake and embedded MCP attachment
 ./target/release/devacp check --agent opencode --repo .
 
-# Launch TUI (default preset: agy)
+# Launch TUI in the mutt-style Sessions Index (or filtered to --repo)
 ./target/release/devacp
+./target/release/devacp --repo /path/to/repo
 
-# Launch with OpenCode or an ad-hoc ACP command
-./target/release/devacp --agent opencode --repo /path/to/repo
-./target/release/devacp --agent-cmd "gemini --acp" --repo /path/to/repo
+# Jump directly into a new chat session
+./target/release/devacp new --agent opencode --repo /path/to/repo
+./target/release/devacp new --agent-cmd "gemini --acp" --repo /path/to/repo
+
+# Non-interactive CLI session listing
+./target/release/devacp sessions --query "~b io_uring"
 ```
 
 ## Documentation

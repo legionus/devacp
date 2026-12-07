@@ -9,8 +9,10 @@ use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::tui::index::{AppView, IndexState};
 use crate::util::truncate_chars;
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
@@ -44,20 +46,32 @@ pub enum ActiveModal {
     ModelPicker {
         selected: usize,
     },
+    FolderPicker {
+        selected: usize,
+    },
     Help,
 }
 
 pub enum LocalCommandOutcome {
     Handled,
     Clear,
-    ListSessions,
+    OpenIndex,
     ForwardToAgent(String),
     SetMode(String),
     SetModel(String),
+    SetTitle(String),
+    ForkSession,
     Quit,
 }
 
 pub struct AppState {
+    pub view: AppView,
+    pub index: IndexState,
+    pub agent_status: String,
+    pub read_only: bool,
+    pub active_repo_root: Option<PathBuf>,
+    pub cwd_repo: Option<RepoContext>,
+    pub active_parent_session_id: Option<String>,
     pub repo: RepoContext,
     #[allow(dead_code)]
     pub agent_label: String,
@@ -100,7 +114,104 @@ pub struct AppState {
     thought_sanitizer: TerminalSanitizer,
 }
 
+struct SanitizedSessionMeta {
+    agent_name: String,
+    agent_version: String,
+    current_mode: String,
+    available_modes: Vec<ModeInfo>,
+    current_model: String,
+    available_models: Vec<ModelInfo>,
+}
+
+fn sanitize_init_and_sess(
+    agent_label: &str,
+    init: &InitializeResult,
+    sess: &SessionNewResult,
+) -> SanitizedSessionMeta {
+    let agent_name = sanitize_single_line(
+        &init
+            .agent_info
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| agent_label.to_string()),
+    );
+    let agent_version = sanitize_single_line(
+        &init
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.version.clone())
+            .unwrap_or_default(),
+    );
+
+    let (raw_mode, raw_modes) = sess.resolved_modes();
+    let current_mode = sanitize_single_line(&raw_mode);
+    let available_modes = raw_modes
+        .into_iter()
+        .map(|mode| ModeInfo {
+            id: sanitize_single_line(&mode.id),
+            name: sanitize_single_line(&mode.name),
+            description: mode.description.as_deref().map(sanitize_single_line),
+        })
+        .collect();
+
+    let (raw_model, raw_models) = sess.resolved_models();
+    let current_model = sanitize_single_line(&raw_model);
+    let available_models = raw_models
+        .into_iter()
+        .map(|model| ModelInfo {
+            model_id: sanitize_single_line(&model.model_id),
+            name: sanitize_single_line(&model.name),
+            description: model.description.as_deref().map(sanitize_single_line),
+        })
+        .collect();
+
+    SanitizedSessionMeta {
+        agent_name,
+        agent_version,
+        current_mode,
+        available_modes,
+        current_model,
+        available_models,
+    }
+}
+
+fn build_connection_notices(
+    repo: &RepoContext,
+    agent_name: &str,
+    agent_version: &str,
+    mcp_mode: &str,
+    keybindings: &KeyBindings,
+) -> Vec<ChatItem> {
+    let repo_summary = if repo.is_git {
+        format!(
+            "Connected to {} {} | Repo: {} (branch: {}) | MCP devacp-repo: {}",
+            agent_name,
+            agent_version,
+            repo.root.display(),
+            repo.branch.as_deref().unwrap_or("HEAD"),
+            mcp_mode
+        )
+    } else {
+        format!(
+            "Connected to {} {} | Dir: {} (non-git) | MCP devacp-repo: {}",
+            agent_name,
+            agent_version,
+            repo.root.display(),
+            mcp_mode
+        )
+    };
+    let help_hint = match keybindings.help.primary_label() {
+        Some(key) => format!("Press {key} (or /help) for keybindings and commands."),
+        None => "Type /help for keybindings and commands.".to_string(),
+    };
+    vec![
+        ChatItem::SystemNotice(repo_summary),
+        ChatItem::SystemNotice(help_hint),
+    ]
+}
+
 impl AppState {
+    #[cfg(test)]
     pub fn new(
         repo: RepoContext,
         agent_label: String,
@@ -110,84 +221,38 @@ impl AppState {
         keybindings: KeyBindings,
         theme: Theme,
     ) -> Self {
-        let agent_name = sanitize_single_line(
-            &init
-                .agent_info
-                .as_ref()
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| agent_label.clone()),
-        );
-        let agent_version = sanitize_single_line(
-            &init
-                .agent_info
-                .as_ref()
-                .and_then(|a| a.version.clone())
-                .unwrap_or_default(),
-        );
-
-        let (raw_mode, raw_modes) = sess.resolved_modes();
-        let current_mode = sanitize_single_line(&raw_mode);
-        let available_modes = raw_modes
-            .into_iter()
-            .map(|mode| ModeInfo {
-                id: sanitize_single_line(&mode.id),
-                name: sanitize_single_line(&mode.name),
-                description: mode.description.as_deref().map(sanitize_single_line),
-            })
-            .collect();
-
-        let (raw_model, raw_models) = sess.resolved_models();
-        let current_model = sanitize_single_line(&raw_model);
-        let available_models = raw_models
-            .into_iter()
-            .map(|model| ModelInfo {
-                model_id: sanitize_single_line(&model.model_id),
-                name: sanitize_single_line(&model.name),
-                description: model.description.as_deref().map(sanitize_single_line),
-            })
-            .collect();
-
-        let mut items = Vec::new();
+        let meta = sanitize_init_and_sess(&agent_label, init, sess);
         let mcp_mode = sanitize_single_line(&mcp_mode);
-        let repo_summary = if repo.is_git {
-            format!(
-                "Connected to {} {} | Repo: {} (branch: {}) | MCP devacp-repo: {}",
-                agent_name,
-                agent_version,
-                repo.root.display(),
-                repo.branch.as_deref().unwrap_or("HEAD"),
-                mcp_mode
-            )
-        } else {
-            format!(
-                "Connected to {} {} | Dir: {} (non-git) | MCP devacp-repo: {}",
-                agent_name,
-                agent_version,
-                repo.root.display(),
-                mcp_mode
-            )
-        };
-        let help_hint = match keybindings.help.primary_label() {
-            Some(key) => format!("Press {key} (or /help) for keybindings and commands."),
-            None => "Type /help for keybindings and commands.".to_string(),
-        };
-        items.push(ChatItem::SystemNotice(repo_summary));
-        items.push(ChatItem::SystemNotice(help_hint));
+        let items = build_connection_notices(
+            &repo,
+            &meta.agent_name,
+            &meta.agent_version,
+            &mcp_mode,
+            &keybindings,
+        );
+        let repo_root = repo.root.clone();
 
         Self {
+            view: AppView::Chat,
+            index: IndexState::new(Some(repo_root.clone())),
+            agent_status: "ready".to_string(),
+            read_only: false,
+            active_repo_root: Some(repo_root),
+            cwd_repo: None,
+            active_parent_session_id: None,
             repo,
             agent_label,
-            agent_name,
-            agent_version,
+            agent_name: meta.agent_name,
+            agent_version: meta.agent_version,
             session_id: sess.session_id.clone(),
             devacp_session_id: None,
             session_title: None,
             flushed_item_count: items.len(),
             pending_replay_context: None,
-            current_mode,
-            available_modes,
-            current_model,
-            available_models,
+            current_mode: meta.current_mode,
+            available_modes: meta.available_modes,
+            current_model: meta.current_model,
+            available_models: meta.available_models,
             config_options: sess.config_options.clone(),
             available_commands: Vec::new(),
             usage_used: 0,
@@ -213,6 +278,127 @@ impl AppState {
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }
+    }
+
+    pub fn new_standalone(
+        initial_repo: Option<RepoContext>,
+        cwd_repo: Option<RepoContext>,
+        agent_label: String,
+        mcp_mode: String,
+        keybindings: KeyBindings,
+        theme: Theme,
+        status_bar: StatusBarConfig,
+    ) -> Self {
+        let initial_filter = initial_repo.as_ref().map(|r| r.root.clone());
+        let agent_status = if initial_repo.is_some() {
+            "connecting...".to_string()
+        } else {
+            "idle".to_string()
+        };
+        let fallback_repo = initial_repo
+            .or_else(|| cwd_repo.clone())
+            .unwrap_or_else(|| RepoContext {
+                root: PathBuf::from("."),
+                is_git: false,
+                branch: None,
+                head_short: None,
+            });
+        let clean_agent = sanitize_single_line(&agent_label);
+
+        Self {
+            view: AppView::Index,
+            index: IndexState::new(initial_filter.clone()),
+            agent_status,
+            read_only: false,
+            active_repo_root: initial_filter,
+            cwd_repo,
+            active_parent_session_id: None,
+            repo: fallback_repo,
+            agent_label,
+            agent_name: clean_agent,
+            agent_version: String::new(),
+            session_id: String::new(),
+            devacp_session_id: None,
+            session_title: None,
+            flushed_item_count: 0,
+            pending_replay_context: None,
+            current_mode: String::new(),
+            available_modes: Vec::new(),
+            current_model: String::new(),
+            available_models: Vec::new(),
+            config_options: Vec::new(),
+            available_commands: Vec::new(),
+            usage_used: 0,
+            usage_size: 0,
+            mcp_mode: sanitize_single_line(&mcp_mode),
+            mcp_call_count: None,
+            keybindings,
+            theme,
+            status_bar,
+            is_generating: false,
+            show_thoughts: true,
+            tick: 0,
+            items: Vec::new(),
+            scroll_offset: 0,
+            max_scroll: 0,
+            auto_scroll: true,
+            input: String::new(),
+            cursor_chars: 0,
+            input_history: Vec::new(),
+            history_idx: None,
+            modal: None,
+            should_quit: false,
+            msg_sanitizer: TerminalSanitizer::new(),
+            thought_sanitizer: TerminalSanitizer::new(),
+        }
+    }
+
+    pub fn attach_agent_session(
+        &mut self,
+        repo: RepoContext,
+        init: &InitializeResult,
+        sess: &SessionNewResult,
+        mcp_mode: String,
+        mcp_call_count: Option<Arc<AtomicU64>>,
+    ) {
+        let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
+        self.active_repo_root = Some(repo.root.clone());
+        self.repo = repo;
+        self.agent_name = meta.agent_name;
+        self.agent_version = meta.agent_version;
+        self.session_id = sess.session_id.clone();
+        self.current_mode = meta.current_mode;
+        self.available_modes = meta.available_modes;
+        self.current_model = meta.current_model;
+        self.available_models = meta.available_models;
+        self.config_options = sess.config_options.clone();
+        self.mcp_mode = sanitize_single_line(&mcp_mode);
+        self.mcp_call_count = mcp_call_count;
+        self.agent_status = "ready".to_string();
+        self.read_only = false;
+    }
+
+    pub fn detach_agent_runtime(&mut self, status: String) {
+        self.session_id.clear();
+        self.available_commands.clear();
+        self.mcp_call_count = None;
+        self.agent_status = status;
+    }
+
+    pub fn connection_notices(&self) -> Vec<ChatItem> {
+        build_connection_notices(
+            &self.repo,
+            &self.agent_name,
+            &self.agent_version,
+            &self.mcp_mode,
+            &self.keybindings,
+        )
+    }
+
+    pub fn open_folder_picker(&mut self) {
+        self.modal = Some(ActiveModal::FolderPicker {
+            selected: self.index.selected_folder,
+        });
     }
 
     pub fn mcp_calls(&self) -> Option<u64> {
@@ -349,7 +535,20 @@ impl AppState {
                 LocalCommandOutcome::Handled
             }
             "/clear" => LocalCommandOutcome::Clear,
-            "/sessions" => LocalCommandOutcome::ListSessions,
+            "/sessions" => LocalCommandOutcome::OpenIndex,
+            "/fork" => LocalCommandOutcome::ForkSession,
+            "/title" => {
+                if rest.is_empty() {
+                    let msg = match &self.session_title {
+                        Some(t) if !t.is_empty() => format!("Session title: {t}"),
+                        _ => "Usage: /title <new session title>".to_string(),
+                    };
+                    self.items.push(ChatItem::SystemNotice(msg));
+                    LocalCommandOutcome::Handled
+                } else {
+                    LocalCommandOutcome::SetTitle(rest.to_string())
+                }
+            }
             "/thoughts" => {
                 self.show_thoughts = !self.show_thoughts;
                 self.items.push(ChatItem::SystemNotice(format!(

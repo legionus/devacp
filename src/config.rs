@@ -68,7 +68,7 @@ pub struct SessionsConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub dir: Option<PathBuf>,
+    pub db_path: Option<PathBuf>,
     #[serde(default = "default_true")]
     pub delete_agent_session_on_exit: bool,
     #[serde(default = "default_max_replay_bytes")]
@@ -79,7 +79,7 @@ impl Default for SessionsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            dir: None,
+            db_path: None,
             delete_agent_session_on_exit: true,
             max_replay_bytes: default_max_replay_bytes(),
         }

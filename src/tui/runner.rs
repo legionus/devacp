@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
-use crate::acp::protocol::PermissionOutcome;
+use crate::acp::protocol::{InitializeResult, McpServerConfig, PermissionOutcome};
 use crate::config::{AgentPreset, McpTransportMode, SessionsConfig};
-use crate::keybindings::{KeyAction, KeyBindings};
+use crate::keybindings::KeyAction;
+use crate::mcp::http::EmbeddedHttpMcp;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
-    SessionLogger, SessionRecord, SessionStore, build_replay_context, generate_session_id,
-    prepend_replay_context, unix_now,
+    CreateSessionParams, LoadedSession, SessionLogger, SessionRecord, SessionStore,
+    build_replay_context, generate_session_id, prepend_replay_context, unix_now,
 };
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, LocalCommandOutcome};
+use crate::tui::index::{AppView, IndexFocus};
 use crate::tui::ui;
+use crate::util::truncate_chars;
 use anyhow::Result;
 use crossterm::event::{
     DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
@@ -29,8 +32,9 @@ use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -44,165 +48,393 @@ pub struct TuiMcpOptions {
 }
 
 pub struct TuiUiConfig {
-    pub keybindings: KeyBindings,
+    pub keybindings: crate::keybindings::KeyBindings,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
 }
 
 #[derive(Debug, Clone)]
 pub enum ResumeTarget {
-    None,
     Latest,
     Id(String),
 }
 
+pub enum TuiStartMode {
+    Index {
+        initial_repo: Option<RepoContext>,
+    },
+    NewSession {
+        repo: RepoContext,
+    },
+    ResumeSession {
+        repo: Option<RepoContext>,
+        target: ResumeTarget,
+    },
+}
+
 pub struct TuiSessionOptions {
     pub config: SessionsConfig,
-    pub resume: ResumeTarget,
+    pub start: TuiStartMode,
     pub initial_mode: Option<String>,
+    pub cwd_repo: Option<RepoContext>,
+}
+
+struct RepoRuntime {
+    repo: RepoContext,
+    client: Arc<AcpClient>,
+    event_rx: mpsc::UnboundedReceiver<AcpEvent>,
+    init: InitializeResult,
+    attached_servers: Vec<McpServerConfig>,
+    mcp_label: String,
+    http_server: Option<EmbeddedHttpMcp>,
+    mcp_call_count: Option<Arc<AtomicU64>>,
+}
+
+impl RepoRuntime {
+    async fn shutdown(self) {
+        self.client.shutdown().await;
+        if let Some(srv) = self.http_server {
+            srv.shutdown().await;
+        }
+    }
+}
+
+enum RuntimeState {
+    Idle,
+    Connecting {
+        repo_root: PathBuf,
+        generation: u64,
+    },
+    Ready(Box<RepoRuntime>),
+    Error {
+        #[allow(dead_code)]
+        repo_root: PathBuf,
+        #[allow(dead_code)]
+        message: String,
+    },
+}
+
+enum PendingChatAction {
+    NewSession {
+        parent_session_id: Option<String>,
+        replay_context: Option<String>,
+        title: String,
+    },
+    AttachExisting {
+        loaded: Box<LoadedSession>,
+    },
+}
+
+struct RuntimeBootMsg {
+    generation: u64,
+    repo_root: PathBuf,
+    result: std::result::Result<RepoRuntime, String>,
+}
+
+struct RuntimeManager {
+    state: RuntimeState,
+    generation: u64,
+    preset: AgentPreset,
+    mcp_opts: TuiMcpOptions,
+    boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+    pending_action: Option<PendingChatAction>,
+}
+
+impl RuntimeManager {
+    fn new(
+        preset: AgentPreset,
+        mcp_opts: TuiMcpOptions,
+        boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+    ) -> Self {
+        Self {
+            state: RuntimeState::Idle,
+            generation: 0,
+            preset,
+            mcp_opts,
+            boot_tx,
+            pending_action: None,
+        }
+    }
+
+    fn ready_for(&self, repo_root: &PathBuf) -> bool {
+        matches!(&self.state, RuntimeState::Ready(rt) if &rt.repo.root == repo_root)
+    }
+
+    fn connecting_for(&self, repo_root: &PathBuf) -> bool {
+        matches!(
+            &self.state,
+            RuntimeState::Connecting { repo_root: r, .. } if r == repo_root
+        )
+    }
+
+    fn ready_client(&self) -> Option<Arc<AcpClient>> {
+        match &self.state {
+            RuntimeState::Ready(rt) => Some(Arc::clone(&rt.client)),
+            _ => None,
+        }
+    }
+
+    async fn close_active_session_and_shutdown(
+        &mut self,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        flush_unlogged_items(app, logger);
+        app.is_generating = false;
+
+        let old = std::mem::replace(&mut self.state, RuntimeState::Idle);
+        if let RuntimeState::Ready(rt) = old {
+            if !app.session_id.is_empty() {
+                let agent_deleted = if delete_agent_session_on_exit
+                    && rt.init.supports_session_delete()
+                {
+                    rt.client
+                        .session_delete(app.session_id.clone())
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                };
+                if let Some(log) = logger.as_ref() {
+                    let _ = log.mark_end(agent_deleted);
+                }
+            }
+            rt.shutdown().await;
+        }
+        *logger = None;
+        app.detach_agent_runtime("idle".to_string());
+    }
+
+    async fn ensure_repo_connected(
+        &mut self,
+        repo: RepoContext,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        if self.ready_for(&repo.root) || self.connecting_for(&repo.root) {
+            return;
+        }
+
+        self.close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
+            .await;
+
+        self.generation += 1;
+        let generation = self.generation;
+        let repo_root = repo.root.clone();
+        self.state = RuntimeState::Connecting {
+            repo_root: repo_root.clone(),
+            generation,
+        };
+        app.agent_status = "connecting...".to_string();
+
+        let preset = self.preset.clone();
+        let enabled = self.mcp_opts.enabled;
+        let transport = self.mcp_opts.transport;
+        let bind = self.mcp_opts.bind.clone();
+        let advertise_url = self.mcp_opts.advertise_url.clone();
+        let tx = self.boot_tx.clone();
+
+        tokio::spawn(async move {
+            let result = boot_repo_runtime(
+                repo,
+                &preset,
+                enabled,
+                transport,
+                &bind,
+                advertise_url.as_deref(),
+            )
+            .await;
+            let _ = tx.send(RuntimeBootMsg {
+                generation,
+                repo_root,
+                result,
+            });
+        });
+    }
+}
+
+async fn boot_repo_runtime(
+    repo: RepoContext,
+    preset: &AgentPreset,
+    mcp_enabled: bool,
+    mcp_transport: McpTransportMode,
+    mcp_bind: &str,
+    mcp_advertise_url: Option<&str>,
+) -> std::result::Result<RepoRuntime, String> {
+    let (client, event_rx) = AcpClient::spawn(preset, &repo.root)
+        .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
+    let init = match client.initialize().await {
+        Ok(v) => v,
+        Err(e) => {
+            client.shutdown().await;
+            return Err(sanitize_single_line(&format!("{e:#}")));
+        }
+    };
+    let attached = match attach_embedded_mcp(
+        &repo,
+        &init,
+        mcp_enabled,
+        mcp_transport,
+        mcp_bind,
+        mcp_advertise_url,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            client.shutdown().await;
+            return Err(sanitize_single_line(&format!("{e:#}")));
+        }
+    };
+
+    Ok(RepoRuntime {
+        repo,
+        client,
+        event_rx,
+        init,
+        attached_servers: attached.servers,
+        mcp_label: attached.label,
+        http_server: attached.http_server,
+        mcp_call_count: attached.call_count,
+    })
+}
+
+async fn recv_acp_event(state: &mut RuntimeState) -> Option<AcpEvent> {
+    match state {
+        RuntimeState::Ready(rt) => rt.event_rx.recv().await,
+        _ => std::future::pending().await,
+    }
 }
 
 pub async fn run_tui(
-    repo: RepoContext,
     agent_label: String,
     preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
     ui_cfg: TuiUiConfig,
     sess_opts: TuiSessionOptions,
 ) -> Result<()> {
-    let store = SessionStore::from_config(&sess_opts.config);
-    let loaded_session = match &sess_opts.resume {
-        ResumeTarget::None => None,
-        ResumeTarget::Latest => {
-            let id = store.resolve_for_repo(&repo.root, None)?;
-            Some(store.load_session(&id)?)
+    let store = SessionStore::from_config(&sess_opts.config)?;
+    let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
+
+    let mut initial_app = match &sess_opts.start {
+        TuiStartMode::Index { initial_repo } => AppState::new_standalone(
+            initial_repo.clone(),
+            sess_opts.cwd_repo.clone(),
+            agent_label,
+            mcp_label_hint(&mcp_opts),
+            ui_cfg.keybindings,
+            ui_cfg.theme,
+            ui_cfg.status_bar,
+        ),
+        TuiStartMode::NewSession { repo } => {
+            let mut app = AppState::new_standalone(
+                Some(repo.clone()),
+                sess_opts.cwd_repo.clone(),
+                agent_label,
+                mcp_label_hint(&mcp_opts),
+                ui_cfg.keybindings,
+                ui_cfg.theme,
+                ui_cfg.status_bar,
+            );
+            app.view = AppView::Chat;
+            app.items
+                .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+            app
         }
-        ResumeTarget::Id(q) => {
-            let id = store.resolve_for_repo(&repo.root, Some(q))?;
-            Some(store.load_session(&id)?)
-        }
-    };
-
-    let (client, mut event_rx) = AcpClient::spawn(&preset, &repo.root)?;
-    let init = client.initialize().await?;
-    let attached = attach_embedded_mcp(
-        &repo,
-        &init,
-        mcp_opts.enabled,
-        mcp_opts.transport,
-        &mcp_opts.bind,
-        mcp_opts.advertise_url.as_deref(),
-    )
-    .await?;
-
-    let mut resumed_natively = false;
-    let sess = if let Some(ref loaded) = loaded_session {
-        let can_native_load = !sess_opts.config.delete_agent_session_on_exit
-            && init.supports_load_session()
-            && loaded.last_agent.as_deref() == Some(agent_label.as_str());
-        if can_native_load && let Some(ref acp_sid) = loaded.last_acp_session_id {
-            match client
-                .session_load(acp_sid.clone(), &repo, attached.servers.clone())
-                .await
-            {
-                Ok(loaded_sess) => {
-                    // Drain historical replay updates already loaded from devacp's JSONL log.
-                    while event_rx.try_recv().is_ok() {}
-                    resumed_natively = true;
-                    loaded_sess
-                }
-                Err(_) => client.session_new(&repo, attached.servers).await?,
-            }
-        } else {
-            client.session_new(&repo, attached.servers).await?
-        }
-    } else {
-        client.session_new(&repo, attached.servers).await?
-    };
-
-    let mut app = AppState::new(
-        repo.clone(),
-        agent_label.clone(),
-        &init,
-        &sess,
-        attached.label,
-        ui_cfg.keybindings,
-        ui_cfg.theme,
-    );
-    app.status_bar = ui_cfg.status_bar;
-    app.mcp_call_count = attached.call_count;
-    let http_server = attached.http_server;
-
-    if let Some(mode_id) = sess_opts.initial_mode
-        && apply_mode_selection(&client, sess.session_id.clone(), mode_id.clone())
-            .await
-            .is_ok()
-    {
-        app.current_mode = sanitize_single_line(&mode_id);
-    }
-
-    let mut logger = if let Some(loaded) = loaded_session {
-        let mut combined_items = loaded.items;
-        let how = if resumed_natively {
-            "native agent session/load"
-        } else {
-            app.pending_replay_context =
-                build_replay_context(&loaded.replay_turns, sess_opts.config.max_replay_bytes);
-            if app.pending_replay_context.is_some() {
-                "context replay on next prompt"
+        TuiStartMode::ResumeSession { repo, target } => {
+            let repo_path = repo.as_ref().map(|r| r.root.as_path());
+            let q = match target {
+                ResumeTarget::Latest => None,
+                ResumeTarget::Id(id) => Some(id.as_str()),
+            };
+            let id = store.resolve_session(repo_path, q)?;
+            let loaded = store.load_session(&id)?;
+            let target_repo_ctx = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
+            let mut app = AppState::new_standalone(
+                target_repo_ctx.clone().or_else(|| repo.clone()),
+                sess_opts.cwd_repo.clone(),
+                agent_label,
+                mcp_label_hint(&mcp_opts),
+                ui_cfg.keybindings,
+                ui_cfg.theme,
+                ui_cfg.status_bar,
+            );
+            app.view = AppView::Chat;
+            populate_app_from_loaded(&mut app, &loaded);
+            if target_repo_ctx.is_none() {
+                app.read_only = true;
+                app.agent_status = "read-only".to_string();
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Repository directory '{}' does not exist; opened session read-only.",
+                    loaded.repo_root
+                )));
             } else {
-                "fresh agent context"
+                app.items
+                    .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
             }
-        };
-        combined_items.extend(app.items);
-        combined_items.push(ChatItem::SystemNotice(format!(
-            "Resumed session {} ({}).",
-            loaded.id, how
-        )));
-        app.items = combined_items;
-        app.flushed_item_count = app.items.len();
-        app.devacp_session_id = Some(loaded.id.clone());
-
-        if sess_opts.config.enabled {
-            let mut l = SessionLogger::open_append(&store, &loaded.id)?;
-            l.append(&SessionRecord::Meta {
-                ts: unix_now(),
-                devacp_session_id: loaded.id,
-                repo_root: repo.root.to_string_lossy().into_owned(),
-                repo_name: repo.repo_name(),
-                agent: agent_label,
-                model: app.current_model.clone(),
-                mode: app.current_mode.clone(),
-                acp_session_id: sess.session_id.clone(),
-            })?;
-            Some(l)
-        } else {
-            None
+            app
         }
-    } else if sess_opts.config.enabled {
-        let devacp_sid = generate_session_id()?;
-        let meta = SessionRecord::Meta {
-            ts: unix_now(),
-            devacp_session_id: devacp_sid.clone(),
-            repo_root: repo.root.to_string_lossy().into_owned(),
-            repo_name: repo.repo_name(),
-            agent: agent_label,
-            model: app.current_model.clone(),
-            mode: app.current_mode.clone(),
-            acp_session_id: sess.session_id.clone(),
-        };
-        let l = SessionLogger::create_new(&store, devacp_sid.clone(), meta)?;
-        app.items.push(ChatItem::SystemNotice(format!(
-            "Session ID: {} (resume with --resume {})",
-            l.session_id(),
-            l.session_id()
-        )));
-        app.flushed_item_count = app.items.len();
-        app.devacp_session_id = Some(devacp_sid);
-        Some(l)
-    } else {
-        None
     };
+
+    initial_app.index.refresh(&store)?;
+
+    let mut runtime_mgr = RuntimeManager::new(preset, mcp_opts, boot_tx);
+    let mut logger: Option<SessionLogger> = None;
+
+    match &sess_opts.start {
+        TuiStartMode::Index {
+            initial_repo: Some(repo),
+        } => {
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo.clone(),
+                    &mut initial_app,
+                    &mut logger,
+                    sess_opts.config.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        TuiStartMode::Index { initial_repo: None } => {}
+        TuiStartMode::NewSession { repo } => {
+            runtime_mgr.pending_action = Some(PendingChatAction::NewSession {
+                parent_session_id: None,
+                replay_context: None,
+                title: String::new(),
+            });
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo.clone(),
+                    &mut initial_app,
+                    &mut logger,
+                    sess_opts.config.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        TuiStartMode::ResumeSession { repo, target } => {
+            let repo_path = repo.as_ref().map(|r| r.root.as_path());
+            let q = match target {
+                ResumeTarget::Latest => None,
+                ResumeTarget::Id(id) => Some(id.as_str()),
+            };
+            let id = store.resolve_session(repo_path, q)?;
+            let loaded = store.load_session(&id)?;
+            if let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) {
+                runtime_mgr.pending_action = Some(PendingChatAction::AttachExisting {
+                    loaded: Box::new(loaded),
+                });
+                runtime_mgr
+                    .ensure_repo_connected(
+                        repo_ctx,
+                        &mut initial_app,
+                        &mut logger,
+                        sess_opts.config.delete_agent_session_on_exit,
+                    )
+                    .await;
+            }
+        }
+    }
 
     let orig_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -228,34 +460,37 @@ pub async fn run_tui(
 
     let res = event_loop(
         &mut terminal,
-        &mut app,
-        &client,
-        &mut event_rx,
+        &mut initial_app,
+        &mut runtime_mgr,
+        &mut boot_rx,
         &store,
         &mut logger,
+        &sess_opts.config,
+        sess_opts.initial_mode.as_deref(),
     )
     .await;
 
     let _ = restore_terminal();
-    flush_unlogged_items(&mut app, &mut logger);
-    let agent_deleted = if sess_opts.config.delete_agent_session_on_exit
-        && init.supports_session_delete()
-    {
-        client.session_delete(app.session_id.clone()).await.is_ok()
-    } else {
-        false
-    };
-    if let Some(ref mut l) = logger {
-        let _ = l.append(&SessionRecord::SessionEnd {
-            ts: unix_now(),
-            agent_session_deleted: agent_deleted,
-        });
-    }
-    client.shutdown().await;
-    if let Some(srv) = http_server {
-        srv.shutdown().await;
-    }
+    runtime_mgr
+        .close_active_session_and_shutdown(
+            &mut initial_app,
+            &mut logger,
+            sess_opts.config.delete_agent_session_on_exit,
+        )
+        .await;
     res
+}
+
+fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
+    if !mcp.enabled {
+        "off".to_string()
+    } else {
+        match mcp.transport {
+            McpTransportMode::Http => "http".to_string(),
+            McpTransportMode::Stdio => "stdio".to_string(),
+            McpTransportMode::Auto => "auto".to_string(),
+        }
+    }
 }
 
 fn restore_terminal() -> Result<()> {
@@ -268,13 +503,16 @@ fn restore_terminal() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
-    client: &Arc<AcpClient>,
-    event_rx: &mut mpsc::UnboundedReceiver<AcpEvent>,
+    runtime_mgr: &mut RuntimeManager,
+    boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
 ) -> Result<()> {
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
@@ -291,13 +529,36 @@ async fn event_loop(
                     app.tick = app.tick.wrapping_add(1);
                 }
             }
-            maybe_ev = event_rx.recv() => {
+            maybe_boot = boot_rx.recv() => {
+                if let Some(msg) = maybe_boot {
+                    handle_runtime_boot_msg(
+                        msg,
+                        app,
+                        runtime_mgr,
+                        store,
+                        logger,
+                        sess_cfg,
+                        initial_mode,
+                    ).await;
+                }
+            }
+            maybe_ev = recv_acp_event(&mut runtime_mgr.state) => {
                 match maybe_ev {
                     Some(ev) => handle_acp_event(app, ev, logger),
                     None => {
-                        app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
                         app.is_generating = false;
                         flush_unlogged_items(app, logger);
+                        app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
+                        let old = std::mem::replace(&mut runtime_mgr.state, RuntimeState::Idle);
+                        if let RuntimeState::Ready(rt) = old {
+                            let root = rt.repo.root.clone();
+                            rt.shutdown().await;
+                            runtime_mgr.state = RuntimeState::Error {
+                                repo_root: root,
+                                message: "disconnected".to_string(),
+                            };
+                        }
+                        app.detach_agent_runtime("disconnected".to_string());
                     }
                 }
             }
@@ -305,13 +566,27 @@ async fn event_loop(
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
                         if key.kind != KeyEventKind::Release {
-                            handle_key_event(app, client, key, store, logger).await;
+                            handle_key_event(
+                                app,
+                                runtime_mgr,
+                                key,
+                                store,
+                                logger,
+                                sess_cfg,
+                                initial_mode,
+                            ).await;
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
                         match mouse.kind {
-                            MouseEventKind::ScrollUp => app.scroll_up(3),
-                            MouseEventKind::ScrollDown => app.scroll_down(3),
+                            MouseEventKind::ScrollUp => match app.view {
+                                AppView::Chat => app.scroll_up(3),
+                                AppView::Index => app.index.move_up(),
+                            },
+                            MouseEventKind::ScrollDown => match app.view {
+                                AppView::Chat => app.scroll_down(3),
+                                AppView::Index => app.index.move_down(),
+                            },
                             _ => {}
                         }
                     }
@@ -329,8 +604,282 @@ async fn event_loop(
     Ok(())
 }
 
+async fn handle_runtime_boot_msg(
+    msg: RuntimeBootMsg,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
+    let is_current = matches!(
+        &runtime_mgr.state,
+        RuntimeState::Connecting { generation, .. } if *generation == msg.generation
+    );
+    if !is_current {
+        if let Ok(stale) = msg.result {
+            stale.shutdown().await;
+        }
+        return;
+    }
+
+    match msg.result {
+        Err(err_msg) => {
+            runtime_mgr.state = RuntimeState::Error {
+                repo_root: msg.repo_root,
+                message: err_msg.clone(),
+            };
+            runtime_mgr.pending_action = None;
+            app.agent_status = format!("error: {}", truncate_chars(&err_msg, 36));
+            app.index.status_flash = Some(format!("Agent startup failed: {err_msg}"));
+            app.items
+                .push(ChatItem::SystemNotice(format!("Failed to start ACP agent: {err_msg}")));
+        }
+        Ok(rt) => {
+            runtime_mgr.state = RuntimeState::Ready(Box::new(rt));
+            app.agent_status = "ready".to_string();
+            app.index.status_flash = None;
+            if let Some(action) = runtime_mgr.pending_action.take() {
+                run_pending_chat_action(
+                    action,
+                    app,
+                    runtime_mgr,
+                    store,
+                    logger,
+                    sess_cfg,
+                    initial_mode,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+async fn run_pending_chat_action(
+    action: PendingChatAction,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
+    flush_unlogged_items(app, logger);
+
+    // Close any previous ACP session on the same runtime before creating/attaching another.
+    if !app.session_id.is_empty()
+        && let RuntimeState::Ready(rt) = &mut runtime_mgr.state
+    {
+        let agent_deleted = if sess_cfg.delete_agent_session_on_exit
+            && rt.init.supports_session_delete()
+        {
+            rt.client
+                .session_delete(app.session_id.clone())
+                .await
+                .is_ok()
+        } else {
+            false
+        };
+        if let Some(log) = logger.as_ref() {
+            let _ = log.mark_end(agent_deleted);
+        }
+        app.session_id.clear();
+    }
+    *logger = None;
+
+    let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
+        return;
+    };
+
+    match action {
+        PendingChatAction::NewSession {
+            parent_session_id,
+            replay_context,
+            title,
+        } => {
+            let sess = match rt
+                .client
+                .session_new(&rt.repo, rt.attached_servers.clone())
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Failed to create ACP session: {}",
+                        sanitize_single_line(&e.to_string())
+                    )));
+                    return;
+                }
+            };
+
+            app.attach_agent_session(
+                rt.repo.clone(),
+                &rt.init,
+                &sess,
+                rt.mcp_label.clone(),
+                rt.mcp_call_count.as_ref().map(Arc::clone),
+            );
+            if let Some(mode_id) = initial_mode
+                && apply_mode_selection(&rt.client, sess.session_id.clone(), mode_id.to_string())
+                    .await
+                    .is_ok()
+            {
+                app.current_mode = sanitize_single_line(mode_id);
+            }
+
+            app.items = app.connection_notices();
+            app.pending_replay_context = replay_context;
+            app.active_parent_session_id = parent_session_id.clone();
+            app.session_title = if title.is_empty() {
+                None
+            } else {
+                Some(title.clone())
+            };
+            app.scroll_offset = 0;
+            app.auto_scroll = true;
+
+            if sess_cfg.enabled
+                && let Ok(sid) = generate_session_id()
+            {
+                let params = CreateSessionParams {
+                    id: sid.clone(),
+                    parent_session_id: parent_session_id.clone(),
+                    repo_root: rt.repo.root.to_string_lossy().into_owned(),
+                    repo_name: rt.repo.repo_name(),
+                    git_branch: rt.repo.branch.clone().unwrap_or_default(),
+                    agent: app.agent_label.clone(),
+                    model: app.current_model.clone(),
+                    mode: app.current_mode.clone(),
+                    acp_session_id: sess.session_id.clone(),
+                    title,
+                    ts: unix_now(),
+                };
+                if let Ok(l) = SessionLogger::create_new(store, &params) {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Session ID: {sid} (resume with --resume {sid})"
+                    )));
+                    app.devacp_session_id = Some(sid);
+                    *logger = Some(l);
+                }
+            } else {
+                app.devacp_session_id = None;
+            }
+            if let Some(pid) = &parent_session_id {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Branched from session {pid}."
+                )));
+            }
+            app.flushed_item_count = app.items.len();
+            let _ = app.index.refresh(store);
+        }
+        PendingChatAction::AttachExisting { loaded } => {
+            let mut resumed_natively = false;
+            let can_native_load = !sess_cfg.delete_agent_session_on_exit
+                && !loaded.agent_session_deleted
+                && rt.init.supports_load_session()
+                && loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
+
+            let sess = if can_native_load && let Some(ref acp_sid) = loaded.last_acp_session_id {
+                match rt
+                    .client
+                    .session_load(acp_sid.clone(), &rt.repo, rt.attached_servers.clone())
+                    .await
+                {
+                    Ok(s) => {
+                        while rt.event_rx.try_recv().is_ok() {}
+                        resumed_natively = true;
+                        s
+                    }
+                    Err(_) => match rt
+                        .client
+                        .session_new(&rt.repo, rt.attached_servers.clone())
+                        .await
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Failed to create ACP session: {e}"
+                            )));
+                            return;
+                        }
+                    },
+                }
+            } else {
+                match rt
+                    .client
+                    .session_new(&rt.repo, rt.attached_servers.clone())
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        app.items.push(ChatItem::SystemNotice(format!(
+                            "Failed to create ACP session: {e}"
+                        )));
+                        return;
+                    }
+                }
+            };
+
+            app.attach_agent_session(
+                rt.repo.clone(),
+                &rt.init,
+                &sess,
+                rt.mcp_label.clone(),
+                rt.mcp_call_count.as_ref().map(Arc::clone),
+            );
+            populate_app_from_loaded(app, &loaded);
+            app.items.extend(app.connection_notices());
+
+            let how = if resumed_natively {
+                "native agent session/load"
+            } else {
+                app.pending_replay_context =
+                    build_replay_context(&loaded.replay_turns, sess_cfg.max_replay_bytes);
+                if app.pending_replay_context.is_some() {
+                    "context replay on next prompt"
+                } else {
+                    "fresh agent context"
+                }
+            };
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Resumed session {} ({}).",
+                loaded.id, how
+            )));
+            app.flushed_item_count = app.items.len();
+
+            if sess_cfg.enabled {
+                let _ = store.attach_resume_meta(
+                    &loaded.id,
+                    &app.agent_label,
+                    &app.current_model,
+                    &app.current_mode,
+                    &sess.session_id,
+                    rt.repo.branch.as_deref().unwrap_or(""),
+                );
+                *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
+            }
+            let _ = app.index.refresh(store);
+        }
+    }
+}
+
+fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
+    app.items = loaded.items.clone();
+    app.flushed_item_count = app.items.len();
+    app.devacp_session_id = Some(loaded.id.clone());
+    app.session_title = if loaded.title.is_empty() {
+        None
+    } else {
+        Some(loaded.title.clone())
+    };
+    app.pending_replay_context = None;
+    app.scroll_offset = 0;
+    app.auto_scroll = true;
+}
+
 fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) {
-    let Some(log) = logger.as_mut() else {
+    let Some(log) = logger.as_ref() else {
         app.flushed_item_count = app.items.len();
         return;
     };
@@ -377,7 +926,16 @@ fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) 
 
 fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<SessionLogger>) {
     match ev {
-        AcpEvent::SessionUpdate(upd) => app.apply_session_update(upd),
+        AcpEvent::SessionUpdate(upd) => {
+            let prev_title = app.session_title.clone();
+            app.apply_session_update(upd);
+            if app.session_title != prev_title
+                && let Some(title) = &app.session_title
+                && let Some(log) = logger.as_ref()
+            {
+                let _ = log.update_title(title);
+            }
+        }
         AcpEvent::PermissionRequest { mut req, reply } => {
             req.tool_call.title = req.tool_call.title.as_deref().map(sanitize_single_line);
             req.tool_call.kind = req.tool_call.kind.as_deref().map(sanitize_single_line);
@@ -412,14 +970,20 @@ fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<Sessio
 
 async fn handle_key_event(
     app: &mut AppState,
-    client: &Arc<AcpClient>,
+    runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
 ) {
     if app.keybindings.quit_or_cancel.matches(key) {
-        if app.is_generating {
-            let _ = client.cancel(app.session_id.clone());
+        if app.view == AppView::Chat && app.is_generating {
+            if let Some(client) = runtime_mgr.ready_client()
+                && !app.session_id.is_empty()
+            {
+                let _ = client.cancel(app.session_id.clone());
+            }
             app.is_generating = false;
             app.reset_stream_sanitizers();
             flush_unlogged_items(app, logger);
@@ -432,21 +996,417 @@ async fn handle_key_event(
     }
 
     if app.modal.is_some() {
-        handle_modal_key(app, client, key, logger).await;
+        handle_modal_key(app, runtime_mgr, key, store, logger, sess_cfg).await;
         return;
     }
 
+    match app.view {
+        AppView::Index => {
+            handle_index_key(app, runtime_mgr, key, store, logger, sess_cfg, initial_mode).await;
+        }
+        AppView::Chat => {
+            handle_chat_key(app, runtime_mgr, key, store, logger, sess_cfg, initial_mode).await;
+        }
+    }
+}
+
+async fn handle_index_key(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: KeyEvent,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
+    if app.index.limit_editing {
+        match key.code {
+            KeyCode::Esc => {
+                app.index.limit_editing = false;
+                app.index.limit_draft.clear();
+            }
+            KeyCode::Enter => {
+                app.index.limit_editing = false;
+                app.index.limit_query = std::mem::take(&mut app.index.limit_draft);
+                app.index.selected_row = 0;
+                app.index.scroll_offset = 0;
+                if let Err(e) = app.index.refresh(store) {
+                    app.index.status_flash = Some(format!("Filter failed: {e}"));
+                }
+            }
+            KeyCode::Backspace => {
+                app.index.limit_draft.pop();
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                app.index.limit_draft.push(c);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    app.index.status_flash = None;
+
+    if app.keybindings.help.matches(key) || key.code == KeyCode::Char('?') {
+        app.modal = Some(ActiveModal::Help);
+        return;
+    }
+    if app.keybindings.sessions_index.matches(key) {
+        if !app.session_id.is_empty() || !app.items.is_empty() {
+            app.view = AppView::Chat;
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => app.index.move_up(),
+        KeyCode::Down | KeyCode::Char('j') => app.index.move_down(),
+        KeyCode::PageUp => app.index.page_up(15),
+        KeyCode::PageDown => app.index.page_down(15),
+        KeyCode::Home | KeyCode::Char('g') => app.index.jump_top(),
+        KeyCode::End | KeyCode::Char('G') => app.index.jump_bottom(),
+        KeyCode::Tab => {
+            if !app.index.sidebar_visible {
+                app.index.sidebar_visible = true;
+                app.index.focus = IndexFocus::Folders;
+            } else {
+                app.index.focus = match app.index.focus {
+                    IndexFocus::Folders => IndexFocus::Sessions,
+                    IndexFocus::Sessions => IndexFocus::Folders,
+                };
+            }
+        }
+        KeyCode::Char('b') => {
+            app.index.sidebar_visible = !app.index.sidebar_visible;
+            if !app.index.sidebar_visible {
+                app.index.focus = IndexFocus::Sessions;
+            }
+        }
+        KeyCode::Char('c') => {
+            app.open_folder_picker();
+        }
+        KeyCode::Char('l') | KeyCode::Char('/') => {
+            app.index.limit_draft = app.index.limit_query.clone();
+            app.index.limit_editing = true;
+        }
+        KeyCode::Char('o') => {
+            if let Err(e) = app.index.cycle_sort(store) {
+                app.index.status_flash = Some(format!("Sort failed: {e}"));
+            }
+        }
+        KeyCode::Char('d') => app.index.toggle_mark_delete(),
+        KeyCode::Char('u') => app.index.unmark_delete(),
+        KeyCode::Char('$') => {
+            match app.index.expunge_marked(store) {
+                Ok(deleted_ids) => {
+                    if let Some(cur) = &app.devacp_session_id
+                        && deleted_ids.iter().any(|d| d == cur)
+                    {
+                        runtime_mgr
+                            .close_active_session_and_shutdown(
+                                app,
+                                logger,
+                                sess_cfg.delete_agent_session_on_exit,
+                            )
+                            .await;
+                        app.devacp_session_id = None;
+                        app.items.clear();
+                    }
+                }
+                Err(e) => {
+                    app.index.status_flash = Some(format!("Expunge failed: {e}"));
+                }
+            }
+        }
+        KeyCode::Char('m') | KeyCode::Char('n') => {
+            let Some(repo_ctx) = resolve_target_repo_for_new(app) else {
+                app.index.status_flash =
+                    Some("No existing repository directory selected.".to_string());
+                return;
+            };
+            start_new_chat_session(
+                repo_ctx,
+                None,
+                None,
+                String::new(),
+                app,
+                runtime_mgr,
+                store,
+                logger,
+                sess_cfg,
+                initial_mode,
+            )
+            .await;
+        }
+        KeyCode::Char('f') => {
+            let Some(summary) = app.index.selected_session().cloned() else {
+                app.index.status_flash = Some("No session selected to fork.".to_string());
+                return;
+            };
+            let Ok(loaded) = store.load_session(&summary.id) else {
+                app.index.status_flash = Some("Failed to load session for fork.".to_string());
+                return;
+            };
+            let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) else {
+                app.index.status_flash = Some(format!(
+                    "Cannot fork: directory '{}' does not exist.",
+                    loaded.repo_root
+                ));
+                return;
+            };
+            let (parent_id, replay, title) =
+                fork_params_from_loaded(&loaded, sess_cfg.max_replay_bytes);
+            start_new_chat_session(
+                repo_ctx,
+                parent_id,
+                replay,
+                title,
+                app,
+                runtime_mgr,
+                store,
+                logger,
+                sess_cfg,
+                initial_mode,
+            )
+            .await;
+        }
+        KeyCode::Enter => match app.index.focus {
+            IndexFocus::Folders => {
+                let idx = app.index.selected_folder;
+                switch_folder_and_runtime(app, runtime_mgr, idx, store, logger, sess_cfg).await;
+                app.index.focus = IndexFocus::Sessions;
+            }
+            IndexFocus::Sessions => {
+                let Some(summary) = app.index.selected_session().cloned() else {
+                    return;
+                };
+                open_existing_session(
+                    &summary.id,
+                    app,
+                    runtime_mgr,
+                    store,
+                    logger,
+                    sess_cfg,
+                    initial_mode,
+                )
+                .await;
+            }
+        },
+        _ => {}
+    }
+}
+
+fn resolve_target_repo_for_new(app: &AppState) -> Option<RepoContext> {
+    if let Some(ref filter) = app.index.active_repo_filter
+        && let Ok(ctx) = RepoContext::discover(Some(filter.as_path()))
+    {
+        return Some(ctx);
+    }
+    if let Some(sel) = app.index.selected_session()
+        && let Ok(ctx) = RepoContext::discover(Some(PathBuf::from(&sel.repo_root).as_path()))
+    {
+        return Some(ctx);
+    }
+    app.cwd_repo.clone()
+}
+
+async fn switch_folder_and_runtime(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    folder_idx: usize,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+) {
+    match app.index.select_folder(folder_idx, store) {
+        Ok(Some(repo_path)) => match RepoContext::discover(Some(&repo_path)) {
+            Ok(repo_ctx) => {
+                runtime_mgr
+                    .ensure_repo_connected(
+                        repo_ctx,
+                        app,
+                        logger,
+                        sess_cfg.delete_agent_session_on_exit,
+                    )
+                    .await;
+            }
+            Err(_) => {
+                runtime_mgr
+                    .close_active_session_and_shutdown(
+                        app,
+                        logger,
+                        sess_cfg.delete_agent_session_on_exit,
+                    )
+                    .await;
+                app.agent_status = "missing-repo".to_string();
+                app.index.status_flash = Some(format!(
+                    "Repository '{}' missing on disk (read-only archive).",
+                    repo_path.display()
+                ));
+            }
+        },
+        Ok(None) => {
+            runtime_mgr
+                .close_active_session_and_shutdown(
+                    app,
+                    logger,
+                    sess_cfg.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        Err(e) => {
+            app.index.status_flash = Some(format!("Failed to switch folder: {e}"));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_new_chat_session(
+    repo_ctx: RepoContext,
+    parent_session_id: Option<String>,
+    replay_context: Option<String>,
+    title: String,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
+    let action = PendingChatAction::NewSession {
+        parent_session_id,
+        replay_context,
+        title,
+    };
+    app.view = AppView::Chat;
+    app.read_only = false;
+
+    if runtime_mgr.ready_for(&repo_ctx.root) {
+        run_pending_chat_action(action, app, runtime_mgr, store, logger, sess_cfg, initial_mode)
+            .await;
+    } else {
+        app.items = vec![ChatItem::SystemNotice(format!(
+            "Connecting to ACP agent for {}...",
+            repo_ctx.root.display()
+        ))];
+        app.flushed_item_count = app.items.len();
+        runtime_mgr.pending_action = Some(action);
+        runtime_mgr
+            .ensure_repo_connected(
+                repo_ctx,
+                app,
+                logger,
+                sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+    }
+}
+
+async fn open_existing_session(
+    session_id: &str,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
+    let loaded = match store.load_session(session_id) {
+        Ok(l) => l,
+        Err(e) => {
+            app.index.status_flash = Some(format!("Failed to load session: {e}"));
+            return;
+        }
+    };
+
+    // Fast path: returning to the already-active live session on the same runtime.
+    if app.devacp_session_id.as_deref() == Some(loaded.id.as_str())
+        && !app.session_id.is_empty()
+        && let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()))
+        && runtime_mgr.ready_for(&repo_ctx.root)
+    {
+        app.view = AppView::Chat;
+        return;
+    }
+
+    app.view = AppView::Chat;
+    populate_app_from_loaded(app, &loaded);
+
+    let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) else {
+        runtime_mgr
+            .close_active_session_and_shutdown(
+                app,
+                logger,
+                sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+        app.read_only = true;
+        app.agent_status = "read-only".to_string();
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Repository directory '{}' does not exist; opened read-only.",
+            loaded.repo_root
+        )));
+        app.flushed_item_count = app.items.len();
+        return;
+    };
+
+    app.read_only = false;
+    let action = PendingChatAction::AttachExisting {
+        loaded: Box::new(loaded),
+    };
+    if runtime_mgr.ready_for(&repo_ctx.root) {
+        run_pending_chat_action(action, app, runtime_mgr, store, logger, sess_cfg, initial_mode)
+            .await;
+    } else {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Starting ACP agent for {}...",
+            repo_ctx.root.display()
+        )));
+        app.flushed_item_count = app.items.len();
+        runtime_mgr.pending_action = Some(action);
+        runtime_mgr
+            .ensure_repo_connected(
+                repo_ctx,
+                app,
+                logger,
+                sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+    }
+}
+
+async fn handle_chat_key(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: KeyEvent,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) {
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
             KeyAction::QuitOrCancel => {}
             KeyAction::Help => {
                 app.modal = Some(ActiveModal::Help);
             }
+            KeyAction::SessionsIndex => {
+                switch_to_index(app, store, logger);
+            }
             KeyAction::Cancel => {
                 if app.is_generating {
-                    let _ = client.cancel(app.session_id.clone());
-                    app.items
-                        .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+                    if let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        let _ = client.cancel(app.session_id.clone());
+                        app.items
+                            .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+                    }
+                } else {
+                    switch_to_index(app, store, logger);
                 }
             }
             KeyAction::ToggleThoughts => {
@@ -481,49 +1441,105 @@ async fn handle_key_event(
                             .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
                         app.flushed_item_count = app.items.len();
                     }
-                    LocalCommandOutcome::ListSessions => {
-                        match store.list_for_repo(&app.repo.root) {
-                            Ok(list) if list.is_empty() => {
-                                app.items.push(ChatItem::SystemNotice(
-                                    "No saved sessions for this repository.".to_string(),
-                                ));
-                            }
-                            Ok(list) => {
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Saved sessions ({}) — resume with `devacp --resume <ID>`:",
-                                    list.len()
-                                )));
-                                for s in list.iter().take(10) {
-                                    let current_mark =
-                                        if app.devacp_session_id.as_deref() == Some(s.id.as_str()) {
-                                            " (current)"
-                                        } else {
-                                            ""
-                                        };
-                                    let model = if s.model.is_empty() { "-" } else { &s.model };
-                                    app.items.push(ChatItem::SystemNotice(format!(
-                                        "  {}{}: {} / {} ({} msgs) \"{}\"",
-                                        s.id, current_mark, s.agent, model, s.message_count, s.preview
-                                    )));
-                                }
-                            }
-                            Err(e) => {
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Failed to list sessions: {e}"
-                                )));
-                            }
+                    LocalCommandOutcome::OpenIndex => {
+                        switch_to_index(app, store, logger);
+                    }
+                    LocalCommandOutcome::SetTitle(title) => {
+                        let clean = truncate_chars(&sanitize_single_line(&title), 200);
+                        app.session_title = Some(clean.clone());
+                        if let Some(log) = logger.as_ref() {
+                            let _ = log.update_title(&clean);
+                            let _ = app.index.refresh(store);
                         }
+                        app.items.push(ChatItem::SystemNotice(format!(
+                            "Session title updated to '{clean}'."
+                        )));
+                        app.flushed_item_count = app.items.len();
+                    }
+                    LocalCommandOutcome::ForkSession => {
+                        flush_unlogged_items(app, logger);
+                        let Some(cur_id) = app.devacp_session_id.clone() else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Cannot fork: no active saved session.".to_string(),
+                            ));
+                            return;
+                        };
+                        let Ok(loaded) = store.load_session(&cur_id) else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Cannot fork: failed to load current session.".to_string(),
+                            ));
+                            return;
+                        };
+                        let Ok(repo_ctx) =
+                            RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()))
+                        else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Cannot fork: repository directory no longer exists.".to_string(),
+                            ));
+                            return;
+                        };
+                        let (parent_id, replay, title) =
+                            fork_params_from_loaded(&loaded, sess_cfg.max_replay_bytes);
+                        start_new_chat_session(
+                            repo_ctx,
+                            parent_id,
+                            replay,
+                            title,
+                            app,
+                            runtime_mgr,
+                            store,
+                            logger,
+                            sess_cfg,
+                            initial_mode,
+                        )
+                        .await;
                     }
                     LocalCommandOutcome::Quit => {
                         app.should_quit = true;
                     }
                     LocalCommandOutcome::SetMode(mode_id) => {
-                        switch_mode(app, client, mode_id.clone(), &mode_id, logger).await;
+                        if let Some(client) = runtime_mgr.ready_client()
+                            && !app.session_id.is_empty()
+                        {
+                            switch_mode(app, &client, mode_id.clone(), &mode_id, logger).await;
+                        } else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "No active ACP session to switch mode.".to_string(),
+                            ));
+                        }
                     }
                     LocalCommandOutcome::SetModel(model_id) => {
-                        apply_model_selection(app, client, model_id, logger).await;
+                        if let Some(client) = runtime_mgr.ready_client()
+                            && !app.session_id.is_empty()
+                        {
+                            apply_model_selection(app, &client, model_id, logger).await;
+                        } else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "No active ACP session to switch model.".to_string(),
+                            ));
+                        }
                     }
                     LocalCommandOutcome::ForwardToAgent(prompt_text) => {
+                        if app.read_only {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Session is read-only (repository directory missing on disk)."
+                                    .to_string(),
+                            ));
+                            return;
+                        }
+                        let Some(client) = runtime_mgr.ready_client() else {
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "ACP agent is not ready (status: {}).",
+                                app.agent_status
+                            )));
+                            return;
+                        };
+                        if app.session_id.is_empty() {
+                            app.items.push(ChatItem::SystemNotice(
+                                "ACP session is still initializing; please wait.".to_string(),
+                            ));
+                            return;
+                        }
                         if app.is_generating {
                             let cancel_label = app
                                 .keybindings
@@ -569,11 +1585,32 @@ async fn handle_key_event(
     }
 }
 
+fn fork_params_from_loaded(
+    loaded: &LoadedSession,
+    max_replay_bytes: usize,
+) -> (Option<String>, Option<String>, String) {
+    let replay = build_replay_context(&loaded.replay_turns, max_replay_bytes);
+    let title = if loaded.title.is_empty() {
+        String::new()
+    } else {
+        truncate_chars(&format!("Fork: {}", loaded.title), 200)
+    };
+    (Some(loaded.id.clone()), replay, title)
+}
+
+fn switch_to_index(app: &mut AppState, store: &SessionStore, logger: &mut Option<SessionLogger>) {
+    flush_unlogged_items(app, logger);
+    let _ = app.index.refresh(store);
+    app.view = AppView::Index;
+}
+
 async fn handle_modal_key(
     app: &mut AppState,
-    client: &Arc<AcpClient>,
+    runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
+    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
 ) {
     let modal = app.modal.take();
     let Some(mut modal) = modal else {
@@ -593,7 +1630,7 @@ async fn handle_modal_key(
                 .clone()
                 .unwrap_or_else(|| "tool".to_string());
             if is_cancel {
-                if let Some(log) = logger.as_mut() {
+                if let Some(log) = logger.as_ref() {
                     let _ = log.append(&SessionRecord::PermissionDecision {
                         ts: unix_now(),
                         tool_title,
@@ -614,7 +1651,7 @@ async fn handle_modal_key(
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let idx = (c as usize) - ('1' as usize);
                     if let Some(opt) = req.options.get(idx) {
-                        if let Some(log) = logger.as_mut() {
+                        if let Some(log) = logger.as_ref() {
                             let _ = log.append(&SessionRecord::PermissionDecision {
                                 ts: unix_now(),
                                 tool_title,
@@ -634,7 +1671,7 @@ async fn handle_modal_key(
                         .get(*selected)
                         .map(|o| PermissionOutcome::Selected(o.option_id.clone()))
                         .unwrap_or(PermissionOutcome::Cancelled);
-                    if let Some(log) = logger.as_mut() {
+                    if let Some(log) = logger.as_ref() {
                         let outcome_label = match &outcome {
                             PermissionOutcome::Selected(id) => id.clone(),
                             PermissionOutcome::Cancelled => "cancelled".to_string(),
@@ -665,8 +1702,11 @@ async fn handle_modal_key(
             }
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(mode) = app.available_modes.get(*selected).cloned() {
-                        switch_mode(app, client, mode.id, &mode.name, logger).await;
+                    if let Some(mode) = app.available_modes.get(*selected).cloned()
+                        && let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        switch_mode(app, &client, mode.id, &mode.name, logger).await;
                     }
                 }
                 _ => {
@@ -685,9 +1725,32 @@ async fn handle_modal_key(
             }
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(model) = app.available_models.get(*selected).cloned() {
-                        apply_model_selection(app, client, model.model_id, logger).await;
+                    if let Some(model) = app.available_models.get(*selected).cloned()
+                        && let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        apply_model_selection(app, &client, model.model_id, logger).await;
                     }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::FolderPicker { selected } => {
+            if is_cancel {
+                return;
+            }
+            let count = app.index.folder_count();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    let chosen = *selected;
+                    switch_folder_and_runtime(app, runtime_mgr, chosen, store, logger, sess_cfg)
+                        .await;
                 }
                 _ => {
                     app.modal = Some(modal);
@@ -732,7 +1795,7 @@ async fn switch_mode(
     match apply_mode_selection(client, app.session_id.clone(), mode_id.clone()).await {
         Ok(()) => {
             app.current_mode = mode_id.clone();
-            if let Some(log) = logger.as_mut() {
+            if let Some(log) = logger.as_ref() {
                 let _ = log.append(&SessionRecord::ModeChange {
                     ts: unix_now(),
                     mode: mode_id,
@@ -777,7 +1840,7 @@ async fn apply_model_selection(
     match res {
         Ok(_) => {
             app.current_model = model_id.clone();
-            if let Some(log) = logger.as_mut() {
+            if let Some(log) = logger.as_ref() {
                 let _ = log.append(&SessionRecord::ModelChange {
                     ts: unix_now(),
                     model: model_id.clone(),

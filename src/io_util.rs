@@ -78,6 +78,7 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 }
 
 /// Synchronous counterpart of `read_bounded_line` for `std::io::BufRead` streams.
+#[cfg(test)]
 pub fn read_bounded_line_sync<R: std::io::BufRead>(
     reader: &mut R,
     max_bytes: usize,

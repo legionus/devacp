@@ -21,7 +21,7 @@ same normalized key combination.
 | Action | Default | Description |
 |---|---|---|
 | `quit_or_cancel` | `"Ctrl+C"` | Cancel active generation, or quit when idle (also active in modals) |
-| `cancel` | `"Esc"` | Cancel active generation, or close active modal / cancel permission request |
+| `cancel` | `"Esc"` | Cancel active generation, close popup, or return from Chat to Sessions Index |
 | `help` | `"F1"` | Toggle the keybindings & help popup |
 | `submit` | `"Enter"` | Send prompt or run local slash command |
 | `newline` | `["Shift+Enter", "Alt+Enter", "Ctrl+J"]` | Insert a newline into the prompt |
@@ -32,6 +32,7 @@ same normalized key combination.
 | `mode_picker` | `"Ctrl+M"` | Open ACP mode selector popup |
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
+| `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and mutt-style Sessions Index |
 
 ### `Shift+Enter` and Terminal Compatibility
 
@@ -61,13 +62,30 @@ default.
 - **Single characters**: any printable character, including `"+"` and
   `"Ctrl++"`
 
+## Sessions Index (Mutt-Style) Controls
+
+- **Navigation:** `j`/`k` or `Up`/`Down`, `PgUp`/`PgDn`, `g`/`Home`, `G`/`End`.
+- **Folders sidebar:** `Tab` switches focus between repository folders and
+  sessions; `b` toggles the sidebar; `c` opens the Folder Picker modal.
+- **Open / Create / Fork:** `Enter` opens a session (or activates the focused
+  repository folder); `m` or `n` starts a new session; `f` forks the selected
+  session as a child thread (`parent_session_id`).
+- **Delete & Expunge:** `d` marks/unmarks a session for deletion, `u` unmarks,
+  `$` expunges all marked sessions from SQLite.
+- **Limit & Sort:** `l` or `/` enters filter mode (`~a` agent, `~r` repo,
+  `~m` model, `~b` full-text body, plus free text); `o` cycles sort order
+  (`threads`, `date-desc`, `date-asc`, `msgs`, `agent`, `subject`).
+- **Help / Back:** `help` (`F1`) or `?` opens context help; `sessions_index`
+  (`Ctrl+B`) returns to an open chat session; `quit_or_cancel` (`Ctrl+C`) exits.
+
 ## Modal Controls & Slash Commands
 
 - **Permission popup:** `Up`/`Down` (or `k`/`j`) + `Enter`, number keys
   `1..9`, or `cancel` (`Esc`) to reject.
-- **Mode / Model picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to apply, or
-  `cancel` (`Esc`) to close.
+- **Mode / Model / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
+  apply, or `cancel` (`Esc`) to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/mode [id]`, `/model [id]`, `/thoughts`,
-  `/repo`, `/sessions`, `/clear`, `/quit` (`/exit`). Any other `/command` (such
-  as `/plan` or `/compact`) is forwarded to the ACP agent.
+  `/repo`, `/title <text>`, `/fork`, `/sessions`, `/clear`, `/quit` (`/exit`).
+  Any other `/command` (such as `/plan` or `/compact`) is forwarded to the ACP
+  agent.

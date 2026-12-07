@@ -41,3 +41,13 @@ fn resolves_xdg_path_or_home_fallback() {
         );
     }
 }
+
+#[test]
+fn formats_unix_timestamps_in_utc() {
+    assert_eq!(format_unix_datetime(0), "1970-01-01 00:00");
+    assert_eq!(format_unix_date(0), "1970-01-01");
+    assert_eq!(format_unix_datetime(1_709_217_300), "2024-02-29 14:35");
+    assert_eq!(format_unix_date(1_709_217_300), "2024-02-29");
+    assert_eq!(format_unix_datetime(1_796_657_040), "2026-12-07 15:24");
+    assert_eq!(format_unix_date(1_796_657_040), "2026-12-07");
+}

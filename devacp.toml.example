@@ -26,6 +26,7 @@ history_next = "Down"
 mode_picker = "Ctrl+M"
 model_picker = "Ctrl+O"
 toggle_thoughts = "Ctrl+T"
+sessions_index = "Ctrl+B"
 
 # Optional TUI color theme override.
 # Supported values: ANSI names ("cyan", "dark_gray", "light_blue", "reset"),
@@ -77,10 +78,11 @@ modal_selected_fg = "black"
 format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
 
 # Client-side session logging and agent session cleanup.
-# Sessions are stored as private (0600) JSONL logs in $XDG_DATA_HOME/devacp/sessions.
+# Sessions, events, threads (parent_session_id), and FTS5 search index are stored
+# in an SQLite database (0600) in $XDG_DATA_HOME/devacp/sessions.db.
 [sessions]
 enabled = true
-# dir = "/path/to/sessions"
+# db_path = "/path/to/sessions.db"
 delete_agent_session_on_exit = true
 max_replay_bytes = 16384
 

@@ -291,6 +291,7 @@ pub enum KeyAction {
     ModePicker,
     ModelPicker,
     ToggleThoughts,
+    SessionsIndex,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -319,6 +320,8 @@ pub struct KeyBindings {
     pub model_picker: KeyBindingList,
     #[serde(default = "default_toggle_thoughts")]
     pub toggle_thoughts: KeyBindingList,
+    #[serde(default = "default_sessions_index")]
+    pub sessions_index: KeyBindingList,
 }
 
 fn combo(code: KeyCode, modifiers: KeyModifiers) -> KeyCombo {
@@ -377,6 +380,10 @@ fn default_toggle_thoughts() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
 }
 
+fn default_sessions_index() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('b'), KeyModifiers::CONTROL)])
+}
+
 impl Default for KeyBindings {
     fn default() -> Self {
         Self {
@@ -392,12 +399,13 @@ impl Default for KeyBindings {
             mode_picker: default_mode_picker(),
             model_picker: default_model_picker(),
             toggle_thoughts: default_toggle_thoughts(),
+            sessions_index: default_sessions_index(),
         }
     }
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 12] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 13] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -411,6 +419,7 @@ impl KeyBindings {
             ("mode_picker", KeyAction::ModePicker, &self.mode_picker),
             ("model_picker", KeyAction::ModelPicker, &self.model_picker),
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
+            ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
         ]
     }
 

@@ -6,6 +6,8 @@ use crate::status_bar::{StatusBarContext, fg_style};
 pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, compact_json_preview};
+use crate::tui::index::{AppView, IndexFocus};
+use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -14,11 +16,23 @@ use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
     ScrollbarState, Wrap,
 };
+use std::path::Path;
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn render(frame: &mut Frame, app: &mut AppState) {
     let area = frame.area();
+    match app.view {
+        AppView::Index => render_index(frame, area, app),
+        AppView::Chat => render_chat(frame, area, app),
+    }
+
+    if let Some(modal) = &app.modal {
+        render_modal(frame, area, app, modal);
+    }
+}
+
+fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let text_width = area.width.saturating_sub(2).max(1) as usize;
     let input_height = count_wrapped_lines(&app.input, text_width)
         .max(1)
@@ -40,10 +54,6 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
     render_input(frame, chunks[2], app);
     render_divider(frame, chunks[3], &app.theme);
     render_status_bar(frame, chunks[4], app);
-
-    if let Some(modal) = &app.modal {
-        render_modal(frame, area, app, modal);
-    }
 }
 
 fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -230,10 +240,20 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
     let (cx, cy) = cursor_xy(&app.input, app.cursor_chars, text_width);
     let scroll_y = cy.saturating_sub(text_area.height.saturating_sub(1) as usize);
 
-    let para = Paragraph::new(app.input.as_str())
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y as u16, 0));
-    frame.render_widget(para, text_area);
+    if app.input.is_empty() && app.read_only {
+        let hint = Paragraph::new("(read-only archive: repository directory missing on disk)")
+            .style(fg_style(app.theme.system_text.color()));
+        frame.render_widget(hint, text_area);
+    } else if app.input.is_empty() && app.session_id.is_empty() {
+        let hint = Paragraph::new(format!("(agent: {})", app.agent_status))
+            .style(fg_style(app.theme.system_text.color()));
+        frame.render_widget(hint, text_area);
+    } else {
+        let para = Paragraph::new(app.input.as_str())
+            .wrap(Wrap { trim: false })
+            .scroll((scroll_y as u16, 0));
+        frame.render_widget(para, text_area);
+    }
 
     if app.modal.is_none() && text_area.width > 0 && text_area.height > 0 {
         let cursor_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
@@ -454,6 +474,36 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 theme,
             );
         }
+        ActiveModal::FolderPicker { selected } => {
+            let total_sessions: usize = app.index.folders.iter().map(|f| f.session_count).sum();
+            let mut rows = vec![format!(
+                "{} All repositories ({total_sessions})",
+                if app.index.selected_folder == 0 { "*" } else { " " }
+            )];
+            for (i, folder) in app.index.folders.iter().enumerate() {
+                let mark = if app.index.selected_folder == i + 1 {
+                    "*"
+                } else {
+                    " "
+                };
+                rows.push(format!(
+                    "{mark} {} ({}) — {}",
+                    folder.repo_name, folder.session_count, folder.repo_root
+                ));
+            }
+            render_picker_modal(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (65, 60),
+                    title: " Change Repository Folder (Enter=select, Esc=close) ",
+                    accent: theme.modal_mode.color(),
+                    selected: *selected,
+                },
+                rows,
+                theme,
+            );
+        }
         ActiveModal::Help => {
             let popup = centered_rect(76, 80, area);
             frame.render_widget(Clear, popup);
@@ -488,77 +538,99 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 kb.history_next.display_joined()
             );
 
-            let mut help_lines = vec![
-                Line::from(Span::styled(
-                    "Keybindings:",
-                    fg_style(help_color).add_modifier(Modifier::BOLD),
-                )),
-                Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
-                Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
-                Line::from(format!("  {:<24} {}", kb.newline.display_joined(), "Insert newline in prompt")),
-                Line::from(format!("  {:<24} {}", kb.cancel.display_joined(), "Cancel active generation / close popup")),
-                Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
-                Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
-                Line::from(format!("  {:<24} {}", scroll_label, "Scroll transcript")),
-                Line::from(format!("  {:<24} {}", kb.mode_picker.display_joined(), "Open mode selector")),
-                Line::from(format!("  {:<24} {}", kb.model_picker.display_joined(), "Open model selector")),
-                Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
-                Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
-                Line::default(),
-                Line::from(Span::styled(
-                    "Left Gutter Colors:",
-                    fg_style(theme.tool_running.color()).add_modifier(Modifier::BOLD),
-                )),
-                gutter_line(
-                    Some(theme.prompt_gutter.color()),
-                    vec![Span::raw(format!(
-                        "{} = Prompt & your messages",
-                        theme.prompt_gutter
-                    ))],
-                ),
-                gutter_line(
-                    Some(theme.agent_gutter.color()),
-                    vec![Span::raw(format!(
-                        "{} = Agent response",
-                        theme.agent_gutter
-                    ))],
-                ),
-                gutter_line(
-                    Some(theme.thinking_gutter.color()),
-                    vec![Span::raw(format!(
-                        "{} = Agent thinking / system notices",
-                        theme.thinking_gutter
-                    ))],
-                ),
-                gutter_line(
-                    Some(theme.tool_running.color()),
-                    vec![Span::raw(format!(
-                        "{}/{}/{} = Tool call status",
-                        theme.tool_running, theme.tool_completed, theme.tool_failed
-                    ))],
-                ),
-                Line::default(),
-                Line::from(Span::styled(
-                    "Local Slash Commands:",
-                    fg_style(help_color).add_modifier(Modifier::BOLD),
-                )),
-                Line::from("  /help              Show this help"),
-                Line::from("  /mode [id]         Switch agent mode (or open picker)"),
-                Line::from("  /model [id]        Switch model (or open picker)"),
-                Line::from("  /thoughts          Toggle reasoning block visibility"),
-                Line::from("  /repo              Show current git repo summary"),
-                Line::from("  /sessions          List saved devacp sessions for this repo"),
-                Line::from("  /clear             Clear chat transcript"),
-                Line::from("  /quit | /exit      Exit devacp"),
-                Line::default(),
-                Line::from(Span::styled(
-                    "Embedded devacp-repo MCP Tools (attached automatically):",
-                    fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD),
-                )),
-                Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
-                Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
-                Line::from("  repo_git_show, repo_git_log, repo_related_files"),
-            ];
+            let mut help_lines = if app.view == AppView::Index {
+                vec![
+                    Line::from(Span::styled(
+                        "Sessions Index Keybindings (mutt-style):",
+                        fg_style(help_color).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from("  j/k, Up/Down, g/G    Move cursor (PgUp/PgDn to page)"),
+                    Line::from("  Enter                Open session / switch repository"),
+                    Line::from("  m / n                Start a new session in active repository"),
+                    Line::from("  f                    Fork selected session (threaded reply)"),
+                    Line::from("  d / u / $            Mark delete / unmark / expunge marked"),
+                    Line::from("  l or /               Filter (~a agent, ~r repo, ~m model, ~b body)"),
+                    Line::from("  o                    Cycle sort (threads, date, msgs, agent, subject)"),
+                    Line::from("  c / Tab / b          Change folder / focus sidebar / toggle sidebar"),
+                    Line::from(format!("  {:<20} Return to active chat session", kb.sessions_index.display_joined())),
+                    Line::from(format!("  {:<20} Quit devacp", kb.quit_or_cancel.display_joined())),
+                ]
+            } else {
+                vec![
+                    Line::from(Span::styled(
+                        "Keybindings:",
+                        fg_style(help_color).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
+                    Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
+                    Line::from(format!("  {:<24} {}", kb.newline.display_joined(), "Insert newline in prompt")),
+                    Line::from(format!("  {:<24} {}", kb.cancel.display_joined(), "Cancel generation / back to index when idle")),
+                    Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
+                    Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
+                    Line::from(format!("  {:<24} {}", scroll_label, "Scroll transcript")),
+                    Line::from(format!("  {:<24} {}", kb.mode_picker.display_joined(), "Open mode selector")),
+                    Line::from(format!("  {:<24} {}", kb.model_picker.display_joined(), "Open model selector")),
+                    Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
+                    Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
+                    Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
+                    Line::default(),
+                    Line::from(Span::styled(
+                        "Left Gutter Colors:",
+                        fg_style(theme.tool_running.color()).add_modifier(Modifier::BOLD),
+                    )),
+                    gutter_line(
+                        Some(theme.prompt_gutter.color()),
+                        vec![Span::raw(format!(
+                            "{} = Prompt & your messages",
+                            theme.prompt_gutter
+                        ))],
+                    ),
+                    gutter_line(
+                        Some(theme.agent_gutter.color()),
+                        vec![Span::raw(format!(
+                            "{} = Agent response",
+                            theme.agent_gutter
+                        ))],
+                    ),
+                    gutter_line(
+                        Some(theme.thinking_gutter.color()),
+                        vec![Span::raw(format!(
+                            "{} = Agent thinking / system notices",
+                            theme.thinking_gutter
+                        ))],
+                    ),
+                    gutter_line(
+                        Some(theme.tool_running.color()),
+                        vec![Span::raw(format!(
+                            "{}/{}/{} = Tool call status",
+                            theme.tool_running, theme.tool_completed, theme.tool_failed
+                        ))],
+                    ),
+                    Line::default(),
+                    Line::from(Span::styled(
+                        "Local Slash Commands:",
+                        fg_style(help_color).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from("  /help              Show this help"),
+                    Line::from("  /mode [id]         Switch agent mode (or open picker)"),
+                    Line::from("  /model [id]        Switch model (or open picker)"),
+                    Line::from("  /thoughts          Toggle reasoning block visibility"),
+                    Line::from("  /repo              Show current git repo summary"),
+                    Line::from("  /title <text>      Set title for current session"),
+                    Line::from("  /fork              Branch current session into a child thread"),
+                    Line::from("  /sessions          Switch back to Sessions Index"),
+                    Line::from("  /clear             Clear chat transcript"),
+                    Line::from("  /quit | /exit      Exit devacp"),
+                    Line::default(),
+                    Line::from(Span::styled(
+                        "Embedded devacp-repo MCP Tools (attached automatically):",
+                        fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
+                    Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
+                    Line::from("  repo_git_show, repo_git_log, repo_related_files"),
+                ]
+            };
             if !app.available_commands.is_empty() {
                 help_lines.push(Line::default());
                 help_lines.push(Line::from(Span::styled(
@@ -787,6 +859,355 @@ fn styled_span(text: String, in_code: bool, in_bold: bool, theme: &Theme) -> Spa
         style = style.add_modifier(Modifier::BOLD);
     }
     Span::styled(text, style)
+}
+
+fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
+    let show_limit_bar = app.index.limit_editing || !app.index.limit_query.is_empty();
+    let v_chunks = if show_limit_bar {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(area)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(3), Constraint::Length(1)])
+            .split(area)
+    };
+
+    let body_area = v_chunks[0];
+    let show_sidebar = app.index.sidebar_visible && body_area.width >= 80;
+    if show_sidebar {
+        let h_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(26), Constraint::Min(40)])
+            .split(body_area);
+        render_folders_sidebar(frame, h_chunks[0], app);
+        render_sessions_table(frame, h_chunks[1], app);
+    } else {
+        render_sessions_table(frame, body_area, app);
+    }
+
+    if show_limit_bar {
+        render_limit_bar(frame, v_chunks[1], app);
+        render_index_status_bar(frame, v_chunks[2], app);
+    } else {
+        render_index_status_bar(frame, v_chunks[1], app);
+    }
+}
+
+fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let theme = &app.theme;
+    let focused = app.index.focus == IndexFocus::Folders;
+    let block = Block::default()
+        .borders(Borders::RIGHT)
+        .border_style(fg_style(theme.divider.color()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let hdr_style = if focused {
+        fg_style(theme.modal_selected_fg.color())
+            .bg(theme.modal_mode.color())
+            .add_modifier(Modifier::BOLD)
+    } else {
+        fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+    };
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(inner.height as usize);
+    let hdr = format!("{:<width$}", " Folders (Tab)", width = inner.width as usize);
+    lines.push(Line::from(Span::styled(hdr, hdr_style)));
+
+    let total_sessions: usize = app.index.folders.iter().map(|f| f.session_count).sum();
+    let max_rows = inner.height.saturating_sub(1) as usize;
+    let total_folders = app.index.folder_count();
+    let start = app
+        .index
+        .selected_folder
+        .saturating_sub(max_rows.saturating_sub(1));
+
+    for idx in start..total_folders.min(start + max_rows) {
+        let is_cursor = idx == app.index.selected_folder;
+        let is_active = if idx == 0 {
+            app.index.active_repo_filter.is_none()
+        } else {
+            app.index
+                .active_repo_filter
+                .as_deref()
+                .map(|p| p.to_string_lossy() == app.index.folders[idx - 1].repo_root)
+                .unwrap_or(false)
+        };
+        let mark = if is_active { "▶" } else { " " };
+        let label = if idx == 0 {
+            format!("{mark} All ({total_sessions})")
+        } else {
+            let f = &app.index.folders[idx - 1];
+            format!("{mark} {} ({})", f.repo_name, f.session_count)
+        };
+        let clipped = truncate_chars(&label, inner.width as usize);
+        let padded = format!("{:<width$}", clipped, width = inner.width as usize);
+
+        let style = if is_cursor && focused {
+            fg_style(theme.modal_selected_fg.color())
+                .bg(theme.modal_mode.color())
+                .add_modifier(Modifier::BOLD)
+        } else if is_active {
+            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+        } else {
+            fg_style(theme.user_text.color())
+        };
+        lines.push(Line::from(Span::styled(padded, style)));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let theme = &app.theme;
+    let width = area.width as usize;
+    let show_repo = app.index.active_repo_filter.is_none();
+    let narrow = width < 92;
+    let date_w = if narrow { 11 } else { 16 };
+    let repo_w = if show_repo { 14 } else { 0 };
+    let agent_w = if narrow { 12 } else { 18 };
+
+    let fixed_prefix = 3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + agent_w + 1 + 4 + 2;
+    let subj_w = width.saturating_sub(fixed_prefix).max(8);
+
+    let mut hdr_text = format!(
+        "{:>3} {:<2} {:<date_w$} ",
+        "#",
+        "F",
+        "Date",
+        date_w = date_w
+    );
+    if show_repo {
+        hdr_text.push_str(&format!("{:<repo_w$} ", "Repo", repo_w = repo_w));
+    }
+    hdr_text.push_str(&format!(
+        "{:<agent_w$} {:>4}  Subject",
+        "Agent",
+        "Msgs",
+        agent_w = agent_w
+    ));
+    let hdr_padded = format!(
+        "{:<width$}",
+        truncate_chars(&hdr_text, width),
+        width = width
+    );
+    let hdr_style = fg_style(theme.modal_selected_fg.color())
+        .bg(theme.status_agent.color())
+        .add_modifier(Modifier::BOLD);
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+    lines.push(Line::from(Span::styled(hdr_padded, hdr_style)));
+
+    let visible_rows = area.height.saturating_sub(1) as usize;
+    if visible_rows == 0 {
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+
+    if app.index.rows.is_empty() {
+        let msg = if app.index.limit_query.is_empty() {
+            "  No saved sessions yet. Press 'm' (or 'n') to start a new session."
+        } else {
+            "  No sessions match current Limit filter. Press 'l' to edit or clear filter."
+        };
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            msg,
+            fg_style(theme.system_text.color()),
+        )));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+
+    if app.index.selected_row < app.index.scroll_offset {
+        app.index.scroll_offset = app.index.selected_row;
+    } else if app.index.selected_row >= app.index.scroll_offset + visible_rows {
+        app.index.scroll_offset = app.index.selected_row + 1 - visible_rows;
+    }
+
+    let end = (app.index.scroll_offset + visible_rows).min(app.index.rows.len());
+    let focused_sessions = app.index.focus == IndexFocus::Sessions;
+
+    for row_idx in app.index.scroll_offset..end {
+        let row = &app.index.rows[row_idx];
+        let s = &row.summary;
+        let is_selected = row_idx == app.index.selected_row;
+        let is_marked_del = app.index.marked_delete.contains(&s.id);
+        let is_current = app.devacp_session_id.as_deref() == Some(s.id.as_str());
+        let repo_missing = !Path::new(&s.repo_root).exists();
+
+        let f0 = if is_marked_del {
+            'D'
+        } else if is_current {
+            '*'
+        } else {
+            ' '
+        };
+        let f1 = if repo_missing {
+            '!'
+        } else if !s.agent_session_deleted {
+            'A'
+        } else {
+            ' '
+        };
+        let flags = format!("{f0}{f1}");
+
+        let dt_full = format_unix_datetime(s.updated_ts);
+        let dt_str = if narrow && dt_full.len() >= 16 {
+            dt_full[5..16].to_string()
+        } else {
+            dt_full
+        };
+
+        let agent_model = if s.model.is_empty() {
+            s.agent.clone()
+        } else {
+            format!("{}/{}", s.agent, s.model)
+        };
+        let agent_col = truncate_chars(&agent_model, agent_w);
+
+        let subject_full = format!("{}{}", row.tree_prefix, s.display_subject());
+        let subject_col = truncate_chars(&subject_full, subj_w);
+
+        let mut line_str = format!(
+            "{:>3} {:<2} {:<date_w$} ",
+            row_idx + 1,
+            flags,
+            dt_str,
+            date_w = date_w
+        );
+        if show_repo {
+            let repo_col = truncate_chars(&s.repo_name, repo_w);
+            line_str.push_str(&format!("{repo_col:<repo_w$} ", repo_w = repo_w));
+        }
+        line_str.push_str(&format!(
+            "{agent_col:<agent_w$} {:>4}  {subject_col}",
+            s.message_count,
+            agent_w = agent_w
+        ));
+        let clipped = truncate_chars(&line_str, width);
+        let padded = format!("{clipped:<width$}");
+
+        let style = if is_selected && focused_sessions {
+            fg_style(theme.modal_selected_fg.color())
+                .bg(theme.modal_mode.color())
+                .add_modifier(Modifier::BOLD)
+        } else if is_marked_del {
+            fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+        } else if is_selected {
+            fg_style(theme.user_text.color()).bg(Color::DarkGray)
+        } else if is_current {
+            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+        } else {
+            fg_style(theme.user_text.color())
+        };
+
+        lines.push(Line::from(Span::styled(padded, style)));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_limit_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let theme = &app.theme;
+    let prompt = "Limit: ";
+    let body = if app.index.limit_editing {
+        &app.index.limit_draft
+    } else {
+        &app.index.limit_query
+    };
+    let line = Line::from(vec![
+        Span::styled(
+            prompt,
+            fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(body.as_str(), fg_style(theme.user_text.color())),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+
+    if app.index.limit_editing && app.modal.is_none() && area.width > 0 {
+        let offset = prompt.chars().count() + app.index.limit_draft.chars().count();
+        let cx = area.x + (offset as u16).min(area.width.saturating_sub(1));
+        frame.set_cursor_position((cx, area.y));
+    }
+}
+
+fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let theme = &app.theme;
+    if let Some(ref flash) = app.index.status_flash {
+        let clipped = truncate_chars(flash, area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clipped,
+                fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+            ))),
+            area,
+        );
+        return;
+    }
+
+    let folder_name = match &app.index.active_repo_filter {
+        Some(p) => p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo")
+            .to_string(),
+        None => "All".to_string(),
+    };
+    let marked = app.index.marked_delete.len();
+    let del_part = if marked > 0 {
+        format!("  del:{marked}")
+    } else {
+        String::new()
+    };
+    let left_text = format!(
+        " [{folder_name}] {} msgs  sort:{}{del_part}  agent:{}",
+        app.index.rows.len(),
+        app.index.sort.label(),
+        app.agent_status
+    );
+    let help_key = app
+        .keybindings
+        .help
+        .primary_label()
+        .unwrap_or_else(|| "F1".to_string());
+    let right_text = format!(
+        "Enter:open m:new f:fork d:del $:sync l:limit o:sort c:repo {help_key}/?:help "
+    );
+
+    let left_w = left_text.chars().count();
+    let right_w = right_text.chars().count();
+    let area_w = area.width as usize;
+
+    let spans = if left_w + right_w < area_w {
+        let pad = " ".repeat(area_w - left_w - right_w);
+        vec![
+            Span::styled(left_text, fg_style(theme.status_agent.color())),
+            Span::raw(pad),
+            Span::styled(right_text, fg_style(theme.status_help.color())),
+        ]
+    } else {
+        vec![Span::styled(
+            truncate_chars(&left_text, area_w),
+            fg_style(theme.status_agent.color()),
+        )]
+    };
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]

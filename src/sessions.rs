@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::config::SessionsConfig;
-use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line_sync};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
 use anyhow::{Context, Result, anyhow};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_SESSION_LINES: usize = 10_000;
+const MAX_SESSION_EVENTS: usize = 10_000;
+const MAX_LIST_RESULTS: usize = 2_000;
+const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
+const SCHEMA_VERSION: i32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -20,12 +25,18 @@ pub enum SessionRecord {
     Meta {
         ts: u64,
         devacp_session_id: String,
+        #[serde(default)]
+        parent_session_id: Option<String>,
         repo_root: String,
         repo_name: String,
+        #[serde(default)]
+        git_branch: String,
         agent: String,
         model: String,
         mode: String,
         acp_session_id: String,
+        #[serde(default)]
+        title: String,
     },
     UserMessage {
         ts: u64,
@@ -61,21 +72,177 @@ pub enum SessionRecord {
         ts: u64,
         model: String,
     },
+    TitleChange {
+        ts: u64,
+        title: String,
+    },
     SessionEnd {
         ts: u64,
         agent_session_deleted: bool,
     },
 }
 
+impl SessionRecord {
+    fn ts(&self) -> u64 {
+        match self {
+            Self::Meta { ts, .. }
+            | Self::UserMessage { ts, .. }
+            | Self::AssistantMessage { ts, .. }
+            | Self::Thought { ts, .. }
+            | Self::ToolCall { ts, .. }
+            | Self::PermissionDecision { ts, .. }
+            | Self::ModeChange { ts, .. }
+            | Self::ModelChange { ts, .. }
+            | Self::TitleChange { ts, .. }
+            | Self::SessionEnd { ts, .. } => *ts,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Meta { .. } => "meta",
+            Self::UserMessage { .. } => "user_message",
+            Self::AssistantMessage { .. } => "assistant_message",
+            Self::Thought { .. } => "thought",
+            Self::ToolCall { .. } => "tool_call",
+            Self::PermissionDecision { .. } => "permission_decision",
+            Self::ModeChange { .. } => "mode_change",
+            Self::ModelChange { .. } => "model_change",
+            Self::TitleChange { .. } => "title_change",
+            Self::SessionEnd { .. } => "session_end",
+        }
+    }
+
+    fn text_body(&self) -> String {
+        match self {
+            Self::UserMessage { text, .. }
+            | Self::AssistantMessage { text, .. }
+            | Self::Thought { text, .. } => text.clone(),
+            Self::TitleChange { title, .. } => title.clone(),
+            Self::Meta { title, .. } => title.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn bounded(self) -> Self {
+        match self {
+            Self::UserMessage { ts, text } => Self::UserMessage {
+                ts,
+                text: truncate_utf8_bytes(&text, MAX_EVENT_TEXT_BYTES).to_string(),
+            },
+            Self::AssistantMessage { ts, text } => Self::AssistantMessage {
+                ts,
+                text: truncate_utf8_bytes(&text, MAX_EVENT_TEXT_BYTES).to_string(),
+            },
+            Self::Thought { ts, text } => Self::Thought {
+                ts,
+                text: truncate_utf8_bytes(&text, MAX_EVENT_TEXT_BYTES).to_string(),
+            },
+            Self::ToolCall {
+                ts,
+                id,
+                title,
+                kind,
+                status,
+                input,
+                output,
+            } => Self::ToolCall {
+                ts,
+                id,
+                title: truncate_utf8_bytes(&title, 4096).to_string(),
+                kind,
+                status,
+                input: input.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
+                output: output.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
+            },
+            Self::TitleChange { ts, title } => Self::TitleChange {
+                ts,
+                title: truncate_chars(&sanitize_single_line(&title), 200),
+            },
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     pub id: String,
-    pub created_ts: u64,
-    pub updated_ts: u64,
+    pub parent_session_id: Option<String>,
+    pub repo_root: String,
+    pub repo_name: String,
+    pub git_branch: String,
     pub agent: String,
     pub model: String,
-    pub message_count: usize,
+    pub mode: String,
+    pub title: String,
     pub preview: String,
+    pub created_ts: u64,
+    pub updated_ts: u64,
+    pub message_count: usize,
+    pub last_acp_session_id: String,
+    pub agent_session_deleted: bool,
+}
+
+impl SessionSummary {
+    pub fn display_subject(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else if !self.preview.is_empty() {
+            &self.preview
+        } else {
+            "(empty session)"
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoFolderSummary {
+    pub repo_root: String,
+    pub repo_name: String,
+    pub session_count: usize,
+    pub latest_updated_ts: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionSort {
+    #[default]
+    Threads,
+    DateDesc,
+    DateAsc,
+    MessagesDesc,
+    Agent,
+    Subject,
+}
+
+impl SessionSort {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Threads => Self::DateDesc,
+            Self::DateDesc => Self::DateAsc,
+            Self::DateAsc => Self::MessagesDesc,
+            Self::MessagesDesc => Self::Agent,
+            Self::Agent => Self::Subject,
+            Self::Subject => Self::Threads,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Threads => "threads",
+            Self::DateDesc => "date-desc",
+            Self::DateAsc => "date-asc",
+            Self::MessagesDesc => "msgs",
+            Self::Agent => "agent",
+            Self::Subject => "subject",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadedSessionRow {
+    pub summary: SessionSummary,
+    pub depth: usize,
+    pub tree_prefix: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +260,14 @@ pub struct ReplayTurn {
 #[derive(Debug, Clone)]
 pub struct LoadedSession {
     pub id: String,
+    #[allow(dead_code)]
+    pub parent_session_id: Option<String>,
+    pub repo_root: String,
+    #[allow(dead_code)]
+    pub repo_name: String,
+    #[allow(dead_code)]
+    pub git_branch: String,
+    pub title: String,
     pub items: Vec<ChatItem>,
     pub replay_turns: Vec<ReplayTurn>,
     pub last_acp_session_id: Option<String>,
@@ -101,315 +276,1222 @@ pub struct LoadedSession {
     pub last_model: Option<String>,
     #[allow(dead_code)]
     pub last_mode: Option<String>,
+    pub agent_session_deleted: bool,
 }
 
 #[derive(Debug, Clone)]
+pub struct CreateSessionParams {
+    pub id: String,
+    pub parent_session_id: Option<String>,
+    pub repo_root: String,
+    pub repo_name: String,
+    pub git_branch: String,
+    pub agent: String,
+    pub model: String,
+    pub mode: String,
+    pub acp_session_id: String,
+    pub title: String,
+    pub ts: u64,
+}
+
+#[derive(Clone)]
 pub struct SessionStore {
-    dir: PathBuf,
+    db_path: PathBuf,
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl std::fmt::Debug for SessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionStore")
+            .field("db_path", &self.db_path)
+            .finish()
+    }
 }
 
 impl SessionStore {
-    pub fn from_config(cfg: &SessionsConfig) -> Self {
-        let dir = cfg
-            .dir
-            .clone()
-            .unwrap_or_else(default_sessions_dir);
-        Self { dir }
+    pub fn from_config(cfg: &SessionsConfig) -> Result<Self> {
+        let db_path = cfg.db_path.clone().unwrap_or_else(default_sessions_db_path);
+        Self::open(db_path)
     }
 
-    #[cfg(test)]
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn open(db_path: PathBuf) -> Result<Self> {
+        ensure_parent_dir(&db_path)?;
+        let conn = Connection::open(&db_path)
+            .with_context(|| format!("Failed to open sessions database {}", db_path.display()))?;
+        restrict_file_permissions(&db_path)?;
+
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA synchronous = NORMAL;",
+        )
+        .context("Failed to configure SQLite session pragmas")?;
+
+        init_schema(&conn)?;
+
+        Ok(Self {
+            db_path,
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     #[allow(dead_code)]
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
     }
 
-    pub fn session_path(&self, session_id: &str) -> Result<PathBuf> {
-        validate_session_id(session_id)?;
-        Ok(self.dir.join(format!("{session_id}.jsonl")))
-    }
-
-    fn ensure_dir(&self) -> Result<()> {
-        if self.dir.exists() {
-            return Ok(());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.dir)
-                .with_context(|| format!("Failed to create sessions directory {}", self.dir.display()))
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::create_dir_all(&self.dir)
-                .with_context(|| format!("Failed to create sessions directory {}", self.dir.display()))
-        }
-    }
-
-    pub fn list_for_repo(&self, repo_root: &Path) -> Result<Vec<SessionSummary>> {
-        if !self.dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let target_repo = repo_root.to_string_lossy();
-        let mut summaries = Vec::new();
-
-        for entry in std::fs::read_dir(&self.dir)
-            .with_context(|| format!("Failed to read sessions directory {}", self.dir.display()))?
-        {
-            let Ok(entry) = entry else { continue };
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if validate_session_id(stem).is_err() {
-                continue;
-            }
-            if let Ok(Some(summary)) = read_session_summary(&path, stem, target_repo.as_ref()) {
-                summaries.push(summary);
-            }
+    pub fn create_session(&self, p: &CreateSessionParams) -> Result<()> {
+        validate_session_id(&p.id)?;
+        if let Some(ref parent_id) = p.parent_session_id {
+            validate_session_id(parent_id)?;
         }
 
-        summaries.sort_by(|a, b| {
-            b.updated_ts
-                .cmp(&a.updated_ts)
-                .then_with(|| b.created_ts.cmp(&a.created_ts))
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        Ok(summaries)
-    }
+        let clean_repo_name = sanitize_single_line(&p.repo_name);
+        let clean_branch = sanitize_single_line(&p.git_branch);
+        let clean_agent = sanitize_single_line(&p.agent);
+        let clean_model = sanitize_single_line(&p.model);
+        let clean_mode = sanitize_single_line(&p.mode);
+        let clean_title = truncate_chars(&sanitize_single_line(&p.title), 200);
+        let clean_acp_sid = sanitize_single_line(&p.acp_session_id);
 
-    pub fn resolve_for_repo(&self, repo_root: &Path, query: Option<&str>) -> Result<String> {
-        let query = query.map(str::trim).filter(|s| !s.is_empty());
-        let repo_sessions = self.list_for_repo(repo_root)?;
+        let meta_rec = SessionRecord::Meta {
+            ts: p.ts,
+            devacp_session_id: p.id.clone(),
+            parent_session_id: p.parent_session_id.clone(),
+            repo_root: p.repo_root.clone(),
+            repo_name: clean_repo_name.clone(),
+            git_branch: clean_branch.clone(),
+            agent: clean_agent.clone(),
+            model: clean_model.clone(),
+            mode: clean_mode.clone(),
+            acp_session_id: clean_acp_sid.clone(),
+            title: clean_title.clone(),
+        };
+        let payload_json = serde_json::to_string(&meta_rec)?;
 
-        match query {
-            None => repo_sessions
-                .first()
-                .map(|s| s.id.clone())
-                .ok_or_else(|| {
-                    anyhow!(
-                        "No saved sessions found for repository '{}'",
-                        repo_root.display()
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        // Only link parent if it actually exists; otherwise keep as top-level.
+        let valid_parent: Option<String> = match &p.parent_session_id {
+            Some(pid) if pid != &p.id => {
+                let exists: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM sessions WHERE id = ?1",
+                        params![pid],
+                        |r| r.get(0),
                     )
-                }),
+                    .optional()?;
+                exists
+            }
+            _ => None,
+        };
+
+        tx.execute(
+            "INSERT INTO sessions (
+                id, parent_session_id, repo_root, repo_name, git_branch,
+                agent, model, mode, title, preview,
+                created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?10, 0, ?11, 0)",
+            params![
+                p.id,
+                valid_parent,
+                p.repo_root,
+                clean_repo_name,
+                clean_branch,
+                clean_agent,
+                clean_model,
+                clean_mode,
+                clean_title,
+                p.ts as i64,
+                clean_acp_sid,
+            ],
+        )?;
+
+        tx.execute(
+            "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![p.id, p.ts as i64, meta_rec.kind(), clean_title, payload_json],
+        )?;
+
+        if !clean_title.is_empty() {
+            tx.execute(
+                "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+                params![p.id, clean_title],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn attach_resume_meta(
+        &self,
+        session_id: &str,
+        agent: &str,
+        model: &str,
+        mode: &str,
+        acp_session_id: &str,
+        git_branch: &str,
+    ) -> Result<()> {
+        validate_session_id(session_id)?;
+        let ts = unix_now();
+        let clean_agent = sanitize_single_line(agent);
+        let clean_model = sanitize_single_line(model);
+        let clean_mode = sanitize_single_line(mode);
+        let clean_acp_sid = sanitize_single_line(acp_session_id);
+        let clean_branch = sanitize_single_line(git_branch);
+
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        let meta_info: Option<(Option<String>, String, String, String)> = tx
+            .query_row(
+                "SELECT parent_session_id, repo_root, repo_name, title FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((parent_session_id, repo_root, repo_name, title)) = meta_info else {
+            return Err(anyhow!("Session '{session_id}' not found"));
+        };
+
+        tx.execute(
+            "UPDATE sessions
+             SET agent = ?2, model = ?3, mode = ?4, last_acp_session_id = ?5,
+                 git_branch = ?6, agent_session_deleted = 0, updated_ts = MAX(updated_ts, ?7)
+             WHERE id = ?1",
+            params![
+                session_id,
+                clean_agent,
+                clean_model,
+                clean_mode,
+                clean_acp_sid,
+                clean_branch,
+                ts as i64,
+            ],
+        )?;
+
+        let rec = SessionRecord::Meta {
+            ts,
+            devacp_session_id: session_id.to_string(),
+            parent_session_id,
+            repo_root,
+            repo_name,
+            git_branch: clean_branch,
+            agent: clean_agent,
+            model: clean_model,
+            mode: clean_mode,
+            acp_session_id: clean_acp_sid,
+            title,
+        };
+        let payload_json = serde_json::to_string(&rec)?;
+        tx.execute(
+            "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
+             VALUES (?1, ?2, ?3, '', ?4)",
+            params![session_id, ts as i64, rec.kind(), payload_json],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<()> {
+        validate_session_id(session_id)?;
+        let bounded = record.clone().bounded();
+        let ts = bounded.ts() as i64;
+        let kind = bounded.kind();
+        let text_body = bounded.text_body();
+        let payload_json = serde_json::to_string(&bounded)?;
+
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        tx.execute(
+            "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session_id, ts, kind, text_body, payload_json],
+        )?;
+
+        match &bounded {
+            SessionRecord::UserMessage { text, .. } => {
+                let preview = truncate_chars(&sanitize_single_line(text), 72);
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         message_count = message_count + 1,
+                         preview = CASE WHEN preview = '' THEN ?3 ELSE preview END
+                     WHERE id = ?1",
+                    params![session_id, ts, preview],
+                )?;
+                if !text.trim().is_empty() {
+                    tx.execute(
+                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+                        params![session_id, text],
+                    )?;
+                }
+            }
+            SessionRecord::AssistantMessage { text, .. } => {
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         message_count = message_count + 1
+                     WHERE id = ?1",
+                    params![session_id, ts],
+                )?;
+                if !text.trim().is_empty() {
+                    tx.execute(
+                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+                        params![session_id, text],
+                    )?;
+                }
+            }
+            SessionRecord::ModelChange { model, .. } => {
+                let clean = sanitize_single_line(model);
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         model = CASE WHEN ?3 != '' THEN ?3 ELSE model END
+                     WHERE id = ?1",
+                    params![session_id, ts, clean],
+                )?;
+            }
+            SessionRecord::ModeChange { mode, .. } => {
+                let clean = sanitize_single_line(mode);
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         mode = CASE WHEN ?3 != '' THEN ?3 ELSE mode END
+                     WHERE id = ?1",
+                    params![session_id, ts, clean],
+                )?;
+            }
+            SessionRecord::TitleChange { title, .. } => {
+                let clean = truncate_chars(&sanitize_single_line(title), 200);
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         title = ?3
+                     WHERE id = ?1",
+                    params![session_id, ts, clean],
+                )?;
+                if !clean.is_empty() {
+                    tx.execute(
+                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+                        params![session_id, clean],
+                    )?;
+                }
+            }
+            SessionRecord::SessionEnd {
+                agent_session_deleted,
+                ..
+            } => {
+                tx.execute(
+                    "UPDATE sessions
+                     SET updated_ts = MAX(updated_ts, ?2),
+                         agent_session_deleted = ?3
+                     WHERE id = ?1",
+                    params![session_id, ts, i64::from(*agent_session_deleted)],
+                )?;
+            }
+            SessionRecord::Meta { .. }
+            | SessionRecord::Thought { .. }
+            | SessionRecord::ToolCall { .. }
+            | SessionRecord::PermissionDecision { .. } => {
+                tx.execute(
+                    "UPDATE sessions SET updated_ts = MAX(updated_ts, ?2) WHERE id = ?1",
+                    params![session_id, ts],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
+        let clean = truncate_chars(&sanitize_single_line(title), 200);
+        self.append_event(
+            session_id,
+            &SessionRecord::TitleChange {
+                ts: unix_now(),
+                title: clean,
+            },
+        )
+    }
+
+    pub fn mark_session_end(&self, session_id: &str, agent_session_deleted: bool) -> Result<()> {
+        self.append_event(
+            session_id,
+            &SessionRecord::SessionEnd {
+                ts: unix_now(),
+                agent_session_deleted,
+            },
+        )
+    }
+
+    pub fn list_repos(&self) -> Result<Vec<RepoFolderSummary>> {
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT repo_root, repo_name, COUNT(*) AS cnt, MAX(updated_ts) AS latest
+             FROM sessions
+             GROUP BY repo_root
+             ORDER BY latest DESC, repo_name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let repo_root: String = row.get(0)?;
+            let repo_name: String = row.get(1)?;
+            let count: i64 = row.get(2)?;
+            let latest: i64 = row.get(3)?;
+            Ok(RepoFolderSummary {
+                repo_root,
+                repo_name: sanitize_single_line(&repo_name),
+                session_count: count.max(0) as usize,
+                latest_updated_ts: latest.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_sessions(
+        &self,
+        repo_root: Option<&Path>,
+        filter_query: &str,
+    ) -> Result<Vec<SessionSummary>> {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut sql_params: Vec<SqlValue> = Vec::new();
+
+        if let Some(repo) = repo_root {
+            let idx = sql_params.len() + 1;
+            clauses.push(format!("repo_root = ?{idx}"));
+            sql_params.push(SqlValue::Text(repo.to_string_lossy().into_owned()));
+        }
+
+        let parsed = parse_filter_query(filter_query);
+        for agent_tok in parsed.agent_terms {
+            let pat = format!("%{}%", escape_like(&agent_tok));
+            let idx = sql_params.len() + 1;
+            clauses.push(format!("LOWER(agent) LIKE LOWER(?{idx}) ESCAPE '\\'"));
+            sql_params.push(SqlValue::Text(pat));
+        }
+        for repo_tok in parsed.repo_terms {
+            let pat = format!("%{}%", escape_like(&repo_tok));
+            let idx = sql_params.len() + 1;
+            clauses.push(format!(
+                "(LOWER(repo_name) LIKE LOWER(?{idx}) ESCAPE '\\' OR LOWER(repo_root) LIKE LOWER(?{idx}) ESCAPE '\\')"
+            ));
+            sql_params.push(SqlValue::Text(pat));
+        }
+        for model_tok in parsed.model_terms {
+            let pat = format!("%{}%", escape_like(&model_tok));
+            let idx = sql_params.len() + 1;
+            clauses.push(format!("LOWER(model) LIKE LOWER(?{idx}) ESCAPE '\\'"));
+            sql_params.push(SqlValue::Text(pat));
+        }
+        if !parsed.body_terms.is_empty()
+            && let Some(fts) = build_fts_query(&parsed.body_terms.join(" "))
+        {
+            let idx = sql_params.len() + 1;
+            clauses.push(format!(
+                "id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?{idx})"
+            ));
+            sql_params.push(SqlValue::Text(fts));
+        }
+        for term in parsed.free_terms {
+            let pat = format!("%{}%", escape_like(&term));
+            let pat_idx = sql_params.len() + 1;
+            sql_params.push(SqlValue::Text(pat));
+            if let Some(fts) = build_fts_query(&term) {
+                let fts_idx = sql_params.len() + 1;
+                sql_params.push(SqlValue::Text(fts));
+                clauses.push(format!(
+                    "(LOWER(id) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(repo_name) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(agent) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(model) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(title) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(preview) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?{fts_idx}))"
+                ));
+            } else {
+                clauses.push(format!(
+                    "(LOWER(id) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(repo_name) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(agent) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(model) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(title) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR LOWER(preview) LIKE LOWER(?{pat_idx}) ESCAPE '\\')"
+                ));
+            }
+        }
+
+        let mut sql = String::from(
+            "SELECT id, parent_session_id, repo_root, repo_name, git_branch,
+                    agent, model, mode, title, preview,
+                    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
+             FROM sessions",
+        );
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        let limit_idx = sql_params.len() + 1;
+        sql.push_str(&format!(
+            " ORDER BY updated_ts DESC, id DESC LIMIT ?{limit_idx}"
+        ));
+        sql_params.push(SqlValue::Integer(MAX_LIST_RESULTS as i64));
+
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(sql_params), |row| {
+            let id: String = row.get(0)?;
+            let parent_session_id: Option<String> = row.get(1)?;
+            let repo_root: String = row.get(2)?;
+            let repo_name: String = row.get(3)?;
+            let git_branch: String = row.get(4)?;
+            let agent: String = row.get(5)?;
+            let model: String = row.get(6)?;
+            let mode: String = row.get(7)?;
+            let title: String = row.get(8)?;
+            let preview: String = row.get(9)?;
+            let created_ts: i64 = row.get(10)?;
+            let updated_ts: i64 = row.get(11)?;
+            let message_count: i64 = row.get(12)?;
+            let last_acp_session_id: String = row.get(13)?;
+            let deleted_int: i64 = row.get(14)?;
+
+            Ok(SessionSummary {
+                id,
+                parent_session_id,
+                repo_root,
+                repo_name: sanitize_single_line(&repo_name),
+                git_branch: sanitize_single_line(&git_branch),
+                agent: sanitize_single_line(&agent),
+                model: sanitize_single_line(&model),
+                mode: sanitize_single_line(&mode),
+                title: sanitize_single_line(&title),
+                preview: sanitize_single_line(&preview),
+                created_ts: created_ts.max(0) as u64,
+                updated_ts: updated_ts.max(0) as u64,
+                message_count: message_count.max(0) as usize,
+                last_acp_session_id: sanitize_single_line(&last_acp_session_id),
+                agent_session_deleted: deleted_int != 0,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn resolve_session(&self, repo_root: Option<&Path>, query: Option<&str>) -> Result<String> {
+        let list = self.list_sessions(repo_root, "")?;
+        if list.is_empty() {
+            return match repo_root {
+                Some(r) => Err(anyhow!("No saved devacp sessions found for {}", r.display())),
+                None => Err(anyhow!("No saved devacp sessions found")),
+            };
+        }
+        match query {
+            None => Ok(list[0].id.clone()),
             Some(q) => {
-                validate_session_id(q)?;
-                if let Some(exact) = repo_sessions.iter().find(|s| s.id == q) {
+                let q = q.trim();
+                if q.is_empty() {
+                    return Ok(list[0].id.clone());
+                }
+                if let Some(exact) = list.iter().find(|s| s.id == q) {
                     return Ok(exact.id.clone());
                 }
-                let prefix_matches: Vec<&SessionSummary> = repo_sessions
-                    .iter()
-                    .filter(|s| s.id.starts_with(q))
-                    .collect();
-                match prefix_matches.as_slice() {
-                    [only] => return Ok(only.id.clone()),
-                    [_, _, ..] => {
-                        return Err(anyhow!(
-                            "Ambiguous session prefix '{q}' ({} matches in this repository)",
-                            prefix_matches.len()
-                        ));
-                    }
-                    [] => {}
+                let matches: Vec<&SessionSummary> =
+                    list.iter().filter(|s| s.id.starts_with(q)).collect();
+                match matches.as_slice() {
+                    [only] => Ok(only.id.clone()),
+                    [] => Err(anyhow!("No saved session matching '{q}'")),
+                    many => Err(anyhow!(
+                        "Ambiguous session prefix '{q}' matches {} sessions",
+                        many.len()
+                    )),
                 }
-
-                let candidate = self.session_path(q)?;
-                if candidate.is_file() {
-                    return Ok(q.to_string());
-                }
-                Err(anyhow!(
-                    "Session '{q}' not found in {}",
-                    self.dir.display()
-                ))
             }
         }
     }
 
     pub fn load_session(&self, session_id: &str) -> Result<LoadedSession> {
-        let path = self.session_path(session_id)?;
-        let mut items = Vec::new();
-        let mut replay_turns = Vec::new();
-        let mut last_acp_session_id = None;
-        let mut last_agent = None;
-        let mut last_model = None;
-        let mut last_mode = None;
+        validate_session_id(session_id)?;
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
 
-        visit_session_records(&path, |rec| match rec {
-            SessionRecord::Meta {
-                agent,
-                model,
-                mode,
-                acp_session_id,
-                ..
-            } => {
-                if !agent.is_empty() {
-                    last_agent = Some(sanitize_single_line(&agent));
+        struct LoadedMetaRow {
+            parent_session_id: Option<String>,
+            repo_root: String,
+            repo_name: String,
+            git_branch: String,
+            agent: String,
+            model: String,
+            mode: String,
+            title: String,
+            last_acp_sid: String,
+            deleted_col: i64,
+        }
+
+        let meta = conn
+            .query_row(
+                "SELECT parent_session_id, repo_root, repo_name, git_branch,
+                        agent, model, mode, title, last_acp_session_id, agent_session_deleted
+                 FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| {
+                    Ok(LoadedMetaRow {
+                        parent_session_id: r.get(0)?,
+                        repo_root: r.get(1)?,
+                        repo_name: r.get(2)?,
+                        git_branch: r.get(3)?,
+                        agent: r.get(4)?,
+                        model: r.get(5)?,
+                        mode: r.get(6)?,
+                        title: r.get(7)?,
+                        last_acp_sid: r.get(8)?,
+                        deleted_col: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(LoadedMetaRow {
+            parent_session_id,
+            repo_root,
+            repo_name,
+            git_branch,
+            agent,
+            model,
+            mode,
+            title,
+            last_acp_sid: last_acp_sid_col,
+            deleted_col,
+        }) = meta
+        else {
+            return Err(anyhow!("Session '{session_id}' not found"));
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM session_events
+             WHERE session_id = ?1
+             ORDER BY seq ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+
+        let mut items: Vec<ChatItem> = Vec::new();
+        let mut replay_turns: Vec<ReplayTurn> = Vec::new();
+        let mut last_acp_session_id: Option<String> = if last_acp_sid_col.is_empty() {
+            None
+        } else {
+            Some(sanitize_single_line(&last_acp_sid_col))
+        };
+        let mut last_agent: Option<String> = if agent.is_empty() {
+            None
+        } else {
+            Some(sanitize_single_line(&agent))
+        };
+        let mut last_model: Option<String> = if model.is_empty() {
+            None
+        } else {
+            Some(sanitize_single_line(&model))
+        };
+        let mut last_mode: Option<String> = if mode.is_empty() {
+            None
+        } else {
+            Some(sanitize_single_line(&mode))
+        };
+        let mut resolved_title = sanitize_single_line(&title);
+
+        for row in rows {
+            let payload = row?;
+            let Ok(rec) = serde_json::from_str::<SessionRecord>(&payload) else {
+                continue;
+            };
+            match rec {
+                SessionRecord::Meta {
+                    agent: a,
+                    model: m,
+                    mode: md,
+                    acp_session_id,
+                    title: t,
+                    ..
+                } => {
+                    if !a.is_empty() {
+                        last_agent = Some(sanitize_single_line(&a));
+                    }
+                    if !m.is_empty() {
+                        last_model = Some(sanitize_single_line(&m));
+                    }
+                    if !md.is_empty() {
+                        last_mode = Some(sanitize_single_line(&md));
+                    }
+                    if !acp_session_id.is_empty() {
+                        last_acp_session_id = Some(sanitize_single_line(&acp_session_id));
+                    }
+                    if !t.is_empty() && resolved_title.is_empty() {
+                        resolved_title = sanitize_single_line(&t);
+                    }
                 }
-                if !model.is_empty() {
-                    last_model = Some(sanitize_single_line(&model));
-                }
-                if !mode.is_empty() {
-                    last_mode = Some(sanitize_single_line(&mode));
-                }
-                if !acp_session_id.is_empty() {
-                    last_acp_session_id = Some(acp_session_id);
-                }
-            }
-            SessionRecord::UserMessage { text, .. } => {
-                let clean = sanitize_terminal_text(&text);
-                if !clean.is_empty() {
+                SessionRecord::UserMessage { text, .. } => {
+                    let clean = sanitize_terminal_text(&text);
                     replay_turns.push(ReplayTurn {
                         role: ReplayRole::User,
                         text: clean.clone(),
                     });
                     items.push(ChatItem::UserMessage(clean));
                 }
-            }
-            SessionRecord::AssistantMessage { text, .. } => {
-                let clean = sanitize_terminal_text(&text);
-                if !clean.is_empty() {
+                SessionRecord::AssistantMessage { text, .. } => {
+                    let clean = sanitize_terminal_text(&text);
                     replay_turns.push(ReplayTurn {
                         role: ReplayRole::Assistant,
                         text: clean.clone(),
                     });
                     items.push(ChatItem::AssistantMessage(clean));
                 }
-            }
-            SessionRecord::Thought { text, .. } => {
-                let clean = sanitize_terminal_text(&text);
-                if !clean.is_empty() {
-                    items.push(ChatItem::ThoughtBlock(clean));
+                SessionRecord::Thought { text, .. } => {
+                    items.push(ChatItem::ThoughtBlock(sanitize_terminal_text(&text)));
                 }
-            }
-            SessionRecord::ToolCall {
-                id,
-                title,
-                kind,
-                status,
-                input,
-                output,
-                ..
-            } => {
-                items.push(ChatItem::ToolCallBlock {
-                    id: sanitize_single_line(&id),
-                    title: sanitize_single_line(&title),
-                    kind: kind.as_deref().map(sanitize_single_line),
-                    status: sanitize_single_line(&status),
-                    input_preview: input.as_deref().map(sanitize_single_line),
-                    output_preview: output.as_deref().map(sanitize_single_line),
-                });
-            }
-            SessionRecord::ModeChange { mode, .. } => {
-                if !mode.is_empty() {
-                    last_mode = Some(sanitize_single_line(&mode));
+                SessionRecord::ToolCall {
+                    id,
+                    title,
+                    kind,
+                    status,
+                    input,
+                    output,
+                    ..
+                } => {
+                    items.push(ChatItem::ToolCallBlock {
+                        id,
+                        title: sanitize_single_line(&title),
+                        kind: kind.as_deref().map(sanitize_single_line),
+                        status: sanitize_single_line(&status),
+                        input_preview: input.as_deref().map(sanitize_single_line),
+                        output_preview: output.as_deref().map(sanitize_single_line),
+                    });
                 }
-            }
-            SessionRecord::ModelChange { model, .. } => {
-                if !model.is_empty() {
-                    last_model = Some(sanitize_single_line(&model));
+                SessionRecord::ModeChange { mode: md, .. } => {
+                    if !md.is_empty() {
+                        last_mode = Some(sanitize_single_line(&md));
+                    }
                 }
+                SessionRecord::ModelChange { model: m, .. } => {
+                    if !m.is_empty() {
+                        last_model = Some(sanitize_single_line(&m));
+                    }
+                }
+                SessionRecord::TitleChange { title: t, .. } => {
+                    let clean = sanitize_single_line(&t);
+                    if !clean.is_empty() {
+                        resolved_title = clean;
+                    }
+                }
+                SessionRecord::PermissionDecision { .. }
+                | SessionRecord::SessionEnd { .. } => {}
             }
-            SessionRecord::PermissionDecision { .. } | SessionRecord::SessionEnd { .. } => {}
-        })
-        .with_context(|| format!("Failed to read session file {}", path.display()))?;
+        }
 
         Ok(LoadedSession {
             id: session_id.to_string(),
+            parent_session_id,
+            repo_root,
+            repo_name: sanitize_single_line(&repo_name),
+            git_branch: sanitize_single_line(&git_branch),
+            title: resolved_title,
             items,
             replay_turns,
             last_acp_session_id,
             last_agent,
             last_model,
             last_mode,
+            agent_session_deleted: deleted_col != 0,
         })
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+        validate_session_id(session_id)?;
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM session_fts WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let affected = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        tx.commit()?;
+        Ok(affected > 0)
+    }
+
+    pub fn export_jsonl(&self, session_id: &str, writer: &mut impl Write) -> Result<()> {
+        validate_session_id(session_id)?;
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(anyhow!("Session '{session_id}' not found"));
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM session_events
+             WHERE session_id = ?1
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let line = row?;
+            writeln!(writer, "{line}")?;
+        }
+        writer.flush()?;
+        Ok(())
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct SessionLogger {
+    store: SessionStore,
     session_id: String,
-    #[allow(dead_code)]
-    path: PathBuf,
-    file: File,
 }
 
 impl SessionLogger {
-    pub fn create_new(store: &SessionStore, session_id: String, meta: SessionRecord) -> Result<Self> {
-        store.ensure_dir()?;
-        let path = store.session_path(&session_id)?;
-        let file = open_private_append_file(&path)?;
-        let mut logger = Self {
-            session_id,
-            path,
-            file,
-        };
-        logger.append(&meta)?;
-        Ok(logger)
-    }
-
-    pub fn open_append(store: &SessionStore, session_id: &str) -> Result<Self> {
-        store.ensure_dir()?;
-        let path = store.session_path(session_id)?;
-        let file = open_private_append_file(&path)?;
+    pub fn create_new(store: &SessionStore, params: &CreateSessionParams) -> Result<Self> {
+        store.create_session(params)?;
         Ok(Self {
-            session_id: session_id.to_string(),
-            path,
-            file,
+            store: store.clone(),
+            session_id: params.id.clone(),
         })
     }
 
-    pub fn append(&mut self, record: &SessionRecord) -> Result<()> {
-        let line = serde_json::to_string(record)?;
-        self.file.write_all(line.as_bytes())?;
-        self.file.write_all(b"\n")?;
-        self.file.flush()?;
-        Ok(())
+    pub fn from_existing(store: &SessionStore, session_id: String) -> Result<Self> {
+        validate_session_id(&session_id)?;
+        Ok(Self {
+            store: store.clone(),
+            session_id,
+        })
     }
 
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    pub fn append(&self, record: &SessionRecord) -> Result<()> {
+        self.store.append_event(&self.session_id, record)
     }
 
-    #[allow(dead_code)]
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn update_title(&self, title: &str) -> Result<()> {
+        self.store.update_title(&self.session_id, title)
+    }
+
+    pub fn mark_end(&self, agent_session_deleted: bool) -> Result<()> {
+        self.store
+            .mark_session_end(&self.session_id, agent_session_deleted)
     }
 }
 
-fn open_private_append_file(path: &Path) -> Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
+pub fn build_threaded_rows(
+    mut sessions: Vec<SessionSummary>,
+    sort: SessionSort,
+) -> Vec<ThreadedSessionRow> {
+    if sort != SessionSort::Threads {
+        sort_summaries(&mut sessions, sort);
+        return sessions
+            .into_iter()
+            .map(|summary| ThreadedSessionRow {
+                summary,
+                depth: 0,
+                tree_prefix: String::new(),
+            })
+            .collect();
+    }
+
+    let id_set: HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
+    let by_id: HashMap<String, SessionSummary> =
+        sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
+
+    let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut roots: Vec<String> = Vec::new();
+
+    for s in by_id.values() {
+        match &s.parent_session_id {
+            Some(pid) if pid != &s.id && id_set.contains(pid) => {
+                children_map.entry(pid.clone()).or_default().push(s.id.clone());
+            }
+            _ => roots.push(s.id.clone()),
+        }
+    }
+
+    // Break any hypothetical cycles defensively by promoting remaining nodes to roots.
+    let mut visited = HashSet::new();
+    for root in &roots {
+        mark_reachable(root, &children_map, &mut visited);
+    }
+    if visited.len() < by_id.len() {
+        let mut extras: Vec<String> = by_id
+            .keys()
+            .filter(|id| !visited.contains(*id))
+            .cloned()
+            .collect();
+        extras.sort();
+        for id in extras {
+            if !visited.contains(&id) {
+                roots.push(id.clone());
+                mark_reachable(&id, &children_map, &mut visited);
+            }
+        }
+    }
+
+    let mut max_ts_memo: HashMap<String, u64> = HashMap::new();
+    let mut visiting = HashSet::new();
+    for id in by_id.keys() {
+        compute_thread_max_ts(id, &by_id, &children_map, &mut max_ts_memo, &mut visiting);
+    }
+
+    roots.sort_by(|a, b| {
+        let ts_a = max_ts_memo.get(a).copied().unwrap_or(0);
+        let ts_b = max_ts_memo.get(b).copied().unwrap_or(0);
+        ts_b.cmp(&ts_a).then_with(|| b.cmp(a))
+    });
+
+    for child_ids in children_map.values_mut() {
+        child_ids.sort_by(|a, b| {
+            let ca = by_id.get(a).map(|s| s.created_ts).unwrap_or(0);
+            let cb = by_id.get(b).map(|s| s.created_ts).unwrap_or(0);
+            ca.cmp(&cb).then_with(|| a.cmp(b))
+        });
+    }
+
+    let mut rows = Vec::with_capacity(by_id.len());
+    let mut emitted = HashSet::with_capacity(by_id.len());
+    for root_id in &roots {
+        emit_thread_node(
+            root_id,
+            0,
+            "",
+            "",
+            &by_id,
+            &children_map,
+            &mut emitted,
+            &mut rows,
+        );
+    }
+    rows
+}
+
+fn mark_reachable(
+    id: &str,
+    children_map: &HashMap<String, Vec<String>>,
+    visited: &mut HashSet<String>,
+) {
+    if !visited.insert(id.to_string()) {
+        return;
+    }
+    if let Some(children) = children_map.get(id) {
+        for c in children {
+            mark_reachable(c, children_map, visited);
+        }
+    }
+}
+
+fn compute_thread_max_ts(
+    id: &str,
+    by_id: &HashMap<String, SessionSummary>,
+    children_map: &HashMap<String, Vec<String>>,
+    memo: &mut HashMap<String, u64>,
+    visiting: &mut HashSet<String>,
+) -> u64 {
+    if let Some(&v) = memo.get(id) {
+        return v;
+    }
+    if !visiting.insert(id.to_string()) {
+        return 0;
+    }
+    let mut best = by_id.get(id).map(|s| s.updated_ts).unwrap_or(0);
+    if let Some(children) = children_map.get(id) {
+        for c in children {
+            best = best.max(compute_thread_max_ts(c, by_id, children_map, memo, visiting));
+        }
+    }
+    visiting.remove(id);
+    memo.insert(id.to_string(), best);
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_thread_node(
+    id: &str,
+    depth: usize,
+    own_prefix: &str,
+    child_ancestor_prefix: &str,
+    by_id: &HashMap<String, SessionSummary>,
+    children_map: &HashMap<String, Vec<String>>,
+    emitted: &mut HashSet<String>,
+    rows: &mut Vec<ThreadedSessionRow>,
+) {
+    if !emitted.insert(id.to_string()) {
+        return;
+    }
+    let Some(summary) = by_id.get(id) else {
+        return;
+    };
+    rows.push(ThreadedSessionRow {
+        summary: summary.clone(),
+        depth,
+        tree_prefix: own_prefix.to_string(),
+    });
+
+    if let Some(children) = children_map.get(id) {
+        let len = children.len();
+        for (i, child_id) in children.iter().enumerate() {
+            let is_last = i + 1 == len;
+            let branch = if is_last { "└─> " } else { "├─> " };
+            let next_ancestor = if is_last { "    " } else { "│   " };
+            let child_own = format!("{child_ancestor_prefix}{branch}");
+            let next_child_anc = format!("{child_ancestor_prefix}{next_ancestor}");
+            emit_thread_node(
+                child_id,
+                depth + 1,
+                &child_own,
+                &next_child_anc,
+                by_id,
+                children_map,
+                emitted,
+                rows,
+            );
+        }
+    }
+}
+
+fn sort_summaries(list: &mut [SessionSummary], sort: SessionSort) {
+    match sort {
+        SessionSort::Threads | SessionSort::DateDesc => {
+            list.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts).then_with(|| b.id.cmp(&a.id)));
+        }
+        SessionSort::DateAsc => {
+            list.sort_by(|a, b| a.updated_ts.cmp(&b.updated_ts).then_with(|| a.id.cmp(&b.id)));
+        }
+        SessionSort::MessagesDesc => {
+            list.sort_by(|a, b| {
+                b.message_count
+                    .cmp(&a.message_count)
+                    .then_with(|| b.updated_ts.cmp(&a.updated_ts))
+            });
+        }
+        SessionSort::Agent => {
+            list.sort_by(|a, b| {
+                a.agent
+                    .to_ascii_lowercase()
+                    .cmp(&b.agent.to_ascii_lowercase())
+                    .then_with(|| b.updated_ts.cmp(&a.updated_ts))
+            });
+        }
+        SessionSort::Subject => {
+            list.sort_by(|a, b| {
+                a.display_subject()
+                    .to_ascii_lowercase()
+                    .cmp(&b.display_subject().to_ascii_lowercase())
+                    .then_with(|| b.updated_ts.cmp(&a.updated_ts))
+            });
+        }
+    }
+}
+
+struct ParsedFilter {
+    agent_terms: Vec<String>,
+    repo_terms: Vec<String>,
+    model_terms: Vec<String>,
+    body_terms: Vec<String>,
+    free_terms: Vec<String>,
+}
+
+fn parse_filter_query(raw: &str) -> ParsedFilter {
+    let mut out = ParsedFilter {
+        agent_terms: Vec::new(),
+        repo_terms: Vec::new(),
+        model_terms: Vec::new(),
+        body_terms: Vec::new(),
+        free_terms: Vec::new(),
+    };
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        match tok {
+            "~a" if i + 1 < tokens.len() => {
+                out.agent_terms.push(tokens[i + 1].to_string());
+                i += 2;
+            }
+            "~r" if i + 1 < tokens.len() => {
+                out.repo_terms.push(tokens[i + 1].to_string());
+                i += 2;
+            }
+            "~m" if i + 1 < tokens.len() => {
+                out.model_terms.push(tokens[i + 1].to_string());
+                i += 2;
+            }
+            "~b" if i + 1 < tokens.len() => {
+                out.body_terms.push(tokens[i + 1].to_string());
+                i += 2;
+            }
+            other => {
+                out.free_terms.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn build_fts_query(raw: &str) -> Option<String> {
+    let parts: Vec<String> = raw
+        .split_whitespace()
+        .take(16)
+        .filter_map(|tok| {
+            let trimmed = tok.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let escaped = trimmed.replace('"', "\"\"");
+            Some(format!("\"{escaped}\"*"))
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" AND "))
+    }
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn default_sessions_db_path() -> PathBuf {
+    xdg_path("XDG_DATA_HOME", &[".local", "share"], &["devacp", "sessions.db"])
+        .unwrap_or_else(|| PathBuf::from(".devacp").join("sessions.db"))
+}
+
+fn ensure_parent_dir(file_path: &Path) -> Result<()> {
+    let Some(parent) = file_path.parent() else {
+        return Ok(());
+    };
+    if parent.as_os_str().is_empty() || parent.exists() {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .with_context(|| format!("Failed to create sessions directory {}", parent.display()))
     }
-    opts.open(path)
-        .with_context(|| format!("Failed to open session log {}", path.display()))
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create sessions directory {}", parent.display()))
+    }
 }
 
-fn default_sessions_dir() -> PathBuf {
-    xdg_path("XDG_DATA_HOME", &[".local", "share"], &["devacp", "sessions"])
-        .unwrap_or_else(|| PathBuf::from(".devacp-sessions"))
+fn restrict_file_permissions(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn init_schema(conn: &Connection) -> Result<()> {
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(anyhow!(
+            "Sessions database schema version {version} is newer than supported {SCHEMA_VERSION}"
+        ));
+    }
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions (
+            id                    TEXT PRIMARY KEY,
+            parent_session_id     TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            repo_root             TEXT NOT NULL,
+            repo_name             TEXT NOT NULL,
+            git_branch            TEXT NOT NULL DEFAULT '',
+            agent                 TEXT NOT NULL,
+            model                 TEXT NOT NULL DEFAULT '',
+            mode                  TEXT NOT NULL DEFAULT '',
+            title                 TEXT NOT NULL DEFAULT '',
+            preview               TEXT NOT NULL DEFAULT '',
+            created_ts            INTEGER NOT NULL,
+            updated_ts            INTEGER NOT NULL,
+            message_count         INTEGER NOT NULL DEFAULT 0,
+            last_acp_session_id   TEXT NOT NULL DEFAULT '',
+            agent_session_deleted INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_repo_updated
+            ON sessions(repo_root, updated_ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_sessions_updated
+            ON sessions(updated_ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_sessions_parent
+            ON sessions(parent_session_id);
+
+        CREATE TABLE IF NOT EXISTS session_events (
+            seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            ts           INTEGER NOT NULL,
+            kind         TEXT NOT NULL,
+            text_body    TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_events_session_seq
+            ON session_events(session_id, seq ASC);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
+            session_id UNINDEXED,
+            content
+        );",
+    )
+    .context("Failed to initialize sessions SQLite schema")?;
+
+    if version < SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    Ok(())
 }
 
 pub fn validate_session_id(id: &str) -> Result<()> {
     if id.is_empty() || id.len() > 128 {
-        return Err(anyhow!("Invalid session ID '{id}': length must be 1..=128"));
+        return Err(anyhow!("Invalid session id length"));
     }
     if !id
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return Err(anyhow!(
-            "Invalid session ID '{id}': only ASCII letters, digits, '-' and '_' are allowed"
+            "Invalid session id '{id}': only ASCII alphanumeric, '-' and '_' are allowed"
         ));
     }
     Ok(())
@@ -426,114 +1508,6 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn visit_session_records<F: FnMut(SessionRecord)>(path: &Path, mut on_record: F) -> Result<()> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
-    let mut line_count = 0usize;
-
-    loop {
-        let line = match read_bounded_line_sync(&mut reader, MAX_LINE_BYTES) {
-            Ok(Some(l)) => l,
-            Ok(None) => break,
-            Err(BoundedReadError::TooLong { .. }) => {
-                line_count += 1;
-                if line_count > MAX_SESSION_LINES {
-                    break;
-                }
-                continue;
-            }
-            Err(BoundedReadError::Io(e)) => return Err(e.into()),
-        };
-        line_count += 1;
-        if line_count > MAX_SESSION_LINES {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<SessionRecord>(trimmed) {
-            on_record(rec);
-        }
-    }
-    Ok(())
-}
-
-fn read_session_summary(
-    path: &Path,
-    id: &str,
-    target_repo: &str,
-) -> Result<Option<SessionSummary>> {
-    let mut matched_repo = false;
-    let mut created_ts = 0u64;
-    let mut updated_ts = 0u64;
-    let mut agent = String::new();
-    let mut model = String::new();
-    let mut message_count = 0usize;
-    let mut preview = String::new();
-
-    visit_session_records(path, |rec| match rec {
-        SessionRecord::Meta {
-            ts,
-            repo_root,
-            agent: a,
-            model: m,
-            ..
-        } => {
-            if created_ts == 0 {
-                created_ts = ts;
-            }
-            updated_ts = updated_ts.max(ts);
-            if repo_root == target_repo {
-                matched_repo = true;
-            }
-            if !a.is_empty() {
-                agent = sanitize_single_line(&a);
-            }
-            if !m.is_empty() {
-                model = sanitize_single_line(&m);
-            }
-        }
-        SessionRecord::UserMessage { ts, text } => {
-            updated_ts = updated_ts.max(ts);
-            message_count += 1;
-            if preview.is_empty() {
-                preview = truncate_chars(&sanitize_single_line(&text), 72);
-            }
-        }
-        SessionRecord::AssistantMessage { ts, .. } => {
-            updated_ts = updated_ts.max(ts);
-            message_count += 1;
-        }
-        SessionRecord::ModelChange { ts, model: m } => {
-            updated_ts = updated_ts.max(ts);
-            if !m.is_empty() {
-                model = sanitize_single_line(&m);
-            }
-        }
-        SessionRecord::Thought { ts, .. }
-        | SessionRecord::ToolCall { ts, .. }
-        | SessionRecord::PermissionDecision { ts, .. }
-        | SessionRecord::ModeChange { ts, .. }
-        | SessionRecord::SessionEnd { ts, .. } => {
-            updated_ts = updated_ts.max(ts);
-        }
-    })?;
-
-    if !matched_repo {
-        return Ok(None);
-    }
-    Ok(Some(SessionSummary {
-        id: id.to_string(),
-        created_ts,
-        updated_ts,
-        agent,
-        model,
-        message_count,
-        preview,
-    }))
 }
 
 pub fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<String> {
@@ -561,7 +1535,6 @@ pub fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<St
             used_bytes += entry.len();
             chosen.push(entry);
         } else if chosen.is_empty() {
-            // Keep at least a truncated slice of the most recent turn.
             let slice = truncate_utf8_bytes(&entry, budget);
             if !slice.is_empty() {
                 chosen.push(slice.to_string());

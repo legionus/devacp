@@ -177,7 +177,7 @@ fn parses_sessions_config_with_delete_on_exit_default_true() {
     assert!(defaults.sessions.enabled);
     assert!(defaults.sessions.delete_agent_session_on_exit);
     assert_eq!(defaults.sessions.max_replay_bytes, 16 * 1024);
-    assert!(defaults.sessions.dir.is_none());
+    assert!(defaults.sessions.db_path.is_none());
 
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
@@ -185,7 +185,7 @@ fn parses_sessions_config_with_delete_on_exit_default_true() {
         r#"
 [sessions]
 enabled = true
-dir = "/tmp/devacp-custom-sessions"
+db_path = "/tmp/devacp-custom-sessions.db"
 delete_agent_session_on_exit = false
 max_replay_bytes = 4096
 "#,
@@ -195,8 +195,8 @@ max_replay_bytes = 4096
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert!(cfg.sessions.enabled);
     assert_eq!(
-        cfg.sessions.dir.as_deref(),
-        Some(std::path::Path::new("/tmp/devacp-custom-sessions"))
+        cfg.sessions.db_path.as_deref(),
+        Some(std::path::Path::new("/tmp/devacp-custom-sessions.db"))
     );
     assert!(!cfg.sessions.delete_agent_session_on_exit);
     assert_eq!(cfg.sessions.max_replay_bytes, 4096);

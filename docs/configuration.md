@@ -66,9 +66,9 @@ max_tree_entries = 200
 
 ## CLI Options & Subcommands
 
-TUI flags:
+TUI flags (apply to `devacp` and `devacp new`):
 
-- `--repo <PATH>` — Repository or workspace directory (defaults to CWD; resolves git toplevel).
+- `--repo <PATH>` — Filter the Sessions Index to this repository and connect ACP+MCP for it (for `devacp new`, defaults to CWD).
 - `--agent <NAME>` — Agent preset name from config (`agy`, `opencode`, `gemini`, `claude`, `codex`, or custom).
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
 - `--config <PATH>` — Explicit TOML config file path.
@@ -77,36 +77,46 @@ TUI flags:
 - `--mcp-transport <auto|http|stdio>` — Override `[mcp].transport`.
 - `--mcp-bind <ADDR>` — Override `[mcp].bind`.
 - `--mcp-advertise-url <URL>` — Override `[mcp].advertise_url` (supports `{port}`).
-- `--resume [ID]` — Resume a previous `devacp` session (latest for repo if `ID` omitted).
+- `--resume [ID]` — Resume a saved `devacp` session directly (latest matching session if `ID` omitted).
 - `--log-file <PATH>` — Write diagnostic logs to a file instead of `stderr`.
 
 Subcommands:
 
+- `devacp new [TUI_ARGS]` — Skip the Sessions Index and start a new interactive chat session directly.
 - `devacp mcp-serve --repo <PATH> [--log-file <PATH>]` — Run the standalone `stdio` JSON-RPC 2.0 MCP server.
 - `devacp check ...` — Non-interactive ACP handshake and MCP attachment check.
-- `devacp sessions [--repo <PATH>] [--config <PATH>]` — List saved `devacp` sessions for a repository.
+- `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — Print the non-interactive threaded session table, or export a session as JSONL to `stdout`.
 
-## Session Logs & Cleanup (`[sessions]`)
+## Session Store & Cleanup (`[sessions]`)
 
-`devacp` keeps its own canonical JSONL transcript for each session (created
-with `0600` permissions in `$XDG_DATA_HOME/devacp/sessions` or
-`~/.local/share/devacp/sessions`), independent of whether the ACP agent runs
+`devacp` persists all session metadata, events, thread links (`parent_session_id`),
+and a full-text search index (SQLite WAL + FTS5) in a private database (`0600`
+permissions in `$XDG_DATA_HOME/devacp/sessions.db` or
+`~/.local/share/devacp/sessions.db`), independent of whether the ACP agent runs
 in a disposable container or supports `loadSession`.
 
 ```toml
 [sessions]
 enabled = true
-# dir = "/path/to/sessions"
+# db_path = "/path/to/sessions.db"
 delete_agent_session_on_exit = true
 max_replay_bytes = 16384
 ```
 
-- `delete_agent_session_on_exit = true` (default) sends ACP `session/delete` on
-  exit when the agent advertises `sessionCapabilities.delete` (such as
-  `opencode acp`), avoiding duplicate session logs on the agent side.
-- When resuming (`--resume [ID]`):
-  - If `delete_agent_session_on_exit = false`, the same agent is used, and it
-    supports `loadSession`, `devacp` attempts native `session/load`.
+- Opening `devacp` without `--repo` launches the mutt-style **Sessions Index**
+  across all repositories without spawning any agent until you select a
+  repository folder or open/create a session.
+- Switching repositories automatically shuts down the previous ACP agent +
+  embedded MCP server and starts a fresh isolated pair scoped strictly to the new
+  repository root.
+- `delete_agent_session_on_exit = true` (default) sends ACP `session/delete`
+  when closing a session or exiting whenever the agent advertises
+  `sessionCapabilities.delete` (such as `opencode acp`), avoiding duplicate
+  session logs on the agent side.
+- When resuming (`--resume [ID]` or opening from the Index):
+  - If `delete_agent_session_on_exit = false`, the agent session wasn't deleted,
+    the same agent is used, and it supports `loadSession`, `devacp` attempts native
+    `session/load`.
   - Otherwise, `devacp` opens a fresh `session/new` and prepends a bounded
     `<previous_session_context>` replay (up to `max_replay_bytes`) to the first
     prompt.
@@ -122,14 +132,14 @@ alongside the agent:
 # `--tmpfs "$PWD:..."` lets Podman/crun auto-create a matching empty directory
 # inside the container for ACP `session/new` without bind-mounting host files
 # (unlike `-w`, which fails if the directory does not exist in the image).
-devacp \
+devacp new \
   --mcp-transport http \
   --mcp-bind 0.0.0.0:9100 \
   --mcp-advertise-url http://host.containers.internal:9100/mcp \
   --agent-cmd "podman run -i --rm --tmpfs '$PWD:rw,noexec,nosuid,size=16m,mode=1777' ghcr.io/anomalyco/opencode:2.0.0 acp"
 
 # Remote agent over SSH reverse port forwarding
-devacp \
+devacp new \
   --mcp-transport http \
   --mcp-bind 127.0.0.1:9100 \
   --agent-cmd "ssh -R 127.0.0.1:9100:127.0.0.1:9100 devbox opencode acp"

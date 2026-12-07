@@ -314,3 +314,80 @@ format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
     let row_busy = row_text(terminal.backend().buffer(), 9);
     assert!(row_busy.starts_with(" RUN OpenCode [main]"), "got: {row_busy}");
 }
+
+#[test]
+fn renders_mutt_style_sessions_index_with_sidebar_threads_and_limit_bar() {
+    use crate::sessions::{CreateSessionParams, SessionRecord, SessionStore};
+    use crate::status_bar::StatusBarConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+    store
+        .create_session(&CreateSessionParams {
+            id: "1000-r1".into(),
+            parent_session_id: None,
+            repo_root: tmp.path().to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "claude-4".into(),
+            mode: "build".into(),
+            acp_session_id: "acp1".into(),
+            title: "Root thread".into(),
+            ts: 1_796_657_040,
+        })
+        .unwrap();
+    store
+        .create_session(&CreateSessionParams {
+            id: "2000-c1".into(),
+            parent_session_id: Some("1000-r1".into()),
+            repo_root: tmp.path().to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "claude-4".into(),
+            mode: "build".into(),
+            acp_session_id: "acp2".into(),
+            title: "Child branch".into(),
+            ts: 1_796_657_100,
+        })
+        .unwrap();
+    store
+        .append_event(
+            "1000-r1",
+            &SessionRecord::UserMessage {
+                ts: 1_796_657_041,
+                text: "Hello".into(),
+            },
+        )
+        .unwrap();
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.index.refresh(&store).unwrap();
+    app.index.limit_query = "~b Hello".into();
+    app.index.marked_delete.insert("2000-c1".into());
+
+    let backend = TestBackend::new(120, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(full.contains("Folders (Tab)"), "missing sidebar: {full}");
+    assert!(full.contains("All (2)"), "missing All count: {full}");
+    assert!(full.contains("devacp (2)"), "missing repo folder: {full}");
+    assert!(full.contains("Root thread"), "missing root subject: {full}");
+    assert!(full.contains("└─> Child branch"), "missing tree branch: {full}");
+    assert!(full.contains("Limit: ~b Hello"), "missing limit bar: {full}");
+    assert!(full.contains("sort:threads"), "missing index status bar: {full}");
+}

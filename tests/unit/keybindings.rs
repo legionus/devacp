@@ -128,6 +128,10 @@ fn matches_key_events_accurately() {
         custom.resolve(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
         None
     );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        Some(KeyAction::SessionsIndex)
+    );
     assert_eq!(custom.toggle_thoughts.display_joined(), "(unbound)");
 }
 

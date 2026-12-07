@@ -2,6 +2,42 @@
 
 use super::*;
 
+fn open_temp_store() -> (tempfile::TempDir, SessionStore) {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+    (tmp, store)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_basic_session(
+    store: &SessionStore,
+    id: &str,
+    parent_session_id: Option<&str>,
+    repo_root: &Path,
+    repo_name: &str,
+    agent: &str,
+    model: &str,
+    ts: u64,
+) -> SessionLogger {
+    SessionLogger::create_new(
+        store,
+        &CreateSessionParams {
+            id: id.to_string(),
+            parent_session_id: parent_session_id.map(str::to_string),
+            repo_root: repo_root.to_string_lossy().into_owned(),
+            repo_name: repo_name.to_string(),
+            git_branch: "main".to_string(),
+            agent: agent.to_string(),
+            model: model.to_string(),
+            mode: "build".to_string(),
+            acp_session_id: format!("acp_{id}"),
+            title: String::new(),
+            ts,
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn rejects_invalid_or_traversal_session_ids() {
     for bad in ["", "../etc", "a/b", "a\\b", "id with spaces", "bad.id"] {
@@ -19,27 +55,21 @@ fn rejects_invalid_or_traversal_session_ids() {
 }
 
 #[test]
-fn creates_appends_lists_resolves_and_sanitizes_sessions() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = SessionStore::new(tmp.path().join("sessions"));
+fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
+    let (_tmp, store) = open_temp_store();
     let repo_a = Path::new("/tmp/repo-alpha");
     let repo_b = Path::new("/tmp/repo-beta");
 
-    let mut logger1 = SessionLogger::create_new(
+    let logger1 = create_basic_session(
         &store,
-        "1000-aaaa1111".to_string(),
-        SessionRecord::Meta {
-            ts: 1000,
-            devacp_session_id: "1000-aaaa1111".into(),
-            repo_root: repo_a.to_string_lossy().into_owned(),
-            repo_name: "repo-alpha".into(),
-            agent: "opencode".into(),
-            model: "opencode/big-pickle".into(),
-            mode: "build".into(),
-            acp_session_id: "ses_1".into(),
-        },
-    )
-    .unwrap();
+        "1000-aaaa1111",
+        None,
+        repo_a,
+        "repo-alpha",
+        "opencode",
+        "opencode/big-pickle",
+        1000,
+    );
     logger1
         .append(&SessionRecord::UserMessage {
             ts: 1001,
@@ -66,7 +96,7 @@ fn creates_appends_lists_resolves_and_sanitizes_sessions() {
     logger1
         .append(&SessionRecord::AssistantMessage {
             ts: 1004,
-            text: "Done!".into(),
+            text: "Done investigating io_uring in src/main.rs!".into(),
         })
         .unwrap();
     logger1
@@ -89,8 +119,14 @@ fn creates_appends_lists_resolves_and_sanitizes_sessions() {
         })
         .unwrap();
     logger1
-        .append(&SessionRecord::SessionEnd {
+        .append(&SessionRecord::TitleChange {
             ts: 1008,
+            title: "Audit \x1b[31mio_uring\x07 ring".into(),
+        })
+        .unwrap();
+    logger1
+        .append(&SessionRecord::SessionEnd {
+            ts: 1009,
             agent_session_deleted: true,
         })
         .unwrap();
@@ -98,7 +134,7 @@ fn creates_appends_lists_resolves_and_sanitizes_sessions() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(logger1.path())
+        let mode = std::fs::metadata(store.db_path())
             .unwrap()
             .permissions()
             .mode()
@@ -106,22 +142,16 @@ fn creates_appends_lists_resolves_and_sanitizes_sessions() {
         assert_eq!(mode, 0o600);
     }
 
-    // Newer session for repo_a and one unrelated session for repo_b
-    let mut logger2 = SessionLogger::create_new(
+    let logger2 = create_basic_session(
         &store,
-        "2000-bbbb2222".to_string(),
-        SessionRecord::Meta {
-            ts: 2000,
-            devacp_session_id: "2000-bbbb2222".into(),
-            repo_root: repo_a.to_string_lossy().into_owned(),
-            repo_name: "repo-alpha".into(),
-            agent: "agy".into(),
-            model: "gemini".into(),
-            mode: "default".into(),
-            acp_session_id: "ses_2".into(),
-        },
-    )
-    .unwrap();
+        "2000-bbbb2222",
+        Some("1000-aaaa1111"),
+        repo_a,
+        "repo-alpha",
+        "agy",
+        "gemini",
+        2000,
+    );
     logger2
         .append(&SessionRecord::UserMessage {
             ts: 2001,
@@ -129,44 +159,214 @@ fn creates_appends_lists_resolves_and_sanitizes_sessions() {
         })
         .unwrap();
 
-    SessionLogger::create_new(
+    create_basic_session(
         &store,
-        "3000-cccc3333".to_string(),
-        SessionRecord::Meta {
-            ts: 3000,
-            devacp_session_id: "3000-cccc3333".into(),
-            repo_root: repo_b.to_string_lossy().into_owned(),
-            repo_name: "repo-beta".into(),
-            agent: "opencode".into(),
-            model: "big".into(),
-            mode: "build".into(),
-            acp_session_id: "ses_3".into(),
-        },
-    )
-    .unwrap();
+        "3000-cccc3333",
+        None,
+        repo_b,
+        "repo-beta",
+        "opencode",
+        "big",
+        3000,
+    );
 
-    let list_a = store.list_for_repo(repo_a).unwrap();
+    let repos = store.list_repos().unwrap();
+    assert_eq!(repos.len(), 2);
+
+    let list_a = store.list_sessions(Some(repo_a), "").unwrap();
     assert_eq!(list_a.len(), 2);
     assert_eq!(list_a[0].id, "2000-bbbb2222");
+    assert_eq!(list_a[0].parent_session_id.as_deref(), Some("1000-aaaa1111"));
     assert_eq!(list_a[1].id, "1000-aaaa1111");
     assert_eq!(list_a[1].model, "opencode/alt");
+    assert_eq!(list_a[1].title, "Audit io_uring ring");
     assert_eq!(list_a[1].message_count, 2);
     assert_eq!(list_a[1].preview, "Hello world");
+    assert!(list_a[1].agent_session_deleted);
 
-    assert_eq!(store.resolve_for_repo(repo_a, None).unwrap(), "2000-bbbb2222");
+    let list_all = store.list_sessions(None, "").unwrap();
+    assert_eq!(list_all.len(), 3);
+
     assert_eq!(
-        store.resolve_for_repo(repo_a, Some("1000-")).unwrap(),
+        store.resolve_session(Some(repo_a), None).unwrap(),
+        "2000-bbbb2222"
+    );
+    assert_eq!(
+        store.resolve_session(None, Some("1000-")).unwrap(),
         "1000-aaaa1111"
     );
 
     let loaded = store.load_session("1000-aaaa1111").unwrap();
-    assert_eq!(loaded.last_acp_session_id.as_deref(), Some("ses_1"));
+    assert_eq!(loaded.last_acp_session_id.as_deref(), Some("acp_1000-aaaa1111"));
     assert_eq!(loaded.last_agent.as_deref(), Some("opencode"));
     assert_eq!(loaded.last_model.as_deref(), Some("opencode/alt"));
     assert_eq!(loaded.last_mode.as_deref(), Some("plan"));
+    assert_eq!(loaded.title, "Audit io_uring ring");
     assert_eq!(loaded.replay_turns.len(), 2);
     assert_eq!(loaded.replay_turns[0].text, "Hello world");
     assert_eq!(loaded.items.len(), 4);
+
+    // Export JSONL
+    let mut exported = Vec::new();
+    store.export_jsonl("1000-aaaa1111", &mut exported).unwrap();
+    let exported_str = String::from_utf8(exported).unwrap();
+    assert!(exported_str.contains("\"type\":\"meta\""));
+    assert!(exported_str.contains("\"type\":\"title_change\""));
+}
+
+#[test]
+fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
+    let (_tmp, store) = open_temp_store();
+    let repo_a = Path::new("/tmp/devacp");
+    let repo_b = Path::new("/tmp/linux");
+
+    let l1 = create_basic_session(
+        &store,
+        "1000-aaaa",
+        None,
+        repo_a,
+        "devacp",
+        "opencode",
+        "claude-4",
+        1000,
+    );
+    l1.append(&SessionRecord::UserMessage {
+        ts: 1001,
+        text: "Check Podman runtime flags in src/main.rs".into(),
+    })
+    .unwrap();
+
+    let l2 = create_basic_session(
+        &store,
+        "2000-bbbb",
+        None,
+        repo_b,
+        "linux",
+        "agy",
+        "gemini-2.5",
+        2000,
+    );
+    l2.append(&SessionRecord::AssistantMessage {
+        ts: 2001,
+        text: "Inspect io_uring sqpoll locking".into(),
+    })
+    .unwrap();
+
+    assert_eq!(store.list_sessions(None, "~a opencode").unwrap().len(), 1);
+    assert_eq!(store.list_sessions(None, "~r linux").unwrap().len(), 1);
+    assert_eq!(store.list_sessions(None, "~m gemini").unwrap()[0].id, "2000-bbbb");
+    assert_eq!(
+        store.list_sessions(None, "~b io_uring").unwrap()[0].id,
+        "2000-bbbb"
+    );
+    // FTS5 punctuation tokens like paths must not trigger SQL syntax errors
+    assert_eq!(
+        store.list_sessions(None, "~b src/main.rs").unwrap()[0].id,
+        "1000-aaaa"
+    );
+    // Free text hits body or metadata
+    assert_eq!(store.list_sessions(None, "Podman").unwrap()[0].id, "1000-aaaa");
+}
+
+#[test]
+fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/devacp");
+
+    let root_old = create_basic_session(
+        &store,
+        "1000-root1",
+        None,
+        repo,
+        "devacp",
+        "opencode",
+        "m1",
+        1000,
+    );
+    root_old
+        .append(&SessionRecord::UserMessage {
+            ts: 1001,
+            text: "Root 1".into(),
+        })
+        .unwrap();
+
+    let root_other = create_basic_session(
+        &store,
+        "1500-root2",
+        None,
+        repo,
+        "devacp",
+        "opencode",
+        "m1",
+        1500,
+    );
+    root_other
+        .append(&SessionRecord::UserMessage {
+            ts: 1501,
+            text: "Root 2".into(),
+        })
+        .unwrap();
+
+    // Child of root_old updated later (ts=3000) pulls root_old's thread to the top!
+    let child_1 = create_basic_session(
+        &store,
+        "2000-child1",
+        Some("1000-root1"),
+        repo,
+        "devacp",
+        "opencode",
+        "m1",
+        2000,
+    );
+    child_1
+        .append(&SessionRecord::UserMessage {
+            ts: 3000,
+            text: "Fork 1".into(),
+        })
+        .unwrap();
+
+    create_basic_session(
+        &store,
+        "2100-child2",
+        Some("1000-root1"),
+        repo,
+        "devacp",
+        "opencode",
+        "m1",
+        2100,
+    );
+
+    let grandchild = create_basic_session(
+        &store,
+        "2500-grand",
+        Some("2000-child1"),
+        repo,
+        "devacp",
+        "opencode",
+        "m1",
+        2500,
+    );
+    let _ = grandchild;
+
+    let summaries = store.list_sessions(None, "").unwrap();
+    let rows = build_threaded_rows(summaries, SessionSort::Threads);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].summary.id, "1000-root1");
+    assert_eq!(rows[0].depth, 0);
+    assert_eq!(rows[1].summary.id, "2000-child1");
+    assert_eq!(rows[1].tree_prefix, "├─> ");
+    assert_eq!(rows[2].summary.id, "2500-grand");
+    assert_eq!(rows[2].tree_prefix, "│   └─> ");
+    assert_eq!(rows[3].summary.id, "2100-child2");
+    assert_eq!(rows[3].tree_prefix, "└─> ");
+    assert_eq!(rows[4].summary.id, "1500-root2");
+
+    // Delete root_old; children must survive and be promoted to roots, FTS cleared for deleted.
+    assert!(store.delete_session("1000-root1").unwrap());
+    let after = store.list_sessions(None, "").unwrap();
+    assert_eq!(after.len(), 4);
+    let child_after = after.iter().find(|s| s.id == "2000-child1").unwrap();
+    assert!(child_after.parent_session_id.is_none());
 }
 
 #[test]
