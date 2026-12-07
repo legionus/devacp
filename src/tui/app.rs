@@ -7,6 +7,7 @@ use crate::acp::protocol::{
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
+use crate::sessions::MemoryEntry;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::index::{AppView, IndexState};
@@ -49,6 +50,10 @@ pub enum ActiveModal {
     FolderPicker {
         selected: usize,
     },
+    MemoryViewer {
+        entry: MemoryEntry,
+        scroll: usize,
+    },
     Help,
 }
 
@@ -56,6 +61,7 @@ pub enum LocalCommandOutcome {
     Handled,
     Clear,
     OpenIndex,
+    OpenMemories,
     ForwardToAgent(String),
     SetMode(String),
     SetModel(String),
@@ -537,6 +543,7 @@ impl AppState {
             }
             "/clear" => LocalCommandOutcome::Clear,
             "/sessions" => LocalCommandOutcome::OpenIndex,
+            "/memory" | "/memories" => LocalCommandOutcome::OpenMemories,
             "/fork" => LocalCommandOutcome::ForkSession,
             "/title" => {
                 if rest.is_empty() {

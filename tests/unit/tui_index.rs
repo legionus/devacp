@@ -130,3 +130,69 @@ fn switches_folders_cycles_sort_and_applies_limit_filter() {
     assert_eq!(index.rows.len(), 1);
     assert_eq!(index.rows[0].summary.id, "1500-other");
 }
+
+#[test]
+fn switches_between_sessions_and_memories_tags_and_expunges_memories() {
+    use crate::sessions::{MemorySaveParams, MemorySort, MemorySource};
+
+    let (_tmp, store) = seed_store();
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: "/tmp/repo-a".into(),
+            repo_name: "repo-a".into(),
+            key: "zeta-note".into(),
+            title: "Zeta title".into(),
+            content: "Body A".into(),
+            source: MemorySource::User,
+            agent: "cli".into(),
+            tags: vec!["arch".into()],
+            max_memories_per_repo: 100,
+            max_memory_bytes: 4096,
+        })
+        .unwrap();
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: "/tmp/repo-c".into(),
+            repo_name: "repo-c".into(),
+            key: "alpha-note".into(),
+            title: "Alpha title".into(),
+            content: "Body B".into(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec![],
+            max_memories_per_repo: 100,
+            max_memory_bytes: 4096,
+        })
+        .unwrap();
+
+    let mut index = IndexState::new(None);
+    index.refresh(&store).unwrap();
+    // Union of repos includes repo-a, repo-b, and memory-only repo-c
+    assert_eq!(index.folder_count(), 4);
+    assert_eq!(index.memory_rows.len(), 2);
+
+    index.set_mode(IndexMode::Memories);
+    assert_eq!(index.active_row_count(), 2);
+
+    // Cycle memory sort: DateDesc -> DateAsc -> Key
+    index.cycle_sort(&store).unwrap();
+    index.cycle_sort(&store).unwrap();
+    assert_eq!(index.memory_sort, MemorySort::Key);
+    assert_eq!(index.selected_memory().unwrap().key, "alpha-note");
+
+    // Inline tag editing in Memories mode
+    assert!(index.begin_tag_edit());
+    index.tag_draft = "ci, urgent".into();
+    index.apply_tag_edit(&store).unwrap();
+    assert_eq!(
+        index.selected_memory().unwrap().tags,
+        vec!["ci".to_string(), "urgent".to_string()]
+    );
+
+    // Mark & expunge memory note
+    index.toggle_mark_delete();
+    assert_eq!(index.marked_delete_memories.len(), 1);
+    index.expunge_marked(&store).unwrap();
+    assert_eq!(index.memory_rows.len(), 1);
+    assert_eq!(index.memory_rows[0].key, "zeta-note");
+}

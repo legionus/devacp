@@ -170,7 +170,7 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
         3000,
     );
 
-    let repos = store.list_repos().unwrap();
+    let repos = store.list_all_repos().unwrap();
     assert_eq!(repos.len(), 2);
 
     let list_a = store.list_sessions(Some(repo_a), "").unwrap();

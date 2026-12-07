@@ -391,3 +391,68 @@ fn renders_mutt_style_sessions_index_with_sidebar_threads_and_limit_bar() {
     assert!(full.contains("Limit: ~b Hello"), "missing limit bar: {full}");
     assert!(full.contains("sort:threads"), "missing index status bar: {full}");
 }
+
+#[test]
+fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
+    use crate::sessions::{MemorySaveParams, MemorySource, SessionStore};
+    use crate::status_bar::StatusBarConfig;
+    use crate::tui::index::IndexMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+    let saved = store
+        .save_memory(&MemorySaveParams {
+            repo_root: tmp.path().to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "build-quirks".into(),
+            title: "Bundled SQLite".into(),
+            content: "# Heading\nUse `cargo test` for verification.".into(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec!["build".into(), "sqlite".into()],
+            max_memories_per_repo: 100,
+            max_memory_bytes: 4096,
+        })
+        .unwrap();
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.index.refresh(&store).unwrap();
+    app.index.set_mode(IndexMode::Memories);
+    app.index.status_flash = None;
+    app.index.tag_editing = true;
+    app.index.tag_draft = "build, sqlite".into();
+
+    let backend = TestBackend::new(120, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(full.contains("[Memories | All]"), "missing mode pill: {full}");
+    assert!(full.contains("build-quirks"), "missing key column: {full}");
+    assert!(full.contains("Bundled SQLite"), "missing title: {full}");
+    assert!(full.contains("Tags: build, sqlite"), "missing tag bar: {full}");
+
+    app.index.tag_editing = false;
+    app.modal = Some(ActiveModal::MemoryViewer {
+        entry: saved,
+        scroll: 0,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let viewer_full: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(viewer_full.contains("Memory: build-quirks"));
+    assert!(viewer_full.contains("cargo test"));
+}

@@ -15,7 +15,7 @@ use crate::sessions::{
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, LocalCommandOutcome};
-use crate::tui::index::{AppView, IndexFocus};
+use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::ui;
 use crate::util::truncate_chars;
 use anyhow::Result;
@@ -1054,30 +1054,36 @@ async fn handle_index_key(
     initial_mode: Option<&str>,
 ) {
     if app.index.limit_editing {
-        match key.code {
-            KeyCode::Esc => {
-                app.index.limit_editing = false;
-                app.index.limit_draft.clear();
-            }
-            KeyCode::Enter => {
-                app.index.limit_editing = false;
+        if let Some(confirmed) = handle_prompt_edit_key(key, &mut app.index.limit_draft) {
+            app.index.limit_editing = false;
+            if confirmed {
                 app.index.limit_query = std::mem::take(&mut app.index.limit_draft);
                 app.index.selected_row = 0;
                 app.index.scroll_offset = 0;
+                app.index.selected_memory_row = 0;
+                app.index.memory_scroll_offset = 0;
                 if let Err(e) = app.index.refresh(store) {
                     app.index.status_flash = Some(format!("Filter failed: {e}"));
                 }
+            } else {
+                app.index.limit_draft.clear();
             }
-            KeyCode::Backspace => {
-                app.index.limit_draft.pop();
+        }
+        return;
+    }
+
+    if app.index.tag_editing {
+        if let Some(confirmed) = handle_prompt_edit_key(key, &mut app.index.tag_draft) {
+            if confirmed {
+                if let Err(e) = app.index.apply_tag_edit(store) {
+                    app.index.tag_editing = false;
+                    app.index.tag_draft.clear();
+                    app.index.status_flash = Some(format!("Tag update failed: {e}"));
+                }
+            } else {
+                app.index.tag_editing = false;
+                app.index.tag_draft.clear();
             }
-            KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                app.index.limit_draft.push(c);
-            }
-            _ => {}
         }
         return;
     }
@@ -1121,6 +1127,12 @@ async fn handle_index_key(
         }
         KeyCode::Char('c') => {
             app.open_folder_picker();
+        }
+        KeyCode::Char('1') => app.index.set_mode(IndexMode::Sessions),
+        KeyCode::Char('2') => app.index.set_mode(IndexMode::Memories),
+        KeyCode::Char('M') => app.index.toggle_mode(),
+        KeyCode::Char('T') => {
+            app.index.begin_tag_edit();
         }
         KeyCode::Char('l') | KeyCode::Char('/') => {
             app.index.limit_draft = app.index.limit_query.clone();
@@ -1213,21 +1225,40 @@ async fn handle_index_key(
                 switch_folder_and_runtime(app, runtime_mgr, idx, store, logger, sess_cfg).await;
                 app.index.focus = IndexFocus::Sessions;
             }
-            IndexFocus::Sessions => {
-                let Some(summary) = app.index.selected_session().cloned() else {
-                    return;
-                };
-                open_existing_session(
-                    &summary.id,
-                    app,
-                    runtime_mgr,
-                    store,
-                    logger,
-                    sess_cfg,
-                    initial_mode,
-                )
-                .await;
-            }
+            IndexFocus::Sessions => match app.index.mode {
+                IndexMode::Sessions => {
+                    let Some(summary) = app.index.selected_session().cloned() else {
+                        return;
+                    };
+                    open_existing_session(
+                        &summary.id,
+                        app,
+                        runtime_mgr,
+                        store,
+                        logger,
+                        sess_cfg,
+                        initial_mode,
+                    )
+                    .await;
+                }
+                IndexMode::Memories => {
+                    let Some(mem) = app.index.selected_memory().cloned() else {
+                        return;
+                    };
+                    match store.get_memory_by_id(mem.id) {
+                        Ok(Some(entry)) => {
+                            app.modal = Some(ActiveModal::MemoryViewer { entry, scroll: 0 });
+                        }
+                        Ok(None) => {
+                            app.index.status_flash = Some("Memory note no longer exists.".into());
+                            let _ = app.index.refresh(store);
+                        }
+                        Err(e) => {
+                            app.index.status_flash = Some(format!("Failed to load memory: {e}"));
+                        }
+                    }
+                }
+            },
         },
         _ => {}
     }
@@ -1428,7 +1459,7 @@ async fn handle_chat_key(
                 app.modal = Some(ActiveModal::Help);
             }
             KeyAction::SessionsIndex => {
-                switch_to_index(app, store, logger);
+                switch_to_index(app, store, logger, IndexMode::Sessions);
             }
             KeyAction::Cancel => {
                 if app.is_generating {
@@ -1440,7 +1471,7 @@ async fn handle_chat_key(
                             .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
                     }
                 } else {
-                    switch_to_index(app, store, logger);
+                    switch_to_index(app, store, logger, IndexMode::Sessions);
                 }
             }
             KeyAction::ToggleThoughts => {
@@ -1476,7 +1507,10 @@ async fn handle_chat_key(
                         app.flushed_item_count = app.items.len();
                     }
                     LocalCommandOutcome::OpenIndex => {
-                        switch_to_index(app, store, logger);
+                        switch_to_index(app, store, logger, IndexMode::Sessions);
+                    }
+                    LocalCommandOutcome::OpenMemories => {
+                        switch_to_index(app, store, logger, IndexMode::Memories);
                     }
                     LocalCommandOutcome::SetTitle(title) => {
                         let clean = truncate_chars(&sanitize_single_line(&title), 200);
@@ -1697,9 +1731,34 @@ fn fork_params_from_loaded(
     (Some(loaded.id.clone()), replay, title)
 }
 
-fn switch_to_index(app: &mut AppState, store: &SessionStore, logger: &mut Option<SessionLogger>) {
+fn handle_prompt_edit_key(key: KeyEvent, draft: &mut String) -> Option<bool> {
+    match key.code {
+        KeyCode::Esc => Some(false),
+        KeyCode::Enter => Some(true),
+        KeyCode::Backspace => {
+            draft.pop();
+            None
+        }
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            draft.push(c);
+            None
+        }
+        _ => None,
+    }
+}
+
+fn switch_to_index(
+    app: &mut AppState,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    mode: IndexMode,
+) {
     flush_unlogged_items(app, logger);
     let _ = app.index.refresh(store);
+    app.index.mode = mode;
     app.view = AppView::Index;
 }
 
@@ -1855,6 +1914,19 @@ async fn handle_modal_key(
                     app.modal = Some(modal);
                 }
             }
+        }
+        ActiveModal::MemoryViewer { scroll, .. } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                _ => {}
+            }
+            app.modal = Some(modal);
         }
         ActiveModal::Help => {
             if app.keybindings.help.matches(key)

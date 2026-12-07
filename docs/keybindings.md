@@ -62,19 +62,23 @@ default.
 - **Single characters**: any printable character, including `"+"` and
   `"Ctrl++"`
 
-## Sessions Index (Mutt-Style) Controls
+## Sessions & Memories Index (Mutt-Style) Controls
 
+- **Switch View Mode:** `1` switches to **Sessions**, `2` switches to
+  **Memories**, `M` toggles between them (or `/sessions` / `/memory` from Chat).
 - **Navigation:** `j`/`k` or `Up`/`Down`, `PgUp`/`PgDn`, `g`/`Home`, `G`/`End`.
 - **Folders sidebar:** `Tab` switches focus between repository folders and
-  sessions; `b` toggles the sidebar; `c` opens the Folder Picker modal.
-- **Open / Create / Fork:** `Enter` opens a session (or activates the focused
-  repository folder); `m` or `n` starts a new session; `f` forks the selected
-  session as a child thread (`parent_session_id`).
-- **Delete & Expunge:** `d` marks/unmarks a session for deletion, `u` unmarks,
-  `$` expunges all marked sessions from SQLite.
+  the item list; `b` toggles the sidebar; `c` opens the Folder Picker modal.
+- **Open / Create / Fork:** `Enter` opens the selected session (or Memory
+  Viewer popup in Memories view, or activates the focused folder); `m` or `n`
+  starts a new session; `f` forks the selected session as a child thread.
+- **Tags:** `T` opens the inline `Tags:` prompt to edit tags on the selected
+  session or memory note.
+- **Delete & Expunge:** `d` marks/unmarks the selected session or memory note
+  for deletion, `u` unmarks, `$` expunges marked items from SQLite.
 - **Limit & Sort:** `l` or `/` enters filter mode (`~a` agent, `~r` repo,
-  `~m` model, `~b` full-text body, plus free text); `o` cycles sort order
-  (`threads`, `date-desc`, `date-asc`, `msgs`, `agent`, `subject`).
+  `~m` model, `~t` tag, `~k` memory key, `~s` memory source, `~b` full-text body,
+  plus free text); `o` cycles sort order.
 - **Help / Back:** `help` (`F1`) or `?` opens context help; `sessions_index`
   (`Ctrl+B`) returns to an open chat session; `quit_or_cancel` (`Ctrl+C`) exits.
 
@@ -84,8 +88,10 @@ default.
   `1..9`, or `cancel` (`Esc`) to reject.
 - **Mode / Model / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
   apply, or `cancel` (`Esc`) to close.
+- **Memory viewer:** `Up`/`Down`/`j`/`k`/`PgUp`/`PgDn` to scroll,
+  `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/mode [id]`, `/model [id]`, `/thoughts`,
-  `/repo`, `/title <text>`, `/fork`, `/sessions`, `/clear`, `/quit` (`/exit`).
-  Any other `/command` (such as `/plan` or `/compact`) is forwarded to the ACP
-  agent.
+  `/repo`, `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`,
+  `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan` or
+  `/compact`) is forwarded to the ACP agent.

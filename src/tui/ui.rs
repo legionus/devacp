@@ -6,7 +6,7 @@ use crate::status_bar::{StatusBarContext, fg_style};
 pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, compact_json_preview};
-use crate::tui::index::{AppView, IndexFocus};
+use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -475,9 +475,15 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             );
         }
         ActiveModal::FolderPicker { selected } => {
-            let total_sessions: usize = app.index.folders.iter().map(|f| f.session_count).sum();
+            let is_mem = app.index.mode == IndexMode::Memories;
+            let total: usize = app
+                .index
+                .folders
+                .iter()
+                .map(|f| if is_mem { f.memory_count } else { f.session_count })
+                .sum();
             let mut rows = vec![format!(
-                "{} All repositories ({total_sessions})",
+                "{} All repositories ({total})",
                 if app.index.selected_folder == 0 { "*" } else { " " }
             )];
             for (i, folder) in app.index.folders.iter().enumerate() {
@@ -486,9 +492,14 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 } else {
                     " "
                 };
+                let count = if is_mem {
+                    folder.memory_count
+                } else {
+                    folder.session_count
+                };
                 rows.push(format!(
-                    "{mark} {} ({}) — {}",
-                    folder.repo_name, folder.session_count, folder.repo_root
+                    "{mark} {} ({count}) — {}",
+                    folder.repo_name, folder.repo_root
                 ));
             }
             render_picker_modal(
@@ -502,6 +513,54 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 },
                 rows,
                 theme,
+            );
+        }
+        ActiveModal::MemoryViewer { entry, scroll } => {
+            let popup = centered_rect(78, 82, area);
+            frame.render_widget(Clear, popup);
+            let s = &entry.summary;
+            let block = Block::default()
+                .title(format!(
+                    " Memory: {} ({} | j/k/PgUp/PgDn=scroll, Esc/q=close) ",
+                    s.key, s.repo_name
+                ))
+                .borders(Borders::ALL)
+                .border_style(fg_style(theme.modal_model.color()));
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+
+            if inner.width == 0 || inner.height == 0 {
+                return;
+            }
+            let tags_str = if s.tags.is_empty() {
+                "-".to_string()
+            } else {
+                s.tags.join(", ")
+            };
+            let mut view_lines: Vec<Line<'static>> = vec![
+                Line::from(Span::styled(
+                    format!(
+                        "Title: {} | Source: {} ({}) | Updated: {} | Tags: {}",
+                        s.display_title(),
+                        s.source.as_str(),
+                        s.agent,
+                        format_unix_datetime(s.updated_ts),
+                        tags_str
+                    ),
+                    fg_style(theme.system_text.color()),
+                )),
+                Line::from(Span::styled(
+                    "─".repeat(inner.width as usize),
+                    fg_style(theme.divider.color()),
+                )),
+            ];
+            let md_width = inner.width.saturating_sub(3).max(10) as usize;
+            render_markdown_lines(&entry.content, md_width, theme, &mut view_lines);
+            let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            frame.render_widget(
+                Paragraph::new(view_lines).scroll((clamped_scroll as u16, 0)),
+                inner,
             );
         }
         ActiveModal::Help => {
@@ -541,16 +600,17 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             let mut help_lines = if app.view == AppView::Index {
                 vec![
                     Line::from(Span::styled(
-                        "Sessions Index Keybindings (mutt-style):",
+                        "Sessions & Memories Index Keybindings (mutt-style):",
                         fg_style(help_color).add_modifier(Modifier::BOLD),
                     )),
                     Line::from("  j/k, Up/Down, g/G    Move cursor (PgUp/PgDn to page)"),
-                    Line::from("  Enter                Open session / switch repository"),
-                    Line::from("  m / n                Start a new session in active repository"),
-                    Line::from("  f                    Fork selected session (threaded reply)"),
+                    Line::from("  1 / 2 / M            Switch view: Sessions / Memories / Toggle"),
+                    Line::from("  Enter                Open session or memory / switch folder"),
+                    Line::from("  m / n / f            New session / Fork selected session"),
+                    Line::from("  T                    Edit tags on selected session or memory"),
                     Line::from("  d / u / $            Mark delete / unmark / expunge marked"),
-                    Line::from("  l or /               Filter (~a agent, ~r repo, ~m model, ~b body)"),
-                    Line::from("  o                    Cycle sort (threads, date, msgs, agent, subject)"),
+                    Line::from("  l or /               Filter (~a ~r ~m ~t ~k ~s ~b, free text)"),
+                    Line::from("  o                    Cycle sort order"),
                     Line::from("  c / Tab / b          Change folder / focus sidebar / toggle sidebar"),
                     Line::from(format!("  {:<20} Return to active chat session", kb.sessions_index.display_joined())),
                     Line::from(format!("  {:<20} Quit devacp", kb.quit_or_cancel.display_joined())),
@@ -620,6 +680,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  /tag [+|-tag ...]  Show or update tags for current session"),
                     Line::from("  /fork              Branch current session into a child thread"),
                     Line::from("  /sessions          Switch back to Sessions Index"),
+                    Line::from("  /memory            Switch to Memories Index"),
                     Line::from("  /clear             Clear chat transcript"),
                     Line::from("  /quit | /exit      Exit devacp"),
                     Line::default(),
@@ -864,8 +925,9 @@ fn styled_span(text: String, in_code: bool, in_bold: bool, theme: &Theme) -> Spa
 }
 
 fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let show_limit_bar = app.index.limit_editing || !app.index.limit_query.is_empty();
-    let v_chunks = if show_limit_bar {
+    let show_prompt_bar =
+        app.index.tag_editing || app.index.limit_editing || !app.index.limit_query.is_empty();
+    let v_chunks = if show_prompt_bar {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -883,19 +945,49 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     let body_area = v_chunks[0];
     let show_sidebar = app.index.sidebar_visible && body_area.width >= 80;
-    if show_sidebar {
+    let table_area = if show_sidebar {
         let h_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(26), Constraint::Min(40)])
             .split(body_area);
         render_folders_sidebar(frame, h_chunks[0], app);
-        render_sessions_table(frame, h_chunks[1], app);
+        h_chunks[1]
     } else {
-        render_sessions_table(frame, body_area, app);
+        body_area
+    };
+
+    match app.index.mode {
+        IndexMode::Sessions => render_sessions_table(frame, table_area, app),
+        IndexMode::Memories => render_memories_table(frame, table_area, app),
     }
 
-    if show_limit_bar {
-        render_limit_bar(frame, v_chunks[1], app);
+    if show_prompt_bar {
+        if app.index.tag_editing {
+            render_bottom_prompt(
+                frame,
+                v_chunks[1],
+                &app.theme,
+                app.modal.is_none(),
+                "Tags: ",
+                &app.index.tag_draft,
+                true,
+            );
+        } else {
+            let body = if app.index.limit_editing {
+                &app.index.limit_draft
+            } else {
+                &app.index.limit_query
+            };
+            render_bottom_prompt(
+                frame,
+                v_chunks[1],
+                &app.theme,
+                app.modal.is_none(),
+                "Limit: ",
+                body,
+                app.index.limit_editing,
+            );
+        }
         render_index_status_bar(frame, v_chunks[2], app);
     } else {
         render_index_status_bar(frame, v_chunks[1], app);
@@ -926,7 +1018,13 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     let hdr = format!("{:<width$}", " Folders (Tab)", width = inner.width as usize);
     lines.push(Line::from(Span::styled(hdr, hdr_style)));
 
-    let total_sessions: usize = app.index.folders.iter().map(|f| f.session_count).sum();
+    let is_mem = app.index.mode == IndexMode::Memories;
+    let total_count: usize = app
+        .index
+        .folders
+        .iter()
+        .map(|f| if is_mem { f.memory_count } else { f.session_count })
+        .sum();
     let max_rows = inner.height.saturating_sub(1) as usize;
     let total_folders = app.index.folder_count();
     let start = app
@@ -947,10 +1045,15 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
         };
         let mark = if is_active { "▶" } else { " " };
         let label = if idx == 0 {
-            format!("{mark} All ({total_sessions})")
+            format!("{mark} All ({total_count})")
         } else {
             let f = &app.index.folders[idx - 1];
-            format!("{mark} {} ({})", f.repo_name, f.session_count)
+            let count = if is_mem {
+                f.memory_count
+            } else {
+                f.session_count
+            };
+            format!("{mark} {} ({count})", f.repo_name)
         };
         let clipped = truncate_chars(&label, inner.width as usize);
         let padded = format!("{:<width$}", clipped, width = inner.width as usize);
@@ -970,6 +1073,48 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn adjust_scroll_window(selected: usize, scroll_offset: &mut usize, visible_rows: usize) {
+    if selected < *scroll_offset {
+        *scroll_offset = selected;
+    } else if selected >= *scroll_offset + visible_rows {
+        *scroll_offset = selected + 1 - visible_rows;
+    }
+}
+
+fn index_header_line(hdr_text: &str, width: usize, theme: &Theme) -> Line<'static> {
+    let hdr_padded = format!(
+        "{:<width$}",
+        truncate_chars(hdr_text, width),
+        width = width
+    );
+    let hdr_style = fg_style(theme.modal_selected_fg.color())
+        .bg(theme.status_agent.color())
+        .add_modifier(Modifier::BOLD);
+    Line::from(Span::styled(hdr_padded, hdr_style))
+}
+
+fn index_row_style(
+    is_selected: bool,
+    focused_list: bool,
+    is_marked_del: bool,
+    is_highlighted: bool,
+    theme: &Theme,
+) -> Style {
+    if is_selected && focused_list {
+        fg_style(theme.modal_selected_fg.color())
+            .bg(theme.modal_mode.color())
+            .add_modifier(Modifier::BOLD)
+    } else if is_marked_del {
+        fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+    } else if is_selected {
+        fg_style(theme.user_text.color()).bg(Color::DarkGray)
+    } else if is_highlighted {
+        fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+    } else {
+        fg_style(theme.user_text.color())
+    }
+}
+
 fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -983,16 +1128,11 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let repo_w = if show_repo { 14 } else { 0 };
     let agent_w = if narrow { 12 } else { 18 };
 
-    let fixed_prefix = 3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + agent_w + 1 + 4 + 2;
+    let fixed_prefix =
+        3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + agent_w + 1 + 4 + 2;
     let subj_w = width.saturating_sub(fixed_prefix).max(8);
 
-    let mut hdr_text = format!(
-        "{:>3} {:<2} {:<date_w$} ",
-        "#",
-        "F",
-        "Date",
-        date_w = date_w
-    );
+    let mut hdr_text = format!("{:>3} {:<2} {:<date_w$} ", "#", "F", "Date", date_w = date_w);
     if show_repo {
         hdr_text.push_str(&format!("{:<repo_w$} ", "Repo", repo_w = repo_w));
     }
@@ -1002,17 +1142,9 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         "Msgs",
         agent_w = agent_w
     ));
-    let hdr_padded = format!(
-        "{:<width$}",
-        truncate_chars(&hdr_text, width),
-        width = width
-    );
-    let hdr_style = fg_style(theme.modal_selected_fg.color())
-        .bg(theme.status_agent.color())
-        .add_modifier(Modifier::BOLD);
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-    lines.push(Line::from(Span::styled(hdr_padded, hdr_style)));
+    lines.push(index_header_line(&hdr_text, width, theme));
 
     let visible_rows = area.height.saturating_sub(1) as usize;
     if visible_rows == 0 {
@@ -1035,14 +1167,10 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         return;
     }
 
-    if app.index.selected_row < app.index.scroll_offset {
-        app.index.scroll_offset = app.index.selected_row;
-    } else if app.index.selected_row >= app.index.scroll_offset + visible_rows {
-        app.index.scroll_offset = app.index.selected_row + 1 - visible_rows;
-    }
+    adjust_scroll_window(app.index.selected_row, &mut app.index.scroll_offset, visible_rows);
 
     let end = (app.index.scroll_offset + visible_rows).min(app.index.rows.len());
-    let focused_sessions = app.index.focus == IndexFocus::Sessions;
+    let focused_list = app.index.focus == IndexFocus::Sessions;
 
     for row_idx in app.index.scroll_offset..end {
         let row = &app.index.rows[row_idx];
@@ -1082,7 +1210,12 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         };
         let agent_col = truncate_chars(&agent_model, agent_w);
 
-        let subject_full = format!("{}{}", row.tree_prefix, s.display_subject());
+        let tag_badge = if s.tags.is_empty() {
+            String::new()
+        } else {
+            format!("[{}] ", s.tags.join(","))
+        };
+        let subject_full = format!("{}{}{}", row.tree_prefix, tag_badge, s.display_subject());
         let subject_col = truncate_chars(&subject_full, subj_w);
 
         let mut line_str = format!(
@@ -1103,46 +1236,168 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         ));
         let clipped = truncate_chars(&line_str, width);
         let padded = format!("{clipped:<width$}");
-
-        let style = if is_selected && focused_sessions {
-            fg_style(theme.modal_selected_fg.color())
-                .bg(theme.modal_mode.color())
-                .add_modifier(Modifier::BOLD)
-        } else if is_marked_del {
-            fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
-        } else if is_selected {
-            fg_style(theme.user_text.color()).bg(Color::DarkGray)
-        } else if is_current {
-            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
-        } else {
-            fg_style(theme.user_text.color())
-        };
-
+        let style = index_row_style(is_selected, focused_list, is_marked_del, is_current, theme);
         lines.push(Line::from(Span::styled(padded, style)));
     }
 
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn render_limit_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
     let theme = &app.theme;
-    let prompt = "Limit: ";
-    let body = if app.index.limit_editing {
-        &app.index.limit_draft
+    let width = area.width as usize;
+    let show_repo = app.index.active_repo_filter.is_none();
+    let narrow = width < 92;
+    let date_w = if narrow { 11 } else { 16 };
+    let repo_w = if !show_repo {
+        0
+    } else if width < 105 {
+        11
     } else {
-        &app.index.limit_query
+        14
     };
+    let key_w = if narrow {
+        15
+    } else if width < 105 {
+        18
+    } else {
+        24
+    };
+    let tags_w = if narrow {
+        10
+    } else if width < 105 {
+        13
+    } else {
+        16
+    };
+
+    let fixed_prefix =
+        3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + key_w + 1 + tags_w + 2;
+    let title_w = width.saturating_sub(fixed_prefix).max(8);
+
+    let mut hdr_text = format!("{:>3} {:<2} {:<date_w$} ", "#", "F", "Date", date_w = date_w);
+    if show_repo {
+        hdr_text.push_str(&format!("{:<repo_w$} ", "Repo", repo_w = repo_w));
+    }
+    hdr_text.push_str(&format!(
+        "{:<key_w$} {:<tags_w$}  Title",
+        "Key",
+        "Tags",
+        key_w = key_w,
+        tags_w = tags_w
+    ));
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+    lines.push(index_header_line(&hdr_text, width, theme));
+
+    let visible_rows = area.height.saturating_sub(1) as usize;
+    if visible_rows == 0 {
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+
+    if app.index.memory_rows.is_empty() {
+        let msg = if app.index.limit_query.is_empty() {
+            "  No memory notes stored yet. Use `devacp memory set` or let the agent call `repo_memory_save`."
+        } else {
+            "  No memory notes match current Limit filter. Press 'l' to edit or clear filter."
+        };
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            msg,
+            fg_style(theme.system_text.color()),
+        )));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    }
+
+    adjust_scroll_window(
+        app.index.selected_memory_row,
+        &mut app.index.memory_scroll_offset,
+        visible_rows,
+    );
+
+    let end = (app.index.memory_scroll_offset + visible_rows).min(app.index.memory_rows.len());
+    let focused_list = app.index.focus == IndexFocus::Sessions;
+
+    for row_idx in app.index.memory_scroll_offset..end {
+        let m = &app.index.memory_rows[row_idx];
+        let is_selected = row_idx == app.index.selected_memory_row;
+        let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
+        let repo_missing = !Path::new(&m.repo_root).exists();
+
+        let f0 = if is_marked_del { 'D' } else { ' ' };
+        let f1 = if repo_missing {
+            '!'
+        } else {
+            match m.source {
+                crate::sessions::MemorySource::User => 'U',
+                crate::sessions::MemorySource::Agent => 'A',
+            }
+        };
+        let flags = format!("{f0}{f1}");
+
+        let dt_full = format_unix_datetime(m.updated_ts);
+        let dt_str = if narrow && dt_full.len() >= 16 {
+            dt_full[5..16].to_string()
+        } else {
+            dt_full
+        };
+
+        let key_col = truncate_chars(&m.key, key_w);
+        let tags_joined = m.tags.join(",");
+        let tags_col = truncate_chars(&tags_joined, tags_w);
+        let title_col = truncate_chars(m.display_title(), title_w);
+
+        let mut line_str = format!(
+            "{:>3} {:<2} {:<date_w$} ",
+            row_idx + 1,
+            flags,
+            dt_str,
+            date_w = date_w
+        );
+        if show_repo {
+            let repo_col = truncate_chars(&m.repo_name, repo_w);
+            line_str.push_str(&format!("{repo_col:<repo_w$} ", repo_w = repo_w));
+        }
+        line_str.push_str(&format!(
+            "{key_col:<key_w$} {tags_col:<tags_w$}  {title_col}",
+            key_w = key_w,
+            tags_w = tags_w
+        ));
+        let clipped = truncate_chars(&line_str, width);
+        let padded = format!("{clipped:<width$}");
+        let style = index_row_style(is_selected, focused_list, is_marked_del, false, theme);
+        lines.push(Line::from(Span::styled(padded, style)));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_bottom_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    modal_none: bool,
+    prompt: &str,
+    body: &str,
+    editing: bool,
+) {
     let line = Line::from(vec![
         Span::styled(
             prompt,
             fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(body.as_str(), fg_style(theme.user_text.color())),
+        Span::styled(body, fg_style(theme.user_text.color())),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 
-    if app.index.limit_editing && app.modal.is_none() && area.width > 0 {
-        let offset = prompt.chars().count() + app.index.limit_draft.chars().count();
+    if editing && modal_none && area.width > 0 {
+        let offset = prompt.chars().count() + body.chars().count();
         let cx = area.x + (offset as u16).min(area.width.saturating_sub(1));
         frame.set_cursor_position((cx, area.y));
     }
@@ -1162,6 +1417,10 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         return;
     }
 
+    let mode_label = match app.index.mode {
+        IndexMode::Sessions => "Sessions",
+        IndexMode::Memories => "Memories",
+    };
     let folder_name = match &app.index.active_repo_filter {
         Some(p) => p
             .file_name()
@@ -1170,16 +1429,16 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             .to_string(),
         None => "All".to_string(),
     };
-    let marked = app.index.marked_delete.len();
+    let marked = app.index.active_marked_count();
     let del_part = if marked > 0 {
         format!("  del:{marked}")
     } else {
         String::new()
     };
     let left_text = format!(
-        " [{folder_name}] {} msgs  sort:{}{del_part}  agent:{}",
-        app.index.rows.len(),
-        app.index.sort.label(),
+        " [{mode_label} | {folder_name}] {} items  sort:{}{del_part}  agent:{}",
+        app.index.active_row_count(),
+        app.index.active_sort_label(),
         app.agent_status
     );
     let help_key = app
@@ -1188,7 +1447,7 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         .primary_label()
         .unwrap_or_else(|| "F1".to_string());
     let right_text = format!(
-        "Enter:open m:new f:fork d:del $:sync l:limit o:sort c:repo {help_key}/?:help "
+        "1/2/M:view Enter:open T:tags d:del l:limit o:sort c:repo {help_key}/?:help "
     );
 
     let left_w = left_text.chars().count();

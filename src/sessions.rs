@@ -216,7 +216,6 @@ pub struct RepoFolderSummary {
     pub repo_root: String,
     pub repo_name: String,
     pub session_count: usize,
-    #[allow(dead_code)]
     pub memory_count: usize,
     pub latest_updated_ts: u64,
 }
@@ -246,7 +245,6 @@ impl MemorySource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(dead_code)]
 pub enum MemorySort {
     #[default]
     DateDesc,
@@ -256,7 +254,6 @@ pub enum MemorySort {
     Source,
 }
 
-#[allow(dead_code)]
 impl MemorySort {
     pub fn next(self) -> Self {
         match self {
@@ -756,35 +753,6 @@ impl SessionStore {
         )
     }
 
-    pub fn list_repos(&self) -> Result<Vec<RepoFolderSummary>> {
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
-        let mut stmt = conn.prepare(
-            "SELECT repo_root, repo_name, COUNT(*) AS cnt, MAX(updated_ts) AS latest
-             FROM sessions
-             GROUP BY repo_root
-             ORDER BY latest DESC, repo_name ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let repo_root: String = row.get(0)?;
-            let repo_name: String = row.get(1)?;
-            let count: i64 = row.get(2)?;
-            let latest: i64 = row.get(3)?;
-            Ok(RepoFolderSummary {
-                repo_root,
-                repo_name: sanitize_single_line(&repo_name),
-                session_count: count.max(0) as usize,
-                memory_count: 0,
-                latest_updated_ts: latest.max(0) as u64,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
-    }
-
-    #[allow(dead_code)]
     pub fn list_all_repos(&self) -> Result<Vec<RepoFolderSummary>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(
@@ -1282,7 +1250,6 @@ impl SessionStore {
         }
     }
 
-    #[allow(dead_code)]
     pub fn get_memory_by_id(&self, memory_id: i64) -> Result<Option<MemoryEntry>> {
         let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
         query_memory_entry_by_id(&conn, memory_id)
@@ -1446,7 +1413,6 @@ impl SessionStore {
         Ok(out)
     }
 
-    #[allow(dead_code)]
     pub fn set_memory_tags_by_id(&self, memory_id: i64, tags: &[String]) -> Result<Vec<String>> {
         let clean = normalize_tag_vec(tags)?;
         let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
@@ -1501,7 +1467,6 @@ impl SessionStore {
         Ok(affected > 0)
     }
 
-    #[allow(dead_code)]
     pub fn delete_memory_by_id(&self, memory_id: i64) -> Result<bool> {
         let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
@@ -2145,7 +2110,6 @@ fn query_memory_entry_by_id(conn: &Connection, memory_id: i64) -> Result<Option<
         .optional()?)
 }
 
-#[allow(dead_code)]
 pub fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
     match sort {
         MemorySort::DateDesc => {
