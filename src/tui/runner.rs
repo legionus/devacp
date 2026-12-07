@@ -205,7 +205,7 @@ impl RuntimeManager {
                 } else {
                     false
                 };
-                if let Some(log) = logger.as_ref() {
+                if let Some(log) = logger.as_mut() {
                     let _ = log.mark_end(agent_deleted);
                 }
             }
@@ -715,7 +715,7 @@ async fn run_pending_chat_action(
         } else {
             false
         };
-        if let Some(log) = logger.as_ref() {
+        if let Some(log) = logger.as_mut() {
             let _ = log.mark_end(agent_deleted);
         }
         app.session_id.clear();
@@ -789,10 +789,7 @@ async fn run_pending_chat_action(
                     title,
                     ts: unix_now(),
                 };
-                if let Ok(l) = SessionLogger::create_new(store, &params) {
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Session ID: {sid} (resume with --resume {sid})"
-                    )));
+                if let Ok(l) = SessionLogger::create_deferred(store, params) {
                     app.devacp_session_id = Some(sid);
                     *logger = Some(l);
                 }
@@ -913,7 +910,7 @@ fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
 }
 
 fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) {
-    let Some(log) = logger.as_ref() else {
+    let Some(log) = logger.as_mut() else {
         app.flushed_item_count = app.items.len();
         return;
     };
@@ -965,7 +962,7 @@ fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<Sessio
             app.apply_session_update(upd);
             if app.session_title != prev_title
                 && let Some(title) = &app.session_title
-                && let Some(log) = logger.as_ref()
+                && let Some(log) = logger.as_mut()
             {
                 let _ = log.update_title(title);
             }
@@ -1515,9 +1512,11 @@ async fn handle_chat_key(
                     LocalCommandOutcome::SetTitle(title) => {
                         let clean = truncate_chars(&sanitize_single_line(&title), 200);
                         app.session_title = Some(clean.clone());
-                        if let Some(log) = logger.as_ref() {
+                        if let Some(log) = logger.as_mut() {
                             let _ = log.update_title(&clean);
-                            let _ = app.index.refresh(store);
+                            if log.is_persisted() {
+                                let _ = app.index.refresh(store);
+                            }
                         }
                         app.items.push(ChatItem::SystemNotice(format!(
                             "Session title updated to '{clean}'."
@@ -1525,15 +1524,15 @@ async fn handle_chat_key(
                         app.flushed_item_count = app.items.len();
                     }
                     LocalCommandOutcome::ModifyTags(raw_tags) => {
-                        let Some(cur_id) = app.devacp_session_id.clone() else {
+                        let Some(log) = logger.as_mut() else {
                             app.items.push(ChatItem::SystemNotice(
-                                "Cannot manage tags: no active saved session.".to_string(),
+                                "Cannot manage tags: session logging is disabled.".to_string(),
                             ));
                             return;
                         };
                         let trimmed = raw_tags.trim();
                         if trimmed.is_empty() {
-                            match store.get_session_tags(&cur_id) {
+                            match log.get_tags() {
                                 Ok(tags) if tags.is_empty() => {
                                     app.items.push(ChatItem::SystemNotice(
                                         "Session has no tags (use `/tag +bug -wip` or `/tag auth,api`).".to_string(),
@@ -1567,14 +1566,16 @@ async fn handle_chat_key(
                                     add.push(tok.to_string());
                                 }
                             }
-                            store.modify_session_tags(&cur_id, &add, &remove)
+                            log.modify_tags(&add, &remove)
                         } else {
                             parse_tag_list(trimmed)
-                                .and_then(|tags| store.modify_session_tags(&cur_id, &tags, &[]))
+                                .and_then(|tags| log.modify_tags(&tags, &[]))
                         };
                         match res {
                             Ok(updated) => {
-                                let _ = app.index.refresh(store);
+                                if log.is_persisted() {
+                                    let _ = app.index.refresh(store);
+                                }
                                 app.items.push(ChatItem::SystemNotice(if updated.is_empty() {
                                     "Session tags cleared.".to_string()
                                 } else {
@@ -1591,6 +1592,12 @@ async fn handle_chat_key(
                     }
                     LocalCommandOutcome::ForkSession => {
                         flush_unlogged_items(app, logger);
+                        if !logger.as_ref().is_some_and(|l| l.is_persisted()) {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Cannot fork: send at least one message first.".to_string(),
+                            ));
+                            return;
+                        }
                         let Some(cur_id) = app.devacp_session_id.clone() else {
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot fork: no active saved session.".to_string(),
@@ -1684,8 +1691,12 @@ async fn handle_chat_key(
                             )));
                             return;
                         }
+                        let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
                         app.items.push(ChatItem::UserMessage(prompt_text.clone()));
                         flush_unlogged_items(app, logger);
+                        if !was_persisted && logger.as_ref().is_some_and(|l| l.is_persisted()) {
+                            let _ = app.index.refresh(store);
+                        }
                         let wire_prompt = match app.pending_replay_context.take() {
                             Some(replay) => prepend_replay_context(&replay, &prompt_text),
                             None => prompt_text,
@@ -1788,7 +1799,7 @@ async fn handle_modal_key(
                 .clone()
                 .unwrap_or_else(|| "tool".to_string());
             if is_cancel {
-                if let Some(log) = logger.as_ref() {
+                if let Some(log) = logger.as_mut() {
                     let _ = log.append(&SessionRecord::PermissionDecision {
                         ts: unix_now(),
                         tool_title,
@@ -1809,7 +1820,7 @@ async fn handle_modal_key(
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let idx = (c as usize) - ('1' as usize);
                     if let Some(opt) = req.options.get(idx) {
-                        if let Some(log) = logger.as_ref() {
+                        if let Some(log) = logger.as_mut() {
                             let _ = log.append(&SessionRecord::PermissionDecision {
                                 ts: unix_now(),
                                 tool_title,
@@ -1829,7 +1840,7 @@ async fn handle_modal_key(
                         .get(*selected)
                         .map(|o| PermissionOutcome::Selected(o.option_id.clone()))
                         .unwrap_or(PermissionOutcome::Cancelled);
-                    if let Some(log) = logger.as_ref() {
+                    if let Some(log) = logger.as_mut() {
                         let outcome_label = match &outcome {
                             PermissionOutcome::Selected(id) => id.clone(),
                             PermissionOutcome::Cancelled => "cancelled".to_string(),
@@ -1966,7 +1977,7 @@ async fn switch_mode(
     match apply_mode_selection(client, app.session_id.clone(), mode_id.clone()).await {
         Ok(()) => {
             app.current_mode = mode_id.clone();
-            if let Some(log) = logger.as_ref() {
+            if let Some(log) = logger.as_mut() {
                 let _ = log.append(&SessionRecord::ModeChange {
                     ts: unix_now(),
                     mode: mode_id,
@@ -2011,7 +2022,7 @@ async fn apply_model_selection(
     match res {
         Ok(_) => {
             app.current_model = model_id.clone();
-            if let Some(log) = logger.as_ref() {
+            if let Some(log) = logger.as_mut() {
                 let _ = log.append(&SessionRecord::ModelChange {
                     ts: unix_now(),
                     model: model_id.clone(),

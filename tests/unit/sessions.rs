@@ -60,7 +60,7 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
     let repo_a = Path::new("/tmp/repo-alpha");
     let repo_b = Path::new("/tmp/repo-beta");
 
-    let logger1 = create_basic_session(
+    let mut logger1 = create_basic_session(
         &store,
         "1000-aaaa1111",
         None,
@@ -142,7 +142,7 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
         assert_eq!(mode, 0o600);
     }
 
-    let logger2 = create_basic_session(
+    let mut logger2 = create_basic_session(
         &store,
         "2000-bbbb2222",
         Some("1000-aaaa1111"),
@@ -220,7 +220,7 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
     let repo_a = Path::new("/tmp/devacp");
     let repo_b = Path::new("/tmp/linux");
 
-    let l1 = create_basic_session(
+    let mut l1 = create_basic_session(
         &store,
         "1000-aaaa",
         None,
@@ -236,7 +236,7 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
     })
     .unwrap();
 
-    let l2 = create_basic_session(
+    let mut l2 = create_basic_session(
         &store,
         "2000-bbbb",
         None,
@@ -273,7 +273,7 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
     let (_tmp, store) = open_temp_store();
     let repo = Path::new("/tmp/devacp");
 
-    let root_old = create_basic_session(
+    let mut root_old = create_basic_session(
         &store,
         "1000-root1",
         None,
@@ -290,7 +290,7 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
         })
         .unwrap();
 
-    let root_other = create_basic_session(
+    let mut root_other = create_basic_session(
         &store,
         "1500-root2",
         None,
@@ -308,7 +308,7 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
         .unwrap();
 
     // Child of root_old updated later (ts=3000) pulls root_old's thread to the top!
-    let child_1 = create_basic_session(
+    let mut child_1 = create_basic_session(
         &store,
         "2000-child1",
         Some("1000-root1"),
@@ -416,7 +416,7 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
         vec!["api".to_string(), "bug".to_string()]
     );
 
-    let s1 = create_basic_session(
+    let mut s1 = create_basic_session(
         &store,
         "1000-sesa",
         None,
@@ -444,7 +444,7 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
     s1.update_title("SQLite WAL tuning").unwrap();
 
     // Session in another repo must NEVER leak through repo-scoped search or read!
-    let s_other = create_basic_session(
+    let mut s_other = create_basic_session(
         &store,
         "2000-sesb",
         None,
@@ -626,4 +626,93 @@ fn stores_searches_tags_and_bounds_repo_memories() {
 
     assert!(store.delete_memory(repo_a, "podman").unwrap());
     assert!(store.get_memory(repo_a, "podman").unwrap().is_none());
+}
+
+#[test]
+fn deferred_session_only_persists_after_first_message() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/devacp");
+
+    // 1. Open deferred session, touch metadata/tags/end without any messages -> stays unpersisted.
+    let mut empty = SessionLogger::create_deferred(
+        &store,
+        CreateSessionParams {
+            id: "1000-empty".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            git_branch: "master".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            acp_session_id: "acp_1".into(),
+            title: String::new(),
+            ts: 1000,
+        },
+    )
+    .unwrap();
+    assert!(!empty.is_persisted());
+    empty
+        .append(&SessionRecord::ModeChange {
+            ts: 1001,
+            mode: "plan".into(),
+        })
+        .unwrap();
+    empty.update_title("Abandoned session").unwrap();
+    empty.modify_tags(&["draft".into()], &[]).unwrap();
+    empty.mark_end(true).unwrap();
+    assert!(!empty.is_persisted());
+    assert!(store.list_sessions(None, "").unwrap().is_empty());
+
+    // 2. Open deferred session, apply mode/model/title/tags, then send first UserMessage -> persists cleanly.
+    let mut active = SessionLogger::create_deferred(
+        &store,
+        CreateSessionParams {
+            id: "2000-active".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            git_branch: "master".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            acp_session_id: "acp_2".into(),
+            title: String::new(),
+            ts: 2000,
+        },
+    )
+    .unwrap();
+    active
+        .append(&SessionRecord::ModeChange {
+            ts: 2001,
+            mode: "plan".into(),
+        })
+        .unwrap();
+    active
+        .append(&SessionRecord::ModelChange {
+            ts: 2002,
+            model: "claude-4".into(),
+        })
+        .unwrap();
+    active.update_title("Real work").unwrap();
+    active.modify_tags(&["bug".into()], &[]).unwrap();
+    assert!(store.list_sessions(None, "").unwrap().is_empty());
+
+    active
+        .append(&SessionRecord::UserMessage {
+            ts: 2005,
+            text: "First real question".into(),
+        })
+        .unwrap();
+    assert!(active.is_persisted());
+
+    let saved = store.list_sessions(None, "").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, "2000-active");
+    assert_eq!(saved[0].mode, "plan");
+    assert_eq!(saved[0].model, "claude-4");
+    assert_eq!(saved[0].title, "Real work");
+    assert_eq!(saved[0].tags, vec!["bug".to_string()]);
+    assert_eq!(saved[0].message_count, 1);
+    assert_eq!(saved[0].preview, "First real question");
 }

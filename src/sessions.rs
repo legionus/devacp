@@ -1755,14 +1755,35 @@ impl SessionStore {
 pub struct SessionLogger {
     store: SessionStore,
     session_id: String,
+    pending_create: Option<CreateSessionParams>,
+    pending_tags: Vec<String>,
 }
 
 impl SessionLogger {
+    #[cfg(test)]
     pub fn create_new(store: &SessionStore, params: &CreateSessionParams) -> Result<Self> {
         store.create_session(params)?;
         Ok(Self {
             store: store.clone(),
             session_id: params.id.clone(),
+            pending_create: None,
+            pending_tags: Vec::new(),
+        })
+    }
+
+    /// Defer creating the SQLite session row until the first real conversation
+    /// message (`UserMessage` or `AssistantMessage`) is logged.
+    pub fn create_deferred(store: &SessionStore, params: CreateSessionParams) -> Result<Self> {
+        validate_session_id(&params.id)?;
+        if let Some(ref parent_id) = params.parent_session_id {
+            validate_session_id(parent_id)?;
+        }
+        let session_id = params.id.clone();
+        Ok(Self {
+            store: store.clone(),
+            session_id,
+            pending_create: Some(params),
+            pending_tags: Vec::new(),
         })
     }
 
@@ -1771,20 +1792,99 @@ impl SessionLogger {
         Ok(Self {
             store: store.clone(),
             session_id,
+            pending_create: None,
+            pending_tags: Vec::new(),
         })
     }
 
-    pub fn append(&self, record: &SessionRecord) -> Result<()> {
+    pub fn is_persisted(&self) -> bool {
+        self.pending_create.is_none()
+    }
+
+    pub fn append(&mut self, record: &SessionRecord) -> Result<()> {
+        if let Some(pending) = self.pending_create.as_mut() {
+            match record {
+                SessionRecord::UserMessage { .. } | SessionRecord::AssistantMessage { .. } => {
+                    let mut params = self.pending_create.take().expect("checked Some");
+                    params.ts = record.ts();
+                    if let Err(err) = self.store.create_session(&params) {
+                        self.pending_create = Some(params);
+                        return Err(err);
+                    }
+                    let tags = std::mem::take(&mut self.pending_tags);
+                    if !tags.is_empty() {
+                        self.store.set_session_tags(&self.session_id, &tags)?;
+                    }
+                    return self.store.append_event(&self.session_id, record);
+                }
+                SessionRecord::ModeChange { mode, .. } => {
+                    pending.mode = sanitize_single_line(mode);
+                    return Ok(());
+                }
+                SessionRecord::ModelChange { model, .. } => {
+                    pending.model = sanitize_single_line(model);
+                    return Ok(());
+                }
+                SessionRecord::TitleChange { title, .. } => {
+                    pending.title = truncate_chars(&sanitize_single_line(title), 200);
+                    return Ok(());
+                }
+                SessionRecord::Meta { .. }
+                | SessionRecord::Thought { .. }
+                | SessionRecord::ToolCall { .. }
+                | SessionRecord::PermissionDecision { .. }
+                | SessionRecord::SessionEnd { .. } => {
+                    return Ok(());
+                }
+            }
+        }
         self.store.append_event(&self.session_id, record)
     }
 
-    pub fn update_title(&self, title: &str) -> Result<()> {
-        self.store.update_title(&self.session_id, title)
+    pub fn update_title(&mut self, title: &str) -> Result<()> {
+        let clean = truncate_chars(&sanitize_single_line(title), 200);
+        if let Some(pending) = self.pending_create.as_mut() {
+            pending.title = clean;
+            return Ok(());
+        }
+        self.store.update_title(&self.session_id, &clean)
     }
 
-    pub fn mark_end(&self, agent_session_deleted: bool) -> Result<()> {
+    pub fn mark_end(&mut self, agent_session_deleted: bool) -> Result<()> {
+        if self.pending_create.is_some() {
+            return Ok(());
+        }
         self.store
             .mark_session_end(&self.session_id, agent_session_deleted)
+    }
+
+    pub fn get_tags(&self) -> Result<Vec<String>> {
+        if self.pending_create.is_some() {
+            return Ok(self.pending_tags.clone());
+        }
+        self.store.get_session_tags(&self.session_id)
+    }
+
+    pub fn modify_tags(&mut self, add: &[String], remove: &[String]) -> Result<Vec<String>> {
+        if self.pending_create.is_some() {
+            for r in remove {
+                let norm = normalize_tag(r)?;
+                self.pending_tags.retain(|t| t != &norm);
+            }
+            for a in add {
+                let norm = normalize_tag(a)?;
+                if !self.pending_tags.contains(&norm) {
+                    self.pending_tags.push(norm);
+                }
+            }
+            if self.pending_tags.len() > MAX_TAGS_PER_ITEM {
+                return Err(anyhow!(
+                    "Too many tags (max {MAX_TAGS_PER_ITEM} per session)"
+                ));
+            }
+            return Ok(self.pending_tags.clone());
+        }
+        self.store.modify_session_tags(&self.session_id, add, remove)
     }
 }
 
