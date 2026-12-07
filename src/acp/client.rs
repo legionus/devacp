@@ -9,7 +9,7 @@ use crate::acp::protocol::{
     SessionSetModeParams, SessionUpdate,
 };
 use crate::config::{AgentPreset, McpTransportMode};
-use crate::io_util::{BoundedReadError, read_bounded_line};
+use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::repo::RepoContext;
 use anyhow::{Context, Result, anyhow};
@@ -24,7 +24,6 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, JsonRpcError>>>>>;
@@ -137,7 +136,7 @@ impl AcpClient {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
-                let line = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES).await {
+                let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
                     Ok(None) => break,
                     Err(BoundedReadError::TooLong { max_bytes }) => {
                         tracing::warn!("ACP stdout JSON-RPC line exceeded {max_bytes} bytes; dropped");

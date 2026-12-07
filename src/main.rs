@@ -13,9 +13,10 @@ mod sessions;
 mod status_bar;
 mod theme;
 mod tui;
+mod util;
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
-use crate::config::{AppConfig, McpTransportMode};
+use crate::config::{AppConfig, McpConfig, McpTransportMode};
 use crate::repo::RepoContext;
 use crate::sessions::SessionStore;
 use crate::tui::runner::{ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
@@ -41,7 +42,7 @@ struct Cli {
 }
 
 #[derive(Debug, Args)]
-struct TuiArgs {
+struct CommonAgentArgs {
     /// Repository or workspace directory (defaults to current directory; resolves git root)
     #[arg(long, value_name = "PATH")]
     repo: Option<PathBuf>,
@@ -58,14 +59,6 @@ struct TuiArgs {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// Initial ACP mode (e.g. default, accept-edits, auto, plan)
-    #[arg(long, value_name = "MODE")]
-    mode: Option<String>,
-
-    /// Resume a previous devacp session (latest for repo if ID omitted)
-    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
-    resume: Option<String>,
-
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
     no_mcp: bool,
@@ -81,6 +74,34 @@ struct TuiArgs {
     /// Advertised MCP URL template (supports {port}, e.g. http://host.containers.internal:{port}/mcp)
     #[arg(long, value_name = "URL")]
     mcp_advertise_url: Option<String>,
+}
+
+impl CommonAgentArgs {
+    fn resolve_mcp_options(&self, cfg: &McpConfig) -> TuiMcpOptions {
+        TuiMcpOptions {
+            enabled: cfg.enabled && !self.no_mcp,
+            transport: self.mcp_transport.unwrap_or(cfg.transport),
+            bind: self.mcp_bind.clone().unwrap_or_else(|| cfg.bind.clone()),
+            advertise_url: self
+                .mcp_advertise_url
+                .clone()
+                .or_else(|| cfg.advertise_url.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct TuiArgs {
+    #[command(flatten)]
+    common: CommonAgentArgs,
+
+    /// Initial ACP mode (e.g. default, accept-edits, auto, plan)
+    #[arg(long, value_name = "MODE")]
+    mode: Option<String>,
+
+    /// Resume a previous devacp session (latest for repo if ID omitted)
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
+    resume: Option<String>,
 
     /// Write diagnostic logs to a file instead of stderr
     #[arg(long, value_name = "PATH")]
@@ -101,37 +122,8 @@ enum Commands {
     },
     /// Verify repository discovery, ACP agent handshake, and embedded MCP attachment
     Check {
-        /// Repository or workspace directory
-        #[arg(long, value_name = "PATH")]
-        repo: Option<PathBuf>,
-
-        /// ACP agent preset name from config
-        #[arg(long, value_name = "NAME")]
-        agent: Option<String>,
-
-        /// Ad-hoc ACP agent command string
-        #[arg(long, value_name = "CMD")]
-        agent_cmd: Option<String>,
-
-        /// Explicit path to devacp TOML config file
-        #[arg(long, value_name = "PATH")]
-        config: Option<PathBuf>,
-
-        /// Disable attachment of the embedded devacp-repo MCP server
-        #[arg(long)]
-        no_mcp: bool,
-
-        /// Transport mode for the embedded devacp-repo MCP server
-        #[arg(long, value_enum, value_name = "MODE")]
-        mcp_transport: Option<McpTransportMode>,
-
-        /// Bind address for the embedded HTTP MCP server
-        #[arg(long, value_name = "ADDR")]
-        mcp_bind: Option<String>,
-
-        /// Advertised MCP URL template (supports {port})
-        #[arg(long, value_name = "URL")]
-        mcp_advertise_url: Option<String>,
+        #[command(flatten)]
+        common: CommonAgentArgs,
     },
     /// List saved devacp sessions for the repository
     Sessions {
@@ -155,28 +147,9 @@ async fn main() -> Result<()> {
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
             mcp::protocol::run_mcp_stdio(repo_ctx).await
         }
-        Some(Commands::Check {
-            repo,
-            agent,
-            agent_cmd,
-            config,
-            no_mcp,
-            mcp_transport,
-            mcp_bind,
-            mcp_advertise_url,
-        }) => {
+        Some(Commands::Check { common }) => {
             init_logging(None, false)?;
-            run_check(
-                repo.as_deref(),
-                agent.as_deref(),
-                agent_cmd.as_deref(),
-                config.as_deref(),
-                !no_mcp,
-                mcp_transport,
-                mcp_bind,
-                mcp_advertise_url,
-            )
-            .await
+            run_check(common).await
         }
         Some(Commands::Sessions { repo, config }) => {
             init_logging(None, false)?;
@@ -184,16 +157,13 @@ async fn main() -> Result<()> {
         }
         None => {
             init_logging(cli.tui.log_file.as_deref(), false)?;
-            let cfg = AppConfig::load(cli.tui.config.as_deref())?;
-            let (agent_label, preset) =
-                cfg.resolve_agent(cli.tui.agent.as_deref(), cli.tui.agent_cmd.as_deref())?;
-            let repo_ctx = RepoContext::discover(cli.tui.repo.as_deref())?;
-            let mcp_opts = TuiMcpOptions {
-                enabled: cfg.mcp.enabled && !cli.tui.no_mcp,
-                transport: cli.tui.mcp_transport.unwrap_or(cfg.mcp.transport),
-                bind: cli.tui.mcp_bind.unwrap_or(cfg.mcp.bind),
-                advertise_url: cli.tui.mcp_advertise_url.or(cfg.mcp.advertise_url),
-            };
+            let cfg = AppConfig::load(cli.tui.common.config.as_deref())?;
+            let (agent_label, preset) = cfg.resolve_agent(
+                cli.tui.common.agent.as_deref(),
+                cli.tui.common.agent_cmd.as_deref(),
+            )?;
+            let repo_ctx = RepoContext::discover(cli.tui.common.repo.as_deref())?;
+            let mcp_opts = cli.tui.common.resolve_mcp_options(&cfg.mcp);
 
             let ui_cfg = TuiUiConfig {
                 keybindings: cfg.keybindings,
@@ -255,24 +225,12 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_check(
-    repo_path: Option<&std::path::Path>,
-    agent: Option<&str>,
-    agent_cmd: Option<&str>,
-    config_path: Option<&std::path::Path>,
-    enable_mcp: bool,
-    mcp_transport: Option<McpTransportMode>,
-    mcp_bind: Option<String>,
-    mcp_advertise_url: Option<String>,
-) -> Result<()> {
-    let cfg = AppConfig::load(config_path)?;
-    let (agent_label, preset) = cfg.resolve_agent(agent, agent_cmd)?;
-    let repo_ctx = RepoContext::discover(repo_path)?;
-    let mcp_enabled = cfg.mcp.enabled && enable_mcp;
-    let transport_mode = mcp_transport.unwrap_or(cfg.mcp.transport);
-    let bind_addr = mcp_bind.unwrap_or(cfg.mcp.bind);
-    let advertise_url = mcp_advertise_url.or(cfg.mcp.advertise_url);
+async fn run_check(common: CommonAgentArgs) -> Result<()> {
+    let cfg = AppConfig::load(common.config.as_deref())?;
+    let (agent_label, preset) =
+        cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
+    let repo_ctx = RepoContext::discover(common.repo.as_deref())?;
+    let mcp_opts = common.resolve_mcp_options(&cfg.mcp);
 
     println!("Repository root : {}", repo_ctx.root.display());
     println!(
@@ -337,10 +295,10 @@ async fn run_check(
     let attached = attach_embedded_mcp(
         &repo_ctx,
         &init,
-        mcp_enabled,
-        transport_mode,
-        &bind_addr,
-        advertise_url.as_deref(),
+        mcp_opts.enabled,
+        mcp_opts.transport,
+        &mcp_opts.bind,
+        mcp_opts.advertise_url.as_deref(),
     )
     .await?;
     match &attached.endpoint_url {

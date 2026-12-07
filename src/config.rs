@@ -3,6 +3,7 @@
 use crate::keybindings::KeyBindings;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::util::xdg_path;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -219,22 +220,7 @@ impl AppConfig {
     }
 
     fn xdg_config_path() -> Option<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.is_empty()
-        {
-            return Some(PathBuf::from(xdg).join("devacp").join("config.toml"));
-        }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.is_empty()
-        {
-            return Some(
-                PathBuf::from(home)
-                    .join(".config")
-                    .join("devacp")
-                    .join("config.toml"),
-            );
-        }
-        None
+        xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "config.toml"])
     }
 
     pub fn resolve_agent(

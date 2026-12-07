@@ -954,13 +954,7 @@ impl ToolRegistry {
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             cmd_args.push(base.to_string());
         }
-        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let safe = self.resolve_public_repo_path(path)?;
-            cmd_args.push("--".into());
-            cmd_args.push(self.repo.relative_display(&safe));
-        } else {
-            cmd_args.push("--".into());
-        }
+        self.push_optional_repo_path(&mut cmd_args, args.path.as_deref(), true)?;
 
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
         let diff = self
@@ -971,19 +965,12 @@ impl ToolRegistry {
         if diff.trim().is_empty() {
             return Ok("(no diff)".to_string());
         }
-        let max_lines = args.max_lines.clamp(20, 2000);
-        let lines: Vec<&str> = diff.lines().collect();
-        if lines.len() <= max_lines {
-            return Ok(diff);
-        }
-        let mut out = lines[..max_lines].join("\n");
-        writeln!(
-            out,
-            "\n\n... diff truncated at {max_lines} of {} lines (narrow with `path` or increase `max_lines`)",
-            lines.len()
-        )
-        .unwrap();
-        Ok(out)
+        Ok(truncate_output_lines(
+            diff,
+            args.max_lines.clamp(20, 2000),
+            "diff",
+            "narrow with `path` or increase `max_lines`",
+        ))
     }
 
     fn repo_git_show(&self, args: RepoGitShowArgs) -> Result<String, ToolError> {
@@ -1023,13 +1010,7 @@ impl ToolRegistry {
         }
         cmd_args.push(commit_oid.to_string());
 
-        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let safe = self.resolve_public_repo_path(path)?;
-            cmd_args.push("--".into());
-            cmd_args.push(self.repo.relative_display(&safe));
-        } else {
-            cmd_args.push("--".into());
-        }
+        self.push_optional_repo_path(&mut cmd_args, args.path.as_deref(), true)?;
 
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
         let output = self
@@ -1040,19 +1021,12 @@ impl ToolRegistry {
         if output.trim().is_empty() {
             return Ok("(empty commit output)".to_string());
         }
-        let max_lines = args.max_lines.clamp(20, 2000);
-        let lines: Vec<&str> = output.lines().collect();
-        if lines.len() <= max_lines {
-            return Ok(output);
-        }
-        let mut out = lines[..max_lines].join("\n");
-        writeln!(
-            out,
-            "\n\n... commit output truncated at {max_lines} of {} lines (narrow with `path`, set `patch: false`, or increase `max_lines`)",
-            lines.len()
-        )
-        .unwrap();
-        Ok(out)
+        Ok(truncate_output_lines(
+            output,
+            args.max_lines.clamp(20, 2000),
+            "commit output",
+            "narrow with `path`, set `patch: false`, or increase `max_lines`",
+        ))
     }
 
     fn repo_git_log(&self, args: RepoGitLogArgs) -> Result<String, ToolError> {
@@ -1076,11 +1050,7 @@ impl ToolRegistry {
             cmd_args.push(format!("--grep={grep}"));
             cmd_args.push("-i".into());
         }
-        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let safe = self.resolve_public_repo_path(path)?;
-            cmd_args.push("--".into());
-            cmd_args.push(self.repo.relative_display(&safe));
-        }
+        self.push_optional_repo_path(&mut cmd_args, args.path.as_deref(), false)?;
 
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
         let log = self
@@ -1092,6 +1062,22 @@ impl ToolRegistry {
         } else {
             Ok(log)
         }
+    }
+
+    fn push_optional_repo_path(
+        &self,
+        cmd_args: &mut Vec<String>,
+        path: Option<&str>,
+        always_separator: bool,
+    ) -> Result<(), ToolError> {
+        if let Some(path) = path.map(str::trim).filter(|s| !s.is_empty()) {
+            let safe = self.resolve_public_repo_path(path)?;
+            cmd_args.push("--".into());
+            cmd_args.push(self.repo.relative_display(&safe));
+        } else if always_separator {
+            cmd_args.push("--".into());
+        }
+        Ok(())
     }
 
     fn repo_related_files(&self, args: RepoRelatedFilesArgs) -> Result<String, ToolError> {
@@ -1142,6 +1128,21 @@ impl ToolRegistry {
 
         Ok(out)
     }
+}
+
+fn truncate_output_lines(output: String, max_lines: usize, label: &str, hint: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= max_lines {
+        return output;
+    }
+    let mut out = lines[..max_lines].join("\n");
+    writeln!(
+        out,
+        "\n\n... {label} truncated at {max_lines} of {} lines ({hint})",
+        lines.len()
+    )
+    .unwrap();
+    out
 }
 
 fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) -> Vec<String> {

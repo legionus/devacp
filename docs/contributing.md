@@ -52,6 +52,16 @@ mod tests;
   - **Clean `stdout` in `mcp-serve`:** Reserve `stdout` exclusively for
     JSON-RPC 2.0 frames; direct all logging to `stderr` or `--log-file`.
 
+## No Code Duplication (DRY & Shared Modules)
+
+- Do not copy-paste non-trivial logic, parsers, validators, bounded I/O helpers,
+  CLI option groups, or TUI modal/widget logic across files.
+- Extract shared utilities into dedicated modules (`src/util.rs`, `src/io_util.rs`,
+  `src/sanitize.rs`) or shared package helpers, and audit modified code for
+  duplication before committing.
+- Keep abstractions pragmatic: avoid forcing unrelated trivial one-liners
+  (such as distinct `serde` field defaults) into artificial wrappers.
+
 ## Running Checks & E2E Tests
 
 Run the unit suite, strict linter, and debug build before submitting changes:
@@ -79,5 +89,8 @@ cargo test http_mcp_e2e_opencode -- --ignored --nocapture
 // SPDX-License-Identifier: GPL-2.0-or-later
 ```
 
-- Write commit messages in English, kernel style (`<scope>: <summary>` subject,
-  body explaining why the change is needed, and a `Signed-off-by:` trailer).
+- Write commit messages in English, Linux kernel style (`<scope>: <summary>`
+  subject, blank line, body wrapped at ~72 characters explaining *why* the
+  change is needed).
+- Sign off every commit per the Developer Certificate of Origin (DCO 1.1)
+  using `git commit -s` (`Signed-off-by: Full Name <email>`).

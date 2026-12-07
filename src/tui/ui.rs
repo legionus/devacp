@@ -406,67 +406,53 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             frame.render_widget(List::new(list_items), chunks[1]);
         }
         ActiveModal::ModePicker { selected } => {
-            let popup = centered_rect(55, 45, area);
-            frame.render_widget(Clear, popup);
-            let mode_color = theme.modal_mode.color();
-            let block = Block::default()
-                .title(" Select Mode (Enter=apply, Esc=close) ")
-                .borders(Borders::ALL)
-                .border_style(fg_style(mode_color));
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
-
-            let list_items: Vec<ListItem> = app
+            let rows: Vec<String> = app
                 .available_modes
                 .iter()
-                .enumerate()
-                .map(|(i, m)| {
+                .map(|m| {
                     let mark = if m.id == app.current_mode { "*" } else { " " };
                     let desc = m.description.as_deref().unwrap_or("");
-                    let style = if i == *selected {
-                        fg_style(theme.modal_selected_fg.color())
-                            .bg(mode_color)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.user_text.color())
-                    };
-                    ListItem::new(format!("{mark} {} — {}", m.name, desc)).style(style)
+                    format!("{mark} {} — {}", m.name, desc)
                 })
                 .collect();
-            frame.render_widget(List::new(list_items), inner);
+            render_picker_modal(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (55, 45),
+                    title: " Select Mode (Enter=apply, Esc=close) ",
+                    accent: theme.modal_mode.color(),
+                    selected: *selected,
+                },
+                rows,
+                theme,
+            );
         }
         ActiveModal::ModelPicker { selected } => {
-            let popup = centered_rect(60, 60, area);
-            frame.render_widget(Clear, popup);
-            let model_color = theme.modal_model.color();
-            let block = Block::default()
-                .title(" Select Model (Enter=apply, Esc=close) ")
-                .borders(Borders::ALL)
-                .border_style(fg_style(model_color));
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
-
-            let list_items: Vec<ListItem> = app
+            let rows: Vec<String> = app
                 .available_models
                 .iter()
-                .enumerate()
-                .map(|(i, m)| {
+                .map(|m| {
                     let mark = if m.model_id == app.current_model {
                         "*"
                     } else {
                         " "
                     };
-                    let style = if i == *selected {
-                        fg_style(theme.modal_selected_fg.color())
-                            .bg(model_color)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.user_text.color())
-                    };
-                    ListItem::new(format!("{mark} {} ({})", m.name, m.model_id)).style(style)
+                    format!("{mark} {} ({})", m.name, m.model_id)
                 })
                 .collect();
-            frame.render_widget(List::new(list_items), inner);
+            render_picker_modal(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (60, 60),
+                    title: " Select Model (Enter=apply, Esc=close) ",
+                    accent: theme.modal_model.color(),
+                    selected: *selected,
+                },
+                rows,
+                theme,
+            );
         }
         ActiveModal::Help => {
             let popup = centered_rect(76, 80, area);
@@ -586,6 +572,46 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             frame.render_widget(Paragraph::new(help_lines).wrap(Wrap { trim: false }), inner);
         }
     }
+}
+
+struct PickerSpec<'a> {
+    size_pct: (u16, u16),
+    title: &'a str,
+    accent: Color,
+    selected: usize,
+}
+
+fn render_picker_modal(
+    frame: &mut Frame,
+    area: Rect,
+    spec: PickerSpec<'_>,
+    rows: Vec<String>,
+    theme: &Theme,
+) {
+    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .title(spec.title)
+        .borders(Borders::ALL)
+        .border_style(fg_style(spec.accent));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let list_items: Vec<ListItem> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let style = if i == spec.selected {
+                fg_style(theme.modal_selected_fg.color())
+                    .bg(spec.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.user_text.color())
+            };
+            ListItem::new(row).style(style)
+        })
+        .collect();
+    frame.render_widget(List::new(list_items), inner);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

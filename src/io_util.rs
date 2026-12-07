@@ -3,6 +3,8 @@
 use std::fmt;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
+pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Debug)]
 pub enum BoundedReadError {
     TooLong { max_bytes: usize },
@@ -41,6 +43,50 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 
     loop {
         let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if oversized {
+                return Err(BoundedReadError::TooLong { max_bytes });
+            }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            return Ok(Some(text));
+        }
+
+        if let Some(newline_pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = newline_pos + 1;
+            if oversized || buf.len() + chunk_len > max_bytes {
+                reader.consume(chunk_len);
+                return Err(BoundedReadError::TooLong { max_bytes });
+            }
+            buf.extend_from_slice(&available[..chunk_len]);
+            reader.consume(chunk_len);
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            return Ok(Some(text));
+        }
+
+        let avail_len = available.len();
+        if oversized || buf.len() + avail_len > max_bytes {
+            oversized = true;
+            buf.clear();
+        } else {
+            buf.extend_from_slice(available);
+        }
+        reader.consume(avail_len);
+    }
+}
+
+/// Synchronous counterpart of `read_bounded_line` for `std::io::BufRead` streams.
+pub fn read_bounded_line_sync<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, BoundedReadError> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut oversized = false;
+
+    loop {
+        let available = reader.fill_buf()?;
         if available.is_empty() {
             if oversized {
                 return Err(BoundedReadError::TooLong { max_bytes });

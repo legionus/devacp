@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::mcp::protocol::{MAX_RPC_LINE_BYTES, process_jsonrpc_message};
+use crate::io_util::MAX_LINE_BYTES;
+use crate::mcp::protocol::process_jsonrpc_message;
 use crate::mcp::tools::ToolRegistry;
 use crate::repo::RepoContext;
-use anyhow::{Context, Result, anyhow};
+use crate::util::random_hex;
+use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -53,7 +55,7 @@ impl EmbeddedHttpMcp {
             None => format!("http://{actual_addr}/mcp"),
         };
 
-        let bearer_token = generate_bearer_token()?;
+        let bearer_token = random_hex(32)?;
         let expected_auth = format!("Bearer {bearer_token}");
 
         let mut allowed_hosts = HashSet::new();
@@ -80,7 +82,7 @@ impl EmbeddedHttpMcp {
                     .get(handle_mcp_get)
                     .delete(handle_mcp_delete),
             )
-            .layer(DefaultBodyLimit::max(MAX_RPC_LINE_BYTES))
+            .layer(DefaultBodyLimit::max(MAX_LINE_BYTES))
             .with_state(state);
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -131,25 +133,6 @@ impl Drop for EmbeddedHttpMcp {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-    }
-}
-
-fn generate_bearer_token() -> Result<String> {
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).map_err(|e| anyhow!("Failed to generate random MCP token: {e}"))?;
-    let mut hex = String::with_capacity(raw.len() * 2);
-    for b in raw {
-        hex.push(hex_nibble(b >> 4));
-        hex.push(hex_nibble(b & 0x0f));
-    }
-    Ok(hex)
-}
-
-fn hex_nibble(v: u8) -> char {
-    match v {
-        0..=9 => (b'0' + v) as char,
-        10..=15 => (b'a' + (v - 10)) as char,
-        _ => '0',
     }
 }
 

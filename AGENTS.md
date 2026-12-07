@@ -1,77 +1,107 @@
-# Правила разработки репозитория `devacp`
+# Development Rules for `devacp`
 
-Этот документ фиксирует обязательные архитектурные и инженерные правила проекта. Все изменения (людей и AI-агентов) должны соответствовать этим правилам.
+This document defines the mandatory architectural and engineering rules for the repository. All contributions (from both humans and AI agents) must comply with these rules.
 
 ---
 
-## 1. Разделение кода и тестов (`tests/`)
+## 1. Code and Test Separation (`tests/`)
 
-- **Запрещено смешивать исходный код и реализации тестов в `src/`.** В файлах внутри `src/` не должно быть тел тестовых модулей (`#[cfg(test)] mod tests { ... }`).
-- **Все тесты размещаются в корневой директории `tests/`:**
-  - **Модульные (unit) тесты** размещаются в `tests/unit/<name>.rs` и подключаются из соответствующего файла в `src/` через атрибут `#[path]`:
-    - для файлов `src/<module>.rs`:
+- **Do not mix production source code and test implementations in `src/`.** Files inside `src/` must not contain test module bodies (`#[cfg(test)] mod tests { ... }`).
+- **Place all tests in the root `tests/` directory:**
+  - **Unit tests** live in `tests/unit/<name>.rs` and are linked from the corresponding file in `src/` using the `#[path]` attribute:
+    - for top-level modules `src/<module>.rs`:
       ```rust
       #[cfg(test)]
       #[path = "../tests/unit/<module>.rs"]
       mod tests;
       ```
-    - для файлов во вложенных подмодулях `src/<pkg>/<module>.rs`:
+    - for nested submodules `src/<pkg>/<module>.rs`:
       ```rust
       #[cfg(test)]
       #[path = "../../tests/unit/<pkg>_<module>.rs"]
       mod tests;
       ```
-    - *Почему используется `tests/unit/`, а не корень `tests/`*: Cargo автоматически компилирует каждый прямой файл `tests/*.rs` как отдельный black-box интеграционный тест-крейт, которому недоступны приватные элементы модулей (`use super::*;`). Подпапка `tests/unit/` не подхватывается Cargo как интеграционный бинарник и позволяет держать unit-тесты полностью отдельно от кода в `src/`.
-  - **Интеграционные (black-box) тесты** размещаются напрямую в `tests/<feature>.rs`.
+    - *Why `tests/unit/` is used instead of the root `tests/` directory*: Cargo automatically compiles every direct `tests/*.rs` file as a separate black-box integration test crate that cannot access private module items (`use super::*;`). The `tests/unit/` subdirectory is not picked up by Cargo as an integration binary and keeps unit tests completely separated from code in `src/`.
+  - **Integration (black-box) tests** live directly in `tests/<feature>.rs`.
 
 ---
 
-## 2. Политика по `unsafe`-коду
+## 2. `unsafe` Code Policy
 
-- **По умолчанию во всём крейте действует `#![forbid(unsafe_code)]`** — это зафиксировано как в корне крейта (`src/main.rs`), так и в `[lints.rust]` файла `Cargo.toml`.
-- Использование `unsafe` допустимо **только после предварительного обсуждения и явного согласования** с автором проекта.
-- Если `unsafe` когда-либо будет согласован:
-  - он обязан быть строго изолирован в отдельном минимальном модуле с чётким безопасным публичным API;
-  - перед каждым `unsafe`-блоком должен быть комментарий `// SAFETY:` с обоснованием всех инвариантов;
-  - такой модуль должен быть максимально покрыт unit-тестами (включая граничные и некорректные входные данные).
-
----
-
-## 3. Модель угроз и безопасность (Untrusted Client Threat Model)
-
-Проект сфокусирован на безопасности. **К любому вызываемому агенту (через ACP, MCP или другие протоколы) код обязан относиться как к недоверенному клиенту.**
-
-Основные требования к защите границы между `devacp` и агентом:
-
-1. **Изоляция путей (Path & Symlink Containment):**
-   - Все пути, передаваемые агентом в MCP-инструменты, должны нормализоваться и проверяться на принадлежность к `repo.root` с учётом симлинков (`canonicalize` цели или ближайшего существующего предка).
-   - Прямой доступ к внутренностям `.git/` (например, `.git/config`, где могут храниться токены/секреты, `.git/HEAD` и т.д.) через файловые и поисковые инструменты запрещён.
-2. **Защита от инъекции команд и аргументов:**
-   - Внешние команды никогда не запускаются через shell (`sh -c`); аргументы передаются только списком (`Command::args`).
-   - Любые git-ревизии/параметры от агента валидируются (запрещены ведущий `-`, пробелы, NUL и управляющие символы); позиционные пути отделяются через `--`, для `git diff` используются `--no-ext-diff` и `--no-textconv`.
-3. **Санитизация вывода в терминал:**
-   - Любые строки, приходящие от агента (ответы, мысли, заголовки/аргументы/вывод tool calls, заголовки сессий, запросы разрешений, `stderr`), перед попаданием в состояние TUI очищаются от ANSI CSI/OSC escape-последовательностей и управляющих символов (terminal injection / UI spoofing).
-4. **Ограничение ресурсов (Anti-DoS):**
-   - Чтение входящих JSON-RPC строк (MCP `stdin` и ACP `stdout`), строк `stderr`, размеров читаемых файлов, числа совпадений, записей дерева и строк диффа должно быть жёстко ограничено по размеру, чтобы агент не мог вызвать OOM или зависание.
-5. **Минимальные привилегии ACP:**
-   - Клиент не анонсирует хостовые `fs` / `terminal` capabilities без явной изоляции и песочницы.
-   - Запросы `session/request_permission` никогда не подтверждаются автоматически в коде — решение всегда принимает пользователь.
-6. **Чистота `stdout` в режиме `mcp-serve`:**
-   - В `mcp-serve` поток `stdout` принадлежит исключительно JSON-RPC 2.0; любое логирование направляется строго в `stderr` или `--log-file`.
+- **`#![forbid(unsafe_code)]` is enforced crate-wide by default** — configured both at the crate root (`src/main.rs`) and under `[lints.rust]` in `Cargo.toml`.
+- Introducing `unsafe` is permitted **only after prior discussion and explicit approval** from the project maintainer.
+- If `unsafe` is ever approved:
+  - it must be strictly isolated in a dedicated minimal module with a clean, safe public API;
+  - every `unsafe` block must be preceded by a `// SAFETY:` comment justifying all invariants;
+  - the module must have thorough unit test coverage, including boundary and invalid inputs.
 
 ---
 
-## 4. Интеграционное и E2E-тестирование ACP
+## 3. Threat Model & Security (Untrusted Client Threat Model)
 
-- Для всех автоматических и ручных E2E-проверок ACP при разработке используется **`--agent opencode` (`opencode acp`)**, чтобы не расходовать токены/квоту подписки Antigravity (`agy acp`).
-- Вызывать `agy acp` допустимо только по явному запросу пользователя для проверки поведения, специфичного именно для Antigravity.
+Security is a primary design goal. **Every agent invoked by `devacp` (over ACP, MCP, or any other protocol) must be treated as an untrusted client.**
+
+Core requirements for protecting the boundary between `devacp` and the agent:
+
+1. **Path & Symlink Containment:**
+   - All paths passed by an agent to MCP tools must be normalized and verified to reside within `repo.root` after resolving symlinks (`canonicalize` of the target or its nearest existing ancestor).
+   - Direct access to `.git/` internals (e.g., `.git/config`, which may hold tokens or secrets, `.git/HEAD`, etc.) via file and search tools is forbidden.
+2. **Command & Argument Injection Defense:**
+   - External commands must never be spawned through a shell (`sh -c`); arguments must always be passed as an argument list (`Command::args`).
+   - Any git revisions or parameters supplied by an agent must be validated (disallowing leading `-`, whitespace, NUL, and control characters); positional paths must be separated with `--`, and `git diff` / `git show` must pass `--no-ext-diff` and `--no-textconv`.
+3. **Terminal Output Sanitization:**
+   - All strings originating from an agent (responses, thoughts, tool call titles/arguments/outputs, session titles, permission requests, `stderr`) must be stripped of ANSI CSI/OSC/control/escape sequences before entering TUI state (terminal injection / UI spoofing defense).
+4. **Resource Limits (Anti-DoS):**
+   - Reading incoming JSON-RPC lines (MCP `stdin` and ACP `stdout`), `stderr` lines, file read sizes, match counts, tree entries, and diff lines must be strictly bounded to prevent OOM or hangs triggered by an agent.
+5. **Minimal ACP Privileges:**
+   - The client must not advertise host `fs` or `terminal` capabilities without explicit isolation and sandboxing.
+   - `session/request_permission` requests must never be auto-approved in code — the user always makes the decision.
+6. **Clean `stdout` in `mcp-serve` Mode:**
+   - In `mcp-serve`, `stdout` belongs exclusively to JSON-RPC 2.0 frames; all logging must go strictly to `stderr` or `--log-file`.
 
 ---
 
-## 5. Лицензирование (SPDX)
+## 4. ACP Integration & E2E Testing
 
-- Проект распространяется под лицензией **`GPL-2.0-or-later`** (текст лицензии в `LICENSE`).
-- Каждый файл исходного кода и тестов на Rust в `src/` и `tests/` обязан начинаться со строки:
+- For all automated and manual ACP E2E checks during development, use **`--agent opencode` (`opencode acp`)** so Antigravity (`agy acp`) tokens and subscription quota are not consumed.
+- Invoking `agy acp` is allowed only on explicit user request to verify Antigravity-specific behavior.
+
+---
+
+## 5. Licensing (SPDX)
+
+- The project is licensed under **`GPL-2.0-or-later`** (full license text in [`LICENSE`](LICENSE)).
+- Every Rust source and test file in `src/` and `tests/` must begin with:
   ```rust
   // SPDX-License-Identifier: GPL-2.0-or-later
+  ```
+
+---
+
+## 6. No Code Duplication (DRY & Shared Modules)
+
+- **Do not duplicate non-trivial logic** within a file or across files (utilities, parsers, validators, bounded I/O helpers, CLI option groups, repeated TUI widgets/handlers).
+- **Shared code must be extracted into dedicated modules** (`src/util.rs`, `src/io_util.rs`, `src/sanitize.rs`, etc.) or shared package-local helpers rather than copied between modules.
+- **Inspect modified files for duplication before committing.**
+- **Avoid premature abstraction:** do not artificially unify short, trivial items that have independent domain semantics (such as unrelated `serde` default value functions).
+
+---
+
+## 7. Commit Messages & Developer Certificate of Origin (DCO)
+
+- **Write all commit messages exclusively in English in Linux kernel style:**
+  - **Subject line:** single concise imperative line prefixed by subsystem/scope (`<scope>: <concise imperative summary>`), without a trailing period (keep concise, ≤ 72 characters).
+  - **Body:** separated from the subject by a blank line, wrapped at ~72 characters, and motivation-first — explain *why* the change is needed, the problem context, and any key trade-offs rather than mechanically listing modified files.
+  - **Trailers:** separated from the body by a blank line.
+- **Mandatory DCO Sign-off (`Signed-off-by`):**
+  - Every commit must include a valid Developer Certificate of Origin (DCO 1.1) sign-off trailer (`Signed-off-by: Full Name <email@example.com>`, added with `git commit -s`), certifying that you wrote or otherwise have the right to submit the patch under the project license (`GPL-2.0-or-later`).
+- **Example:**
+  ```text
+  rules, docs: translate AGENTS.md to English and require DCO sign-off
+
+  Keep repository engineering rules accessible to all contributors in a
+  single language and standardize patch attribution on Linux kernel
+  commit style with mandatory Signed-off-by trailers per DCO 1.1.
+
+  Signed-off-by: Jane Doe <jane@example.com>
   ```

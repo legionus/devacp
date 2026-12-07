@@ -518,27 +518,7 @@ async fn handle_key_event(
                         app.should_quit = true;
                     }
                     LocalCommandOutcome::SetMode(mode_id) => {
-                        match apply_mode_selection(client, app.session_id.clone(), mode_id.clone())
-                            .await
-                        {
-                            Ok(()) => {
-                                app.current_mode = mode_id.clone();
-                                if let Some(log) = logger.as_mut() {
-                                    let _ = log.append(&SessionRecord::ModeChange {
-                                        ts: unix_now(),
-                                        mode: mode_id.clone(),
-                                    });
-                                }
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Mode switched to '{mode_id}'."
-                                )));
-                            }
-                            Err(e) => {
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Failed to switch mode: {e}"
-                                )));
-                            }
-                        }
+                        switch_mode(app, client, mode_id.clone(), &mode_id, logger).await;
                     }
                     LocalCommandOutcome::SetModel(model_id) => {
                         apply_model_selection(app, client, model_id, logger).await;
@@ -626,17 +606,11 @@ async fn handle_modal_key(
                 return;
             }
             let count = req.options.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return;
+            }
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    app.modal = Some(modal);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if count > 0 {
-                        *selected = (*selected + 1).min(count - 1);
-                    }
-                    app.modal = Some(modal);
-                }
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let idx = (c as usize) - ('1' as usize);
                     if let Some(opt) = req.options.get(idx) {
@@ -685,41 +659,14 @@ async fn handle_modal_key(
                 return;
             }
             let count = app.available_modes.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return;
+            }
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    app.modal = Some(modal);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if count > 0 {
-                        *selected = (*selected + 1).min(count - 1);
-                    }
-                    app.modal = Some(modal);
-                }
                 KeyCode::Enter => {
                     if let Some(mode) = app.available_modes.get(*selected).cloned() {
-                        match apply_mode_selection(client, app.session_id.clone(), mode.id.clone())
-                            .await
-                        {
-                            Ok(()) => {
-                                app.current_mode = mode.id.clone();
-                                if let Some(log) = logger.as_mut() {
-                                    let _ = log.append(&SessionRecord::ModeChange {
-                                        ts: unix_now(),
-                                        mode: mode.id.clone(),
-                                    });
-                                }
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Mode switched to '{}'.",
-                                    mode.name
-                                )));
-                            }
-                            Err(e) => {
-                                app.items.push(ChatItem::SystemNotice(format!(
-                                    "Failed to switch mode: {e}"
-                                )));
-                            }
-                        }
+                        switch_mode(app, client, mode.id, &mode.name, logger).await;
                     }
                 }
                 _ => {
@@ -732,17 +679,11 @@ async fn handle_modal_key(
                 return;
             }
             let count = app.available_models.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return;
+            }
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    *selected = selected.saturating_sub(1);
-                    app.modal = Some(modal);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if count > 0 {
-                        *selected = (*selected + 1).min(count - 1);
-                    }
-                    app.modal = Some(modal);
-                }
                 KeyCode::Enter => {
                     if let Some(model) = app.available_models.get(*selected).cloned() {
                         apply_model_selection(app, client, model.model_id, logger).await;
@@ -761,6 +702,50 @@ async fn handle_modal_key(
                 return;
             }
             app.modal = Some(modal);
+        }
+    }
+}
+
+fn handle_list_nav(code: KeyCode, selected: &mut usize, count: usize) -> bool {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            *selected = selected.saturating_sub(1);
+            true
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if count > 0 {
+                *selected = (*selected + 1).min(count - 1);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+async fn switch_mode(
+    app: &mut AppState,
+    client: &Arc<AcpClient>,
+    mode_id: String,
+    display_name: &str,
+    logger: &mut Option<SessionLogger>,
+) {
+    match apply_mode_selection(client, app.session_id.clone(), mode_id.clone()).await {
+        Ok(()) => {
+            app.current_mode = mode_id.clone();
+            if let Some(log) = logger.as_mut() {
+                let _ = log.append(&SessionRecord::ModeChange {
+                    ts: unix_now(),
+                    mode: mode_id,
+                });
+            }
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Mode switched to '{display_name}'."
+            )));
+        }
+        Err(e) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to switch mode: {e}"
+            )));
         }
     }
 }

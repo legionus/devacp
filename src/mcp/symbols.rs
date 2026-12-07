@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::util::truncate_chars;
 use regex::Regex;
 use std::path::Path;
 use tree_sitter::{Language, Node, Parser};
@@ -582,15 +583,6 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
         _ => {}
     }
     out
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let truncated: String = s.chars().take(max_chars.saturating_sub(3)).collect();
-        format!("{truncated}...")
-    }
 }
 
 #[cfg(test)]

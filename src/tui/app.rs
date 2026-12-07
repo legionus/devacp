@@ -9,6 +9,7 @@ use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::util::truncate_chars;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -486,7 +487,7 @@ impl AppState {
             } => {
                 let input_preview = raw_input.as_ref().map(compact_json_preview);
                 let output_preview = text_content
-                    .map(|t| truncate_text(&sanitize_single_line(&t), 200))
+                    .map(|t| truncate_chars(&sanitize_single_line(&t), 200))
                     .or_else(|| raw_output.as_ref().map(compact_json_preview));
                 self.upsert_tool_call(
                     tool_call_id,
@@ -633,17 +634,7 @@ pub fn compact_json_preview(val: &Value) -> String {
         Value::String(s) => s.clone(),
         _ => serde_json::to_string(val).unwrap_or_default(),
     };
-    truncate_text(&sanitize_single_line(&raw), 160)
-}
-
-fn truncate_text(s: &str, max_chars: usize) -> String {
-    let single = s.replace('\n', " ");
-    if single.chars().count() <= max_chars {
-        single
-    } else {
-        let cut: String = single.chars().take(max_chars.saturating_sub(3)).collect();
-        format!("{cut}...")
-    }
+    truncate_chars(&sanitize_single_line(&raw), 160)
 }
 
 #[cfg(test)]

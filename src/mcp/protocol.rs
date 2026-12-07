@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::io_util::{BoundedReadError, read_bounded_line};
+use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::tools::{ToolError, ToolRegistry};
 use crate::repo::RepoContext;
 use anyhow::Result;
@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
-pub const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
+pub use crate::io_util::MAX_LINE_BYTES as MAX_RPC_LINE_BYTES;
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcIncoming {
@@ -39,7 +40,7 @@ where
     let registry = Arc::new(ToolRegistry::new(repo));
 
     loop {
-        let line = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES).await {
+        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
             Ok(Some(l)) => l,
             Ok(None) => break,
             Err(BoundedReadError::TooLong { max_bytes }) => {
