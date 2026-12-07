@@ -1,15 +1,16 @@
 # Status Bar Format
 
-The bottom status bar template is configured under `[status_bar]` in
-`./devacp.toml` or `~/.config/devacp/config.toml` using a tmux-style `format`
-string (see also [Configuration](configuration.md) and
-[Theme & Colors](theme.md)).
+The bottom status bar templates for Chat and Index views are configured under
+`[status_bar]` in `./devacp.toml` or `~/.config/devacp/config.toml` using
+tmux-style `chat_format` and `index_format` strings (see also
+[Configuration](configuration.md) and [Theme & Colors](theme.md)).
 
 Default configuration:
 
 ```toml
 [status_bar]
-format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}"
 ```
 
 Each variable automatically uses its corresponding color from `[theme]`, while
@@ -17,7 +18,7 @@ literal text and `" | "` separators use `theme.status_separator`. Invalid
 format templates (unknown variables, unclosed conditionals, control
 characters) are rejected at config load time.
 
-## Available Variables
+## Chat Variables (`chat_format`)
 
 | Variable | Output | `[theme]` Key |
 |---|---|---|
@@ -44,6 +45,23 @@ characters) are rejected at config load time.
 | `#{session}` | Session title when provided by the agent | `status_ctx` |
 | `#{thoughts}` | `"on"` when thinking blocks are shown, empty when hidden | `status_ctx` |
 
+## Index Variables (`index_format`)
+
+| Variable | Output | `[theme]` Key |
+|---|---|---|
+| `#{mode}` | Active index view: `Sessions` or `Memories` | `status_mode` |
+| `#{folder}` | Active repository filter (`All` or repository name) | `status_repo` |
+| `#{messages}` | Number of visible sessions or memory notes (`0`, `12`, ...) | `status_ctx` |
+| `#{sort}` | Active sort order label (`threads`, `date-desc`, `key`, ...) | `status_model` |
+| `#{del}` | Count of items marked for deletion (empty/falsy when `0`) | `status_busy` |
+| `#{limit}` | Active `Limit` filter query (empty when no filter is active) | `status_mode` |
+| `#{agent_status}` | Background ACP agent status (`idle`, `connecting...`, `ready`, ...) | `status_agent` |
+| `#{help}` | `<help_key>:help` (or `/help` if `help` is unbound) | `status_help` |
+| `#{help_key}` | Primary key label for the `help` action (empty if unbound) | `status_help` |
+
+Note that `0` evaluates to falsy in conditionals (`#{?var,...}`), so `#{?messages,...}`
+can toggle text depending on whether any sessions or memories are currently listed.
+
 ## Conditionals, Alignment & Escapes
 
 - **Conditionals:** `#{?var,then,else}` and shorthand `#{?var,then}` evaluate
@@ -60,16 +78,23 @@ characters) are rejected at config load time.
 
 ## Examples
 
-Minimal bar showing raw git branch and thoughts indicator:
+Minimal chat bar showing raw git branch and thoughts indicator:
 
 ```toml
 [status_bar]
-format = " #{?busy,#{spinner} STOP(#{cancel_key}),●} #{agent} [#{mode}]#{?git_branch, (#{git_branch}),}#{?mcp_calls, mcp:#{mcp_calls},}%= #{help}"
+chat_format = " #{?busy,#{spinner} STOP(#{cancel_key}),●} #{agent} [#{mode}]#{?git_branch, (#{git_branch}),}#{?mcp_calls, mcp:#{mcp_calls},}%= #{help}"
 ```
 
-Compact bar with idle/busy badge and centered session title:
+Compact chat bar with idle/busy badge and centered session title:
 
 ```toml
 [status_bar]
-format = " #{status} #{model}%=#{session}%=#{?ctx,#{ctx_pct} | ,}#{help} "
+chat_format = " #{status} #{model}%=#{session}%=#{?ctx,#{ctx_pct} | ,}#{help} "
+```
+
+Compact index bar highlighting empty vs non-empty views:
+
+```toml
+[status_bar]
+index_format = " #{mode} (#{folder}): #{?messages,#{messages} items,empty}#{?limit, [#{limit}],}%= #{help}"
 ```

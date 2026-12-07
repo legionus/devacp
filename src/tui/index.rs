@@ -142,10 +142,7 @@ impl IndexState {
 
     pub fn set_mode(&mut self, mode: IndexMode) {
         self.mode = mode;
-        self.status_flash = Some(match mode {
-            IndexMode::Sessions => "View: Sessions".to_string(),
-            IndexMode::Memories => "View: Memories".to_string(),
-        });
+        self.status_flash = None;
     }
 
     pub fn toggle_mode(&mut self) {

@@ -150,25 +150,30 @@ fn parses_and_validates_status_bar_in_config() {
         tmp.path(),
         r#"
 [status_bar]
-format = " #{agent} [#{mode}]%=#{help}"
+chat_format = " #{agent} [#{mode}]%=#{help}"
+index_format = " #{mode} | #{messages}%=#{help}"
 "#,
     )
     .unwrap();
 
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
-    assert_eq!(cfg.status_bar.format, crate::status_bar::StatusBarFormat::parse(" #{agent} [#{mode}]%=#{help}").unwrap());
+    assert_eq!(
+        cfg.status_bar.chat_format,
+        crate::status_bar::ChatStatusBarFormat::parse(" #{agent} [#{mode}]%=#{help}").unwrap()
+    );
+    assert_eq!(
+        cfg.status_bar.index_format,
+        crate::status_bar::IndexStatusBarFormat::parse(" #{mode} | #{messages}%=#{help}").unwrap()
+    );
 
-    let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        bad.path(),
-        r##"
-[status_bar]
-format = "#{unknown_var}"
-"##,
-    )
-    .unwrap();
-    let err_sb = AppConfig::from_file(bad.path()).is_err();
-    assert!(err_sb);
+    for bad_toml in [
+        "[status_bar]\nchat_format = \"#{unknown_var}\"\n",
+        "[status_bar]\nindex_format = \"#{ctx}\"\n",
+    ] {
+        let bad = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(bad.path(), bad_toml).unwrap();
+        assert!(AppConfig::from_file(bad.path()).is_err());
+    }
 }
 
 #[test]

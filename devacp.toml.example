@@ -68,14 +68,17 @@ modal_model = "cyan"
 modal_help = "cyan"
 modal_selected_fg = "black"
 
-# Optional tmux-style status bar format.
-# Variables: #{status}, #{spinner}, #{busy}, #{agent}, #{agent_version}, #{model}, #{mode},
-#            #{repo}, #{branch}, #{git_branch}, #{mcp}, #{mcp_mode}, #{mcp_calls},
-#            #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
-#            #{cancel_key}, #{session}, #{thoughts}
+# Optional tmux-style status bar formats (chat and index).
+# Chat variables: #{status}, #{spinner}, #{busy}, #{agent}, #{agent_version}, #{model},
+#   #{mode}, #{repo}, #{branch}, #{git_branch}, #{mcp}, #{mcp_mode}, #{mcp_calls},
+#   #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
+#   #{cancel_key}, #{session}, #{thoughts}
+# Index variables: #{mode}, #{folder}, #{messages}, #{sort}, #{del}, #{limit},
+#   #{agent_status}, #{help}, #{help_key}
 # Conditionals: #{?var,then,else} or #{?!var,then,else}; right-align separator: %=
 [status_bar]
-format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}"
 
 # Client-side session logging and agent session cleanup.
 # Sessions, events, threads (parent_session_id), and FTS5 search index are stored

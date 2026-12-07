@@ -294,7 +294,7 @@ fn renders_custom_status_bar_format_with_conditionals_and_right_alignment() {
     let (_tmp, mut app) = make_test_app();
     app.status_bar = toml::from_str(
         r#"
-format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
+chat_format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
 "#,
     )
     .unwrap();
@@ -426,7 +426,6 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
     );
     app.index.refresh(&store).unwrap();
     app.index.set_mode(IndexMode::Memories);
-    app.index.status_flash = None;
     app.index.tag_editing = true;
     app.index.tag_draft = "build, sqlite".into();
 
@@ -438,7 +437,10 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full.contains("[Memories | All]"), "missing mode pill: {full}");
+    assert!(
+        full.contains("Memories | All | 1 | sort:date-desc"),
+        "missing index status bar: {full}"
+    );
     assert!(full.contains("build-quirks"), "missing key column: {full}");
     assert!(full.contains("Bundled SQLite"), "missing title: {full}");
     assert!(full.contains("Tags: build, sqlite"), "missing tag bar: {full}");
@@ -455,4 +457,75 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
         .join("\n");
     assert!(viewer_full.contains("Memory: build-quirks"));
     assert!(viewer_full.contains("cargo test"));
+}
+
+#[test]
+fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
+    use crate::status_bar::StatusBarConfig;
+    use crate::tui::index::IndexMode;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+
+    let backend = TestBackend::new(100, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Empty Sessions view: no placeholder message, divider above status bar, count = 0
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let sess_full: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!sess_full.contains("No saved sessions"));
+    assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
+    let sess_status = row_text(terminal.backend().buffer(), 9);
+    assert!(
+        sess_status.starts_with(" Sessions | All | 0 | sort:threads | agent:idle"),
+        "got: {sess_status}"
+    );
+    assert!(sess_status.ends_with(" F1:help"), "got: {sess_status}");
+
+    // Empty Memories view: mutt-style empty body, divider above status bar, count = 0
+    app.index.set_mode(IndexMode::Memories);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let mem_full: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!mem_full.contains("No memory notes"));
+    assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
+    let mem_status = row_text(terminal.backend().buffer(), 9);
+    assert!(
+        mem_status.starts_with(" Memories | All | 0 | sort:date-desc | agent:idle"),
+        "got: {mem_status}"
+    );
+
+    // Switching back to Sessions updates status bar directly without "View:" flash
+    app.index.set_mode(IndexMode::Sessions);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let back_status = row_text(terminal.backend().buffer(), 9);
+    assert!(
+        back_status.starts_with(" Sessions | All | 0 | sort:threads | agent:idle"),
+        "got: {back_status}"
+    );
+    app.index.set_mode(IndexMode::Memories);
+
+    // Custom index_format with conditionals and %= right alignment
+    app.status_bar = toml::from_str(
+        r#"
+index_format = " #{mode} (#{folder}): #{?messages,#{messages},empty}%=#{help_key}"
+"#,
+    )
+    .unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let custom_status = row_text(terminal.backend().buffer(), 9);
+    assert!(custom_status.starts_with(" Memories (All): empty"), "got: {custom_status}");
+    assert!(custom_status.ends_with("F1"), "got: {custom_status}");
 }

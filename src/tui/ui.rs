@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::sanitize::sanitize_single_line;
-use crate::status_bar::{StatusBarContext, fg_style};
+use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 #[cfg(test)]
 pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
@@ -303,7 +303,11 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         show_thoughts: app.show_thoughts,
     };
 
-    let mut sections = app.status_bar.format.render_sections(&ctx, &app.theme);
+    let sections = app.status_bar.chat_format.render_sections(&ctx, &app.theme);
+    render_status_sections(frame, area, sections);
+}
+
+fn render_status_sections(frame: &mut Frame, area: Rect, mut sections: Vec<Vec<Span<'static>>>) {
     match sections.len() {
         0 => {}
         1 => {
@@ -934,12 +938,18 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 Constraint::Min(3),
                 Constraint::Length(1),
                 Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
             ])
             .split(area)
     } else {
         Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(3), Constraint::Length(1)])
+            .constraints([
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
             .split(area)
     };
 
@@ -962,10 +972,11 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     if show_prompt_bar {
+        render_divider(frame, v_chunks[1], &app.theme);
         if app.index.tag_editing {
             render_bottom_prompt(
                 frame,
-                v_chunks[1],
+                v_chunks[2],
                 &app.theme,
                 app.modal.is_none(),
                 "Tags: ",
@@ -980,7 +991,7 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
             };
             render_bottom_prompt(
                 frame,
-                v_chunks[1],
+                v_chunks[2],
                 &app.theme,
                 app.modal.is_none(),
                 "Limit: ",
@@ -988,9 +999,11 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 app.index.limit_editing,
             );
         }
-        render_index_status_bar(frame, v_chunks[2], app);
+        render_divider(frame, v_chunks[3], &app.theme);
+        render_index_status_bar(frame, v_chunks[4], app);
     } else {
-        render_index_status_bar(frame, v_chunks[1], app);
+        render_divider(frame, v_chunks[1], &app.theme);
+        render_index_status_bar(frame, v_chunks[2], app);
     }
 }
 
@@ -1153,16 +1166,6 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     if app.index.rows.is_empty() {
-        let msg = if app.index.limit_query.is_empty() {
-            "  No saved sessions yet. Press 'm' (or 'n') to start a new session."
-        } else {
-            "  No sessions match current Limit filter. Press 'l' to edit or clear filter."
-        };
-        lines.push(Line::default());
-        lines.push(Line::from(Span::styled(
-            msg,
-            fg_style(theme.system_text.color()),
-        )));
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
@@ -1301,16 +1304,6 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     if app.index.memory_rows.is_empty() {
-        let msg = if app.index.limit_query.is_empty() {
-            "  No memory notes stored yet. Use `devacp memory set` or let the agent call `repo_memory_save`."
-        } else {
-            "  No memory notes match current Limit filter. Press 'l' to edit or clear filter."
-        };
-        lines.push(Line::default());
-        lines.push(Line::from(Span::styled(
-            msg,
-            fg_style(theme.system_text.color()),
-        )));
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
@@ -1406,7 +1399,8 @@ fn render_bottom_prompt(
 fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
     if let Some(ref flash) = app.index.status_flash {
-        let clipped = truncate_chars(flash, area.width as usize);
+        let clean = sanitize_single_line(flash);
+        let clipped = truncate_chars(&clean, area.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 clipped,
@@ -1421,54 +1415,27 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         IndexMode::Sessions => "Sessions",
         IndexMode::Memories => "Memories",
     };
-    let folder_name = match &app.index.active_repo_filter {
-        Some(p) => p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("repo")
-            .to_string(),
-        None => "All".to_string(),
-    };
-    let marked = app.index.active_marked_count();
-    let del_part = if marked > 0 {
-        format!("  del:{marked}")
-    } else {
-        String::new()
-    };
-    let left_text = format!(
-        " [{mode_label} | {folder_name}] {} items  sort:{}{del_part}  agent:{}",
-        app.index.active_row_count(),
-        app.index.active_sort_label(),
-        app.agent_status
-    );
-    let help_key = app
-        .keybindings
-        .help
-        .primary_label()
-        .unwrap_or_else(|| "F1".to_string());
-    let right_text = format!(
-        "1/2/M:view Enter:open T:tags d:del l:limit o:sort c:repo {help_key}/?:help "
-    );
+    let folder_name = sanitize_single_line(match &app.index.active_repo_filter {
+        Some(p) => p.file_name().and_then(|n| n.to_str()).unwrap_or("repo"),
+        None => "All",
+    });
+    let limit_query = sanitize_single_line(&app.index.limit_query);
+    let agent_status = sanitize_single_line(&app.agent_status);
+    let help_label = app.keybindings.help.primary_label();
 
-    let left_w = left_text.chars().count();
-    let right_w = right_text.chars().count();
-    let area_w = area.width as usize;
-
-    let spans = if left_w + right_w < area_w {
-        let pad = " ".repeat(area_w - left_w - right_w);
-        vec![
-            Span::styled(left_text, fg_style(theme.status_agent.color())),
-            Span::raw(pad),
-            Span::styled(right_text, fg_style(theme.status_help.color())),
-        ]
-    } else {
-        vec![Span::styled(
-            truncate_chars(&left_text, area_w),
-            fg_style(theme.status_agent.color()),
-        )]
+    let ctx = IndexStatusBarContext {
+        mode: mode_label,
+        folder_name: &folder_name,
+        messages: app.index.active_row_count(),
+        sort: app.index.active_sort_label(),
+        marked_delete: app.index.active_marked_count(),
+        limit_query: &limit_query,
+        agent_status: &agent_status,
+        help_label: help_label.as_deref(),
     };
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let sections = app.status_bar.index_format.render_sections(&ctx, theme);
+    render_status_sections(frame, area, sections);
 }
 
 #[cfg(test)]

@@ -7,10 +7,18 @@ use ratatui::text::Span;
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const DEFAULT_STATUS_BAR_FORMAT: &str =
+pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
     " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}";
+pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
+    " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}";
 
 const MAX_PARSE_DEPTH: usize = 8;
+
+/// Template variable contract shared by chat and index status bar formats.
+pub trait FormatVar: Copy + Eq + std::fmt::Debug {
+    const DEFAULT_FORMAT: &'static str;
+    fn parse_var(name: &str) -> Result<Self>;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusVar {
@@ -68,26 +76,75 @@ impl StatusVar {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStatusVar {
+    Mode,
+    Messages,
+    Folder,
+    Sort,
+    Del,
+    Limit,
+    AgentStatus,
+    Help,
+    HelpKey,
+}
+
+impl IndexStatusVar {
+    pub fn parse(name: &str) -> Result<Self> {
+        match name.trim() {
+            "mode" => Ok(Self::Mode),
+            "messages" => Ok(Self::Messages),
+            "folder" => Ok(Self::Folder),
+            "sort" => Ok(Self::Sort),
+            "del" => Ok(Self::Del),
+            "limit" => Ok(Self::Limit),
+            "agent_status" => Ok(Self::AgentStatus),
+            "help" => Ok(Self::Help),
+            "help_key" => Ok(Self::HelpKey),
+            other => Err(anyhow!("Unknown index status bar variable '#{{{other}}}'")),
+        }
+    }
+}
+
+impl FormatVar for StatusVar {
+    const DEFAULT_FORMAT: &'static str = DEFAULT_CHAT_STATUS_BAR_FORMAT;
+
+    fn parse_var(name: &str) -> Result<Self> {
+        Self::parse(name)
+    }
+}
+
+impl FormatVar for IndexStatusVar {
+    const DEFAULT_FORMAT: &'static str = DEFAULT_INDEX_STATUS_BAR_FORMAT;
+
+    fn parse_var(name: &str) -> Result<Self> {
+        Self::parse(name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormatNode {
+pub enum FormatNode<V> {
     Literal(String),
-    Var(StatusVar),
+    Var(V),
     Conditional {
-        var: StatusVar,
+        var: V,
         negated: bool,
-        then_branch: Vec<FormatNode>,
-        else_branch: Vec<FormatNode>,
+        then_branch: Vec<FormatNode<V>>,
+        else_branch: Vec<FormatNode<V>>,
     },
     AlignSplit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusBarFormat {
+pub struct FormatTemplate<V> {
     raw: String,
-    nodes: Vec<FormatNode>,
+    nodes: Vec<FormatNode<V>>,
 }
 
-impl StatusBarFormat {
+pub type ChatStatusBarFormat = FormatTemplate<StatusVar>;
+pub type IndexStatusBarFormat = FormatTemplate<IndexStatusVar>;
+
+impl<V: FormatVar> FormatTemplate<V> {
     pub fn parse(raw: &str) -> Result<Self> {
         if raw.chars().any(|c| c.is_control()) {
             return Err(anyhow!(
@@ -95,7 +152,7 @@ impl StatusBarFormat {
             ));
         }
         let mut parser = Parser { src: raw, pos: 0 };
-        let (nodes, delim) = parser.parse_nodes(0, false)?;
+        let (nodes, delim) = parser.parse_nodes::<V>(0, false)?;
         if delim.is_some() {
             return Err(anyhow!(
                 "Invalid status bar format: unexpected delimiter in '{raw}'"
@@ -107,41 +164,62 @@ impl StatusBarFormat {
         })
     }
 
+    pub fn render_sections_with<F>(&self, theme: &Theme, eval: F) -> Vec<Vec<Span<'static>>>
+    where
+        F: Fn(V) -> (String, Style),
+    {
+        let mut sections: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+        let sep_style = fg_style(theme.status_separator.color());
+        eval_nodes(&self.nodes, &eval, sep_style, &mut sections);
+        sections
+    }
+}
+
+impl ChatStatusBarFormat {
     pub fn render_sections(
         &self,
         ctx: &StatusBarContext<'_>,
         theme: &Theme,
     ) -> Vec<Vec<Span<'static>>> {
-        let mut sections: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-        let sep_style = fg_style(theme.status_separator.color());
-        eval_nodes(&self.nodes, ctx, theme, sep_style, &mut sections);
-        sections
+        self.render_sections_with(theme, |var| eval_var(var, ctx, theme))
     }
 }
 
-impl Default for StatusBarFormat {
+impl IndexStatusBarFormat {
+    pub fn render_sections(
+        &self,
+        ctx: &IndexStatusBarContext<'_>,
+        theme: &Theme,
+    ) -> Vec<Vec<Span<'static>>> {
+        self.render_sections_with(theme, |var| eval_index_var(var, ctx, theme))
+    }
+}
+
+impl<V: FormatVar> Default for FormatTemplate<V> {
     fn default() -> Self {
-        Self::parse(DEFAULT_STATUS_BAR_FORMAT).expect("valid default status bar format")
+        Self::parse(V::DEFAULT_FORMAT).expect("valid default status bar format")
     }
 }
 
-impl Serialize for StatusBarFormat {
+impl<V> Serialize for FormatTemplate<V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.raw)
     }
 }
 
-impl<'de> Deserialize<'de> for StatusBarFormat {
+impl<'de, V: FormatVar> Deserialize<'de> for FormatTemplate<V> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
-        StatusBarFormat::parse(&s).map_err(de::Error::custom)
+        FormatTemplate::<V>::parse(&s).map_err(de::Error::custom)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct StatusBarConfig {
     #[serde(default)]
-    pub format: StatusBarFormat,
+    pub chat_format: ChatStatusBarFormat,
+    #[serde(default)]
+    pub index_format: IndexStatusBarFormat,
 }
 
 pub struct StatusBarContext<'a> {
@@ -162,6 +240,17 @@ pub struct StatusBarContext<'a> {
     pub usage_size: u64,
     pub session_title: Option<&'a str>,
     pub show_thoughts: bool,
+}
+
+pub struct IndexStatusBarContext<'a> {
+    pub mode: &'a str,
+    pub folder_name: &'a str,
+    pub messages: usize,
+    pub sort: &'a str,
+    pub marked_delete: usize,
+    pub limit_query: &'a str,
+    pub agent_status: &'a str,
+    pub help_label: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +275,7 @@ impl<'a> Parser<'a> {
         Some(ch)
     }
 
-    fn push_lit_char(nodes: &mut Vec<FormatNode>, ch: char) {
+    fn push_lit_char<V>(nodes: &mut Vec<FormatNode<V>>, ch: char) {
         if let Some(FormatNode::Literal(last)) = nodes.last_mut() {
             last.push(ch);
         } else {
@@ -194,11 +283,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_nodes(
+    fn parse_nodes<V: FormatVar>(
         &mut self,
         depth: usize,
         in_conditional: bool,
-    ) -> Result<(Vec<FormatNode>, Option<StopDelim>)> {
+    ) -> Result<(Vec<FormatNode<V>>, Option<StopDelim>)> {
         if depth > MAX_PARSE_DEPTH {
             return Err(anyhow!(
                 "Status bar format exceeds maximum nesting depth ({MAX_PARSE_DEPTH})"
@@ -250,12 +339,12 @@ impl<'a> Parser<'a> {
             }
             if self.rest().starts_with("#{?") {
                 self.pos += 3;
-                nodes.push(self.parse_conditional(depth + 1)?);
+                nodes.push(self.parse_conditional::<V>(depth + 1)?);
                 continue;
             }
             if self.rest().starts_with("#{") {
                 self.pos += 2;
-                nodes.push(self.parse_variable()?);
+                nodes.push(self.parse_variable::<V>()?);
                 continue;
             }
 
@@ -272,7 +361,7 @@ impl<'a> Parser<'a> {
         Ok((nodes, None))
     }
 
-    fn parse_variable(&mut self) -> Result<FormatNode> {
+    fn parse_variable<V: FormatVar>(&mut self) -> Result<FormatNode<V>> {
         let Some(end_rel) = self.rest().find('}') else {
             return Err(anyhow!(
                 "Unclosed variable interpolation '#{{...' in status bar format"
@@ -283,11 +372,11 @@ impl<'a> Parser<'a> {
         if name.trim().is_empty() {
             return Err(anyhow!("Empty variable name '#{{}}' in status bar format"));
         }
-        let var = StatusVar::parse(name)?;
+        let var = V::parse_var(name)?;
         Ok(FormatNode::Var(var))
     }
 
-    fn parse_conditional(&mut self, depth: usize) -> Result<FormatNode> {
+    fn parse_conditional<V: FormatVar>(&mut self, depth: usize) -> Result<FormatNode<V>> {
         let mut cond_end = None;
         for (idx, ch) in self.rest().char_indices() {
             if ch == ',' {
@@ -318,13 +407,13 @@ impl<'a> Parser<'a> {
                 "Empty condition variable in status bar format '#{{?...}}'"
             ));
         }
-        let var = StatusVar::parse(var_name)?;
+        let var = V::parse_var(var_name)?;
 
-        let (then_branch, delim) = self.parse_nodes(depth, true)?;
+        let (then_branch, delim) = self.parse_nodes::<V>(depth, true)?;
         let else_branch = match delim {
             Some(StopDelim::CloseBrace) => Vec::new(),
             Some(StopDelim::Comma) => {
-                let (els, delim2) = self.parse_nodes(depth, true)?;
+                let (els, delim2) = self.parse_nodes::<V>(depth, true)?;
                 match delim2 {
                     Some(StopDelim::CloseBrace) => els,
                     _ => {
@@ -350,13 +439,14 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn eval_nodes(
-    nodes: &[FormatNode],
-    ctx: &StatusBarContext<'_>,
-    theme: &Theme,
+fn eval_nodes<V: FormatVar, F>(
+    nodes: &[FormatNode<V>],
+    eval: &F,
     sep_style: Style,
     sections: &mut Vec<Vec<Span<'static>>>,
-) {
+) where
+    F: Fn(V) -> (String, Style),
+{
     for node in nodes {
         match node {
             FormatNode::Literal(text) => {
@@ -367,7 +457,7 @@ fn eval_nodes(
                 }
             }
             FormatNode::Var(var) => {
-                let (text, style) = eval_var(*var, ctx, theme);
+                let (text, style) = eval(*var);
                 if !text.is_empty()
                     && let Some(cur) = sections.last_mut()
                 {
@@ -380,16 +470,79 @@ fn eval_nodes(
                 then_branch,
                 else_branch,
             } => {
-                let (val, _) = eval_var(*var, ctx, theme);
+                let (val, _) = eval(*var);
                 let truthy = !val.is_empty() && val != "0";
                 let pick_then = if *negated { !truthy } else { truthy };
                 let branch = if pick_then { then_branch } else { else_branch };
-                eval_nodes(branch, ctx, theme, sep_style, sections);
+                eval_nodes(branch, eval, sep_style, sections);
             }
             FormatNode::AlignSplit => {
                 sections.push(Vec::new());
             }
         }
+    }
+}
+
+fn eval_help_var(help_label: Option<&str>, theme: &Theme) -> (String, Style) {
+    let label = match help_label {
+        Some(key) => format!("{key}:help"),
+        None => "/help".to_string(),
+    };
+    (
+        label,
+        fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn eval_help_key_var(help_label: Option<&str>, theme: &Theme) -> (String, Style) {
+    (
+        help_label.unwrap_or("").to_string(),
+        fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
+    )
+}
+
+fn eval_index_var(
+    var: IndexStatusVar,
+    ctx: &IndexStatusBarContext<'_>,
+    theme: &Theme,
+) -> (String, Style) {
+    match var {
+        IndexStatusVar::Mode => (
+            ctx.mode.to_string(),
+            fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+        ),
+        IndexStatusVar::Messages => (
+            ctx.messages.to_string(),
+            fg_style(theme.status_ctx.color()),
+        ),
+        IndexStatusVar::Folder => (
+            ctx.folder_name.to_string(),
+            fg_style(theme.status_repo.color()),
+        ),
+        IndexStatusVar::Sort => (
+            ctx.sort.to_string(),
+            fg_style(theme.status_model.color()),
+        ),
+        IndexStatusVar::Del => {
+            if ctx.marked_delete > 0 {
+                (
+                    ctx.marked_delete.to_string(),
+                    fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
+                )
+            } else {
+                (String::new(), Style::default())
+            }
+        }
+        IndexStatusVar::Limit => (
+            ctx.limit_query.to_string(),
+            fg_style(theme.status_mode.color()),
+        ),
+        IndexStatusVar::AgentStatus => (
+            ctx.agent_status.to_string(),
+            fg_style(theme.status_agent.color()),
+        ),
+        IndexStatusVar::Help => eval_help_var(ctx.help_label, theme),
+        IndexStatusVar::HelpKey => eval_help_key_var(ctx.help_label, theme),
     }
 }
 
@@ -539,20 +692,8 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 (String::new(), Style::default())
             }
         }
-        StatusVar::Help => {
-            let label = match ctx.help_label {
-                Some(key) => format!("{key}:help"),
-                None => "/help".to_string(),
-            };
-            (
-                label,
-                fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
-            )
-        }
-        StatusVar::HelpKey => (
-            ctx.help_label.unwrap_or("").to_string(),
-            fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
-        ),
+        StatusVar::Help => eval_help_var(ctx.help_label, theme),
+        StatusVar::HelpKey => eval_help_key_var(ctx.help_label, theme),
         StatusVar::CancelKey => (
             ctx.cancel_label.to_string(),
             fg_style(theme.status_busy.color()),
