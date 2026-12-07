@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use std::process::Command;
+
+fn init_temp_git_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["config", "user.name", "Test User"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn hi() {}\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["commit", "-m", "initial"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    dir
+}
+
+#[test]
+fn discovers_git_root_from_subdirectory() {
+    let dir = init_temp_git_repo();
+    let sub = dir.path().join("src");
+    let ctx = RepoContext::discover(Some(&sub)).unwrap();
+    assert!(ctx.is_git);
+    assert_eq!(ctx.root, std::fs::canonicalize(dir.path()).unwrap());
+    assert!(ctx.head_short.is_some());
+}
+
+#[test]
+fn falls_back_gracefully_for_non_git_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    assert!(!ctx.is_git);
+    assert_eq!(ctx.root, std::fs::canonicalize(dir.path()).unwrap());
+    assert!(ctx.branch.is_none());
+}
+
+#[test]
+fn rejects_path_traversal_outside_root() {
+    let dir = init_temp_git_repo();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+
+    assert!(ctx.resolve_safe_path("src/lib.rs").is_ok());
+    assert!(ctx.resolve_safe_path("../etc/passwd").is_err());
+    assert!(ctx.resolve_safe_path("/etc/passwd").is_err());
+    assert!(ctx.resolve_safe_path("src/../../outside.txt").is_err());
+    assert!(ctx.resolve_safe_path("src/\0bad").is_err());
+}
+
+#[test]
+fn detects_git_internal_paths_and_validates_revs() {
+    let dir = init_temp_git_repo();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+
+    let git_cfg = ctx.resolve_safe_path(".git/config").unwrap();
+    assert!(ctx.is_git_internal_path(&git_cfg));
+    let src_lib = ctx.resolve_safe_path("src/lib.rs").unwrap();
+    assert!(!ctx.is_git_internal_path(&src_lib));
+
+    assert!(RepoContext::validate_git_rev("HEAD~1").is_ok());
+    assert!(RepoContext::validate_git_rev("main..HEAD").is_ok());
+    assert!(RepoContext::validate_git_rev("v1.0.0").is_ok());
+
+    assert!(RepoContext::validate_git_rev("").is_err());
+    assert!(RepoContext::validate_git_rev("--output=/tmp/pwn").is_err());
+    assert!(RepoContext::validate_git_rev("--no-index").is_err());
+    assert!(RepoContext::validate_git_rev("HEAD --help").is_err());
+    assert!(RepoContext::validate_git_rev("HEAD\n--flag").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_escaping_root_for_existing_and_missing_targets() {
+    let dir = init_temp_git_repo();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "top-secret").unwrap();
+
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("escape_link")).unwrap();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+
+    assert!(ctx.resolve_safe_path("escape_link/secret.txt").is_err());
+    assert!(ctx.resolve_safe_path("escape_link/nonexistent.txt").is_err());
+}

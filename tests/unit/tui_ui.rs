@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::acp::protocol::{AgentInfo, ModeInfo, ModelInfo, SessionModelsState, SessionModesState};
+use crate::repo::RepoContext;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use serde_json::Value;
+
+fn make_test_app() -> (tempfile::TempDir, AppState) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = crate::acp::protocol::InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "OpenCode".into(),
+            version: Some("2.4.5".into()),
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = crate::acp::protocol::SessionNewResult {
+        session_id: "ses_1".into(),
+        models: Some(SessionModelsState {
+            available_models: vec![ModelInfo {
+                model_id: "opencode/big-pickle".into(),
+                name: "Big Pickle".into(),
+                description: None,
+            }],
+            current_model_id: Some("opencode/big-pickle".into()),
+        }),
+        modes: Some(SessionModesState {
+            current_mode_id: Some("build".into()),
+            available_modes: vec![ModeInfo {
+                id: "build".into(),
+                name: "Build".into(),
+                description: None,
+            }],
+        }),
+        config_options: vec![],
+        meta: None,
+    };
+    let app = AppState::new(repo, "opencode".into(), &init, &sess, "http".into());
+    (tmp, app)
+}
+
+fn row_text(buf: &Buffer, y: u16) -> String {
+    (0..buf.area.width)
+        .map(|x| buf[(x, y)].symbol())
+        .collect::<String>()
+}
+
+#[test]
+fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::UserMessage("hello user".into()));
+    app.items.push(ChatItem::ThoughtBlock("thinking step".into()));
+    app.items.push(ChatItem::AssistantMessage("hello agent".into()));
+    app.usage_used = 9_300;
+    app.usage_size = 1_000_000;
+    app.input = "next prompt".into();
+    app.cursor_chars = app.input.chars().count();
+
+    let backend = TestBackend::new(120, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let cursor_pos = terminal.get_cursor_position().ok();
+
+    let buf = terminal.backend().buffer();
+
+    // Transcript starts at row 0 (no top header, no borders)
+    let y0 = row_text(buf, 0);
+    assert!(y0.starts_with("  hello user"));
+    assert_eq!(buf[(0, 0)].bg, Color::Green);
+
+    // Row 2: ThoughtBlock with DarkGray gutter and normal text color
+    let y2 = row_text(buf, 2);
+    assert!(y2.starts_with("  thinking step"));
+    assert_eq!(buf[(0, 2)].bg, Color::DarkGray);
+    assert_eq!(buf[(2, 2)].fg, Color::Reset);
+
+    // Row 4: AssistantMessage with Cyan gutter
+    let y4 = row_text(buf, 4);
+    assert!(y4.starts_with("  hello agent"));
+    assert_eq!(buf[(0, 4)].bg, Color::Cyan);
+
+    // Horizontal rules above (row 16) and below (row 18) Prompt (row 17)
+    assert!(row_text(buf, 16).chars().all(|c| c == '─'));
+
+    let prompt_row = row_text(buf, 17);
+    assert!(prompt_row.starts_with("  next prompt"));
+    assert_eq!(buf[(0, 17)].bg, Color::Green);
+    assert_eq!(cursor_pos.map(|p| (p.x, p.y)), Some((2 + 11, 17)));
+
+    assert!(row_text(buf, 18).chars().all(|c| c == '─'));
+
+    // Status bar at row 19
+    let status = row_text(buf, 19);
+    assert!(status.contains("OpenCode"));
+    assert!(status.contains("opencode/big-pickle"));
+    assert!(status.contains("mode:build"));
+    assert!(status.contains("MCP:devacp-repo(http)"));
+    assert!(status.contains("ctx:9.3k/1.0M"));
+    assert!(status.contains("F1:help"));
+    assert!(!status.contains("PgUp/PgDn:scroll"));
+}
+
+#[test]
+fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::ThoughtBlock("secret thought".into()));
+    app.items.push(ChatItem::AssistantMessage("visible reply".into()));
+    app.show_thoughts = false;
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!full.contains("secret thought"));
+    assert!(full.contains("visible reply"));
+
+    app.modal = Some(ActiveModal::Help);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_full.contains("Keybindings:"));
+    assert!(help_full.contains("Left Gutter Colors:"));
+    assert!(help_full.contains("F1"));
+}
+
+#[test]
+fn formats_compact_tokens_cleanly() {
+    assert_eq!(format_compact_tokens(500), "500");
+    assert_eq!(format_compact_tokens(9_300), "9.3k");
+    assert_eq!(format_compact_tokens(1_048_576), "1.0M");
+}

@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use crate::io_util::{BoundedReadError, read_bounded_line};
+use crate::mcp::tools::{ToolError, ToolRegistry};
+use crate::repo::RepoContext;
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcIncoming {
+    #[allow(dead_code)]
+    jsonrpc: Option<String>,
+    #[serde(default)]
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Option<Value>,
+}
+
+pub async fn run_mcp_stdio(repo: RepoContext) -> Result<()> {
+    let stdin = tokio::io::stdin();
+    let stdout = tokio::io::stdout();
+    run_mcp_io(repo, BufReader::new(stdin), stdout).await
+}
+
+pub async fn run_mcp_io<R, W>(repo: RepoContext, mut reader: R, mut writer: W) -> Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let registry = Arc::new(ToolRegistry::new(repo));
+
+    loop {
+        let line = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES).await {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(BoundedReadError::TooLong { max_bytes }) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": {
+                        "code": -32600,
+                        "message": format!("Invalid Request: line exceeds {max_bytes} bytes")
+                    }
+                });
+                write_json_line(&mut writer, &err_resp).await?;
+                continue;
+            }
+            Err(BoundedReadError::Io(e)) => return Err(e.into()),
+        };
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some(response) = process_jsonrpc_message(Arc::clone(&registry), trimmed).await {
+            write_json_line(&mut writer, &response).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Process a single JSON-RPC 2.0 request/notification payload.
+/// Returns `None` for notifications (requests without `id`), or `Some(response)` for requests/errors.
+pub async fn process_jsonrpc_message(registry: Arc<ToolRegistry>, raw: &str) -> Option<Value> {
+    let req: JsonRpcIncoming = match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(e) => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": {
+                    "code": -32700,
+                    "message": format!("Parse error: {e}")
+                }
+            }));
+        }
+    };
+
+    let Some(id) = req.id else {
+        tracing::debug!("MCP notification: {}", req.method);
+        return None;
+    };
+
+    Some(handle_request(registry, id, &req.method, req.params).await)
+}
+
+async fn write_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> Result<()> {
+    let serialized = serde_json::to_string(value)?;
+    writer.write_all(serialized.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn handle_request(
+    registry: Arc<ToolRegistry>,
+    id: Value,
+    method: &str,
+    params: Option<Value>,
+) -> Value {
+    match method {
+        "initialize" => {
+            let requested_version = params
+                .as_ref()
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+            let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested_version) {
+                requested_version
+            } else {
+                DEFAULT_PROTOCOL_VERSION
+            };
+
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "devacp-repo",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, and inspect git state/history/related files with repo_git_* and repo_related_files."
+                }
+            })
+        }
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "tools/list" => {
+            let tools: Vec<Value> = registry
+                .descriptors()
+                .into_iter()
+                .map(|d| {
+                    json!({
+                        "name": d.name,
+                        "description": d.description,
+                        "inputSchema": d.input_schema
+                    })
+                })
+                .collect();
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": tools
+                }
+            })
+        }
+        "tools/call" => {
+            let params_val = params.unwrap_or_else(|| json!({}));
+            let tool_name = params_val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let args = params_val
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            if tool_name.is_empty() {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": "Missing tool 'name' in tools/call"
+                    }
+                });
+            }
+
+            let reg = Arc::clone(&registry);
+            let name_for_task = tool_name.clone();
+            let res = tokio::task::spawn_blocking(move || reg.call_tool(&name_for_task, args)).await;
+
+            match res {
+                Ok(Ok(text)) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false
+                    }
+                }),
+                Ok(Err(ToolError::UnknownTool(n))) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("Unknown tool: {n}")
+                    }
+                }),
+                Ok(Err(ToolError::InvalidArgs(msg))) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": format!("Invalid arguments for '{tool_name}': {msg}") }],
+                        "isError": true
+                    }
+                }),
+                Ok(Err(ToolError::Execution(msg))) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": msg }],
+                        "isError": true
+                    }
+                }),
+                Err(join_err) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32603,
+                        "message": format!("Tool execution panicked: {join_err}")
+                    }
+                }),
+            }
+        }
+        other => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": format!("Method not found: {other}")
+            }
+        }),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/mcp_protocol.rs"]
+mod tests;

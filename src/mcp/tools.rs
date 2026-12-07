@@ -1,0 +1,1335 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use crate::mcp::symbols::{
+    SymbolInfo, extract_file_symbols, find_symbol_in_file, is_supported_symbol_file,
+};
+use crate::repo::RepoContext;
+use grep_regex::RegexMatcherBuilder;
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use ignore::WalkBuilder;
+use ignore::overrides::OverrideBuilder;
+use regex::Regex;
+use schemars::{JsonSchema, schema_for};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct ToolDescriptor {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+}
+
+#[derive(Debug)]
+pub enum ToolError {
+    UnknownTool(String),
+    InvalidArgs(String),
+    Execution(String),
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ToolError::UnknownTool(n) => write!(f, "Unknown tool: {n}"),
+            ToolError::InvalidArgs(msg) => write!(f, "Invalid arguments: {msg}"),
+            ToolError::Execution(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RepoOverviewArgs {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoTreeArgs {
+    /// Subdirectory relative to repository root (defaults to repository root).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Maximum directory traversal depth (default: 3).
+    #[serde(default = "default_tree_depth")]
+    pub max_depth: usize,
+    /// Optional glob filter (e.g. "*.rs", "src/**").
+    #[serde(default)]
+    pub glob: Option<String>,
+    /// Maximum number of entries to return (default: 200).
+    #[serde(default = "default_tree_entries")]
+    pub max_entries: usize,
+}
+
+fn default_tree_depth() -> usize {
+    3
+}
+fn default_tree_entries() -> usize {
+    200
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoSearchArgs {
+    /// Search pattern (literal text by default, or regex when is_regex=true).
+    pub query: String,
+    /// Treat query as a regular expression (default: false).
+    #[serde(default)]
+    pub is_regex: bool,
+    /// Case-sensitive matching (default: false).
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// Subdirectory or file relative to repository root.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Optional glob filter (e.g. "*.rs", "src/**").
+    #[serde(default)]
+    pub glob: Option<String>,
+    /// Number of context lines around each match (default: 2).
+    #[serde(default = "default_context_lines")]
+    pub context_lines: usize,
+    /// Maximum number of matching lines to return (default: 50).
+    #[serde(default = "default_max_matches")]
+    pub max_matches: usize,
+    /// Only return matching file paths instead of matching lines (default: false).
+    #[serde(default)]
+    pub files_only: bool,
+}
+
+fn default_context_lines() -> usize {
+    2
+}
+fn default_max_matches() -> usize {
+    50
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoSymbolsArgs {
+    /// File or directory path relative to repository root.
+    pub path: String,
+    /// Optional case-insensitive filter for symbol names.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Maximum symbol nesting depth to print (default: 2).
+    #[serde(default = "default_symbol_depth")]
+    pub max_depth: usize,
+}
+
+fn default_symbol_depth() -> usize {
+    2
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoReadContextArgs {
+    /// File path relative to repository root.
+    pub path: String,
+    /// 1-based start line (optional; ignored if symbol is specified).
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// 1-based inclusive end line (optional).
+    #[serde(default)]
+    pub end_line: Option<usize>,
+    /// Symbol name (or Parent::child) to locate and read with context.
+    #[serde(default)]
+    pub symbol: Option<String>,
+    /// Extra context lines before/after symbol or range (default: 5).
+    #[serde(default = "default_read_context")]
+    pub context_lines: usize,
+    /// Maximum lines to return (default: 250).
+    #[serde(default = "default_max_read_lines")]
+    pub max_lines: usize,
+}
+
+fn default_read_context() -> usize {
+    5
+}
+fn default_max_read_lines() -> usize {
+    250
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoGitStatusArgs {
+    /// Include `git diff --stat` summary for modified files (default: true).
+    #[serde(default = "default_true")]
+    pub include_stat: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoGitDiffArgs {
+    /// Show staged changes (`--cached`) instead of unstaged changes (default: false).
+    #[serde(default)]
+    pub staged: bool,
+    /// Optional base revision or range (e.g. "HEAD~1", "main..HEAD").
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Optional relative path filter.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Maximum diff lines to return before truncating (default: 300).
+    #[serde(default = "default_diff_lines")]
+    pub max_lines: usize,
+}
+
+fn default_diff_lines() -> usize {
+    300
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoGitLogArgs {
+    /// Maximum number of commits to show (default: 15).
+    #[serde(default = "default_log_limit")]
+    pub limit: usize,
+    /// Optional relative path to filter commit history.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Optional commit message substring/regex filter (`--grep`).
+    #[serde(default)]
+    pub grep: Option<String>,
+    /// Include changed files summary per commit (default: false).
+    #[serde(default)]
+    pub stat: bool,
+}
+
+fn default_log_limit() -> usize {
+    15
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoRelatedFilesArgs {
+    /// File path relative to repository root.
+    pub path: String,
+    /// Maximum related files to return (default: 15).
+    #[serde(default = "default_related_limit")]
+    pub max_results: usize,
+}
+
+fn default_related_limit() -> usize {
+    15
+}
+
+pub struct ToolRegistry {
+    repo: RepoContext,
+}
+
+impl ToolRegistry {
+    pub fn new(repo: RepoContext) -> Self {
+        Self { repo }
+    }
+
+    pub fn descriptors(&self) -> Vec<ToolDescriptor> {
+        vec![
+            ToolDescriptor {
+                name: "repo_overview",
+                description: "Get a concise overview of the repository: git root, branch, HEAD, dirty summary, language/extension breakdown, key manifest files, and top-level directory structure.",
+                input_schema: schema_json::<RepoOverviewArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_tree",
+                description: "List files and directories respecting .gitignore with depth, glob, and entry limits.",
+                input_schema: schema_json::<RepoTreeArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_search",
+                description: "Fast .gitignore-aware ripgrep search across the repository with optional regex, glob, context lines, and files_only mode.",
+                input_schema: schema_json::<RepoSearchArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_symbols",
+                description: "Extract structural code symbols (functions, structs, classes, traits, methods, headings) with line ranges from a file or directory using tree-sitter.",
+                input_schema: schema_json::<RepoSymbolsArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_read_context",
+                description: "Read a targeted line range or symbol definition from a file with line numbers, avoiding loading whole large files into context.",
+                input_schema: schema_json::<RepoReadContextArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_status",
+                description: "Show current git branch, ahead/behind tracking status, staged/unstaged/untracked files, and optional diff stat.",
+                input_schema: schema_json::<RepoGitStatusArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_diff",
+                description: "Show unified git diff for unstaged, staged, or revision-compared changes, optionally filtered by path and capped in lines.",
+                input_schema: schema_json::<RepoGitDiffArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_log",
+                description: "Show recent git commit history, optionally filtered by file path or commit message.",
+                input_schema: schema_json::<RepoGitLogArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_related_files",
+                description: "Find files related to a given file via local imports/modules, reverse references in the repo, and git co-change history.",
+                input_schema: schema_json::<RepoRelatedFilesArgs>(),
+            },
+        ]
+    }
+
+    pub fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
+        let normalized_args = if args.is_null() { json!({}) } else { args };
+        match name {
+            "repo_overview" => {
+                let parsed: RepoOverviewArgs = parse_args(normalized_args)?;
+                self.repo_overview(parsed)
+            }
+            "repo_tree" => {
+                let parsed: RepoTreeArgs = parse_args(normalized_args)?;
+                self.repo_tree(parsed)
+            }
+            "repo_search" => {
+                let parsed: RepoSearchArgs = parse_args(normalized_args)?;
+                self.repo_search(parsed)
+            }
+            "repo_symbols" => {
+                let parsed: RepoSymbolsArgs = parse_args(normalized_args)?;
+                self.repo_symbols(parsed)
+            }
+            "repo_read_context" => {
+                let parsed: RepoReadContextArgs = parse_args(normalized_args)?;
+                self.repo_read_context(parsed)
+            }
+            "repo_git_status" => {
+                let parsed: RepoGitStatusArgs = parse_args(normalized_args)?;
+                self.repo_git_status(parsed)
+            }
+            "repo_git_diff" => {
+                let parsed: RepoGitDiffArgs = parse_args(normalized_args)?;
+                self.repo_git_diff(parsed)
+            }
+            "repo_git_log" => {
+                let parsed: RepoGitLogArgs = parse_args(normalized_args)?;
+                self.repo_git_log(parsed)
+            }
+            "repo_related_files" => {
+                let parsed: RepoRelatedFilesArgs = parse_args(normalized_args)?;
+                self.repo_related_files(parsed)
+            }
+            _ => Err(ToolError::UnknownTool(name.to_string())),
+        }
+    }
+
+    fn repo_overview(&self, _args: RepoOverviewArgs) -> Result<String, ToolError> {
+        let mut out = String::new();
+        writeln!(out, "Repository: {}", self.repo.root.display()).unwrap();
+        writeln!(out, "Git repo: {}", self.repo.is_git).unwrap();
+        if self.repo.is_git {
+            let branch = self
+                .repo
+                .run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let head = self
+                .repo
+                .run_git(&["rev-parse", "--short", "HEAD"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "unborn".into());
+            let porcelain = self
+                .repo
+                .run_git(&["status", "--porcelain=v1"])
+                .unwrap_or_default();
+            let dirty_count = porcelain.lines().filter(|l| !l.is_empty()).count();
+            writeln!(
+                out,
+                "Branch: {branch} | HEAD: {head} | Dirty entries: {dirty_count}"
+            )
+            .unwrap();
+        }
+
+        let mut ext_counts: HashMap<String, usize> = HashMap::new();
+        let mut total_files = 0usize;
+        let mut manifests = Vec::new();
+        let manifest_names: HashSet<&str> = [
+            "Cargo.toml",
+            "package.json",
+            "pyproject.toml",
+            "requirements.txt",
+            "go.mod",
+            "Makefile",
+            "CMakeLists.txt",
+            "Dockerfile",
+            "docker-compose.yml",
+            "README.md",
+            "devacp.toml",
+            "devacp.toml.example",
+        ]
+        .into_iter()
+        .collect();
+
+        for entry in WalkBuilder::new(&self.repo.root)
+            .hidden(false)
+            .filter_entry(|e| e.file_name() != ".git")
+            .build()
+            .flatten()
+        {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            total_files += 1;
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && manifest_names.contains(name)
+                && let Ok(rel) = path.strip_prefix(&self.repo.root)
+                && rel.components().count() <= 2
+            {
+                manifests.push(rel.to_string_lossy().into_owned());
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{}", e.to_ascii_lowercase()))
+                .unwrap_or_else(|| "(no ext)".to_string());
+            *ext_counts.entry(ext).or_insert(0) += 1;
+        }
+
+        let mut sorted_exts: Vec<(String, usize)> = ext_counts.into_iter().collect();
+        sorted_exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        writeln!(out, "Indexed files: {total_files}").unwrap();
+        if !sorted_exts.is_empty() {
+            let top_exts: Vec<String> = sorted_exts
+                .into_iter()
+                .take(10)
+                .map(|(ext, cnt)| format!("{ext}: {cnt}"))
+                .collect();
+            writeln!(out, "Top extensions: {}", top_exts.join(", ")).unwrap();
+        }
+        manifests.sort();
+        if !manifests.is_empty() {
+            writeln!(out, "Key files: {}", manifests.join(", ")).unwrap();
+        }
+
+        writeln!(out, "\nTop-level structure (depth <= 2):").unwrap();
+        let tree = self.build_tree(&self.repo.root, 2, None, 80)?;
+        out.push_str(&tree);
+        Ok(out)
+    }
+
+    fn resolve_public_repo_path(&self, raw: &str) -> Result<PathBuf, ToolError> {
+        let resolved = self
+            .repo
+            .resolve_safe_path(raw)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        if self.repo.is_git_internal_path(&resolved) {
+            return Err(ToolError::Execution(
+                "Access to .git internals is not permitted".to_string(),
+            ));
+        }
+        Ok(resolved)
+    }
+
+    fn read_bounded_file(&self, path: &Path) -> Result<String, ToolError> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| ToolError::Execution(format!("Failed to stat file: {e}")))?;
+        if meta.len() > MAX_READ_FILE_BYTES {
+            return Err(ToolError::Execution(format!(
+                "File '{}' ({} bytes) exceeds maximum read limit of {} bytes",
+                self.repo.relative_display(path),
+                meta.len(),
+                MAX_READ_FILE_BYTES
+            )));
+        }
+        std::fs::read_to_string(path)
+            .map_err(|e| ToolError::Execution(format!("Failed to read file: {e}")))
+    }
+
+    fn repo_tree(&self, args: RepoTreeArgs) -> Result<String, ToolError> {
+        let base = match args.path.as_deref() {
+            Some(p) => self.resolve_public_repo_path(p)?,
+            None => self.repo.root.clone(),
+        };
+        if !base.exists() {
+            return Err(ToolError::Execution(format!(
+                "Path does not exist: {}",
+                self.repo.relative_display(&base)
+            )));
+        }
+        let max_depth = args.max_depth.clamp(1, 16);
+        let max_entries = args.max_entries.clamp(1, 1000);
+        self.build_tree(&base, max_depth, args.glob.as_deref(), max_entries)
+    }
+
+    fn build_tree(
+        &self,
+        base: &Path,
+        max_depth: usize,
+        glob: Option<&str>,
+        max_entries: usize,
+    ) -> Result<String, ToolError> {
+        let mut builder = WalkBuilder::new(base);
+        builder
+            .max_depth(Some(max_depth))
+            .hidden(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| e.file_name() != ".git");
+
+        if let Some(g) = glob {
+            let mut ov = OverrideBuilder::new(base);
+            ov.add(g)
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            let built = ov
+                .build()
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            builder.overrides(built);
+        }
+
+        let mut lines = Vec::new();
+        let mut truncated = false;
+        for entry in builder.build().flatten() {
+            if entry.depth() == 0 {
+                continue;
+            }
+            if lines.len() >= max_entries {
+                truncated = true;
+                break;
+            }
+            let rel = self.repo.relative_display(entry.path());
+            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+            let indent = "  ".repeat(entry.depth().saturating_sub(1));
+            let name = entry.file_name().to_string_lossy();
+            if is_dir {
+                lines.push(format!("{indent}{name}/  ({rel})"));
+            } else {
+                lines.push(format!("{indent}{name}  ({rel})"));
+            }
+        }
+
+        if lines.is_empty() {
+            return Ok("(no matching entries)\n".to_string());
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        if truncated {
+            writeln!(
+                out,
+                "... truncated at {max_entries} entries (pass path/glob/max_depth to narrow)"
+            )
+            .unwrap();
+        }
+        Ok(out)
+    }
+
+    fn repo_search(&self, args: RepoSearchArgs) -> Result<String, ToolError> {
+        if args.query.is_empty() {
+            return Err(ToolError::InvalidArgs("query cannot be empty".into()));
+        }
+        let target = match args.path.as_deref() {
+            Some(p) => self.resolve_public_repo_path(p)?,
+            None => self.repo.root.clone(),
+        };
+        if !target.exists() {
+            return Err(ToolError::Execution(format!(
+                "Search path does not exist: {}",
+                self.repo.relative_display(&target)
+            )));
+        }
+
+        let pattern = if args.is_regex {
+            args.query.clone()
+        } else {
+            regex::escape(&args.query)
+        };
+        let matcher = RegexMatcherBuilder::new()
+            .case_insensitive(!args.case_sensitive)
+            .build(&pattern)
+            .map_err(|e| ToolError::InvalidArgs(format!("Invalid search pattern: {e}")))?;
+
+        let mut walker = WalkBuilder::new(&target);
+        walker
+            .hidden(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| e.file_name() != ".git");
+
+        if let Some(g) = args.glob.as_deref() {
+            let mut ov = OverrideBuilder::new(&target);
+            ov.add(g)
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            let built = ov
+                .build()
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            walker.overrides(built);
+        }
+
+        let max_matches = args.max_matches.clamp(1, 500);
+        let context_lines = if args.files_only {
+            0
+        } else {
+            args.context_lines.min(10)
+        };
+
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .before_context(context_lines)
+            .after_context(context_lines)
+            .build();
+
+        let mut total_matches = 0usize;
+        let mut matched_files: Vec<(String, usize)> = Vec::new();
+        let mut output_blocks: Vec<String> = Vec::new();
+        let mut truncated = false;
+
+        for entry in walker.build().flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            if total_matches >= max_matches {
+                truncated = true;
+                break;
+            }
+            let rel = self.repo.relative_display(entry.path());
+            let remaining = max_matches - total_matches;
+            let mut collector = MatchCollector {
+                files_only: args.files_only,
+                remaining,
+                match_count: 0,
+                lines: Vec::new(),
+            };
+            if let Err(err) = searcher.search_path(&matcher, entry.path(), &mut collector) {
+                tracing::debug!("Skipping {}: {}", rel, err);
+                continue;
+            }
+            if collector.match_count > 0 {
+                total_matches += collector.match_count;
+                matched_files.push((rel.clone(), collector.match_count));
+                if !args.files_only {
+                    output_blocks.push(format!("=== {rel} ===\n{}", collector.lines.join("\n")));
+                }
+            }
+        }
+
+        if total_matches == 0 {
+            return Ok(format!("No matches for '{}'.", args.query));
+        }
+
+        let mut out = String::new();
+        if args.files_only {
+            writeln!(
+                out,
+                "Matching files ({} files, {} matches):",
+                matched_files.len(),
+                total_matches
+            )
+            .unwrap();
+            for (file, count) in matched_files {
+                writeln!(out, "  {file} ({count})").unwrap();
+            }
+        } else {
+            writeln!(
+                out,
+                "Found {total_matches} matches across {} files:",
+                matched_files.len()
+            )
+            .unwrap();
+            out.push_str(&output_blocks.join("\n\n"));
+            out.push('\n');
+        }
+
+        if truncated {
+            writeln!(
+                out,
+                "\n... truncated at {max_matches} matches (narrow with path or glob)"
+            )
+            .unwrap();
+        }
+        Ok(out)
+    }
+
+    fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<String, ToolError> {
+        let target = self.resolve_public_repo_path(&args.path)?;
+        if !target.exists() {
+            return Err(ToolError::Execution(format!(
+                "Path does not exist: {}",
+                self.repo.relative_display(&target)
+            )));
+        }
+
+        let max_depth = args.max_depth.clamp(1, 6);
+        let query_lower = args
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_lowercase);
+
+        if target.is_file() {
+            let content = self.read_bounded_file(&target)?;
+            let syms = extract_file_symbols(&target, &content);
+            let rel = self.repo.relative_display(&target);
+            return Ok(format_symbols_output(
+                &[(rel, syms)],
+                query_lower.as_deref(),
+                max_depth,
+                false,
+            ));
+        }
+
+        let mut results: Vec<(String, Vec<SymbolInfo>)> = Vec::new();
+        let mut truncated = false;
+        let max_files = 25usize;
+
+        for entry in WalkBuilder::new(&target)
+            .hidden(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| e.file_name() != ".git")
+            .build()
+            .flatten()
+        {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            if !is_supported_symbol_file(entry.path()) {
+                continue;
+            }
+            let Ok(content) = self.read_bounded_file(entry.path()) else {
+                continue;
+            };
+            let syms = extract_file_symbols(entry.path(), &content);
+            if syms.is_empty() {
+                continue;
+            }
+            if let Some(q) = query_lower.as_deref()
+                && !symbols_match_query(&syms, q)
+            {
+                continue;
+            }
+            if results.len() >= max_files {
+                truncated = true;
+                break;
+            }
+            results.push((self.repo.relative_display(entry.path()), syms));
+        }
+
+        Ok(format_symbols_output(
+            &results,
+            query_lower.as_deref(),
+            max_depth,
+            truncated,
+        ))
+    }
+
+    fn repo_read_context(&self, args: RepoReadContextArgs) -> Result<String, ToolError> {
+        let target = self.resolve_public_repo_path(&args.path)?;
+        if !target.is_file() {
+            return Err(ToolError::Execution(format!(
+                "File does not exist: {}",
+                self.repo.relative_display(&target)
+            )));
+        }
+        let content = self.read_bounded_file(&target)?;
+        let lines: Vec<&str> = content.lines().collect();
+        let total_lines = lines.len();
+        let rel = self.repo.relative_display(&target);
+        if total_lines == 0 {
+            return Ok(format!("{rel} (empty file, 0 lines)"));
+        }
+
+        let max_lines = args.max_lines.clamp(1, 500);
+        let ctx = args.context_lines.min(50);
+
+        let (start_1, end_1, note) = if let Some(sym_name) = args
+            .symbol
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let sym = find_symbol_in_file(&target, &content, sym_name).ok_or_else(|| {
+                ToolError::Execution(format!("Symbol '{sym_name}' not found in {rel}"))
+            })?;
+            let s = sym.start_line.saturating_sub(ctx).max(1);
+            let e = (sym.end_line + ctx).min(total_lines);
+            let clamped_e = e.min(s + max_lines - 1);
+            (
+                s,
+                clamped_e,
+                format!(
+                    "symbol {} ({}, lines {}-{})",
+                    sym.name, sym.kind, sym.start_line, sym.end_line
+                ),
+            )
+        } else {
+            let s = args.start_line.unwrap_or(1).max(1).min(total_lines);
+            let raw_end = args.end_line.unwrap_or(s + max_lines - 1).max(s);
+            let e = raw_end.min(total_lines).min(s + max_lines - 1);
+            (s, e, format!("lines {s}-{e}"))
+        };
+
+        let mut out = String::new();
+        writeln!(out, "{rel} [{note} | total {total_lines} lines]:").unwrap();
+        for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
+            let line_no = idx + 1;
+            writeln!(out, "{line_no:>5} | {text}").unwrap();
+        }
+        if end_1 < total_lines && args.symbol.is_none() && args.end_line.is_none() {
+            writeln!(
+                out,
+                "... ({} more lines; specify start_line/end_line to continue)",
+                total_lines - end_1
+            )
+            .unwrap();
+        }
+        Ok(out)
+    }
+
+    fn repo_git_status(&self, args: RepoGitStatusArgs) -> Result<String, ToolError> {
+        let raw = self
+            .repo
+            .run_git(&["status", "--porcelain=v1", "--branch"])
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        let mut branch_line = String::new();
+        let mut staged = Vec::new();
+        let mut unstaged = Vec::new();
+        let mut untracked = Vec::new();
+
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("## ") {
+                branch_line = rest.to_string();
+                continue;
+            }
+            if line.len() < 4 {
+                continue;
+            }
+            let bytes = line.as_bytes();
+            let x = bytes[0] as char;
+            let y = bytes[1] as char;
+            let file = &line[3..];
+            if x == '?' && y == '?' {
+                untracked.push(file.to_string());
+                continue;
+            }
+            if x != ' ' {
+                staged.push(format!("{x}  {file}"));
+            }
+            if y != ' ' {
+                unstaged.push(format!("{y}  {file}"));
+            }
+        }
+
+        let mut out = String::new();
+        writeln!(out, "Branch: {branch_line}").unwrap();
+        writeln!(
+            out,
+            "Staged ({}):\n{}",
+            staged.len(),
+            if staged.is_empty() {
+                "  (none)".to_string()
+            } else {
+                staged
+                    .iter()
+                    .map(|s| format!("  {s}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "Unstaged ({}):\n{}",
+            unstaged.len(),
+            if unstaged.is_empty() {
+                "  (none)".to_string()
+            } else {
+                unstaged
+                    .iter()
+                    .map(|s| format!("  {s}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "Untracked ({}):\n{}",
+            untracked.len(),
+            if untracked.is_empty() {
+                "  (none)".to_string()
+            } else {
+                untracked
+                    .iter()
+                    .take(50)
+                    .map(|s| format!("  {s}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        )
+        .unwrap();
+
+        if args.include_stat {
+            if let Ok(stat) = self.repo.run_git(&["diff", "--stat"])
+                && !stat.trim().is_empty()
+            {
+                writeln!(out, "\nUnstaged diff stat:\n{}", stat.trim_end()).unwrap();
+            }
+            if let Ok(stat) = self.repo.run_git(&["diff", "--cached", "--stat"])
+                && !stat.trim().is_empty()
+            {
+                writeln!(out, "\nStaged diff stat:\n{}", stat.trim_end()).unwrap();
+            }
+        }
+        Ok(out)
+    }
+
+    fn repo_git_diff(&self, args: RepoGitDiffArgs) -> Result<String, ToolError> {
+        let mut cmd_args: Vec<String> = vec![
+            "diff".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+        ];
+        if args.staged {
+            cmd_args.push("--cached".into());
+        }
+        if let Some(base) = args.base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            RepoContext::validate_git_rev(base)
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            cmd_args.push(base.to_string());
+        }
+        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let safe = self.resolve_public_repo_path(path)?;
+            cmd_args.push("--".into());
+            cmd_args.push(self.repo.relative_display(&safe));
+        } else {
+            cmd_args.push("--".into());
+        }
+
+        let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+        let diff = self
+            .repo
+            .run_git(&arg_refs)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        if diff.trim().is_empty() {
+            return Ok("(no diff)".to_string());
+        }
+        let max_lines = args.max_lines.clamp(20, 2000);
+        let lines: Vec<&str> = diff.lines().collect();
+        if lines.len() <= max_lines {
+            return Ok(diff);
+        }
+        let mut out = lines[..max_lines].join("\n");
+        writeln!(
+            out,
+            "\n\n... diff truncated at {max_lines} of {} lines (narrow with `path` or increase `max_lines`)",
+            lines.len()
+        )
+        .unwrap();
+        Ok(out)
+    }
+
+    fn repo_git_log(&self, args: RepoGitLogArgs) -> Result<String, ToolError> {
+        let limit = args.limit.clamp(1, 100);
+        let limit_str = format!("-n{limit}");
+        let mut cmd_args: Vec<String> = vec![
+            "log".into(),
+            limit_str,
+            "--date=short".into(),
+            "--pretty=format:%h %ad %an | %s".into(),
+        ];
+        if args.stat {
+            cmd_args.push("--stat".into());
+        }
+        if let Some(grep) = args.grep.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if grep.chars().any(|c| c.is_control()) {
+                return Err(ToolError::InvalidArgs(
+                    "grep filter cannot contain control characters".to_string(),
+                ));
+            }
+            cmd_args.push(format!("--grep={grep}"));
+            cmd_args.push("-i".into());
+        }
+        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let safe = self.resolve_public_repo_path(path)?;
+            cmd_args.push("--".into());
+            cmd_args.push(self.repo.relative_display(&safe));
+        }
+
+        let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+        let log = self
+            .repo
+            .run_git(&arg_refs)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        if log.trim().is_empty() {
+            Ok("(no commits found)".to_string())
+        } else {
+            Ok(log)
+        }
+    }
+
+    fn repo_related_files(&self, args: RepoRelatedFilesArgs) -> Result<String, ToolError> {
+        let target = self.resolve_public_repo_path(&args.path)?;
+        if !target.is_file() {
+            return Err(ToolError::Execution(format!(
+                "File does not exist: {}",
+                self.repo.relative_display(&target)
+            )));
+        }
+        let rel = self.repo.relative_display(&target);
+        let max_results = args.max_results.clamp(1, 50);
+
+        let content = self.read_bounded_file(&target).unwrap_or_default();
+        let outbound = find_outbound_references(&self.repo, &target, &content);
+        let inbound = find_inbound_references(&self.repo, &target, &rel, max_results);
+        let cochanged = find_git_cochanged(&self.repo, &rel, max_results);
+
+        let mut out = String::new();
+        writeln!(out, "Related files for {rel}:").unwrap();
+
+        writeln!(out, "\nLocal imports / referenced files:").unwrap();
+        if outbound.is_empty() {
+            writeln!(out, "  (none detected)").unwrap();
+        } else {
+            for p in outbound.iter().take(max_results) {
+                writeln!(out, "  {p}").unwrap();
+            }
+        }
+
+        writeln!(out, "\nReverse references (files mentioning this module):").unwrap();
+        if inbound.is_empty() {
+            writeln!(out, "  (none detected)").unwrap();
+        } else {
+            for (p, cnt) in inbound.iter().take(max_results) {
+                writeln!(out, "  {p} ({cnt} hits)").unwrap();
+            }
+        }
+
+        writeln!(out, "\nGit co-changed files (recent history):").unwrap();
+        if cochanged.is_empty() {
+            writeln!(out, "  (none detected)").unwrap();
+        } else {
+            for (p, cnt) in cochanged.iter().take(max_results) {
+                writeln!(out, "  {p} ({cnt} shared commits)").unwrap();
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let parent = target.parent().unwrap_or(&repo.root);
+
+    let quote_re = Regex::new(r#"["'](\.\.?/[^"'\s]+|[^"'\s]+\.[A-Za-z0-9]{1,5})["']"#).unwrap();
+    let rust_mod_re = Regex::new(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;").unwrap();
+    let py_rel_re = Regex::new(r"^\s*from\s+(\.+[A-Za-z0-9_.]*)\s+import").unwrap();
+
+    for line in content.lines().take(300) {
+        if let Some(caps) = rust_mod_re.captures(line) {
+            let m = &caps[1];
+            for cand in [parent.join(format!("{m}.rs")), parent.join(m).join("mod.rs")] {
+                if cand.is_file() {
+                    let r = repo.relative_display(&cand);
+                    if seen.insert(r.clone()) {
+                        found.push(r);
+                    }
+                }
+            }
+        }
+        if let Some(caps) = py_rel_re.captures(line) {
+            let mod_spec = &caps[1];
+            let dots = mod_spec.chars().take_while(|&c| c == '.').count();
+            let rest = &mod_spec[dots..];
+            let mut base = parent.to_path_buf();
+            for _ in 1..dots {
+                if let Some(p) = base.parent() {
+                    base = p.to_path_buf();
+                }
+            }
+            if !rest.is_empty() {
+                let rel_mod = rest.replace('.', "/");
+                for cand in [
+                    base.join(format!("{rel_mod}.py")),
+                    base.join(&rel_mod).join("__init__.py"),
+                ] {
+                    if cand.is_file() {
+                        let r = repo.relative_display(&cand);
+                        if seen.insert(r.clone()) {
+                            found.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        for caps in quote_re.captures_iter(line) {
+            let spec = &caps[1];
+            for base in [parent, &repo.root] {
+                for cand in resolve_candidate_variants(base, spec) {
+                    if cand.is_file()
+                        && let Ok(canon) = std::fs::canonicalize(&cand)
+                        && canon.starts_with(&repo.root)
+                    {
+                        let r = repo.relative_display(&canon);
+                        if seen.insert(r.clone()) {
+                            found.push(r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn resolve_candidate_variants(base: &Path, spec: &str) -> Vec<PathBuf> {
+    let direct = base.join(spec);
+    let mut variants = vec![direct.clone()];
+    if direct.extension().is_none() {
+        for ext in ["rs", "ts", "tsx", "js", "jsx", "py", "go", "h", "hpp"] {
+            variants.push(base.join(format!("{spec}.{ext}")));
+        }
+        variants.push(direct.join("index.ts"));
+        variants.push(direct.join("index.js"));
+        variants.push(direct.join("mod.rs"));
+    }
+    variants
+}
+
+fn find_inbound_references(
+    repo: &RepoContext,
+    target: &Path,
+    target_rel: &str,
+    max_results: usize,
+) -> Vec<(String, usize)> {
+    let Some(stem) = target.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if stem.len() < 2 || matches!(stem, "mod" | "index" | "__init__" | "lib" | "main") {
+        let parent_name = target
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if parent_name.len() < 2 {
+            return Vec::new();
+        }
+        return grep_file_hits(repo, parent_name, target_rel, max_results);
+    }
+    grep_file_hits(repo, stem, target_rel, max_results)
+}
+
+fn grep_file_hits(
+    repo: &RepoContext,
+    token: &str,
+    exclude_rel: &str,
+    max_results: usize,
+) -> Vec<(String, usize)> {
+    let pattern = format!(r"\b{}\b", regex::escape(token));
+    let Ok(matcher) = RegexMatcherBuilder::new().build(&pattern) else {
+        return Vec::new();
+    };
+    let mut searcher = SearcherBuilder::new()
+        .binary_detection(BinaryDetection::quit(b'\x00'))
+        .build();
+
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for entry in WalkBuilder::new(&repo.root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .flatten()
+    {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let rel = repo.relative_display(entry.path());
+        if rel == exclude_rel {
+            continue;
+        }
+        let mut sink = CountSink(0);
+        if searcher.search_path(&matcher, entry.path(), &mut sink).is_ok() && sink.0 > 0 {
+            counts.push((rel, sink.0));
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts.truncate(max_results);
+    counts
+}
+
+fn find_git_cochanged(
+    repo: &RepoContext,
+    target_rel: &str,
+    max_results: usize,
+) -> Vec<(String, usize)> {
+    if !repo.is_git {
+        return Vec::new();
+    }
+    let Ok(raw) = repo.run_git(&[
+        "log",
+        "-n",
+        "50",
+        "--name-only",
+        "--pretty=format:--COMMIT--",
+        "--",
+        target_rel,
+    ]) else {
+        return Vec::new();
+    };
+    let mut co_counts: HashMap<String, usize> = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "--COMMIT--" || trimmed == target_rel {
+            continue;
+        }
+        *co_counts.entry(trimmed.to_string()).or_insert(0) += 1;
+    }
+    let mut ranked: Vec<(String, usize)> = co_counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(max_results);
+    ranked
+}
+
+struct CountSink(usize);
+
+impl Sink for CountSink {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _searcher: &Searcher, _mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        self.0 += 1;
+        Ok(true)
+    }
+}
+
+struct MatchCollector {
+    files_only: bool,
+    remaining: usize,
+    match_count: usize,
+    lines: Vec<String>,
+}
+
+impl Sink for MatchCollector {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        self.match_count += 1;
+        if !self.files_only {
+            let line_no = mat.line_number().unwrap_or(0);
+            let raw = String::from_utf8_lossy(mat.bytes());
+            let text = raw.trim_end_matches(&['\r', '\n'][..]);
+            self.lines.push(format!("{line_no:>5}: {text}"));
+        }
+        Ok(self.match_count < self.remaining)
+    }
+
+    fn context(
+        &mut self,
+        _searcher: &Searcher,
+        context: &SinkContext<'_>,
+    ) -> Result<bool, Self::Error> {
+        if !self.files_only {
+            let line_no = context.line_number().unwrap_or(0);
+            let raw = String::from_utf8_lossy(context.bytes());
+            let text = raw.trim_end_matches(&['\r', '\n'][..]);
+            self.lines.push(format!("{line_no:>5}- {text}"));
+        }
+        Ok(true)
+    }
+
+    fn context_break(&mut self, _searcher: &Searcher) -> Result<bool, Self::Error> {
+        if !self.files_only && !self.lines.is_empty() {
+            self.lines.push("  --".to_string());
+        }
+        Ok(true)
+    }
+}
+
+fn symbols_match_query(syms: &[SymbolInfo], query_lower: &str) -> bool {
+    syms.iter().any(|s| {
+        s.name.to_lowercase().contains(query_lower)
+            || symbols_match_query(&s.children, query_lower)
+    })
+}
+
+fn format_symbols_output(
+    files: &[(String, Vec<SymbolInfo>)],
+    query_lower: Option<&str>,
+    max_depth: usize,
+    truncated: bool,
+) -> String {
+    if files.is_empty() || files.iter().all(|(_, syms)| syms.is_empty()) {
+        return "(no symbols found)".to_string();
+    }
+    let mut out = String::new();
+    for (file, syms) in files {
+        let mut file_buf = String::new();
+        format_symbol_list(syms, query_lower, 0, max_depth, &mut file_buf);
+        if !file_buf.is_empty() {
+            writeln!(out, "=== {file} ===").unwrap();
+            out.push_str(&file_buf);
+        }
+    }
+    if out.is_empty() {
+        return "(no symbols matched query)".to_string();
+    }
+    if truncated {
+        writeln!(
+            out,
+            "... truncated at 25 files (narrow `path` or provide `query`)"
+        )
+        .unwrap();
+    }
+    out
+}
+
+fn format_symbol_list(
+    syms: &[SymbolInfo],
+    query_lower: Option<&str>,
+    depth: usize,
+    max_depth: usize,
+    out: &mut String,
+) {
+    if depth >= max_depth {
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    for sym in syms {
+        let self_matches = query_lower
+            .map(|q| sym.name.to_lowercase().contains(q))
+            .unwrap_or(true);
+        let child_matches = query_lower
+            .map(|q| symbols_match_query(&sym.children, q))
+            .unwrap_or(false);
+        if !self_matches && !child_matches {
+            continue;
+        }
+        writeln!(
+            out,
+            "{indent}[{kind}] {name} (L{start}-L{end}): {sig}",
+            kind = sym.kind,
+            name = sym.name,
+            start = sym.start_line,
+            end = sym.end_line,
+            sig = sym.signature
+        )
+        .unwrap();
+        if !sym.children.is_empty() {
+            format_symbol_list(&sym.children, query_lower, depth + 1, max_depth, out);
+        }
+    }
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
+    serde_json::from_value(value).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+fn schema_json<T: JsonSchema>() -> Value {
+    let mut v = serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| json!({ "type": "object" }));
+    if let Value::Object(ref mut map) = v {
+        map.entry("type".to_string())
+            .or_insert_with(|| json!("object"));
+        map.entry("properties".to_string())
+            .or_insert_with(|| json!({}));
+    }
+    v
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/mcp_tools.rs"]
+mod tests;

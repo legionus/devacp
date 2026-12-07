@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use anyhow::{Context, Result, anyhow};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone)]
+pub struct RepoContext {
+    pub root: PathBuf,
+    pub is_git: bool,
+    pub branch: Option<String>,
+    pub head_short: Option<String>,
+}
+
+impl RepoContext {
+    /// Discover the repository root starting at `path` (or current working directory).
+    /// If inside a git repository, resolves the git toplevel and reads branch/HEAD metadata.
+    /// Otherwise falls back to the canonicalized target directory with `is_git = false`.
+    pub fn discover(path: Option<&Path>) -> Result<Self> {
+        let start = match path {
+            Some(p) => p.to_path_buf(),
+            None => std::env::current_dir().context("Failed to determine current directory")?,
+        };
+        if !start.exists() {
+            return Err(anyhow!("Repository path does not exist: {}", start.display()));
+        }
+        let start_dir = if start.is_file() {
+            start
+                .parent()
+                .ok_or_else(|| anyhow!("Path has no parent directory: {}", start.display()))?
+                .to_path_buf()
+        } else {
+            start
+        };
+        let canonical_start = std::fs::canonicalize(&start_dir)
+            .with_context(|| format!("Failed to canonicalize path: {}", start_dir.display()))?;
+
+        if let Some(git_root) = git_toplevel(&canonical_start) {
+            let root = std::fs::canonicalize(&git_root).unwrap_or(git_root);
+            let mut ctx = Self {
+                root,
+                is_git: true,
+                branch: None,
+                head_short: None,
+            };
+            ctx.refresh_git_meta();
+            return Ok(ctx);
+        }
+
+        Ok(Self {
+            root: canonical_start,
+            is_git: false,
+            branch: None,
+            head_short: None,
+        })
+    }
+
+    pub fn refresh_git_meta(&mut self) {
+        if !self.is_git {
+            return;
+        }
+        self.branch = self
+            .run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.head_short = self
+            .run_git(&["rev-parse", "--short", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+
+    /// Resolve a path relative to `self.root` (or an absolute path inside `self.root`),
+    /// rejecting any traversal outside `self.root` (including via symlinks).
+    pub fn resolve_safe_path(&self, raw: &str) -> Result<PathBuf> {
+        if raw.contains('\0') {
+            return Err(anyhow!("Path contains NUL byte"));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            return Ok(self.root.clone());
+        }
+
+        let candidate = Path::new(trimmed);
+        let joined = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            self.root.join(candidate)
+        };
+
+        let normalized = lexical_normalize(&joined);
+        if !normalized.starts_with(&self.root) {
+            return Err(anyhow!(
+                "Path '{}' escapes repository root '{}'",
+                raw,
+                self.root.display()
+            ));
+        }
+
+        if normalized.exists() {
+            let canonical = std::fs::canonicalize(&normalized)
+                .with_context(|| format!("Failed to canonicalize '{}'", normalized.display()))?;
+            if !canonical.starts_with(&self.root) {
+                return Err(anyhow!(
+                    "Resolved path '{}' escapes repository root '{}'",
+                    raw,
+                    self.root.display()
+                ));
+            }
+            return Ok(canonical);
+        }
+
+        // Canonicalize the nearest existing ancestor so symlinks pointing outside
+        // `self.root` cannot be used via non-existent child paths.
+        let mut ancestor = normalized.parent();
+        let mut tail: Vec<std::ffi::OsString> = normalized
+            .file_name()
+            .map(|n| vec![n.to_os_string()])
+            .unwrap_or_default();
+
+        while let Some(cur) = ancestor {
+            if cur.exists() {
+                let canon_anc = std::fs::canonicalize(cur)
+                    .with_context(|| format!("Failed to canonicalize '{}'", cur.display()))?;
+                if !canon_anc.starts_with(&self.root) {
+                    return Err(anyhow!(
+                        "Resolved path '{}' escapes repository root '{}'",
+                        raw,
+                        self.root.display()
+                    ));
+                }
+                let mut rebuilt = canon_anc;
+                for seg in tail.iter().rev() {
+                    rebuilt.push(seg);
+                }
+                return Ok(rebuilt);
+            }
+            if let Some(name) = cur.file_name() {
+                tail.push(name.to_os_string());
+            }
+            ancestor = cur.parent();
+        }
+
+        Ok(normalized)
+    }
+
+    /// Returns true if `path` points to `.git` or anything inside `.git/`.
+    pub fn is_git_internal_path(&self, path: &Path) -> bool {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path);
+        rel.components()
+            .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+    }
+
+    /// Validate a git revision/range string supplied by an untrusted client.
+    pub fn validate_git_rev(rev: &str) -> Result<()> {
+        if rev.is_empty() {
+            return Err(anyhow!("Git revision cannot be empty"));
+        }
+        if rev.starts_with('-') {
+            return Err(anyhow!(
+                "Invalid git revision '{}': leading '-' is not allowed",
+                rev
+            ));
+        }
+        if rev.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(anyhow!(
+                "Invalid git revision '{}': whitespace and control characters are not allowed",
+                rev
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn relative_display(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .map(|p| {
+                let s = p.to_string_lossy();
+                if s.is_empty() {
+                    ".".to_string()
+                } else {
+                    s.into_owned()
+                }
+            })
+            .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+    }
+
+    pub fn repo_name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.to_string_lossy().into_owned())
+    }
+
+    /// Execute `git -C <root> <args...>` and return stdout on success.
+    pub fn run_git(&self, args: &[&str]) -> Result<String> {
+        if !self.is_git {
+            return Err(anyhow!(
+                "Directory '{}' is not a git repository",
+                self.root.display()
+            ));
+        }
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(args)
+            .output()
+            .with_context(|| format!("Failed to execute git {:?}", args))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(anyhow!(
+                "git {} failed (code {:?}): {}",
+                args.join(" "),
+                output.status.code(),
+                stderr
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
+fn git_toplevel(dir: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir) | Some(Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/repo.rs"]
+mod tests;

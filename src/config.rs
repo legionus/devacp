@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentPreset {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransportMode {
+    #[default]
+    Auto,
+    Http,
+    Stdio,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub transport: McpTransportMode,
+    #[serde(default = "default_mcp_bind")]
+    pub bind: String,
+    #[serde(default)]
+    pub advertise_url: Option<String>,
+    #[serde(default = "default_max_search_matches")]
+    pub max_search_matches: usize,
+    #[serde(default = "default_max_tree_entries")]
+    pub max_tree_entries: usize,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mcp_bind() -> String {
+    "127.0.0.1:0".to_string()
+}
+
+fn default_max_search_matches() -> usize {
+    50
+}
+
+fn default_max_tree_entries() -> usize {
+    200
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            transport: McpTransportMode::Auto,
+            bind: default_mcp_bind(),
+            advertise_url: None,
+            max_search_matches: default_max_search_matches(),
+            max_tree_entries: default_max_tree_entries(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_agent_name")]
+    pub default_agent: String,
+    #[serde(default)]
+    pub mcp: McpConfig,
+    #[serde(default = "default_agents")]
+    pub agents: HashMap<String, AgentPreset>,
+}
+
+fn default_agent_name() -> String {
+    "agy".to_string()
+}
+
+pub fn default_agents() -> HashMap<String, AgentPreset> {
+    let mut map = HashMap::new();
+    map.insert(
+        "agy".to_string(),
+        AgentPreset {
+            command: "agy".to_string(),
+            args: vec!["acp".to_string()],
+            env: HashMap::new(),
+        },
+    );
+    map.insert(
+        "gemini".to_string(),
+        AgentPreset {
+            command: "gemini".to_string(),
+            args: vec!["--acp".to_string()],
+            env: HashMap::new(),
+        },
+    );
+    map.insert(
+        "opencode".to_string(),
+        AgentPreset {
+            command: "opencode".to_string(),
+            args: vec!["acp".to_string()],
+            env: HashMap::new(),
+        },
+    );
+    map.insert(
+        "claude".to_string(),
+        AgentPreset {
+            command: "claude-acp".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+        },
+    );
+    map.insert(
+        "codex".to_string(),
+        AgentPreset {
+            command: "codex-acp".to_string(),
+            args: vec![],
+            env: HashMap::new(),
+        },
+    );
+    map
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            default_agent: default_agent_name(),
+            mcp: McpConfig::default(),
+            agents: default_agents(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Load configuration from explicit path, `./devacp.toml`, or XDG config directory.
+    /// Falls back to built-in defaults if no config file exists.
+    pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
+        if let Some(path) = explicit_path {
+            return Self::from_file(path);
+        }
+
+        let local_path = PathBuf::from("devacp.toml");
+        if local_path.is_file() {
+            return Self::from_file(&local_path);
+        }
+
+        if let Some(xdg_path) = Self::xdg_config_path()
+            && xdg_path.is_file()
+        {
+            return Self::from_file(&xdg_path);
+        }
+
+        Ok(Self::default())
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+        let mut parsed: AppConfig = toml::from_str(&raw)
+            .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+
+        // Merge missing built-in presets so partial configs still have standard agents available.
+        for (k, v) in default_agents() {
+            parsed.agents.entry(k).or_insert(v);
+        }
+        Ok(parsed)
+    }
+
+    fn xdg_config_path() -> Option<PathBuf> {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("devacp").join("config.toml"));
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            return Some(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("devacp")
+                    .join("config.toml"),
+            );
+        }
+        None
+    }
+
+    pub fn resolve_agent(
+        &self,
+        agent_name: Option<&str>,
+        agent_cmd: Option<&str>,
+    ) -> Result<(String, AgentPreset)> {
+        if let Some(cmd_str) = agent_cmd {
+            let parts = split_shell_words(cmd_str)?;
+            let (command, args) = parts
+                .split_first()
+                .ok_or_else(|| anyhow!("--agent-cmd cannot be empty"))?;
+            return Ok((
+                command.clone(),
+                AgentPreset {
+                    command: command.clone(),
+                    args: args.to_vec(),
+                    env: HashMap::new(),
+                },
+            ));
+        }
+
+        let name = agent_name.unwrap_or(&self.default_agent);
+        let preset = self.agents.get(name).cloned().ok_or_else(|| {
+            let mut available: Vec<&str> = self.agents.keys().map(|s| s.as_str()).collect();
+            available.sort_unstable();
+            anyhow!(
+                "Unknown agent preset '{}'. Available: {}",
+                name,
+                available.join(", ")
+            )
+        })?;
+        Ok((name.to_string(), preset))
+    }
+}
+
+/// Simple shell-like word splitting supporting single/double quotes and backslash escapes.
+pub fn split_shell_words(input: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    let mut has_token = false;
+
+    for ch in input.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            has_token = true;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escape = true,
+                _ => current.push(ch),
+            }
+            has_token = true;
+            continue;
+        }
+
+        match ch {
+            '\\' => {
+                escape = true;
+                has_token = true;
+            }
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    words.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            c => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+
+    if escape || in_single || in_double {
+        return Err(anyhow!("Unterminated quote or escape in command string"));
+    }
+    if has_token {
+        words.push(current);
+    }
+    Ok(words)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/config.rs"]
+mod tests;

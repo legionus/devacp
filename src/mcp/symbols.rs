@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use regex::Regex;
+use std::path::Path;
+use tree_sitter::{Language, Node, Parser};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolInfo {
+    pub name: String,
+    pub kind: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub signature: String,
+    pub children: Vec<SymbolInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LangKind {
+    Rust,
+    Python,
+    Go,
+    JavaScript,
+    TypeScript,
+    Tsx,
+    C,
+    Cpp,
+    Markdown,
+    Toml,
+    Yaml,
+    Shell,
+    JavaLike,
+    Ruby,
+}
+
+fn detect_language(path: &Path) -> Option<LangKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => Some(LangKind::Rust),
+        "py" | "pyi" => Some(LangKind::Python),
+        "go" => Some(LangKind::Go),
+        "js" | "jsx" | "mjs" | "cjs" => Some(LangKind::JavaScript),
+        "ts" | "mts" | "cts" => Some(LangKind::TypeScript),
+        "tsx" => Some(LangKind::Tsx),
+        "c" | "h" => Some(LangKind::C),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Some(LangKind::Cpp),
+        "md" | "markdown" => Some(LangKind::Markdown),
+        "toml" => Some(LangKind::Toml),
+        "yaml" | "yml" => Some(LangKind::Yaml),
+        "sh" | "bash" | "zsh" => Some(LangKind::Shell),
+        "java" | "kt" | "kts" => Some(LangKind::JavaLike),
+        "rb" => Some(LangKind::Ruby),
+        _ => None,
+    }
+}
+
+fn ts_language(lang: LangKind) -> Option<Language> {
+    match lang {
+        LangKind::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
+        LangKind::Python => Some(tree_sitter_python::LANGUAGE.into()),
+        LangKind::Go => Some(tree_sitter_go::LANGUAGE.into()),
+        LangKind::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
+        LangKind::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        LangKind::Tsx => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        LangKind::C => Some(tree_sitter_c::LANGUAGE.into()),
+        LangKind::Cpp => Some(tree_sitter_cpp::LANGUAGE.into()),
+        _ => None,
+    }
+}
+
+pub fn is_supported_symbol_file(path: &Path) -> bool {
+    detect_language(path).is_some()
+}
+
+/// Extract structural symbols from a source/documentation file.
+pub fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
+    let Some(lang) = detect_language(path) else {
+        return Vec::new();
+    };
+    if let Some(ts_lang) = ts_language(lang) {
+        return extract_with_tree_sitter(lang, ts_lang, content);
+    }
+    extract_with_regex(lang, content)
+}
+
+/// Find a symbol by exact or partial (case-insensitive) name match.
+pub fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
+    let symbols = extract_file_symbols(path, content);
+    let query = symbol.trim();
+    if query.is_empty() {
+        return None;
+    }
+
+    // 1. Exact match (including qualified parent::child or Parent.child)
+    if let Some(found) = search_symbol_tree(&symbols, query, "", true) {
+        return Some(found);
+    }
+    // 2. Case-insensitive match
+    search_symbol_tree(&symbols, &query.to_lowercase(), "", false)
+}
+
+fn search_symbol_tree(
+    symbols: &[SymbolInfo],
+    query: &str,
+    prefix: &str,
+    exact: bool,
+) -> Option<SymbolInfo> {
+    for sym in symbols {
+        let qualified = if prefix.is_empty() {
+            sym.name.clone()
+        } else {
+            format!("{prefix}::{}", sym.name)
+        };
+        let dot_qualified = if prefix.is_empty() {
+            sym.name.clone()
+        } else {
+            format!("{prefix}.{}", sym.name)
+        };
+
+        let matched = if exact {
+            sym.name == query || qualified == query || dot_qualified == query
+        } else {
+            let n = sym.name.to_lowercase();
+            let q = qualified.to_lowercase();
+            let dq = dot_qualified.to_lowercase();
+            n == query || q == query || dq == query || n.contains(query) || q.contains(query)
+        };
+        if matched {
+            return Some(sym.clone());
+        }
+        if let Some(child) = search_symbol_tree(&sym.children, query, &qualified, exact) {
+            return Some(child);
+        }
+    }
+    None
+}
+
+fn extract_with_tree_sitter(lang: LangKind, ts_lang: Language, content: &str) -> Vec<SymbolInfo> {
+    let mut parser = Parser::new();
+    if parser.set_language(&ts_lang).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(content, None) else {
+        return Vec::new();
+    };
+    let bytes = content.as_bytes();
+    let root = tree.root_node();
+    collect_ts_children(lang, root, bytes)
+}
+
+fn collect_ts_children(lang: LangKind, parent: Node<'_>, bytes: &[u8]) -> Vec<SymbolInfo> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.named_children(&mut cursor) {
+        collect_ts_node(lang, child, bytes, &mut out);
+    }
+    out
+}
+
+fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<SymbolInfo>) {
+    let kind = node.kind();
+    match lang {
+        LangKind::Rust => match kind {
+            "function_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "fn", bytes, Vec::new()));
+                }
+            }
+            "struct_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "struct", bytes, Vec::new()));
+                }
+            }
+            "enum_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "enum", bytes, Vec::new()));
+                }
+            }
+            "trait_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, "trait", bytes, children));
+                }
+            }
+            "impl_item" => {
+                let type_name = field_text(node, "type", bytes).unwrap_or_else(|| "?".into());
+                let trait_name = field_text(node, "trait", bytes);
+                let name = match trait_name {
+                    Some(t) => format!("{t} for {type_name}"),
+                    None => type_name,
+                };
+                let children = node
+                    .child_by_field_name("body")
+                    .map(|b| collect_ts_children(lang, b, bytes))
+                    .unwrap_or_default();
+                out.push(make_symbol(node, name, "impl", bytes, children));
+            }
+            "mod_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, "mod", bytes, children));
+                }
+            }
+            "type_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "type", bytes, Vec::new()));
+                }
+            }
+            "const_item" | "static_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let k = if kind == "const_item" { "const" } else { "static" };
+                    out.push(make_symbol(node, name, k, bytes, Vec::new()));
+                }
+            }
+            "function_signature_item" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "fn", bytes, Vec::new()));
+                }
+            }
+            _ => {}
+        },
+        LangKind::Python => match kind {
+            "function_definition" | "async_function_definition" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, "def", bytes, children));
+                }
+            }
+            "class_definition" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, "class", bytes, children));
+                }
+            }
+            "decorated_definition" => {
+                if let Some(inner) = node.child_by_field_name("definition") {
+                    let mut inner_syms = Vec::new();
+                    collect_ts_node(lang, inner, bytes, &mut inner_syms);
+                    for mut sym in inner_syms {
+                        sym.start_line = node.start_position().row + 1;
+                        out.push(sym);
+                    }
+                }
+            }
+            _ => {}
+        },
+        LangKind::Go => match kind {
+            "function_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "func", bytes, Vec::new()));
+                }
+            }
+            "method_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let recv = field_text(node, "receiver", bytes).unwrap_or_default();
+                    let label = if recv.is_empty() {
+                        name
+                    } else {
+                        format!("{recv}.{name}")
+                    };
+                    out.push(make_symbol(node, label, "method", bytes, Vec::new()));
+                }
+            }
+            "type_declaration" => {
+                let mut cursor = node.walk();
+                for spec in node.named_children(&mut cursor) {
+                    if spec.kind() == "type_spec"
+                        && let Some(name) = field_text(spec, "name", bytes)
+                    {
+                        let type_kind = spec
+                            .child_by_field_name("type")
+                            .map(|t| match t.kind() {
+                                "struct_type" => "struct",
+                                "interface_type" => "interface",
+                                _ => "type",
+                            })
+                            .unwrap_or("type");
+                        out.push(make_symbol(spec, name, type_kind, bytes, Vec::new()));
+                    }
+                }
+            }
+            _ => {}
+        },
+        LangKind::JavaScript | LangKind::TypeScript | LangKind::Tsx => match kind {
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "function", bytes, Vec::new()));
+                }
+            }
+            "class_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, "class", bytes, children));
+                }
+            }
+            "method_definition" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "method", bytes, Vec::new()));
+                }
+            }
+            "interface_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "interface", bytes, Vec::new()));
+                }
+            }
+            "type_alias_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "type", bytes, Vec::new()));
+                }
+            }
+            "enum_declaration" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "enum", bytes, Vec::new()));
+                }
+            }
+            "export_statement" => {
+                if let Some(decl) = node.child_by_field_name("declaration") {
+                    collect_ts_node(lang, decl, bytes, out);
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut cursor = node.walk();
+                for decl in node.named_children(&mut cursor) {
+                    if decl.kind() == "variable_declarator"
+                        && let Some(val) = decl.child_by_field_name("value")
+                        && matches!(val.kind(), "arrow_function" | "function_expression")
+                        && let Some(name) = field_text(decl, "name", bytes)
+                    {
+                        out.push(make_symbol(node, name, "const fn", bytes, Vec::new()));
+                    }
+                }
+            }
+            _ => {}
+        },
+        LangKind::C | LangKind::Cpp => match kind {
+            "function_definition" => {
+                if let Some(decl) = node.child_by_field_name("declarator")
+                    && let Some(name) = extract_c_declarator_name(decl, bytes)
+                {
+                    out.push(make_symbol(node, name, "fn", bytes, Vec::new()));
+                }
+            }
+            "struct_specifier" | "class_specifier" | "enum_specifier" => {
+                if node.child_by_field_name("body").is_some()
+                    && let Some(name) = field_text(node, "name", bytes)
+                {
+                    let k = match kind {
+                        "struct_specifier" => "struct",
+                        "class_specifier" => "class",
+                        _ => "enum",
+                    };
+                    let children = node
+                        .child_by_field_name("body")
+                        .map(|b| collect_ts_children(lang, b, bytes))
+                        .unwrap_or_default();
+                    out.push(make_symbol(node, name, k, bytes, children));
+                }
+            }
+            "namespace_definition" => {
+                let name = field_text(node, "name", bytes).unwrap_or_else(|| "anonymous".into());
+                let children = node
+                    .child_by_field_name("body")
+                    .map(|b| collect_ts_children(lang, b, bytes))
+                    .unwrap_or_default();
+                out.push(make_symbol(node, name, "namespace", bytes, children));
+            }
+            "declaration" => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    if matches!(
+                        child.kind(),
+                        "struct_specifier" | "class_specifier" | "enum_specifier"
+                    ) {
+                        collect_ts_node(lang, child, bytes, out);
+                    }
+                }
+            }
+            "field_declaration" => {
+                if let Some(decl) = node.child_by_field_name("declarator")
+                    && decl.kind() == "function_declarator"
+                    && let Some(name) = extract_c_declarator_name(decl, bytes)
+                {
+                    out.push(make_symbol(node, name, "method", bytes, Vec::new()));
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn extract_c_declarator_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "field_identifier" | "qualified_identifier" | "destructor_name"
+        | "operator_name" => node
+            .utf8_text(bytes)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        _ => {
+            if let Some(inner) = node.child_by_field_name("declarator")
+                && let Some(n) = extract_c_declarator_name(inner, bytes)
+            {
+                return Some(n);
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if let Some(n) = extract_c_declarator_name(child, bytes) {
+                    return Some(n);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn field_text(node: Node<'_>, field: &str, bytes: &[u8]) -> Option<String> {
+    node.child_by_field_name(field)?
+        .utf8_text(bytes)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn make_symbol(
+    node: Node<'_>,
+    name: String,
+    kind: &str,
+    bytes: &[u8],
+    children: Vec<SymbolInfo>,
+) -> SymbolInfo {
+    let start_line = node.start_position().row + 1;
+    let end_line = node.end_position().row + 1;
+    let raw = node.utf8_text(bytes).unwrap_or("");
+    let first_line = raw.lines().next().unwrap_or("").trim();
+    let signature = truncate_chars(first_line, 120);
+    SymbolInfo {
+        name,
+        kind: kind.to_string(),
+        start_line,
+        end_line,
+        signature,
+        children,
+    }
+}
+
+fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = content.lines().collect();
+    match lang {
+        LangKind::Markdown => {
+            let re = Regex::new(r"^(#{1,6})\s+(.+?)\s*$").unwrap();
+            let mut in_fence = false;
+            for (idx, line) in lines.iter().enumerate() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if in_fence {
+                    continue;
+                }
+                if let Some(caps) = re.captures(line) {
+                    let level = caps[1].len();
+                    let title = caps[2].to_string();
+                    out.push(SymbolInfo {
+                        name: title,
+                        kind: format!("h{level}"),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        LangKind::Toml => {
+            let re = Regex::new(r"^\[+([^\[\]]+)\]+").unwrap();
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(caps) = re.captures(line.trim()) {
+                    out.push(SymbolInfo {
+                        name: caps[1].trim().to_string(),
+                        kind: "section".to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        LangKind::Yaml => {
+            let re = Regex::new(r"^([A-Za-z0-9_.-]+):(?:\s|$)").unwrap();
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(caps) = re.captures(line) {
+                    out.push(SymbolInfo {
+                        name: caps[1].to_string(),
+                        kind: "key".to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        LangKind::Shell => {
+            let re = Regex::new(r"^(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)").unwrap();
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(caps) = re.captures(line.trim()) {
+                    out.push(SymbolInfo {
+                        name: caps[1].to_string(),
+                        kind: "fn".to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        LangKind::JavaLike => {
+            let re = Regex::new(
+                r"^\s*(?:public|private|protected|internal|abstract|final|open|data|sealed|static|\s)*\b(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)",
+            )
+            .unwrap();
+            let fn_re = Regex::new(
+                r"^\s*(?:public|private|protected|internal|override|suspend|static|final|\s)*\bfun\s+([A-Za-z_][A-Za-z0-9_]*)",
+            )
+            .unwrap();
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(caps) = re.captures(line) {
+                    out.push(SymbolInfo {
+                        name: caps[2].to_string(),
+                        kind: caps[1].to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                } else if let Some(caps) = fn_re.captures(line) {
+                    out.push(SymbolInfo {
+                        name: caps[1].to_string(),
+                        kind: "fun".to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        LangKind::Ruby => {
+            let re = Regex::new(r"^\s*(class|module|def)\s+([A-Za-z0-9_:!?=.]+)").unwrap();
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(caps) = re.captures(line) {
+                    out.push(SymbolInfo {
+                        name: caps[2].to_string(),
+                        kind: caps[1].to_string(),
+                        start_line: idx + 1,
+                        end_line: idx + 1,
+                        signature: truncate_chars(line.trim(), 120),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let truncated: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{truncated}...")
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/mcp_symbols.rs"]
+mod tests;

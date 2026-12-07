@@ -1,0 +1,32 @@
+# devacp configuration example
+# Copy to ./devacp.toml or ~/.config/devacp/config.toml
+
+default_agent = "agy"
+
+[mcp]
+enabled = true
+transport = "auto" # "auto", "http", or "stdio"
+bind = "127.0.0.1:0"
+# advertise_url = "http://host.containers.internal:{port}/mcp"
+max_search_matches = 50
+max_tree_entries = 200
+
+[agents.agy]
+command = "agy"
+args = ["acp"]
+
+[agents.gemini]
+command = "gemini"
+args = ["--acp"]
+
+[agents.opencode]
+command = "opencode"
+args = ["acp"]
+
+[agents.claude]
+command = "claude-acp"
+args = []
+
+[agents.codex]
+command = "codex-acp"
+args = []
