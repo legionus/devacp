@@ -142,3 +142,30 @@ prompt_gutter = "not_a_color"
     .unwrap();
     assert!(AppConfig::from_file(bad.path()).is_err());
 }
+
+#[test]
+fn parses_and_validates_status_bar_in_config() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+[status_bar]
+format = " #{agent} [#{mode}]%=#{help}"
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert_eq!(cfg.status_bar.format, crate::status_bar::StatusBarFormat::parse(" #{agent} [#{mode}]%=#{help}").unwrap());
+
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        bad.path(),
+        r##"
+[status_bar]
+format = "#{unknown_var}"
+"##,
+    )
+    .unwrap();
+    assert!(AppConfig::from_file(bad.path()).is_err());
+}

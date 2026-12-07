@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::keybindings::KeyBindings;
+use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -80,6 +81,8 @@ pub struct AppConfig {
     pub keybindings: KeyBindings,
     #[serde(default)]
     pub theme: Theme,
+    #[serde(default)]
+    pub status_bar: StatusBarConfig,
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
 }
@@ -140,6 +143,7 @@ impl Default for AppConfig {
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
+            status_bar: StatusBarConfig::default(),
             agents: default_agents(),
         }
     }

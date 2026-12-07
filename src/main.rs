@@ -9,13 +9,14 @@ mod keybindings;
 mod mcp;
 mod repo;
 mod sanitize;
+mod status_bar;
 mod theme;
 mod tui;
 
 use crate::acp::client::{AcpClient, attach_embedded_mcp};
 use crate::config::{AppConfig, McpTransportMode};
 use crate::repo::RepoContext;
-use crate::tui::runner::TuiMcpOptions;
+use crate::tui::runner::{TuiMcpOptions, TuiUiConfig};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -172,13 +173,18 @@ async fn main() -> Result<()> {
                 advertise_url: cli.tui.mcp_advertise_url.or(cfg.mcp.advertise_url),
             };
 
+            let ui_cfg = TuiUiConfig {
+                keybindings: cfg.keybindings,
+                theme: cfg.theme,
+                status_bar: cfg.status_bar,
+            };
+
             tui::runner::run_tui(
                 repo_ctx,
                 agent_label,
                 preset,
                 mcp_opts,
-                cfg.keybindings,
-                cfg.theme,
+                ui_cfg,
                 cli.tui.mode,
             )
             .await

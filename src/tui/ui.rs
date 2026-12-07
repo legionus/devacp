@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::sanitize::sanitize_single_line;
+use crate::status_bar::{StatusBarContext, fg_style};
+#[cfg(test)]
+pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, compact_json_preview};
 use ratatui::Frame;
@@ -40,14 +43,6 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
 
     if let Some(modal) = &app.modal {
         render_modal(frame, area, app, modal);
-    }
-}
-
-fn fg_style(color: Color) -> Style {
-    if color == Color::Reset {
-        Style::default()
-    } else {
-        Style::default().fg(color)
     }
 }
 
@@ -248,114 +243,96 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
     }
 }
 
-fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
-    let theme = &app.theme;
-    let help_hint = match app.keybindings.help.primary_label() {
-        Some(key) => format!(" {key}:help"),
-        None => " /help".to_string(),
-    };
-    let help_len = help_hint.chars().count() as u16;
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(1), Constraint::Length(help_len)])
-        .split(area);
-
-    let status_span = if app.is_generating {
-        let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
-        let cancel_label = app
-            .keybindings
-            .cancel
-            .primary_label()
-            .unwrap_or_else(|| "Esc".to_string());
-        Span::styled(
-            format!(" {spinner} {cancel_label}:stop"),
-            fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(" ●", fg_style(theme.status_idle.color()))
-    };
-
-    let model_badge = if app.current_model.is_empty() {
-        "default-model".to_string()
-    } else {
-        app.current_model.clone()
-    };
-    let branch_badge = if app.repo.is_git {
-        format!(
-            "git:{}",
-            sanitize_single_line(app.repo.branch.as_deref().unwrap_or("HEAD"))
-        )
-    } else {
-        "dir".to_string()
-    };
-    let repo_label = sanitize_single_line(&app.repo.repo_name());
-    let mcp_calls = app.mcp_calls();
-    let mcp_badge = if app.mcp_mode == "off" {
-        "MCP:off".to_string()
-    } else if let Some(calls) = mcp_calls {
-        format!("MCP:devacp-repo({}:{calls})", app.mcp_mode)
-    } else {
-        format!("MCP:devacp-repo({})", app.mcp_mode)
-    };
-    let mcp_style = if mcp_calls.unwrap_or(0) > 0 {
-        fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD)
-    } else {
-        fg_style(theme.status_mcp.color())
-    };
-    let sep_style = fg_style(theme.status_separator.color());
-
-    let mut spans = vec![
-        status_span,
-        Span::raw(" "),
-        Span::styled(
-            &app.agent_name,
-            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" | ", sep_style),
-        Span::styled(model_badge, fg_style(theme.status_model.color())),
-        Span::styled(" | ", sep_style),
-        Span::styled(
-            format!("mode:{}", app.current_mode),
-            fg_style(theme.status_mode.color()),
-        ),
-        Span::styled(" | ", sep_style),
-        Span::styled(
-            format!("{repo_label} ({branch_badge})"),
-            fg_style(theme.status_repo.color()),
-        ),
-        Span::styled(" | ", sep_style),
-        Span::styled(mcp_badge, mcp_style),
-    ];
-
-    if app.usage_size > 0 {
-        let pct = (app.usage_used as f64 / app.usage_size as f64) * 100.0;
-        let ctx_str = format!(
-            "ctx:{}/{} ({:.1}%)",
-            format_compact_tokens(app.usage_used),
-            format_compact_tokens(app.usage_size),
-            pct
-        );
-        spans.push(Span::styled(" | ", sep_style));
-        spans.push(Span::styled(ctx_str, fg_style(theme.status_ctx.color())));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            help_hint,
-            fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
-        ))),
-        cols[1],
-    );
+fn spans_width(spans: &[Span<'_>]) -> u16 {
+    let total: usize = spans
+        .iter()
+        .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    u16::try_from(total).unwrap_or(u16::MAX)
 }
 
-pub fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}k", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
+fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+    let cancel_label = app
+        .keybindings
+        .cancel
+        .primary_label()
+        .unwrap_or_else(|| "Esc".to_string());
+    let help_label = app.keybindings.help.primary_label();
+    let repo_name = sanitize_single_line(&app.repo.repo_name());
+    let git_branch = app.repo.branch.as_deref().map(sanitize_single_line);
+    let session_title = app.session_title.as_deref().map(sanitize_single_line);
+
+    let ctx = StatusBarContext {
+        is_generating: app.is_generating,
+        spinner,
+        cancel_label: &cancel_label,
+        help_label: help_label.as_deref(),
+        agent_name: &app.agent_name,
+        agent_version: &app.agent_version,
+        model: &app.current_model,
+        mode: &app.current_mode,
+        repo_name: &repo_name,
+        is_git: app.repo.is_git,
+        git_branch: git_branch.as_deref(),
+        mcp_mode: &app.mcp_mode,
+        mcp_calls: app.mcp_calls(),
+        usage_used: app.usage_used,
+        usage_size: app.usage_size,
+        session_title: session_title.as_deref(),
+        show_thoughts: app.show_thoughts,
+    };
+
+    let mut sections = app.status_bar.format.render_sections(&ctx, &app.theme);
+    match sections.len() {
+        0 => {}
+        1 => {
+            let left = sections.pop().unwrap_or_default();
+            frame.render_widget(Paragraph::new(Line::from(left)), area);
+        }
+        2 => {
+            let right = sections.pop().unwrap_or_default();
+            let left = sections.pop().unwrap_or_default();
+            let right_w = spans_width(&right).min(area.width);
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(0), Constraint::Length(right_w)])
+                .split(area);
+            frame.render_widget(Paragraph::new(Line::from(left)), cols[0]);
+            frame.render_widget(Paragraph::new(Line::from(right)), cols[1]);
+        }
+        _ => {
+            let widths: Vec<usize> = sections.iter().map(|s| spans_width(s) as usize).collect();
+            let total_w: usize = widths.iter().sum();
+            let area_w = area.width as usize;
+            if total_w <= area_w {
+                let rem = area_w - total_w;
+                let gaps = sections.len() - 1;
+                let base_gap = rem / gaps;
+                let extra = rem % gaps;
+                let mut combined = Vec::new();
+                for (i, sec) in sections.into_iter().enumerate() {
+                    if i > 0 {
+                        let pad = base_gap + usize::from(i - 1 < extra);
+                        if pad > 0 {
+                            combined.push(Span::raw(" ".repeat(pad)));
+                        }
+                    }
+                    combined.extend(sec);
+                }
+                frame.render_widget(Paragraph::new(Line::from(combined)), area);
+            } else {
+                let right = sections.pop().unwrap_or_default();
+                let left: Vec<Span<'static>> = sections.into_iter().flatten().collect();
+                let right_w = spans_width(&right).min(area.width);
+                let cols = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Min(0), Constraint::Length(right_w)])
+                    .split(area);
+                frame.render_widget(Paragraph::new(Line::from(left)), cols[0]);
+                frame.render_widget(Paragraph::new(Line::from(right)), cols[1]);
+            }
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use crate::acp::protocol::{
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
+use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use serde_json::Value;
 use std::sync::Arc;
@@ -74,6 +75,7 @@ pub struct AppState {
     pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub keybindings: KeyBindings,
     pub theme: Theme,
+    pub status_bar: StatusBarConfig,
     pub is_generating: bool,
     pub show_thoughts: bool,
     pub tick: usize,
@@ -185,6 +187,7 @@ impl AppState {
             mcp_call_count: None,
             keybindings,
             theme,
+            status_bar: StatusBarConfig::default(),
             is_generating: false,
             show_thoughts: true,
             tick: 0,

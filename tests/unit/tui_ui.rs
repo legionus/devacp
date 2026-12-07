@@ -288,3 +288,29 @@ markdown_code = "#abcdef"
     assert_eq!(buf[(0, 11)].bg, Color::Rgb(0x11, 0x22, 0x33));
     assert_eq!(buf[(0, 12)].fg, Color::Blue);
 }
+
+#[test]
+fn renders_custom_status_bar_format_with_conditionals_and_right_alignment() {
+    let (_tmp, mut app) = make_test_app();
+    app.status_bar = toml::from_str(
+        r#"
+format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
+"#,
+    )
+    .unwrap();
+    app.repo.is_git = true;
+    app.repo.branch = Some("main".into());
+
+    let backend = TestBackend::new(80, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let row = row_text(buf, 9);
+    assert!(row.starts_with(" IDLE OpenCode [main]"), "got: {row}");
+    assert!(row.ends_with(" F1:help"), "got: {row}");
+
+    app.is_generating = true;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let row_busy = row_text(terminal.backend().buffer(), 9);
+    assert!(row_busy.starts_with(" RUN OpenCode [main]"), "got: {row_busy}");
+}

@@ -102,10 +102,14 @@ prompt_gutter = "green"
 agent_gutter = "cyan"
 thinking_gutter = "dark_gray"
 markdown_code = "yellow"
+
+# Optional tmux-style status bar format (#{var}, #{?var,then,else}, %=)
+[status_bar]
+format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
 ```
 
 See [`devacp.toml.example`](devacp.toml.example) for the complete list of
-`[keybindings]` and `[theme]` options.
+`[keybindings]`, `[theme]`, and `[status_bar]` options.
 
 ### CLI Options
 
