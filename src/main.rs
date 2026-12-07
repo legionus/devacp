@@ -121,6 +121,10 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
 
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+
         /// Optional diagnostic log file (never logs to stdout)
         #[arg(long, value_name = "PATH")]
         log_file: Option<PathBuf>,
@@ -160,10 +164,20 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Some(Commands::New(args)) => launch_tui(args, true).await,
-        Some(Commands::McpServe { repo, log_file }) => {
+        Some(Commands::McpServe {
+            repo,
+            config,
+            log_file,
+        }) => {
             init_logging(log_file.as_deref(), true)?;
+            let cfg = AppConfig::load(config.as_deref())?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
-            mcp::protocol::run_mcp_stdio(repo_ctx).await
+            let store = if cfg.sessions.enabled {
+                SessionStore::from_config(&cfg.sessions).ok()
+            } else {
+                None
+            };
+            mcp::protocol::run_mcp_stdio(repo_ctx, store).await
         }
         Some(Commands::Check { common }) => {
             init_logging(None, false)?;
@@ -234,6 +248,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         start,
         initial_mode: args.mode,
         cwd_repo,
+        config_path: args.common.config,
     };
 
     tui::runner::run_tui(agent_label, preset, mcp_opts, ui_cfg, sess_opts).await
@@ -336,6 +351,12 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         init.protocol_version
     );
 
+    let mcp_store = if cfg.sessions.enabled {
+        SessionStore::from_config(&cfg.sessions).ok()
+    } else {
+        None
+    };
+
     let attached = attach_embedded_mcp(
         &repo_ctx,
         &init,
@@ -343,6 +364,8 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         mcp_opts.transport,
         &mcp_opts.bind,
         mcp_opts.advertise_url.as_deref(),
+        mcp_store,
+        common.config.as_deref(),
     )
     .await?;
     match &attached.endpoint_url {
@@ -455,8 +478,13 @@ fn run_list_sessions(
         } else {
             format!("{}/{}", s.agent, s.model)
         };
+        let tag_suffix = if s.tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", s.tags.join(","))
+        };
         println!(
-            "{:<19} {:<16} {:<14} {:<18} {:>4}  {}{}",
+            "{:<19} {:<16} {:<14} {:<18} {:>4}  {}{}{}",
             s.id,
             format_unix_datetime(s.updated_ts),
             truncate_chars(&s.repo_name, 14),
@@ -464,6 +492,7 @@ fn run_list_sessions(
             s.message_count,
             row.tree_prefix,
             s.display_subject(),
+            tag_suffix,
         );
     }
     Ok(())

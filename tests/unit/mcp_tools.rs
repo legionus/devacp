@@ -180,3 +180,101 @@ fn blocks_git_internals_and_git_flag_injection() {
         .unwrap_err();
     assert!(err_show_traversal.to_string().contains("escapes repository root"));
 }
+
+#[test]
+fn searches_and_reads_past_sessions_strictly_within_current_repo() {
+    use crate::sessions::{CreateSessionParams, SessionRecord, SessionStore};
+
+    let (_dir, repo) = setup_sample_git_repo();
+    let other_dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "1000-curr".into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: repo.repo_name(),
+            git_branch: "master".into(),
+            agent: "opencode".into(),
+            model: "claude".into(),
+            mode: "build".into(),
+            acp_session_id: "acp_1".into(),
+            title: "Parser refactor".into(),
+            ts: 1000,
+        })
+        .unwrap();
+    store
+        .append_event(
+            "1000-curr",
+            &SessionRecord::UserMessage {
+                ts: 1001,
+                text: "Explain compute_answer edge cases".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "1000-curr",
+            &SessionRecord::AssistantMessage {
+                ts: 1002,
+                text: "It returns 43 after editing helper.rs".into(),
+            },
+        )
+        .unwrap();
+    store
+        .set_session_tags("1000-curr", &["parser".into()])
+        .unwrap();
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "2000-foreign".into(),
+            parent_session_id: None,
+            repo_root: other_dir.path().to_string_lossy().into_owned(),
+            repo_name: "foreign".into(),
+            git_branch: "main".into(),
+            agent: "agy".into(),
+            model: "gemini".into(),
+            mode: "default".into(),
+            acp_session_id: "acp_2".into(),
+            title: "Foreign repo secrets".into(),
+            ts: 2000,
+        })
+        .unwrap();
+    store
+        .append_event(
+            "2000-foreign",
+            &SessionRecord::UserMessage {
+                ts: 2001,
+                text: "TOP_SECRET_FOREIGN_TOKEN compute_answer".into(),
+            },
+        )
+        .unwrap();
+
+    let reg = ToolRegistry::with_store(repo, Some(store));
+    assert_eq!(reg.descriptors().len(), 12);
+
+    let searched = reg
+        .call_tool(
+            "repo_session_search",
+            json!({ "query": "compute_answer", "tag": "parser" }),
+        )
+        .unwrap();
+    assert!(searched.contains("<untrusted_session_history"));
+    assert!(searched.contains("1000-curr"));
+    assert!(!searched.contains("2000-foreign"));
+    assert!(!searched.contains("TOP_SECRET_FOREIGN_TOKEN"));
+
+    let read = reg
+        .call_tool("repo_session_read", json!({ "session_id": "1000-curr" }))
+        .unwrap();
+    assert!(read.contains("Explain compute_answer edge cases"));
+    assert!(read.contains("It returns 43 after editing helper.rs"));
+
+    // Cross-repo read must fail
+    let err = reg
+        .call_tool("repo_session_read", json!({ "session_id": "2000-foreign" }))
+        .unwrap_err();
+    assert!(err.to_string().contains("not found for this repository"));
+}

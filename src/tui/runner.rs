@@ -9,7 +9,7 @@ use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     CreateSessionParams, LoadedSession, SessionLogger, SessionRecord, SessionStore,
-    build_replay_context, generate_session_id, prepend_replay_context, unix_now,
+    build_replay_context, generate_session_id, parse_tag_list, prepend_replay_context, unix_now,
 };
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
@@ -77,6 +77,7 @@ pub struct TuiSessionOptions {
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
+    pub config_path: Option<PathBuf>,
 }
 
 struct RepoRuntime {
@@ -136,6 +137,8 @@ struct RuntimeManager {
     generation: u64,
     preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
+    store: Option<SessionStore>,
+    config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pending_action: Option<PendingChatAction>,
 }
@@ -144,6 +147,8 @@ impl RuntimeManager {
     fn new(
         preset: AgentPreset,
         mcp_opts: TuiMcpOptions,
+        store: Option<SessionStore>,
+        config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     ) -> Self {
         Self {
@@ -151,6 +156,8 @@ impl RuntimeManager {
             generation: 0,
             preset,
             mcp_opts,
+            store,
+            config_path,
             boot_tx,
             pending_action: None,
         }
@@ -234,6 +241,8 @@ impl RuntimeManager {
         let transport = self.mcp_opts.transport;
         let bind = self.mcp_opts.bind.clone();
         let advertise_url = self.mcp_opts.advertise_url.clone();
+        let store = self.store.clone();
+        let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
 
         tokio::spawn(async move {
@@ -244,6 +253,8 @@ impl RuntimeManager {
                 transport,
                 &bind,
                 advertise_url.as_deref(),
+                store,
+                config_path.as_deref(),
             )
             .await;
             let _ = tx.send(RuntimeBootMsg {
@@ -255,6 +266,7 @@ impl RuntimeManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn boot_repo_runtime(
     repo: RepoContext,
     preset: &AgentPreset,
@@ -262,6 +274,8 @@ async fn boot_repo_runtime(
     mcp_transport: McpTransportMode,
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
+    store: Option<SessionStore>,
+    config_path: Option<&std::path::Path>,
 ) -> std::result::Result<RepoRuntime, String> {
     let (client, event_rx) = AcpClient::spawn(preset, &repo.root)
         .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
@@ -279,6 +293,8 @@ async fn boot_repo_runtime(
         mcp_transport,
         mcp_bind,
         mcp_advertise_url,
+        store,
+        config_path,
     )
     .await
     {
@@ -380,7 +396,14 @@ pub async fn run_tui(
 
     initial_app.index.refresh(&store)?;
 
-    let mut runtime_mgr = RuntimeManager::new(preset, mcp_opts, boot_tx);
+    let mcp_store = sess_opts.config.enabled.then(|| store.clone());
+    let mut runtime_mgr = RuntimeManager::new(
+        preset,
+        mcp_opts,
+        mcp_store,
+        sess_opts.config_path.clone(),
+        boot_tx,
+    );
     let mut logger: Option<SessionLogger> = None;
 
     match &sess_opts.start {
@@ -1454,6 +1477,71 @@ async fn handle_chat_key(
                         app.items.push(ChatItem::SystemNotice(format!(
                             "Session title updated to '{clean}'."
                         )));
+                        app.flushed_item_count = app.items.len();
+                    }
+                    LocalCommandOutcome::ModifyTags(raw_tags) => {
+                        let Some(cur_id) = app.devacp_session_id.clone() else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Cannot manage tags: no active saved session.".to_string(),
+                            ));
+                            return;
+                        };
+                        let trimmed = raw_tags.trim();
+                        if trimmed.is_empty() {
+                            match store.get_session_tags(&cur_id) {
+                                Ok(tags) if tags.is_empty() => {
+                                    app.items.push(ChatItem::SystemNotice(
+                                        "Session has no tags (use `/tag +bug -wip` or `/tag auth,api`).".to_string(),
+                                    ));
+                                }
+                                Ok(tags) => {
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Session tags: [{}]",
+                                        tags.join(", ")
+                                    )));
+                                }
+                                Err(e) => {
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Failed to read tags: {e}"
+                                    )));
+                                }
+                            }
+                            app.flushed_item_count = app.items.len();
+                            return;
+                        }
+
+                        let res = if trimmed.split_whitespace().any(|t| t.starts_with('+') || t.starts_with('-')) {
+                            let mut add = Vec::new();
+                            let mut remove = Vec::new();
+                            for tok in trimmed.split_whitespace() {
+                                if let Some(rest) = tok.strip_prefix('-') {
+                                    remove.push(rest.to_string());
+                                } else if let Some(rest) = tok.strip_prefix('+') {
+                                    add.push(rest.to_string());
+                                } else {
+                                    add.push(tok.to_string());
+                                }
+                            }
+                            store.modify_session_tags(&cur_id, &add, &remove)
+                        } else {
+                            parse_tag_list(trimmed)
+                                .and_then(|tags| store.modify_session_tags(&cur_id, &tags, &[]))
+                        };
+                        match res {
+                            Ok(updated) => {
+                                let _ = app.index.refresh(store);
+                                app.items.push(ChatItem::SystemNotice(if updated.is_empty() {
+                                    "Session tags cleared.".to_string()
+                                } else {
+                                    format!("Session tags: [{}]", updated.join(", "))
+                                }));
+                            }
+                            Err(e) => {
+                                app.items.push(ChatItem::SystemNotice(format!(
+                                    "Failed to update tags: {e}"
+                                )));
+                            }
+                        }
                         app.flushed_item_count = app.items.len();
                     }
                     LocalCommandOutcome::ForkSession => {

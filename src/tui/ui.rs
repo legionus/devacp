@@ -505,7 +505,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             );
         }
         ActiveModal::Help => {
-            let popup = centered_rect(76, 80, area);
+            let popup = centered_rect(80, 88, area);
             frame.render_widget(Clear, popup);
             let help_color = theme.modal_help.color();
             let help_key = app
@@ -617,6 +617,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  /thoughts          Toggle reasoning block visibility"),
                     Line::from("  /repo              Show current git repo summary"),
                     Line::from("  /title <text>      Set title for current session"),
+                    Line::from("  /tag [+|-tag ...]  Show or update tags for current session"),
                     Line::from("  /fork              Branch current session into a child thread"),
                     Line::from("  /sessions          Switch back to Sessions Index"),
                     Line::from("  /clear             Clear chat transcript"),
@@ -628,7 +629,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     )),
                     Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
                     Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
-                    Line::from("  repo_git_show, repo_git_log, repo_related_files"),
+                    Line::from("  repo_git_show, repo_git_log, repo_related_files,"),
+                    Line::from("  repo_session_search, repo_session_read"),
                 ]
             };
             if !app.available_commands.is_empty() {

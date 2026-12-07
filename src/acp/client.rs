@@ -12,6 +12,7 @@ use crate::config::{AgentPreset, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::repo::RepoContext;
+use crate::sessions::SessionStore;
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -501,6 +502,7 @@ pub struct AttachedMcp {
     pub call_count: Option<Arc<AtomicU64>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn attach_embedded_mcp(
     repo: &RepoContext,
     init: &InitializeResult,
@@ -508,6 +510,8 @@ pub async fn attach_embedded_mcp(
     mode: McpTransportMode,
     bind: &str,
     advertise_url: Option<&str>,
+    store: Option<SessionStore>,
+    config_path: Option<&std::path::Path>,
 ) -> Result<AttachedMcp> {
     if !enabled {
         return Ok(AttachedMcp {
@@ -526,7 +530,7 @@ pub async fn attach_embedded_mcp(
     };
 
     if use_http {
-        let srv = EmbeddedHttpMcp::start(repo.clone(), bind, advertise_url).await?;
+        let srv = EmbeddedHttpMcp::start_with_store(repo.clone(), bind, advertise_url, store).await?;
         let url = srv.url.clone();
         let call_count = Some(srv.call_count_handle());
         let descriptor = McpServerConfig::Http(McpServerHttp {
@@ -548,7 +552,10 @@ pub async fn attach_embedded_mcp(
     }
 
     Ok(AttachedMcp {
-        servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(repo)?)],
+        servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(
+            repo,
+            config_path,
+        )?)],
         http_server: None,
         label: "stdio".to_string(),
         endpoint_url: None,
@@ -556,16 +563,24 @@ pub async fn attach_embedded_mcp(
     })
 }
 
-pub fn build_embedded_mcp_descriptor(repo: &RepoContext) -> Result<McpServerStdio> {
+pub fn build_embedded_mcp_descriptor(
+    repo: &RepoContext,
+    config_path: Option<&std::path::Path>,
+) -> Result<McpServerStdio> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
+    let mut args = vec![
+        "mcp-serve".to_string(),
+        "--repo".to_string(),
+        repo.root.to_string_lossy().into_owned(),
+    ];
+    if let Some(cfg) = config_path {
+        args.push("--config".to_string());
+        args.push(cfg.to_string_lossy().into_owned());
+    }
     Ok(McpServerStdio {
         name: "devacp-repo".to_string(),
         command: exe.to_string_lossy().into_owned(),
-        args: vec![
-            "mcp-serve".to_string(),
-            "--repo".to_string(),
-            repo.root.to_string_lossy().into_owned(),
-        ],
+        args,
         env: Vec::new(),
     })
 }

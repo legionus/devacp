@@ -231,6 +231,8 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
         McpTransportMode::Auto,
         "127.0.0.1:0",
         None,
+        None,
+        None,
     )
     .await
     .unwrap();

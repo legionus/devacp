@@ -60,6 +60,7 @@ pub enum LocalCommandOutcome {
     SetMode(String),
     SetModel(String),
     SetTitle(String),
+    ModifyTags(String),
     ForkSession,
     Quit,
 }
@@ -549,6 +550,7 @@ impl AppState {
                     LocalCommandOutcome::SetTitle(rest.to_string())
                 }
             }
+            "/tag" | "/tags" => LocalCommandOutcome::ModifyTags(rest.to_string()),
             "/thoughts" => {
                 self.show_thoughts = !self.show_thoughts;
                 self.items.push(ChatItem::SystemNotice(format!(

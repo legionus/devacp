@@ -401,3 +401,101 @@ fn builds_bounded_replay_context_keeping_recent_turns() {
     let combined = prepend_replay_context(&replay, "Continue please");
     assert!(combined.ends_with("\n\nContinue please"));
 }
+
+#[test]
+fn manages_session_tags_and_repo_scoped_session_search_and_read() {
+    let (_tmp, store) = open_temp_store();
+    let repo_a = Path::new("/tmp/devacp");
+    let repo_b = Path::new("/tmp/other");
+
+    assert!(normalize_tag("").is_err());
+    assert!(normalize_tag("bad tag").is_err());
+    assert_eq!(normalize_tag("#Bug_Fix").unwrap(), "bug_fix");
+    assert_eq!(
+        parse_tag_list("#api, bug api").unwrap(),
+        vec!["api".to_string(), "bug".to_string()]
+    );
+
+    let s1 = create_basic_session(
+        &store,
+        "1000-sesa",
+        None,
+        repo_a,
+        "devacp",
+        "opencode",
+        "claude-4",
+        1000,
+    );
+    s1.append(&SessionRecord::UserMessage {
+        ts: 1001,
+        text: "Investigate SQLite WAL checkpoint".into(),
+    })
+    .unwrap();
+    s1.append(&SessionRecord::Thought {
+        ts: 1002,
+        text: "secret thought not returned".into(),
+    })
+    .unwrap();
+    s1.append(&SessionRecord::AssistantMessage {
+        ts: 1003,
+        text: "WAL busy_timeout prevents lock errors".into(),
+    })
+    .unwrap();
+    s1.update_title("SQLite WAL tuning").unwrap();
+
+    // Session in another repo must NEVER leak through repo-scoped search or read!
+    let s_other = create_basic_session(
+        &store,
+        "2000-sesb",
+        None,
+        repo_b,
+        "other",
+        "agy",
+        "gemini",
+        2000,
+    );
+    s_other
+        .append(&SessionRecord::UserMessage {
+            ts: 2001,
+            text: "Secret WAL key in repo_b".into(),
+        })
+        .unwrap();
+
+    let tags = store
+        .set_session_tags("1000-sesa", &["SQLite".into(), "Perf".into()])
+        .unwrap();
+    assert_eq!(tags, vec!["sqlite".to_string(), "perf".to_string()]);
+    let updated = store
+        .modify_session_tags("1000-sesa", &["bug".into()], &["perf".into()])
+        .unwrap();
+    assert_eq!(updated, vec!["sqlite".to_string(), "bug".to_string()]);
+
+    // Filter with ~t in list_sessions
+    let by_tag = store.list_sessions(Some(repo_a), "~t bug").unwrap();
+    assert_eq!(by_tag.len(), 1);
+    assert_eq!(by_tag[0].tags, vec!["bug".to_string(), "sqlite".to_string()]);
+
+    // Repo-scoped search hits repo_a only
+    let hits = store
+        .search_sessions_for_repo(repo_a, "WAL", Some("sqlite"), 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].summary.id, "1000-sesa");
+    assert!(hits[0].snippet.contains("WAL"));
+
+    // Read turns returns only User/Assistant turns
+    let slice = store
+        .read_session_turns_for_repo(repo_a, "1000-sesa", 0, 10, 8192)
+        .unwrap();
+    assert_eq!(slice.summary.id, "1000-sesa");
+    assert_eq!(slice.total_turns, 2);
+    assert_eq!(slice.turns.len(), 2);
+    assert_eq!(slice.turns[0].1.role, ReplayRole::User);
+    assert_eq!(slice.turns[1].1.role, ReplayRole::Assistant);
+
+    // Cross-repo read is denied
+    let err = store
+        .read_session_turns_for_repo(repo_a, "2000-sesb", 0, 10, 8192)
+        .unwrap_err();
+    assert!(err.to_string().contains("not found for this repository"));
+}

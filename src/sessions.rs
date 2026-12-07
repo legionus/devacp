@@ -17,7 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_SESSION_EVENTS: usize = 10_000;
 const MAX_LIST_RESULTS: usize = 2_000;
 const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
-const SCHEMA_VERSION: i32 = 1;
+const MAX_TAGS_PER_ITEM: usize = 32;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -181,6 +182,21 @@ pub struct SessionSummary {
     pub message_count: usize,
     pub last_acp_session_id: String,
     pub agent_session_deleted: bool,
+    #[allow(dead_code)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSearchHit {
+    pub summary: SessionSummary,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionReadSlice {
+    pub summary: SessionSummary,
+    pub turns: Vec<(usize, ReplayTurn)>,
+    pub total_turns: usize,
 }
 
 impl SessionSummary {
@@ -277,6 +293,8 @@ pub struct LoadedSession {
     #[allow(dead_code)]
     pub last_mode: Option<String>,
     pub agent_session_deleted: bool,
+    #[allow(dead_code)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -702,6 +720,17 @@ impl SessionStore {
             ));
             sql_params.push(SqlValue::Text(fts));
         }
+        for tag_tok in parsed.tag_terms {
+            let norm = tag_tok.trim().trim_start_matches('#').to_ascii_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            let idx = sql_params.len() + 1;
+            clauses.push(format!(
+                "id IN (SELECT session_id FROM session_tags WHERE tag = ?{idx})"
+            ));
+            sql_params.push(SqlValue::Text(norm));
+        }
         for term in parsed.free_terms {
             let pat = format!("%{}%", escape_like(&term));
             let pat_idx = sql_params.len() + 1;
@@ -716,6 +745,7 @@ impl SessionStore {
                       OR LOWER(model) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR LOWER(title) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR LOWER(preview) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR id IN (SELECT session_id FROM session_tags WHERE tag LIKE LOWER(?{pat_idx}) ESCAPE '\\')
                       OR id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?{fts_idx}))"
                 ));
             } else {
@@ -725,17 +755,13 @@ impl SessionStore {
                       OR LOWER(agent) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR LOWER(model) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR LOWER(title) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
-                      OR LOWER(preview) LIKE LOWER(?{pat_idx}) ESCAPE '\\')"
+                      OR LOWER(preview) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
+                      OR id IN (SELECT session_id FROM session_tags WHERE tag LIKE LOWER(?{pat_idx}) ESCAPE '\\'))"
                 ));
             }
         }
 
-        let mut sql = String::from(
-            "SELECT id, parent_session_id, repo_root, repo_name, git_branch,
-                    agent, model, mode, title, preview,
-                    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
-             FROM sessions",
-        );
+        let mut sql = format!("SELECT {SESSION_SUMMARY_SELECT} FROM sessions");
         if !clauses.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&clauses.join(" AND "));
@@ -748,47 +774,248 @@ impl SessionStore {
 
         let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(sql_params), |row| {
-            let id: String = row.get(0)?;
-            let parent_session_id: Option<String> = row.get(1)?;
-            let repo_root: String = row.get(2)?;
-            let repo_name: String = row.get(3)?;
-            let git_branch: String = row.get(4)?;
-            let agent: String = row.get(5)?;
-            let model: String = row.get(6)?;
-            let mode: String = row.get(7)?;
-            let title: String = row.get(8)?;
-            let preview: String = row.get(9)?;
-            let created_ts: i64 = row.get(10)?;
-            let updated_ts: i64 = row.get(11)?;
-            let message_count: i64 = row.get(12)?;
-            let last_acp_session_id: String = row.get(13)?;
-            let deleted_int: i64 = row.get(14)?;
-
-            Ok(SessionSummary {
-                id,
-                parent_session_id,
-                repo_root,
-                repo_name: sanitize_single_line(&repo_name),
-                git_branch: sanitize_single_line(&git_branch),
-                agent: sanitize_single_line(&agent),
-                model: sanitize_single_line(&model),
-                mode: sanitize_single_line(&mode),
-                title: sanitize_single_line(&title),
-                preview: sanitize_single_line(&preview),
-                created_ts: created_ts.max(0) as u64,
-                updated_ts: updated_ts.max(0) as u64,
-                message_count: message_count.max(0) as usize,
-                last_acp_session_id: sanitize_single_line(&last_acp_session_id),
-                agent_session_deleted: deleted_int != 0,
-            })
-        })?;
+        let rows = stmt.query_map(params_from_iter(sql_params), row_to_session_summary)?;
 
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn get_session_tags(&self, session_id: &str) -> Result<Vec<String>> {
+        validate_session_id(session_id)?;
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        query_session_tags(&conn, session_id)
+    }
+
+    pub fn set_session_tags(&self, session_id: &str, tags: &[String]) -> Result<Vec<String>> {
+        validate_session_id(session_id)?;
+        let clean = normalize_tag_vec(tags)?;
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(anyhow!("Session '{session_id}' not found"));
+        }
+
+        tx.execute(
+            "DELETE FROM session_tags WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        for tag in &clean {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_tags (session_id, tag) VALUES (?1, ?2)",
+                params![session_id, tag],
+            )?;
+        }
+        tx.commit()?;
+        Ok(clean)
+    }
+
+    pub fn modify_session_tags(
+        &self,
+        session_id: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Vec<String>> {
+        let mut current = self.get_session_tags(session_id)?;
+        for r in remove {
+            let norm = normalize_tag(r)?;
+            current.retain(|t| t != &norm);
+        }
+        for a in add {
+            let norm = normalize_tag(a)?;
+            if !current.contains(&norm) {
+                current.push(norm);
+            }
+        }
+        if current.len() > MAX_TAGS_PER_ITEM {
+            return Err(anyhow!(
+                "Too many tags (max {MAX_TAGS_PER_ITEM} per session)"
+            ));
+        }
+        self.set_session_tags(session_id, &current)
+    }
+
+    pub fn search_sessions_for_repo(
+        &self,
+        repo_root: &Path,
+        query: &str,
+        tag: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SessionSearchHit>> {
+        let repo_str = repo_root.to_string_lossy().into_owned();
+        let capped_limit = limit.clamp(1, 50) as i64;
+        let norm_tag = match tag {
+            Some(t) if !t.trim().is_empty() => Some(normalize_tag(t)?),
+            _ => None,
+        };
+        let fts_query = build_fts_query(query);
+
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut out = Vec::new();
+
+        if let Some(ref fts) = fts_query {
+            let sql = match &norm_tag {
+                Some(_) => format!(
+                    "SELECT {SESSION_SUMMARY_SELECT},
+                            COALESCE((
+                                SELECT snippet(session_fts, 1, '[', ']', '...', 18)
+                                FROM session_fts
+                                WHERE session_fts.session_id = sessions.id
+                                  AND session_fts MATCH ?2
+                                LIMIT 1
+                            ), '') AS snip
+                     FROM sessions
+                     WHERE repo_root = ?1
+                       AND id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?2)
+                       AND id IN (SELECT session_id FROM session_tags WHERE tag = ?3)
+                     ORDER BY updated_ts DESC, id DESC
+                     LIMIT ?4"
+                ),
+                None => format!(
+                    "SELECT {SESSION_SUMMARY_SELECT},
+                            COALESCE((
+                                SELECT snippet(session_fts, 1, '[', ']', '...', 18)
+                                FROM session_fts
+                                WHERE session_fts.session_id = sessions.id
+                                  AND session_fts MATCH ?2
+                                LIMIT 1
+                            ), '') AS snip
+                     FROM sessions
+                     WHERE repo_root = ?1
+                       AND id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?2)
+                     ORDER BY updated_ts DESC, id DESC
+                     LIMIT ?3"
+                ),
+            };
+            let mut stmt = conn.prepare(&sql)?;
+            let mut sql_params: Vec<SqlValue> = vec![
+                SqlValue::Text(repo_str),
+                SqlValue::Text(fts.clone()),
+            ];
+            if let Some(t) = norm_tag {
+                sql_params.push(SqlValue::Text(t));
+            }
+            sql_params.push(SqlValue::Integer(capped_limit));
+
+            let rows = stmt.query_map(params_from_iter(sql_params), |row| {
+                let summary = row_to_session_summary(row)?;
+                let snip: String = row.get(16)?;
+                let snippet = if snip.is_empty() {
+                    summary.preview.clone()
+                } else {
+                    truncate_chars(&sanitize_single_line(&snip), 200)
+                };
+                Ok(SessionSearchHit { summary, snippet })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut sql_params: Vec<SqlValue> = vec![SqlValue::Text(repo_str)];
+            let mut sql = format!("SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE repo_root = ?1");
+            if let Some(t) = norm_tag {
+                sql.push_str(" AND id IN (SELECT session_id FROM session_tags WHERE tag = ?2) ORDER BY updated_ts DESC, id DESC LIMIT ?3");
+                sql_params.push(SqlValue::Text(t));
+            } else {
+                sql.push_str(" ORDER BY updated_ts DESC, id DESC LIMIT ?2");
+            }
+            sql_params.push(SqlValue::Integer(capped_limit));
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(sql_params), |row| {
+                let summary = row_to_session_summary(row)?;
+                let snippet = summary.preview.clone();
+                Ok(SessionSearchHit { summary, snippet })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub fn read_session_turns_for_repo(
+        &self,
+        repo_root: &Path,
+        session_id: &str,
+        offset: usize,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<SessionReadSlice> {
+        validate_session_id(session_id)?;
+        let repo_str = repo_root.to_string_lossy().into_owned();
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+
+        let sql = format!(
+            "SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE id = ?1 AND repo_root = ?2"
+        );
+        let summary = conn
+            .query_row(&sql, params![session_id, repo_str], row_to_session_summary)
+            .optional()?
+            .ok_or_else(|| anyhow!("Session '{session_id}' not found for this repository"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT kind, text_body FROM session_events
+             WHERE session_id = ?1 AND kind IN ('user_message', 'assistant_message')
+             ORDER BY seq ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+
+        let mut all_turns = Vec::new();
+        for row in rows {
+            let (kind, body) = row?;
+            let role = if kind == "user_message" {
+                ReplayRole::User
+            } else {
+                ReplayRole::Assistant
+            };
+            all_turns.push(ReplayTurn {
+                role,
+                text: sanitize_terminal_text(&body),
+            });
+        }
+
+        let total_turns = all_turns.len();
+        let cap_turns = limit.clamp(1, 50);
+        let cap_bytes = max_bytes.clamp(256, 32 * 1024);
+        let mut selected = Vec::new();
+        let mut used_bytes = 0usize;
+
+        for (idx, turn) in all_turns.into_iter().enumerate().skip(offset).take(cap_turns) {
+            let remaining = cap_bytes.saturating_sub(used_bytes);
+            if remaining < 64 && !selected.is_empty() {
+                break;
+            }
+            let text = if turn.text.len() > remaining {
+                format!("{}...", truncate_utf8_bytes(&turn.text, remaining.saturating_sub(3)))
+            } else {
+                turn.text
+            };
+            used_bytes += text.len();
+            selected.push((idx, ReplayTurn { role: turn.role, text }));
+            if used_bytes >= cap_bytes {
+                break;
+            }
+        }
+
+        Ok(SessionReadSlice {
+            summary,
+            turns: selected,
+            total_turns,
+        })
     }
 
     pub fn resolve_session(&self, repo_root: Option<&Path>, query: Option<&str>) -> Result<String> {
@@ -1001,6 +1228,8 @@ impl SessionStore {
             }
         }
 
+        let tags = query_session_tags(&conn, session_id)?;
+
         Ok(LoadedSession {
             id: session_id.to_string(),
             parent_session_id,
@@ -1015,6 +1244,7 @@ impl SessionStore {
             last_model,
             last_mode,
             agent_session_deleted: deleted_col != 0,
+            tags,
         })
     }
 
@@ -1309,6 +1539,7 @@ struct ParsedFilter {
     repo_terms: Vec<String>,
     model_terms: Vec<String>,
     body_terms: Vec<String>,
+    tag_terms: Vec<String>,
     free_terms: Vec<String>,
 }
 
@@ -1318,6 +1549,7 @@ fn parse_filter_query(raw: &str) -> ParsedFilter {
         repo_terms: Vec::new(),
         model_terms: Vec::new(),
         body_terms: Vec::new(),
+        tag_terms: Vec::new(),
         free_terms: Vec::new(),
     };
     let tokens: Vec<&str> = raw.split_whitespace().collect();
@@ -1341,6 +1573,10 @@ fn parse_filter_query(raw: &str) -> ParsedFilter {
                 out.body_terms.push(tokens[i + 1].to_string());
                 i += 2;
             }
+            "~t" if i + 1 < tokens.len() => {
+                out.tag_terms.push(tokens[i + 1].to_string());
+                i += 2;
+            }
             other => {
                 out.free_terms.push(other.to_string());
                 i += 1;
@@ -1348,6 +1584,112 @@ fn parse_filter_query(raw: &str) -> ParsedFilter {
         }
     }
     out
+}
+
+const SESSION_SUMMARY_SELECT: &str = "id, parent_session_id, repo_root, repo_name, git_branch,
+    agent, model, mode, title, preview,
+    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted,
+    COALESCE((
+        SELECT GROUP_CONCAT(tag, ',')
+        FROM (SELECT tag FROM session_tags WHERE session_id = sessions.id ORDER BY tag ASC)
+    ), '') AS tags_csv";
+
+fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let id: String = row.get(0)?;
+    let parent_session_id: Option<String> = row.get(1)?;
+    let repo_root: String = row.get(2)?;
+    let repo_name: String = row.get(3)?;
+    let git_branch: String = row.get(4)?;
+    let agent: String = row.get(5)?;
+    let model: String = row.get(6)?;
+    let mode: String = row.get(7)?;
+    let title: String = row.get(8)?;
+    let preview: String = row.get(9)?;
+    let created_ts: i64 = row.get(10)?;
+    let updated_ts: i64 = row.get(11)?;
+    let message_count: i64 = row.get(12)?;
+    let last_acp_session_id: String = row.get(13)?;
+    let deleted_int: i64 = row.get(14)?;
+    let tags_csv: String = row.get(15)?;
+
+    Ok(SessionSummary {
+        id,
+        parent_session_id,
+        repo_root,
+        repo_name: sanitize_single_line(&repo_name),
+        git_branch: sanitize_single_line(&git_branch),
+        agent: sanitize_single_line(&agent),
+        model: sanitize_single_line(&model),
+        mode: sanitize_single_line(&mode),
+        title: sanitize_single_line(&title),
+        preview: sanitize_single_line(&preview),
+        created_ts: created_ts.max(0) as u64,
+        updated_ts: updated_ts.max(0) as u64,
+        message_count: message_count.max(0) as usize,
+        last_acp_session_id: sanitize_single_line(&last_acp_session_id),
+        agent_session_deleted: deleted_int != 0,
+        tags: split_csv_tags(&tags_csv),
+    })
+}
+
+fn split_csv_tags(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_single_line)
+        .collect()
+}
+
+fn query_session_tags(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT tag FROM session_tags WHERE session_id = ?1 ORDER BY tag ASC")?;
+    let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(sanitize_single_line(&r?));
+    }
+    Ok(out)
+}
+
+pub fn normalize_tag(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return Err(anyhow!("Invalid tag '{raw}': length must be 1..=48 characters"));
+    }
+    let norm = trimmed.to_ascii_lowercase();
+    if !norm
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(anyhow!(
+            "Invalid tag '{raw}': only ASCII letters, digits, '.', '_', and '-' are allowed"
+        ));
+    }
+    Ok(norm)
+}
+
+pub fn normalize_tag_vec(tags: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in tags {
+        let norm = normalize_tag(raw)?;
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+        if out.len() > MAX_TAGS_PER_ITEM {
+            return Err(anyhow!("Too many tags (max {MAX_TAGS_PER_ITEM})"));
+        }
+    }
+    Ok(out)
+}
+
+pub fn parse_tag_list(raw: &str) -> Result<Vec<String>> {
+    let items: Vec<String> = raw
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    normalize_tag_vec(&items)
 }
 
 fn build_fts_query(raw: &str) -> Option<String> {
@@ -1472,7 +1814,15 @@ fn init_schema(conn: &Connection) -> Result<()> {
         CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
             session_id UNINDEXED,
             content
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS session_tags (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            tag        TEXT NOT NULL,
+            PRIMARY KEY (session_id, tag)
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_tags_tag
+            ON session_tags(tag);",
     )
     .context("Failed to initialize sessions SQLite schema")?;
 
