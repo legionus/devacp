@@ -104,3 +104,41 @@ help = "Ctrl+T"
     let err = AppConfig::from_file(conflict.path()).unwrap_err();
     assert!(format!("{err:#}").contains("Invalid keybindings"));
 }
+
+#[test]
+fn parses_and_validates_theme_in_config() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r##"
+[theme]
+prompt_gutter = "#123456"
+agent_gutter = "magenta"
+thinking_gutter = 240
+"##,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert_eq!(
+        cfg.theme.prompt_gutter.color(),
+        ratatui::style::Color::Rgb(0x12, 0x34, 0x56)
+    );
+    assert_eq!(cfg.theme.agent_gutter.color(), ratatui::style::Color::Magenta);
+    assert_eq!(
+        cfg.theme.thinking_gutter.color(),
+        ratatui::style::Color::Indexed(240)
+    );
+    assert_eq!(cfg.theme.divider.color(), ratatui::style::Color::DarkGray);
+
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        bad.path(),
+        r#"
+[theme]
+prompt_gutter = "not_a_color"
+"#,
+    )
+    .unwrap();
+    assert!(AppConfig::from_file(bad.path()).is_err());
+}

@@ -7,6 +7,7 @@ use crate::acp::protocol::{
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
+use crate::theme::Theme;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,6 +73,7 @@ pub struct AppState {
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub keybindings: KeyBindings,
+    pub theme: Theme,
     pub is_generating: bool,
     pub show_thoughts: bool,
     pub tick: usize,
@@ -98,6 +100,7 @@ impl AppState {
         sess: &SessionNewResult,
         mcp_mode: String,
         keybindings: KeyBindings,
+        theme: Theme,
     ) -> Self {
         let agent_name = sanitize_single_line(
             &init
@@ -181,6 +184,7 @@ impl AppState {
             mcp_mode,
             mcp_call_count: None,
             keybindings,
+            theme,
             is_generating: false,
             show_thoughts: true,
             tick: 0,

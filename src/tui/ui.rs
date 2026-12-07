@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::sanitize::sanitize_single_line;
+use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, compact_json_preview};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -32,9 +33,9 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
         .split(area);
 
     render_transcript(frame, chunks[0], app);
-    render_divider(frame, chunks[1]);
+    render_divider(frame, chunks[1], &app.theme);
     render_input(frame, chunks[2], app);
-    render_divider(frame, chunks[3]);
+    render_divider(frame, chunks[3], &app.theme);
     render_status_bar(frame, chunks[4], app);
 
     if let Some(modal) = &app.modal {
@@ -42,12 +43,20 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
     }
 }
 
-fn render_divider(frame: &mut Frame, area: Rect) {
+fn fg_style(color: Color) -> Style {
+    if color == Color::Reset {
+        Style::default()
+    } else {
+        Style::default().fg(color)
+    }
+}
+
+fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
     let line = "─".repeat(area.width as usize);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             line,
-            Style::default().fg(Color::DarkGray),
+            fg_style(theme.divider.color()),
         ))),
         area,
     );
@@ -66,6 +75,7 @@ fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'stat
 
 fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
+    let theme = &app.theme;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     for item in &app.items {
@@ -73,8 +83,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             ChatItem::UserMessage(text) => {
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
-                        Some(Color::Green),
-                        vec![Span::styled(l, Style::default().fg(Color::White))],
+                        Some(theme.prompt_gutter.color()),
+                        vec![Span::styled(l, fg_style(theme.user_text.color()))],
                     ));
                 }
                 lines.push(Line::default());
@@ -85,8 +95,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 }
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
-                        Some(Color::DarkGray),
-                        vec![Span::styled(l, Style::default())],
+                        Some(theme.thinking_gutter.color()),
+                        vec![Span::styled(l, fg_style(theme.thinking_text.color()))],
                     ));
                 }
                 lines.push(Line::default());
@@ -100,10 +110,10 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 ..
             } => {
                 let (icon, color) = match status.as_str() {
-                    "completed" => ("✓", Color::Green),
-                    "failed" | "error" => ("✗", Color::Red),
-                    "in_progress" => ("⚙", Color::Yellow),
-                    _ => ("⏳", Color::Yellow),
+                    "completed" => ("✓", theme.tool_completed.color()),
+                    "failed" | "error" => ("✗", theme.tool_failed.color()),
+                    "in_progress" => ("⚙", theme.tool_running.color()),
+                    _ => ("⏳", theme.tool_running.color()),
                 };
                 let kind_badge = kind
                     .as_deref()
@@ -114,16 +124,14 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     vec![
                         Span::styled(
                             format!("{icon} "),
-                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                            fg_style(color).add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
                             title.clone(),
-                            Style::default()
-                                .fg(Color::LightYellow)
-                                .add_modifier(Modifier::BOLD),
+                            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(kind_badge, Style::default().fg(Color::DarkGray)),
-                        Span::styled(format!(" ({status})"), Style::default().fg(color)),
+                        Span::styled(kind_badge, fg_style(theme.tool_input.color())),
+                        Span::styled(format!(" ({status})"), fg_style(color)),
                     ],
                 ));
                 if let Some(inp) = input_preview {
@@ -132,7 +140,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                             Some(color),
                             vec![Span::styled(
                                 format!("  in: {l}"),
-                                Style::default().fg(Color::DarkGray),
+                                fg_style(theme.tool_input.color()),
                             )],
                         ));
                     }
@@ -143,41 +151,40 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                             Some(color),
                             vec![Span::styled(
                                 format!(" out: {l}"),
-                                Style::default().fg(Color::Gray),
+                                fg_style(theme.tool_output.color()),
                             )],
                         ));
                     }
                 }
             }
             ChatItem::PlanBlock(entries) => {
+                let plan_gutter = theme.plan_gutter.color();
                 lines.push(gutter_line(
-                    Some(Color::Blue),
+                    Some(plan_gutter),
                     vec![Span::styled(
                         "Plan",
-                        Style::default()
-                            .fg(Color::Blue)
-                            .add_modifier(Modifier::BOLD),
+                        fg_style(plan_gutter).add_modifier(Modifier::BOLD),
                     )],
                 ));
                 for entry in entries {
                     for l in wrap_plain_lines(entry, width) {
                         lines.push(gutter_line(
-                            Some(Color::Blue),
-                            vec![Span::styled(l, Style::default().fg(Color::LightBlue))],
+                            Some(plan_gutter),
+                            vec![Span::styled(l, fg_style(theme.plan_text.color()))],
                         ));
                     }
                 }
                 lines.push(Line::default());
             }
             ChatItem::AssistantMessage(text) => {
-                render_markdown_lines(text, width, &mut lines);
+                render_markdown_lines(text, width, theme, &mut lines);
                 lines.push(Line::default());
             }
             ChatItem::SystemNotice(text) => {
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
-                        Some(Color::DarkGray),
-                        vec![Span::styled(l, Style::default().fg(Color::DarkGray))],
+                        Some(theme.system_gutter.color()),
+                        vec![Span::styled(l, fg_style(theme.system_text.color()))],
                     ));
                 }
             }
@@ -214,7 +221,12 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
         .split(area);
 
     let gutter_lines: Vec<Line<'static>> = (0..area.height)
-        .map(|_| Line::from(Span::styled(" ", Style::default().bg(Color::Green))))
+        .map(|_| {
+            Line::from(Span::styled(
+                " ",
+                Style::default().bg(app.theme.prompt_gutter.color()),
+            ))
+        })
         .collect();
     frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
 
@@ -237,6 +249,7 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
 }
 
 fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let theme = &app.theme;
     let help_hint = match app.keybindings.help.primary_label() {
         Some(key) => format!(" {key}:help"),
         None => " /help".to_string(),
@@ -256,12 +269,10 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             .unwrap_or_else(|| "Esc".to_string());
         Span::styled(
             format!(" {spinner} {cancel_label}:stop"),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
         )
     } else {
-        Span::styled(" ●", Style::default().fg(Color::Green))
+        Span::styled(" ●", fg_style(theme.status_idle.color()))
     };
 
     let model_badge = if app.current_model.is_empty() {
@@ -287,35 +298,32 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         format!("MCP:devacp-repo({})", app.mcp_mode)
     };
     let mcp_style = if mcp_calls.unwrap_or(0) > 0 {
-        Style::default()
-            .fg(Color::Magenta)
-            .add_modifier(Modifier::BOLD)
+        fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Magenta)
+        fg_style(theme.status_mcp.color())
     };
+    let sep_style = fg_style(theme.status_separator.color());
 
     let mut spans = vec![
         status_span,
         Span::raw(" "),
         Span::styled(
             &app.agent_name,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
-        Span::styled(model_badge, Style::default().fg(Color::Yellow)),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", sep_style),
+        Span::styled(model_badge, fg_style(theme.status_model.color())),
+        Span::styled(" | ", sep_style),
         Span::styled(
             format!("mode:{}", app.current_mode),
-            Style::default().fg(Color::Green),
+            fg_style(theme.status_mode.color()),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", sep_style),
         Span::styled(
             format!("{repo_label} ({branch_badge})"),
-            Style::default().fg(Color::LightBlue),
+            fg_style(theme.status_repo.color()),
         ),
-        Span::styled(" | ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" | ", sep_style),
         Span::styled(mcp_badge, mcp_style),
     ];
 
@@ -327,17 +335,15 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             format_compact_tokens(app.usage_size),
             pct
         );
-        spans.push(Span::styled(" | ", Style::default().fg(Color::DarkGray)));
-        spans.push(Span::styled(ctx_str, Style::default().fg(Color::Gray)));
+        spans.push(Span::styled(" | ", sep_style));
+        spans.push(Span::styled(ctx_str, fg_style(theme.status_ctx.color())));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             help_hint,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
         ))),
         cols[1],
     );
@@ -354,14 +360,16 @@ pub fn format_compact_tokens(tokens: u64) -> String {
 }
 
 fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveModal) {
+    let theme = &app.theme;
     match modal {
         ActiveModal::Permission { req, selected, .. } => {
             let popup = centered_rect(72, 55, area);
             frame.render_widget(Clear, popup);
+            let perm_color = theme.modal_permission.color();
             let block = Block::default()
                 .title(" Permission Request ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow));
+                .border_style(fg_style(perm_color));
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
 
@@ -386,19 +394,17 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             let info = Paragraph::new(vec![
                 Line::from(Span::styled(
                     format!("Tool: {title} [{kind}]"),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD),
                 )),
                 Line::default(),
                 Line::from(Span::styled(
                     format!("Input: {input_str}"),
-                    Style::default().fg(Color::Gray),
+                    fg_style(theme.tool_output.color()),
                 )),
                 Line::default(),
                 Line::from(Span::styled(
                     "Choose with Up/Down + Enter (or 1..9, Esc=cancel):",
-                    Style::default().fg(Color::DarkGray),
+                    fg_style(theme.system_text.color()),
                 )),
             ])
             .wrap(Wrap { trim: false });
@@ -411,12 +417,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 .map(|(i, opt)| {
                     let prefix = if i == *selected { "▶ " } else { "  " };
                     let style = if i == *selected {
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(Color::Yellow)
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(perm_color)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Color::White)
+                        fg_style(theme.user_text.color())
                     };
                     ListItem::new(format!("{prefix}{}. {}", i + 1, opt.name)).style(style)
                 })
@@ -426,10 +431,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         ActiveModal::ModePicker { selected } => {
             let popup = centered_rect(55, 45, area);
             frame.render_widget(Clear, popup);
+            let mode_color = theme.modal_mode.color();
             let block = Block::default()
                 .title(" Select Mode (Enter=apply, Esc=close) ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Green));
+                .border_style(fg_style(mode_color));
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
 
@@ -441,12 +447,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     let mark = if m.id == app.current_mode { "*" } else { " " };
                     let desc = m.description.as_deref().unwrap_or("");
                     let style = if i == *selected {
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(Color::Green)
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(mode_color)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Color::White)
+                        fg_style(theme.user_text.color())
                     };
                     ListItem::new(format!("{mark} {} — {}", m.name, desc)).style(style)
                 })
@@ -456,10 +461,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         ActiveModal::ModelPicker { selected } => {
             let popup = centered_rect(60, 60, area);
             frame.render_widget(Clear, popup);
+            let model_color = theme.modal_model.color();
             let block = Block::default()
                 .title(" Select Model (Enter=apply, Esc=close) ")
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan));
+                .border_style(fg_style(model_color));
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
 
@@ -474,12 +480,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                         " "
                     };
                     let style = if i == *selected {
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(Color::Cyan)
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(model_color)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(Color::White)
+                        fg_style(theme.user_text.color())
                     };
                     ListItem::new(format!("{mark} {} ({})", m.name, m.model_id)).style(style)
                 })
@@ -489,6 +494,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         ActiveModal::Help => {
             let popup = centered_rect(76, 80, area);
             frame.render_widget(Clear, popup);
+            let help_color = theme.modal_help.color();
             let help_key = app
                 .keybindings
                 .help
@@ -503,7 +509,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             let block = Block::default()
                 .title(title)
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan));
+                .border_style(fg_style(help_color));
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
 
@@ -522,9 +528,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             let mut help_lines = vec![
                 Line::from(Span::styled(
                     "Keybindings:",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(help_color).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
                 Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
@@ -540,32 +544,40 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 Line::default(),
                 Line::from(Span::styled(
                     "Left Gutter Colors:",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(theme.tool_running.color()).add_modifier(Modifier::BOLD),
                 )),
                 gutter_line(
-                    Some(Color::Green),
-                    vec![Span::raw("Green  = Prompt & your messages")],
+                    Some(theme.prompt_gutter.color()),
+                    vec![Span::raw(format!(
+                        "{} = Prompt & your messages",
+                        theme.prompt_gutter
+                    ))],
                 ),
                 gutter_line(
-                    Some(Color::Cyan),
-                    vec![Span::raw("Cyan   = Agent response")],
+                    Some(theme.agent_gutter.color()),
+                    vec![Span::raw(format!(
+                        "{} = Agent response",
+                        theme.agent_gutter
+                    ))],
                 ),
                 gutter_line(
-                    Some(Color::DarkGray),
-                    vec![Span::raw("Gray   = Agent thinking / system notices")],
+                    Some(theme.thinking_gutter.color()),
+                    vec![Span::raw(format!(
+                        "{} = Agent thinking / system notices",
+                        theme.thinking_gutter
+                    ))],
                 ),
                 gutter_line(
-                    Some(Color::Yellow),
-                    vec![Span::raw("Yellow/Green/Red = Tool call status")],
+                    Some(theme.tool_running.color()),
+                    vec![Span::raw(format!(
+                        "{}/{}/{} = Tool call status",
+                        theme.tool_running, theme.tool_completed, theme.tool_failed
+                    ))],
                 ),
                 Line::default(),
                 Line::from(Span::styled(
                     "Local Slash Commands:",
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(help_color).add_modifier(Modifier::BOLD),
                 )),
                 Line::from("  /help              Show this help"),
                 Line::from("  /mode [id]         Switch agent mode (or open picker)"),
@@ -577,9 +589,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 Line::default(),
                 Line::from(Span::styled(
                     "Embedded devacp-repo MCP Tools (attached automatically):",
-                    Style::default()
-                        .fg(Color::Magenta)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD),
                 )),
                 Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
                 Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
@@ -589,9 +599,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 help_lines.push(Line::default());
                 help_lines.push(Line::from(Span::styled(
                     "Agent Slash Commands (forwarded to ACP agent):",
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
                 )));
                 for cmd in app.available_commands.iter().take(10) {
                     help_lines.push(Line::from(format!("  /{} — {}", cmd.name, cmd.description)));
@@ -687,17 +695,18 @@ fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
     result
 }
 
-fn render_markdown_lines(text: &str, width: usize, out: &mut Vec<Line<'static>>) {
+fn render_markdown_lines(text: &str, width: usize, theme: &Theme, out: &mut Vec<Line<'static>>) {
     let mut in_code_block = false;
+    let agent_gutter = theme.agent_gutter.color();
     for raw_line in text.split('\n') {
         let trimmed = raw_line.trim_start();
         if trimmed.starts_with("```") {
             in_code_block = !in_code_block;
             out.push(gutter_line(
-                Some(Color::Cyan),
+                Some(agent_gutter),
                 vec![Span::styled(
                     raw_line.to_string(),
-                    Style::default().fg(Color::DarkGray),
+                    fg_style(theme.markdown_fence.color()),
                 )],
             ));
             continue;
@@ -705,10 +714,10 @@ fn render_markdown_lines(text: &str, width: usize, out: &mut Vec<Line<'static>>)
         if in_code_block {
             for l in wrap_plain_lines(raw_line, width.saturating_sub(2)) {
                 out.push(gutter_line(
-                    Some(Color::Cyan),
+                    Some(agent_gutter),
                     vec![Span::styled(
                         format!("│ {l}"),
-                        Style::default().fg(Color::Yellow),
+                        fg_style(theme.markdown_code.color()),
                     )],
                 ));
             }
@@ -717,24 +726,22 @@ fn render_markdown_lines(text: &str, width: usize, out: &mut Vec<Line<'static>>)
         if trimmed.starts_with('#') {
             for l in wrap_plain_lines(raw_line, width) {
                 out.push(gutter_line(
-                    Some(Color::Cyan),
+                    Some(agent_gutter),
                     vec![Span::styled(
                         l,
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
+                        fg_style(theme.markdown_heading.color()).add_modifier(Modifier::BOLD),
                     )],
                 ));
             }
             continue;
         }
         for l in wrap_plain_lines(raw_line, width) {
-            out.push(render_inline_markdown_line(&l));
+            out.push(render_inline_markdown_line(&l, theme));
         }
     }
 }
 
-fn render_inline_markdown_line(line: &str) -> Line<'static> {
+fn render_inline_markdown_line(line: &str, theme: &Theme) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
     let chars: Vec<char> = line.chars().collect();
@@ -745,7 +752,7 @@ fn render_inline_markdown_line(line: &str) -> Line<'static> {
     while i < chars.len() {
         if chars[i] == '`' {
             if !buf.is_empty() {
-                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold));
+                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold, theme));
             }
             in_code = !in_code;
             i += 1;
@@ -753,7 +760,7 @@ fn render_inline_markdown_line(line: &str) -> Line<'static> {
         }
         if !in_code && i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
             if !buf.is_empty() {
-                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold));
+                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold, theme));
             }
             in_bold = !in_bold;
             i += 2;
@@ -763,15 +770,15 @@ fn render_inline_markdown_line(line: &str) -> Line<'static> {
         i += 1;
     }
     if !buf.is_empty() {
-        spans.push(styled_span(buf, in_code, in_bold));
+        spans.push(styled_span(buf, in_code, in_bold, theme));
     }
-    gutter_line(Some(Color::Cyan), spans)
+    gutter_line(Some(theme.agent_gutter.color()), spans)
 }
 
-fn styled_span(text: String, in_code: bool, in_bold: bool) -> Span<'static> {
-    let mut style = Style::default();
+fn styled_span(text: String, in_code: bool, in_bold: bool, theme: &Theme) -> Span<'static> {
+    let mut style = fg_style(theme.agent_text.color());
     if in_code {
-        style = style.fg(Color::Yellow);
+        style = fg_style(theme.markdown_code.color());
     } else if in_bold {
         style = style.add_modifier(Modifier::BOLD);
     }

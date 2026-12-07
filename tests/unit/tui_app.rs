@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::acp::protocol::{AgentInfo, ClientCapabilities};
+use crate::theme::Theme;
 
 #[test]
 fn utf8_cyrillic_cursor_editing_never_panics() {
@@ -38,6 +39,7 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
         &sess,
         "http".into(),
         KeyBindings::default(),
+        Theme::default(),
     );
     for ch in "Привет, мир!".chars() {
         app.insert_char(ch);
@@ -79,6 +81,7 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
         &sess,
         "http".into(),
         KeyBindings::default(),
+        Theme::default(),
     );
     assert_eq!(app.agent_name, "Test Agent");
     app.items.clear();

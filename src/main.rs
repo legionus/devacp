@@ -9,6 +9,7 @@ mod keybindings;
 mod mcp;
 mod repo;
 mod sanitize;
+mod theme;
 mod tui;
 
 use crate::acp::client::{AcpClient, attach_embedded_mcp};
@@ -177,6 +178,7 @@ async fn main() -> Result<()> {
                 preset,
                 mcp_opts,
                 cfg.keybindings,
+                cfg.theme,
                 cli.tui.mode,
             )
             .await

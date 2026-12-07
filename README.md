@@ -95,7 +95,17 @@ history_next = "Down"
 mode_picker = "Ctrl+M"
 model_picker = "Ctrl+O"
 toggle_thoughts = "Ctrl+T"
+
+# Optional color overrides (ANSI names, #RRGGBB/#RGB hex, 0..255 index, or "reset")
+[theme]
+prompt_gutter = "green"
+agent_gutter = "cyan"
+thinking_gutter = "dark_gray"
+markdown_code = "yellow"
 ```
+
+See [`devacp.toml.example`](devacp.toml.example) for the complete list of
+`[keybindings]` and `[theme]` options.
 
 ### CLI Options
 

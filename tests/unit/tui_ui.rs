@@ -4,6 +4,7 @@ use super::*;
 use crate::acp::protocol::{AgentInfo, ModeInfo, ModelInfo, SessionModelsState, SessionModesState};
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
+use crate::theme::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -49,6 +50,7 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
         &sess,
         "http".into(),
         KeyBindings::default(),
+        Theme::default(),
     );
     (tmp, app)
 }
@@ -216,7 +218,15 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
         "#,
     )
     .unwrap();
-    let mut app = AppState::new(repo, "opencode".into(), &init, &sess, "http".into(), custom_kb);
+    let mut app = AppState::new(
+        repo,
+        "opencode".into(),
+        &init,
+        &sess,
+        "http".into(),
+        custom_kb,
+        Theme::default(),
+    );
     assert!(matches!(
         &app.items[1],
         ChatItem::SystemNotice(msg) if msg.contains("Press F2 (or /help)")
@@ -240,4 +250,41 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
     assert!(help_full.contains("Ctrl+P"));
     assert!(help_full.contains("Ctrl+G"));
     assert!(help_full.contains("repo_git_show"));
+}
+
+#[test]
+fn renders_custom_theme_colors_across_transcript_prompt_and_dividers() {
+    let (_tmp, mut app) = make_test_app();
+    app.theme = toml::from_str(
+        r##"
+prompt_gutter = "#112233"
+agent_gutter = "magenta"
+thinking_gutter = 240
+thinking_text = "gray"
+divider = "blue"
+markdown_code = "#abcdef"
+"##,
+    )
+    .unwrap();
+    app.items.clear();
+    app.items.push(ChatItem::UserMessage("hello user".into()));
+    app.items.push(ChatItem::ThoughtBlock("thinking step".into()));
+    app.items
+        .push(ChatItem::AssistantMessage("see `code`".into()));
+
+    let backend = TestBackend::new(100, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+
+    assert_eq!(buf[(0, 0)].bg, Color::Rgb(0x11, 0x22, 0x33));
+    assert_eq!(buf[(0, 2)].bg, Color::Indexed(240));
+    assert_eq!(buf[(2, 2)].fg, Color::Gray);
+    assert_eq!(buf[(0, 4)].bg, Color::Magenta);
+    assert_eq!(buf[(6, 4)].fg, Color::Rgb(0xab, 0xcd, 0xef));
+
+    // Dividers above (row 10) and below (row 12) Prompt (row 11)
+    assert_eq!(buf[(0, 10)].fg, Color::Blue);
+    assert_eq!(buf[(0, 11)].bg, Color::Rgb(0x11, 0x22, 0x33));
+    assert_eq!(buf[(0, 12)].fg, Color::Blue);
 }

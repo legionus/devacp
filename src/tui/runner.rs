@@ -6,6 +6,7 @@ use crate::config::{AgentPreset, McpTransportMode};
 use crate::keybindings::{KeyAction, KeyBindings};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
+use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, LocalCommandOutcome};
 use crate::tui::ui;
 use anyhow::Result;
@@ -43,6 +44,7 @@ pub async fn run_tui(
     preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
     keybindings: KeyBindings,
+    theme: Theme,
     initial_mode: Option<String>,
 ) -> Result<()> {
     let (client, mut event_rx) = AcpClient::spawn(&preset, &repo.root)?;
@@ -58,7 +60,15 @@ pub async fn run_tui(
     .await?;
     let sess = client.session_new(&repo, attached.servers).await?;
 
-    let mut app = AppState::new(repo, agent_label, &init, &sess, attached.label, keybindings);
+    let mut app = AppState::new(
+        repo,
+        agent_label,
+        &init,
+        &sess,
+        attached.label,
+        keybindings,
+        theme,
+    );
     app.mcp_call_count = attached.call_count;
     let http_server = attached.http_server;
 
