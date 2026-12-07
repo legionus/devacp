@@ -11,8 +11,8 @@ use crate::acp::protocol::{
 use crate::config::{AgentPreset, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
+use crate::mcp::tools::McpStoreContext;
 use crate::repo::RepoContext;
-use crate::sessions::SessionStore;
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -510,7 +510,7 @@ pub async fn attach_embedded_mcp(
     mode: McpTransportMode,
     bind: &str,
     advertise_url: Option<&str>,
-    store: Option<SessionStore>,
+    store_ctx: Option<McpStoreContext>,
     config_path: Option<&std::path::Path>,
 ) -> Result<AttachedMcp> {
     if !enabled {
@@ -530,7 +530,8 @@ pub async fn attach_embedded_mcp(
     };
 
     if use_http {
-        let srv = EmbeddedHttpMcp::start_with_store(repo.clone(), bind, advertise_url, store).await?;
+        let srv = EmbeddedHttpMcp::start_with_context(repo.clone(), bind, advertise_url, store_ctx)
+            .await?;
         let url = srv.url.clone();
         let call_count = Some(srv.call_count_handle());
         let descriptor = McpServerConfig::Http(McpServerHttp {
@@ -551,10 +552,12 @@ pub async fn attach_embedded_mcp(
         });
     }
 
+    let agent_label = store_ctx.as_ref().map(|c| c.agent_label.as_str());
     Ok(AttachedMcp {
         servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(
             repo,
             config_path,
+            agent_label,
         )?)],
         http_server: None,
         label: "stdio".to_string(),
@@ -566,6 +569,7 @@ pub async fn attach_embedded_mcp(
 pub fn build_embedded_mcp_descriptor(
     repo: &RepoContext,
     config_path: Option<&std::path::Path>,
+    agent_label: Option<&str>,
 ) -> Result<McpServerStdio> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
     let mut args = vec![
@@ -576,6 +580,12 @@ pub fn build_embedded_mcp_descriptor(
     if let Some(cfg) = config_path {
         args.push("--config".to_string());
         args.push(cfg.to_string_lossy().into_owned());
+    }
+    if let Some(agent) = agent_label
+        && !agent.is_empty()
+    {
+        args.push("--agent".to_string());
+        args.push(agent.to_string());
     }
     Ok(McpServerStdio {
         name: "devacp-repo".to_string(),

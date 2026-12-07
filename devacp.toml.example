@@ -86,6 +86,13 @@ enabled = true
 delete_agent_session_on_exit = true
 max_replay_bytes = 16384
 
+# Repo-scoped persistent agent/user memory (stored in sessions.db with FTS5).
+[memory]
+enabled = true
+allow_agent_write = true
+max_memories_per_repo = 500
+max_memory_bytes = 16384
+
 [agents.agy]
 command = "agy"
 args = ["acp"]

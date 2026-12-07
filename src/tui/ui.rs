@@ -630,7 +630,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
                     Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
                     Line::from("  repo_git_show, repo_git_log, repo_related_files,"),
-                    Line::from("  repo_session_search, repo_session_read"),
+                    Line::from("  repo_session_search/read, repo_memory_*"),
                 ]
             };
             if !app.available_commands.is_empty() {

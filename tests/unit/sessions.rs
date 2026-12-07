@@ -499,3 +499,131 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
         .unwrap_err();
     assert!(err.to_string().contains("not found for this repository"));
 }
+
+#[test]
+fn stores_searches_tags_and_bounds_repo_memories() {
+    let (_tmp, store) = open_temp_store();
+    let repo_a = Path::new("/tmp/devacp");
+    let repo_b = Path::new("/tmp/kernel");
+
+    assert!(validate_memory_key("").is_err());
+    assert!(validate_memory_key("-bad").is_err());
+    assert!(validate_memory_key("../escape").is_err());
+    assert_eq!(validate_memory_key("Arch/MCP_01").unwrap(), "arch/mcp_01");
+
+    let e1 = store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "build-notes".into(),
+            title: "Build \x1b[31mSQLite\x07 notes".into(),
+            content: "Uses bundled sqlite FTS5 for search.".into(),
+            source: MemorySource::User,
+            agent: "cli".into(),
+            tags: vec!["build".into(), "sqlite".into()],
+            max_memories_per_repo: 2,
+            max_memory_bytes: 1024,
+        })
+        .unwrap();
+    assert_eq!(e1.summary.title, "Build SQLite notes");
+    assert_eq!(e1.summary.tags, vec!["build".to_string(), "sqlite".to_string()]);
+
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "podman".into(),
+            title: "Podman workaround".into(),
+            content: "Mount --tmpfs for empty container cwd.".into(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec!["ci".into()],
+            max_memories_per_repo: 2,
+            max_memory_bytes: 1024,
+        })
+        .unwrap();
+
+    // Upsert existing key passes under limit=2; third distinct key fails
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "podman".into(),
+            title: "Podman CI note".into(),
+            content: "Updated: use --tmpfs mode=1777.".into(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec!["ci".into(), "podman".into()],
+            max_memories_per_repo: 2,
+            max_memory_bytes: 1024,
+        })
+        .unwrap();
+
+    let count_err = store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "third".into(),
+            title: "".into(),
+            content: "x".into(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec![],
+            max_memories_per_repo: 2,
+            max_memory_bytes: 1024,
+        })
+        .unwrap_err();
+    assert!(count_err.to_string().contains("limit reached"));
+
+    let size_err = store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_b.to_string_lossy().into_owned(),
+            repo_name: "kernel".into(),
+            key: "oversize".into(),
+            title: "".into(),
+            content: "a".repeat(20),
+            source: MemorySource::User,
+            agent: "cli".into(),
+            tags: vec![],
+            max_memories_per_repo: 50,
+            max_memory_bytes: 10,
+        })
+        .unwrap_err();
+    assert!(size_err.to_string().contains("exceeds max size"));
+
+    // Save one memory in repo_b so list_all_repos sees both even with zero sessions
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo_b.to_string_lossy().into_owned(),
+            repo_name: "kernel".into(),
+            key: "locking".into(),
+            title: "Spinlock ordering".into(),
+            content: "Always take rcu_read_lock before fq_lock.".into(),
+            source: MemorySource::User,
+            agent: "cli".into(),
+            tags: vec!["locking".into()],
+            max_memories_per_repo: 50,
+            max_memory_bytes: 1024,
+        })
+        .unwrap();
+
+    let repos = store.list_all_repos().unwrap();
+    assert_eq!(repos.len(), 2);
+
+    assert_eq!(store.list_memories(Some(repo_a), "~k podman").unwrap().len(), 1);
+    assert_eq!(store.list_memories(None, "~t locking").unwrap().len(), 1);
+    assert_eq!(store.list_memories(None, "~s agent").unwrap().len(), 1);
+    assert_eq!(store.list_memories(None, "~b tmpfs").unwrap().len(), 1);
+
+    // Search scoped to repo_a does not leak repo_b
+    assert!(store.search_memories_for_repo(repo_a, "rcu_read_lock", None, 10).unwrap().is_empty());
+    let hits = store.search_memories_for_repo(repo_b, "rcu_read_lock", Some("locking"), 10).unwrap();
+    assert_eq!(hits.len(), 1);
+
+    let got = store.get_memory(repo_a, "podman").unwrap().unwrap();
+    let new_tags = store.set_memory_tags_by_id(got.summary.id, &["updated".into()]).unwrap();
+    assert_eq!(new_tags, vec!["updated".to_string()]);
+
+    assert!(store.delete_memory(repo_a, "podman").unwrap());
+    assert!(store.get_memory(repo_a, "podman").unwrap().is_none());
+}

@@ -17,14 +17,18 @@ mod util;
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
+use crate::mcp::tools::McpStoreContext;
 use crate::repo::RepoContext;
-use crate::sessions::{SessionSort, SessionStore, build_threaded_rows};
+use crate::sessions::{
+    MemorySaveParams, MemorySource, MemorySummary, SessionSort, SessionStore, build_threaded_rows,
+};
 use crate::tui::runner::{
     ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiStartMode, TuiUiConfig,
 };
 use crate::util::{format_unix_datetime, truncate_chars};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -125,6 +129,10 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
 
+        /// Optional agent preset label for memory attribution
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
+
         /// Optional diagnostic log file (never logs to stdout)
         #[arg(long, value_name = "PATH")]
         log_file: Option<PathBuf>,
@@ -144,13 +152,116 @@ enum Commands {
         #[arg(long)]
         all: bool,
 
-        /// Mutt-style limit query (supports ~a, ~r, ~m, ~b, and free text)
+        /// Mutt-style limit query (supports ~a, ~r, ~m, ~b, ~t, and free text)
         #[arg(long, value_name = "QUERY")]
         query: Option<String>,
 
         /// Export matching session ID (or unique prefix) as JSONL to stdout
         #[arg(long, value_name = "ID")]
         export: Option<String>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Manage persistent repository-scoped memory notes
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryCommands {
+    /// List stored memory notes (across all repos by default, or scoped with --repo)
+    List {
+        /// Repository or workspace directory (omit to list across all repositories)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+
+        /// List across all repositories
+        #[arg(long)]
+        all: bool,
+
+        /// Filter by tag
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+
+        /// Mutt-style filter query (~r, ~t, ~k, ~s, ~b, or free text)
+        #[arg(long, value_name = "QUERY")]
+        query: Option<String>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Full-text search stored memory notes using FTS5
+    Search {
+        /// Search query (FTS5)
+        query: String,
+
+        /// Repository or workspace directory (omit to search across all repositories)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+
+        /// Search across all repositories
+        #[arg(long)]
+        all: bool,
+
+        /// Filter by tag
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Print full content of a memory note for a repository
+    Get {
+        /// Memory key
+        key: String,
+
+        /// Repository or workspace directory (defaults to CWD)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Create or update a memory note for a repository (reads stdin if --content is omitted)
+    Set {
+        /// Memory key (ASCII [a-z0-9._/-])
+        key: String,
+
+        /// Optional short title
+        #[arg(long, value_name = "TITLE")]
+        title: Option<String>,
+
+        /// Note body (reads bounded stdin if omitted)
+        #[arg(long, value_name = "TEXT")]
+        content: Option<String>,
+
+        /// Categorization tags (repeatable or comma-separated)
+        #[arg(long = "tag", value_delimiter = ',')]
+        tags: Vec<String>,
+
+        /// Repository or workspace directory (defaults to CWD)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Delete a memory note by key for a repository
+    Rm {
+        /// Memory key
+        key: String,
+
+        /// Repository or workspace directory (defaults to CWD)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
 
         /// Explicit path to devacp TOML config file
         #[arg(long, value_name = "PATH")]
@@ -167,17 +278,15 @@ async fn main() -> Result<()> {
         Some(Commands::McpServe {
             repo,
             config,
+            agent,
             log_file,
         }) => {
             init_logging(log_file.as_deref(), true)?;
             let cfg = AppConfig::load(config.as_deref())?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
-            let store = if cfg.sessions.enabled {
-                SessionStore::from_config(&cfg.sessions).ok()
-            } else {
-                None
-            };
-            mcp::protocol::run_mcp_stdio(repo_ctx, store).await
+            let store_ctx =
+                build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
+            mcp::protocol::run_mcp_stdio(repo_ctx, store_ctx).await
         }
         Some(Commands::Check { common }) => {
             init_logging(None, false)?;
@@ -198,6 +307,10 @@ async fn main() -> Result<()> {
                 export.as_deref(),
                 config.as_deref(),
             )
+        }
+        Some(Commands::Memory { action }) => {
+            init_logging(None, false)?;
+            run_memory_cli(action)
         }
         None => launch_tui(cli.tui, false).await,
     }
@@ -245,6 +358,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
 
     let sess_opts = TuiSessionOptions {
         config: cfg.sessions,
+        memory: cfg.memory,
         start,
         initial_mode: args.mode,
         cwd_repo,
@@ -351,11 +465,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         init.protocol_version
     );
 
-    let mcp_store = if cfg.sessions.enabled {
-        SessionStore::from_config(&cfg.sessions).ok()
-    } else {
-        None
-    };
+    let mcp_store_ctx = build_mcp_store_ctx(&cfg, &agent_label);
 
     let attached = attach_embedded_mcp(
         &repo_ctx,
@@ -364,7 +474,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         mcp_opts.transport,
         &mcp_opts.bind,
         mcp_opts.advertise_url.as_deref(),
-        mcp_store,
+        mcp_store_ctx,
         common.config.as_deref(),
     )
     .await?;
@@ -496,6 +606,186 @@ fn run_list_sessions(
         );
     }
     Ok(())
+}
+
+fn build_mcp_store_ctx(cfg: &AppConfig, agent_label: &str) -> Option<McpStoreContext> {
+    if !cfg.sessions.enabled && !cfg.memory.enabled {
+        return None;
+    }
+    let store = SessionStore::from_config(&cfg.sessions).ok()?;
+    Some(McpStoreContext {
+        store,
+        sessions_enabled: cfg.sessions.enabled,
+        memory: cfg.memory.clone(),
+        agent_label: agent_label.to_string(),
+    })
+}
+
+fn run_memory_cli(action: MemoryCommands) -> Result<()> {
+    match action {
+        MemoryCommands::List {
+            repo,
+            all,
+            tag,
+            query,
+            config,
+        } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let store = SessionStore::from_config(&cfg.sessions)?;
+            let repo_ctx = resolve_optional_repo(repo.as_deref(), all)?;
+            let mut filter_parts = Vec::new();
+            if let Some(t) = tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                filter_parts.push(format!("~t {t}"));
+            }
+            if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                filter_parts.push(q.to_string());
+            }
+            let list = store.list_memories(
+                repo_ctx.as_ref().map(|r| r.root.as_path()),
+                &filter_parts.join(" "),
+            )?;
+            print_memory_table(&list, repo_ctx.as_ref());
+            Ok(())
+        }
+        MemoryCommands::Search {
+            query,
+            repo,
+            all,
+            tag,
+            config,
+        } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let store = SessionStore::from_config(&cfg.sessions)?;
+            let repo_ctx = resolve_optional_repo(repo.as_deref(), all)?;
+            let mut filter_parts = vec![format!("~b {query}")];
+            if let Some(t) = tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                filter_parts.push(format!("~t {t}"));
+            }
+            let list = store.list_memories(
+                repo_ctx.as_ref().map(|r| r.root.as_path()),
+                &filter_parts.join(" "),
+            )?;
+            print_memory_table(&list, repo_ctx.as_ref());
+            Ok(())
+        }
+        MemoryCommands::Get { key, repo, config } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let store = SessionStore::from_config(&cfg.sessions)?;
+            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            let entry = store
+                .get_memory(&repo_ctx.root, &key)?
+                .ok_or_else(|| anyhow!("Memory note '{key}' not found for {}", repo_ctx.root.display()))?;
+            let s = &entry.summary;
+            println!("Key     : {}", s.key);
+            println!("Repo    : {} ({})", s.repo_name, s.repo_root);
+            println!("Source  : {} ({})", s.source.as_str(), s.agent);
+            println!("Updated : {}", format_unix_datetime(s.updated_ts));
+            println!(
+                "Tags    : {}",
+                if s.tags.is_empty() { "-".into() } else { s.tags.join(", ") }
+            );
+            if !s.title.is_empty() {
+                println!("Title   : {}", s.title);
+            }
+            println!("\n{}", entry.content);
+            Ok(())
+        }
+        MemoryCommands::Set {
+            key,
+            title,
+            content,
+            tags,
+            repo,
+            config,
+        } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let store = SessionStore::from_config(&cfg.sessions)?;
+            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            let body = match content {
+                Some(c) => c,
+                None => {
+                    let cap = cfg.memory.max_memory_bytes.saturating_add(1);
+                    let mut buf = Vec::new();
+                    std::io::stdin().take(cap as u64).read_to_end(&mut buf)?;
+                    String::from_utf8(buf)
+                        .map_err(|_| anyhow!("Stdin memory content must be valid UTF-8"))?
+                }
+            };
+            let saved = store.save_memory(&MemorySaveParams {
+                repo_root: repo_ctx.root.to_string_lossy().into_owned(),
+                repo_name: repo_ctx.repo_name(),
+                key,
+                title: title.unwrap_or_default(),
+                content: body,
+                source: MemorySource::User,
+                agent: "cli".to_string(),
+                tags,
+                max_memories_per_repo: cfg.memory.max_memories_per_repo,
+                max_memory_bytes: cfg.memory.max_memory_bytes,
+            })?;
+            println!(
+                "Saved memory '{}' for {} ({} bytes).",
+                saved.summary.key,
+                saved.summary.repo_name,
+                saved.content.len()
+            );
+            Ok(())
+        }
+        MemoryCommands::Rm { key, repo, config } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let store = SessionStore::from_config(&cfg.sessions)?;
+            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            if store.delete_memory(&repo_ctx.root, &key)? {
+                println!("Deleted memory '{key}' for {}.", repo_ctx.root.display());
+            } else {
+                println!("Memory '{key}' not found for {}.", repo_ctx.root.display());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn resolve_optional_repo(
+    repo_path: Option<&std::path::Path>,
+    all: bool,
+) -> Result<Option<RepoContext>> {
+    if all {
+        Ok(None)
+    } else if let Some(p) = repo_path {
+        Ok(Some(RepoContext::discover(Some(p))?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn print_memory_table(list: &[MemorySummary], repo_ctx: Option<&RepoContext>) {
+    if list.is_empty() {
+        match repo_ctx {
+            Some(r) => println!("No memory notes for {}.", r.root.display()),
+            None => println!("No memory notes."),
+        }
+        return;
+    }
+    println!(
+        "{:<24} {:<16} {:<14} {:<6}  TITLE",
+        "KEY", "UPDATED", "REPO", "SRC"
+    );
+    for m in list {
+        let tag_suffix = if m.tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", m.tags.join(","))
+        };
+        println!(
+            "{:<24} {:<16} {:<14} {:<6}  {}{}",
+            truncate_chars(&m.key, 24),
+            format_unix_datetime(m.updated_ts),
+            truncate_chars(&m.repo_name, 14),
+            m.source.as_str(),
+            m.display_title(),
+            tag_suffix,
+        );
+    }
 }
 
 async fn report_check_error(

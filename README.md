@@ -28,8 +28,10 @@ cargo build --release
 ./target/release/devacp new --agent opencode --repo /path/to/repo
 ./target/release/devacp new --agent-cmd "gemini --acp" --repo /path/to/repo
 
-# Non-interactive CLI session listing
+# Non-interactive CLI session & memory listing
 ./target/release/devacp sessions --query "~b io_uring"
+./target/release/devacp memory set build-quirks --title "Build notes" --content "Uses bundled SQLite." --tag build
+./target/release/devacp memory list
 ```
 
 ## Documentation

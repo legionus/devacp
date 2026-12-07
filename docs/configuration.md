@@ -83,9 +83,10 @@ TUI flags (apply to `devacp` and `devacp new`):
 Subcommands:
 
 - `devacp new [TUI_ARGS]` — Skip the Sessions Index and start a new interactive chat session directly.
-- `devacp mcp-serve --repo <PATH> [--log-file <PATH>]` — Run the standalone `stdio` JSON-RPC 2.0 MCP server.
+- `devacp mcp-serve --repo <PATH> [--config <PATH>] [--log-file <PATH>]` — Run the standalone `stdio` JSON-RPC 2.0 MCP server.
 - `devacp check ...` — Non-interactive ACP handshake and MCP attachment check.
 - `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — Print the non-interactive threaded session table, or export a session as JSONL to `stdout`.
+- `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.
 
 ## Session Store & Cleanup (`[sessions]`)
 
@@ -120,6 +121,26 @@ max_replay_bytes = 16384
   - Otherwise, `devacp` opens a fresh `session/new` and prepends a bounded
     `<previous_session_context>` replay (up to `max_replay_bytes`) to the first
     prompt.
+
+## Repository Memory (`[memory]`)
+
+`devacp` stores optional repository-scoped notes (`repo_memories` + `memory_tags` +
+`memory_fts`) inside the same SQLite database (`sessions.db`) so notes persist
+across different ACP agents and disposable containers:
+
+```toml
+[memory]
+enabled = true
+allow_agent_write = true
+max_memories_per_repo = 500
+max_memory_bytes = 16384
+```
+
+- Set `allow_agent_write = false` to keep `repo_memory_list` /
+  `repo_memory_search` available while hiding and blocking `repo_memory_save`
+  and `repo_memory_delete`.
+- All MCP session and memory tools are hard-scoped by `devacp` to the current
+  `repo_root` and frame returned text as untrusted data.
 
 ## Isolated / Remote Agents (`podman` & `ssh`)
 
@@ -162,3 +183,9 @@ All built-in MCP tools are read-only and restricted to the repository root
 | `repo_git_show` | Specific commit metadata, `--stat`, and unified diff (`--no-ext-diff --no-textconv`, including root commits) |
 | `repo_git_log` | Recent commits with optional path, `--grep`, and `--stat` filters |
 | `repo_related_files` | Local imports/`mod` references, reverse repo mentions, and git co-change history |
+| `repo_session_search` | FTS5/tag search over past `devacp` sessions for this repository |
+| `repo_session_read` | Read bounded `User`/`Assistant` turns from a past session in this repository |
+| `repo_memory_list` | List saved memory keys, titles, sources, and tags for this repository |
+| `repo_memory_search` | FTS5/tag search over repository memory notes |
+| `repo_memory_save` | Create or update a repository memory note by key (when `allow_agent_write = true`) |
+| `repo_memory_delete` | Delete a repository memory note by key (when `allow_agent_write = true`) |

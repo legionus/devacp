@@ -2,9 +2,8 @@
 
 use crate::io_util::MAX_LINE_BYTES;
 use crate::mcp::protocol::process_jsonrpc_message;
-use crate::mcp::tools::ToolRegistry;
+use crate::mcp::tools::{McpStoreContext, ToolRegistry};
 use crate::repo::RepoContext;
-use crate::sessions::SessionStore;
 use crate::util::random_hex;
 use anyhow::{Context, Result};
 use axum::Router;
@@ -46,14 +45,14 @@ impl EmbeddedHttpMcp {
         bind_addr: &str,
         advertise_url: Option<&str>,
     ) -> Result<Self> {
-        Self::start_with_store(repo, bind_addr, advertise_url, None).await
+        Self::start_with_context(repo, bind_addr, advertise_url, None).await
     }
 
-    pub async fn start_with_store(
+    pub async fn start_with_context(
         repo: RepoContext,
         bind_addr: &str,
         advertise_url: Option<&str>,
-        store: Option<SessionStore>,
+        store_ctx: Option<McpStoreContext>,
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr)
             .await
@@ -78,7 +77,7 @@ impl EmbeddedHttpMcp {
             allowed_hosts.insert(auth.to_ascii_lowercase());
         }
 
-        let registry = Arc::new(ToolRegistry::with_store(repo, store));
+        let registry = Arc::new(ToolRegistry::with_context(repo, store_ctx));
         let call_count = registry.call_count_handle();
         let state = HttpMcpState {
             registry,

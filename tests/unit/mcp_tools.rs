@@ -252,7 +252,18 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
         )
         .unwrap();
 
-    let reg = ToolRegistry::with_store(repo, Some(store));
+    let reg = ToolRegistry::with_context(
+        repo,
+        Some(McpStoreContext {
+            store,
+            sessions_enabled: true,
+            memory: crate::config::MemoryConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            agent_label: "test".into(),
+        }),
+    );
     assert_eq!(reg.descriptors().len(), 12);
 
     let searched = reg
@@ -277,4 +288,103 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
         .call_tool("repo_session_read", json!({ "session_id": "2000-foreign" }))
         .unwrap_err();
     assert!(err.to_string().contains("not found for this repository"));
+}
+
+#[test]
+fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolation() {
+    use crate::config::MemoryConfig;
+    use crate::sessions::SessionStore;
+
+    let (_dir_a, repo_a) = setup_sample_git_repo();
+    let (_dir_b, repo_b) = setup_sample_git_repo();
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+
+    // Writable for repo_a
+    let reg_a = ToolRegistry::with_context(
+        repo_a.clone(),
+        Some(McpStoreContext {
+            store: store.clone(),
+            sessions_enabled: true,
+            memory: MemoryConfig::default(),
+            agent_label: "opencode".into(),
+        }),
+    );
+    assert_eq!(reg_a.descriptors().len(), 16);
+
+    let saved = reg_a
+        .call_tool(
+            "repo_memory_save",
+            json!({
+                "key": "arch/build",
+                "title": "Build quirks",
+                "content": "Uses bundled SQLite FTS5 by default.",
+                "tags": ["build", "sqlite"]
+            }),
+        )
+        .unwrap();
+    assert!(saved.contains("Saved memory note 'arch/build'"));
+
+    let listed = reg_a
+        .call_tool("repo_memory_list", json!({ "tag": "sqlite" }))
+        .unwrap();
+    assert!(listed.contains("arch/build"));
+    assert!(listed.contains("Build quirks"));
+
+    let found = reg_a
+        .call_tool("repo_memory_search", json!({ "query": "FTS5" }))
+        .unwrap();
+    assert!(found.contains("<untrusted_repo_memory"));
+    assert!(found.contains("Uses bundled SQLite FTS5 by default."));
+
+    // Isolated repo_b cannot see or delete repo_a's notes
+    let reg_b = ToolRegistry::with_context(
+        repo_b,
+        Some(McpStoreContext {
+            store: store.clone(),
+            sessions_enabled: true,
+            memory: MemoryConfig::default(),
+            agent_label: "opencode".into(),
+        }),
+    );
+    let miss = reg_b
+        .call_tool("repo_memory_search", json!({ "query": "FTS5" }))
+        .unwrap();
+    assert!(miss.contains("No memory notes matched"));
+    let del_miss = reg_b
+        .call_tool("repo_memory_delete", json!({ "key": "arch/build" }))
+        .unwrap();
+    assert!(del_miss.contains("not found"));
+
+    // Read-only memory policy hides and rejects save/delete
+    let reg_ro = ToolRegistry::with_context(
+        repo_a,
+        Some(McpStoreContext {
+            store,
+            sessions_enabled: true,
+            memory: MemoryConfig {
+                enabled: true,
+                allow_agent_write: false,
+                ..Default::default()
+            },
+            agent_label: "opencode".into(),
+        }),
+    );
+    assert_eq!(reg_ro.descriptors().len(), 14);
+    assert!(matches!(
+        reg_ro.call_tool(
+            "repo_memory_save",
+            json!({ "key": "x", "content": "y" })
+        ),
+        Err(ToolError::UnknownTool(_))
+    ));
+    let can_still_read = reg_ro
+        .call_tool("repo_memory_search", json!({ "query": "SQLite" }))
+        .unwrap();
+    assert!(can_still_read.contains("arch/build"));
+
+    let deleted = reg_a
+        .call_tool("repo_memory_delete", json!({ "key": "arch/build" }))
+        .unwrap();
+    assert!(deleted.contains("Deleted memory note 'arch/build'"));
 }

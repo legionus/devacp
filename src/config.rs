@@ -63,6 +63,37 @@ fn default_max_replay_bytes() -> usize {
     16 * 1024
 }
 
+fn default_max_memories_per_repo() -> usize {
+    500
+}
+
+fn default_max_memory_bytes() -> usize {
+    16 * 1024
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_agent_write: bool,
+    #[serde(default = "default_max_memories_per_repo")]
+    pub max_memories_per_repo: usize,
+    #[serde(default = "default_max_memory_bytes")]
+    pub max_memory_bytes: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_agent_write: true,
+            max_memories_per_repo: default_max_memories_per_repo(),
+            max_memory_bytes: default_max_memory_bytes(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionsConfig {
     #[serde(default = "default_true")]
@@ -113,6 +144,8 @@ pub struct AppConfig {
     pub status_bar: StatusBarConfig,
     #[serde(default)]
     pub sessions: SessionsConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
 }
@@ -175,6 +208,7 @@ impl Default for AppConfig {
             theme: Theme::default(),
             status_bar: StatusBarConfig::default(),
             sessions: SessionsConfig::default(),
+            memory: MemoryConfig::default(),
             agents: default_agents(),
         }
     }

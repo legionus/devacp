@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
-use crate::mcp::tools::{ToolError, ToolRegistry};
+use crate::mcp::tools::{McpStoreContext, ToolError, ToolRegistry};
 use crate::repo::RepoContext;
-use crate::sessions::SessionStore;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,10 +26,10 @@ struct JsonRpcIncoming {
     params: Option<Value>,
 }
 
-pub async fn run_mcp_stdio(repo: RepoContext, store: Option<SessionStore>) -> Result<()> {
+pub async fn run_mcp_stdio(repo: RepoContext, store_ctx: Option<McpStoreContext>) -> Result<()> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
-    run_mcp_io_with_store(repo, store, BufReader::new(stdin), stdout).await
+    run_mcp_io_with_context(repo, store_ctx, BufReader::new(stdin), stdout).await
 }
 
 #[cfg(test)]
@@ -39,12 +38,12 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    run_mcp_io_with_store(repo, None, reader, writer).await
+    run_mcp_io_with_context(repo, None, reader, writer).await
 }
 
-pub async fn run_mcp_io_with_store<R, W>(
+pub async fn run_mcp_io_with_context<R, W>(
     repo: RepoContext,
-    store: Option<SessionStore>,
+    store_ctx: Option<McpStoreContext>,
     mut reader: R,
     mut writer: W,
 ) -> Result<()>
@@ -52,7 +51,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let registry = Arc::new(ToolRegistry::with_store(repo, store));
+    let registry = Arc::new(ToolRegistry::with_context(repo, store_ctx));
 
     loop {
         let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
@@ -150,7 +149,7 @@ async fn handle_request(
                         "name": "devacp-repo",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, inspect git state/history/commits/related files with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files, and search or read past repository sessions with repo_session_search and repo_session_read when enabled."
+                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, inspect git state/history/commits/related files with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files, search or read past repository sessions with repo_session_search and repo_session_read, and use repo_memory_* tools to consult or record persistent repository notes when enabled."
                 }
             })
         }

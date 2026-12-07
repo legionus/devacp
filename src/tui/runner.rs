@@ -2,9 +2,10 @@
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig, PermissionOutcome};
-use crate::config::{AgentPreset, McpTransportMode, SessionsConfig};
+use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, SessionsConfig};
 use crate::keybindings::KeyAction;
 use crate::mcp::http::EmbeddedHttpMcp;
+use crate::mcp::tools::McpStoreContext;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
@@ -74,6 +75,7 @@ pub enum TuiStartMode {
 
 pub struct TuiSessionOptions {
     pub config: SessionsConfig,
+    pub memory: MemoryConfig,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
@@ -137,7 +139,7 @@ struct RuntimeManager {
     generation: u64,
     preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
-    store: Option<SessionStore>,
+    store_ctx: Option<McpStoreContext>,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pending_action: Option<PendingChatAction>,
@@ -147,7 +149,7 @@ impl RuntimeManager {
     fn new(
         preset: AgentPreset,
         mcp_opts: TuiMcpOptions,
-        store: Option<SessionStore>,
+        store_ctx: Option<McpStoreContext>,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     ) -> Self {
@@ -156,7 +158,7 @@ impl RuntimeManager {
             generation: 0,
             preset,
             mcp_opts,
-            store,
+            store_ctx,
             config_path,
             boot_tx,
             pending_action: None,
@@ -241,7 +243,7 @@ impl RuntimeManager {
         let transport = self.mcp_opts.transport;
         let bind = self.mcp_opts.bind.clone();
         let advertise_url = self.mcp_opts.advertise_url.clone();
-        let store = self.store.clone();
+        let store_ctx = self.store_ctx.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
 
@@ -253,7 +255,7 @@ impl RuntimeManager {
                 transport,
                 &bind,
                 advertise_url.as_deref(),
-                store,
+                store_ctx,
                 config_path.as_deref(),
             )
             .await;
@@ -274,7 +276,7 @@ async fn boot_repo_runtime(
     mcp_transport: McpTransportMode,
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
-    store: Option<SessionStore>,
+    store_ctx: Option<McpStoreContext>,
     config_path: Option<&std::path::Path>,
 ) -> std::result::Result<RepoRuntime, String> {
     let (client, event_rx) = AcpClient::spawn(preset, &repo.root)
@@ -293,7 +295,7 @@ async fn boot_repo_runtime(
         mcp_transport,
         mcp_bind,
         mcp_advertise_url,
-        store,
+        store_ctx,
         config_path,
     )
     .await
@@ -396,11 +398,20 @@ pub async fn run_tui(
 
     initial_app.index.refresh(&store)?;
 
-    let mcp_store = sess_opts.config.enabled.then(|| store.clone());
+    let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
+        Some(McpStoreContext {
+            store: store.clone(),
+            sessions_enabled: sess_opts.config.enabled,
+            memory: sess_opts.memory.clone(),
+            agent_label: initial_app.agent_label.clone(),
+        })
+    } else {
+        None
+    };
     let mut runtime_mgr = RuntimeManager::new(
         preset,
         mcp_opts,
-        mcp_store,
+        mcp_store_ctx,
         sess_opts.config_path.clone(),
         boot_tx,
     );

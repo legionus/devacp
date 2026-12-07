@@ -201,3 +201,31 @@ max_replay_bytes = 4096
     assert!(!cfg.sessions.delete_agent_session_on_exit);
     assert_eq!(cfg.sessions.max_replay_bytes, 4096);
 }
+
+#[test]
+fn parses_memory_config_with_allow_agent_write_default_true() {
+    let defaults = AppConfig::default();
+    assert!(defaults.memory.enabled);
+    assert!(defaults.memory.allow_agent_write);
+    assert_eq!(defaults.memory.max_memories_per_repo, 500);
+    assert_eq!(defaults.memory.max_memory_bytes, 16 * 1024);
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+[memory]
+enabled = true
+allow_agent_write = false
+max_memories_per_repo = 100
+max_memory_bytes = 4096
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert!(cfg.memory.enabled);
+    assert!(!cfg.memory.allow_agent_write);
+    assert_eq!(cfg.memory.max_memories_per_repo, 100);
+    assert_eq!(cfg.memory.max_memory_bytes, 4096);
+}
