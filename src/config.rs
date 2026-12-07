@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::keybindings::KeyBindings;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -74,6 +75,8 @@ pub struct AppConfig {
     pub default_agent: String,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub keybindings: KeyBindings,
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
 }
@@ -132,6 +135,7 @@ impl Default for AppConfig {
         Self {
             default_agent: default_agent_name(),
             mcp: McpConfig::default(),
+            keybindings: KeyBindings::default(),
             agents: default_agents(),
         }
     }
@@ -164,6 +168,10 @@ impl AppConfig {
             .with_context(|| format!("Failed to read config file: {}", path.display()))?;
         let mut parsed: AppConfig = toml::from_str(&raw)
             .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+        parsed
+            .keybindings
+            .validate()
+            .with_context(|| format!("Invalid keybindings in config: {}", path.display()))?;
 
         // Merge missing built-in presets so partial configs still have standard agents available.
         for (k, v) in default_agents() {

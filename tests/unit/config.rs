@@ -60,3 +60,47 @@ args = ["--stdio"]
     assert_eq!(preset.command, "custom-acp");
     assert_eq!(preset.args, vec!["--stdio"]);
 }
+
+#[test]
+fn parses_and_validates_keybindings_in_config() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+[keybindings]
+help = "F2"
+cancel = ["Esc", "Ctrl+G"]
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert_eq!(cfg.keybindings.help.display_joined(), "F2");
+    assert_eq!(cfg.keybindings.cancel.display_joined(), "Esc / Ctrl+G");
+    assert_eq!(cfg.keybindings.mode_picker.display_joined(), "Ctrl+M");
+
+    // Invalid key string in TOML fails cleanly
+    let bad_key = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        bad_key.path(),
+        r#"
+[keybindings]
+help = "Ctrl+NotAKey"
+"#,
+    )
+    .unwrap();
+    assert!(AppConfig::from_file(bad_key.path()).is_err());
+
+    // Conflicting keybindings fail validation
+    let conflict = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        conflict.path(),
+        r#"
+[keybindings]
+help = "Ctrl+T"
+"#,
+    )
+    .unwrap();
+    let err = AppConfig::from_file(conflict.path()).unwrap_err();
+    assert!(format!("{err:#}").contains("Invalid keybindings"));
+}

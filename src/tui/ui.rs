@@ -237,15 +237,25 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
 }
 
 fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let help_hint = match app.keybindings.help.primary_label() {
+        Some(key) => format!(" {key}:help"),
+        None => " /help".to_string(),
+    };
+    let help_len = help_hint.chars().count() as u16;
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(1), Constraint::Length(8)])
+        .constraints([Constraint::Min(1), Constraint::Length(help_len)])
         .split(area);
 
     let status_span = if app.is_generating {
         let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+        let cancel_label = app
+            .keybindings
+            .cancel
+            .primary_label()
+            .unwrap_or_else(|| "Esc".to_string());
         Span::styled(
-            format!(" {spinner} Esc:stop"),
+            format!(" {spinner} {cancel_label}:stop"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -324,7 +334,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " F1:help",
+            help_hint,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -479,12 +489,35 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         ActiveModal::Help => {
             let popup = centered_rect(76, 80, area);
             frame.render_widget(Clear, popup);
+            let help_key = app
+                .keybindings
+                .help
+                .primary_label()
+                .unwrap_or_else(|| "Enter".to_string());
+            let cancel_key = app
+                .keybindings
+                .cancel
+                .primary_label()
+                .unwrap_or_else(|| "Esc".to_string());
+            let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
             let block = Block::default()
-                .title(" devacp Keybindings & Help (F1 / Esc / q to close) ")
+                .title(title)
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Cyan));
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
+
+            let kb = &app.keybindings;
+            let scroll_label = format!(
+                "{} / {} / Wheel",
+                kb.scroll_up.display_joined(),
+                kb.scroll_down.display_joined()
+            );
+            let history_label = format!(
+                "{} / {}",
+                kb.history_prev.display_joined(),
+                kb.history_next.display_joined()
+            );
 
             let mut help_lines = vec![
                 Line::from(Span::styled(
@@ -493,17 +526,17 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 )),
-                Line::from("  F1                 Toggle this help popup"),
-                Line::from("  Enter              Send prompt"),
-                Line::from("  Alt+Enter / Shift+Enter  Insert newline in prompt"),
-                Line::from("  Esc                Cancel active generation / close popup"),
-                Line::from("  Ctrl+C             Cancel generation, or quit when idle"),
-                Line::from("  Up / Down          Navigate prompt input history"),
-                Line::from("  PgUp / PgDn / Wheel  Scroll transcript"),
-                Line::from("  Ctrl+M             Open mode selector"),
-                Line::from("  Ctrl+O             Open model selector"),
-                Line::from("  Ctrl+T             Toggle thinking/reasoning blocks"),
-                Line::from("  1..9 / Enter       Choose option in permission prompt"),
+                Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
+                Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
+                Line::from(format!("  {:<24} {}", kb.newline.display_joined(), "Insert newline in prompt")),
+                Line::from(format!("  {:<24} {}", kb.cancel.display_joined(), "Cancel active generation / close popup")),
+                Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
+                Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
+                Line::from(format!("  {:<24} {}", scroll_label, "Scroll transcript")),
+                Line::from(format!("  {:<24} {}", kb.mode_picker.display_joined(), "Open mode selector")),
+                Line::from(format!("  {:<24} {}", kb.model_picker.display_joined(), "Open model selector")),
+                Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
+                Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
                 Line::default(),
                 Line::from(Span::styled(
                     "Left Gutter Colors:",
@@ -550,7 +583,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 )),
                 Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
                 Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
-                Line::from("  repo_git_log, repo_related_files"),
+                Line::from("  repo_git_show, repo_git_log, repo_related_files"),
             ];
             if !app.available_commands.is_empty() {
                 help_lines.push(Line::default());

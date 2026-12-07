@@ -5,6 +5,7 @@
 mod acp;
 mod config;
 mod io_util;
+mod keybindings;
 mod mcp;
 mod repo;
 mod sanitize;
@@ -170,7 +171,15 @@ async fn main() -> Result<()> {
                 advertise_url: cli.tui.mcp_advertise_url.or(cfg.mcp.advertise_url),
             };
 
-            tui::runner::run_tui(repo_ctx, agent_label, preset, mcp_opts, cli.tui.mode).await
+            tui::runner::run_tui(
+                repo_ctx,
+                agent_label,
+                preset,
+                mcp_opts,
+                cfg.keybindings,
+                cli.tui.mode,
+            )
+            .await
         }
     }
 }

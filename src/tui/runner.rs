@@ -3,26 +3,32 @@
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::acp::protocol::PermissionOutcome;
 use crate::config::{AgentPreset, McpTransportMode};
+use crate::keybindings::{KeyAction, KeyBindings};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::tui::app::{ActiveModal, AppState, ChatItem, LocalCommandOutcome};
 use crate::tui::ui;
 use anyhow::Result;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyModifiers,
-    MouseEventKind,
+    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct TuiMcpOptions {
     pub enabled: bool,
@@ -36,6 +42,7 @@ pub async fn run_tui(
     agent_label: String,
     preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
+    keybindings: KeyBindings,
     initial_mode: Option<String>,
 ) -> Result<()> {
     let (client, mut event_rx) = AcpClient::spawn(&preset, &repo.root)?;
@@ -51,7 +58,7 @@ pub async fn run_tui(
     .await?;
     let sess = client.session_new(&repo, attached.servers).await?;
 
-    let mut app = AppState::new(repo, agent_label, &init, &sess, attached.label);
+    let mut app = AppState::new(repo, agent_label, &init, &sess, attached.label, keybindings);
     app.mcp_call_count = attached.call_count;
     let http_server = attached.http_server;
 
@@ -72,6 +79,15 @@ pub async fn run_tui(
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    if supports_keyboard_enhancement().unwrap_or(false)
+        && execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok()
+    {
+        KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::SeqCst);
+    }
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
@@ -87,8 +103,12 @@ pub async fn run_tui(
 }
 
 fn restore_terminal() -> Result<()> {
+    let mut stdout = io::stdout();
+    if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::SeqCst) {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
     disable_raw_mode()?;
-    execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
+    execute!(stdout, LeaveAlternateScreen, DisableMouseCapture)?;
     Ok(())
 }
 
@@ -125,7 +145,9 @@ async fn event_loop(
             maybe_term = term_events.next() => {
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
-                        handle_key_event(app, client, key).await;
+                        if key.kind != KeyEventKind::Release {
+                            handle_key_event(app, client, key).await;
+                        }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
                         match mouse.kind {
@@ -180,7 +202,7 @@ fn handle_acp_event(app: &mut AppState, ev: AcpEvent) {
 }
 
 async fn handle_key_event(app: &mut AppState, client: &Arc<AcpClient>, key: KeyEvent) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+    if app.keybindings.quit_or_cancel.matches(key) {
         if app.is_generating {
             let _ = client.cancel(app.session_id.clone());
             app.is_generating = false;
@@ -198,96 +220,102 @@ async fn handle_key_event(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
         return;
     }
 
-    if key.modifiers.contains(KeyModifiers::CONTROL) {
-        match key.code {
-            KeyCode::Char('t') => {
+    if let Some(action) = app.keybindings.resolve(key) {
+        match action {
+            KeyAction::QuitOrCancel => {}
+            KeyAction::Help => {
+                app.modal = Some(ActiveModal::Help);
+            }
+            KeyAction::Cancel => {
+                if app.is_generating {
+                    let _ = client.cancel(app.session_id.clone());
+                    app.items
+                        .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+                }
+            }
+            KeyAction::ToggleThoughts => {
                 app.show_thoughts = !app.show_thoughts;
-                return;
             }
-            KeyCode::Char('m') => {
+            KeyAction::ModePicker => {
                 app.open_mode_picker();
-                return;
             }
-            KeyCode::Char('o') => {
+            KeyAction::ModelPicker => {
                 app.open_model_picker();
-                return;
             }
-            _ => {}
+            KeyAction::ScrollUp => app.scroll_up(10),
+            KeyAction::ScrollDown => app.scroll_down(10),
+            KeyAction::HistoryPrev => app.history_up(),
+            KeyAction::HistoryNext => app.history_down(),
+            KeyAction::Newline => {
+                app.insert_char('\n');
+            }
+            KeyAction::Submit => {
+                let raw = app.take_input();
+                if raw.trim().is_empty() {
+                    return;
+                }
+                match app.handle_slash_or_prompt(&raw) {
+                    LocalCommandOutcome::Handled => {}
+                    LocalCommandOutcome::Quit => {
+                        app.should_quit = true;
+                    }
+                    LocalCommandOutcome::SetMode(mode_id) => {
+                        match apply_mode_selection(client, app.session_id.clone(), mode_id.clone())
+                            .await
+                        {
+                            Ok(()) => {
+                                app.current_mode = mode_id.clone();
+                                app.items.push(ChatItem::SystemNotice(format!(
+                                    "Mode switched to '{mode_id}'."
+                                )));
+                            }
+                            Err(e) => {
+                                app.items.push(ChatItem::SystemNotice(format!(
+                                    "Failed to switch mode: {e}"
+                                )));
+                            }
+                        }
+                    }
+                    LocalCommandOutcome::SetModel(model_id) => {
+                        apply_model_selection(app, client, model_id).await;
+                    }
+                    LocalCommandOutcome::ForwardToAgent(prompt_text) => {
+                        if app.is_generating {
+                            let cancel_label = app
+                                .keybindings
+                                .cancel
+                                .primary_label()
+                                .unwrap_or_else(|| "/quit".to_string());
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Agent is still generating; press {cancel_label} to cancel first."
+                            )));
+                            return;
+                        }
+                        app.items.push(ChatItem::UserMessage(prompt_text.clone()));
+                        app.reset_stream_sanitizers();
+                        app.auto_scroll = true;
+                        app.is_generating = true;
+                        client.prompt_async(app.session_id.clone(), prompt_text);
+                    }
+                }
+            }
         }
+        return;
     }
 
     match key.code {
-        KeyCode::F(1) => {
-            app.modal = Some(ActiveModal::Help);
-        }
-        KeyCode::Esc => {
-            if app.is_generating {
-                let _ = client.cancel(app.session_id.clone());
-                app.items
-                    .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
-            }
-        }
-        KeyCode::PageUp => app.scroll_up(10),
-        KeyCode::PageDown => app.scroll_down(10),
-        KeyCode::Enter => {
-            if key.modifiers.contains(KeyModifiers::ALT)
-                || key.modifiers.contains(KeyModifiers::SHIFT)
-            {
-                app.insert_char('\n');
-                return;
-            }
-            let raw = app.take_input();
-            if raw.trim().is_empty() {
-                return;
-            }
-            match app.handle_slash_or_prompt(&raw) {
-                LocalCommandOutcome::Handled => {}
-                LocalCommandOutcome::Quit => {
-                    app.should_quit = true;
-                }
-                LocalCommandOutcome::SetMode(mode_id) => {
-                    match apply_mode_selection(client, app.session_id.clone(), mode_id.clone()).await
-                    {
-                        Ok(()) => {
-                            app.current_mode = mode_id.clone();
-                            app.items.push(ChatItem::SystemNotice(format!(
-                                "Mode switched to '{mode_id}'."
-                            )));
-                        }
-                        Err(e) => {
-                            app.items.push(ChatItem::SystemNotice(format!(
-                                "Failed to switch mode: {e}"
-                            )));
-                        }
-                    }
-                }
-                LocalCommandOutcome::SetModel(model_id) => {
-                    apply_model_selection(app, client, model_id).await;
-                }
-                LocalCommandOutcome::ForwardToAgent(prompt_text) => {
-                    if app.is_generating {
-                        app.items.push(ChatItem::SystemNotice(
-                            "Agent is still generating; press Esc to cancel first.".to_string(),
-                        ));
-                        return;
-                    }
-                    app.items.push(ChatItem::UserMessage(prompt_text.clone()));
-                    app.reset_stream_sanitizers();
-                    app.auto_scroll = true;
-                    app.is_generating = true;
-                    client.prompt_async(app.session_id.clone(), prompt_text);
-                }
-            }
-        }
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete_char(),
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
         KeyCode::Home => app.move_home(),
         KeyCode::End => app.move_end(),
-        KeyCode::Up => app.history_up(),
-        KeyCode::Down => app.history_down(),
-        KeyCode::Char(c) => app.insert_char(c),
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            app.insert_char(c);
+        }
         _ => {}
     }
 }
@@ -297,6 +325,7 @@ async fn handle_modal_key(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
     let Some(mut modal) = modal else {
         return;
     };
+    let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
 
     match &mut modal {
         ActiveModal::Permission {
@@ -304,6 +333,12 @@ async fn handle_modal_key(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
             reply,
             selected,
         } => {
+            if is_cancel {
+                if let Some(tx) = reply.take() {
+                    let _ = tx.send(PermissionOutcome::Cancelled);
+                }
+                return;
+            }
             let count = req.options.len();
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -336,17 +371,15 @@ async fn handle_modal_key(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
                         let _ = tx.send(outcome);
                     }
                 }
-                KeyCode::Esc => {
-                    if let Some(tx) = reply.take() {
-                        let _ = tx.send(PermissionOutcome::Cancelled);
-                    }
-                }
                 _ => {
                     app.modal = Some(modal);
                 }
             }
         }
         ActiveModal::ModePicker { selected } => {
+            if is_cancel {
+                return;
+            }
             let count = app.available_modes.len();
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -379,13 +412,15 @@ async fn handle_modal_key(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
                         }
                     }
                 }
-                KeyCode::Esc => {}
                 _ => {
                     app.modal = Some(modal);
                 }
             }
         }
         ActiveModal::ModelPicker { selected } => {
+            if is_cancel {
+                return;
+            }
             let count = app.available_models.len();
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -403,16 +438,20 @@ async fn handle_modal_key(app: &mut AppState, client: &Arc<AcpClient>, key: KeyE
                         apply_model_selection(app, client, model.model_id).await;
                     }
                 }
-                KeyCode::Esc => {}
                 _ => {
                     app.modal = Some(modal);
                 }
             }
         }
-        ActiveModal::Help => match key.code {
-            KeyCode::F(1) | KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {}
-            _ => app.modal = Some(modal),
-        },
+        ActiveModal::Help => {
+            if app.keybindings.help.matches(key)
+                || is_cancel
+                || matches!(key.code, KeyCode::Enter | KeyCode::Char('q'))
+            {
+                return;
+            }
+            app.modal = Some(modal);
+        }
     }
 }
 

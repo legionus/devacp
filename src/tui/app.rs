@@ -4,6 +4,7 @@ use crate::acp::protocol::{
     AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest,
     SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
 };
+use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use serde_json::Value;
@@ -70,6 +71,7 @@ pub struct AppState {
     pub usage_size: u64,
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
+    pub keybindings: KeyBindings,
     pub is_generating: bool,
     pub show_thoughts: bool,
     pub tick: usize,
@@ -95,6 +97,7 @@ impl AppState {
         init: &InitializeResult,
         sess: &SessionNewResult,
         mcp_mode: String,
+        keybindings: KeyBindings,
     ) -> Self {
         let agent_name = sanitize_single_line(
             &init
@@ -153,10 +156,12 @@ impl AppState {
                 mcp_mode
             )
         };
+        let help_hint = match keybindings.help.primary_label() {
+            Some(key) => format!("Press {key} (or /help) for keybindings and commands."),
+            None => "Type /help for keybindings and commands.".to_string(),
+        };
         items.push(ChatItem::SystemNotice(repo_summary));
-        items.push(ChatItem::SystemNotice(
-            "Press F1 (or /help) for keybindings and commands.".to_string(),
-        ));
+        items.push(ChatItem::SystemNotice(help_hint));
 
         Self {
             repo,
@@ -175,6 +180,7 @@ impl AppState {
             usage_size: 0,
             mcp_mode,
             mcp_call_count: None,
+            keybindings,
             is_generating: false,
             show_thoughts: true,
             tick: 0,

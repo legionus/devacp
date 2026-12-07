@@ -31,7 +31,14 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
         terminal: false,
     };
 
-    let mut app = AppState::new(repo, "test".into(), &init, &sess, "http".into());
+    let mut app = AppState::new(
+        repo,
+        "test".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+    );
     for ch in "Привет, мир!".chars() {
         app.insert_char(ch);
     }
@@ -65,7 +72,14 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
         meta: None,
     };
 
-    let mut app = AppState::new(repo, "test".into(), &init, &sess, "http".into());
+    let mut app = AppState::new(
+        repo,
+        "test".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+    );
     assert_eq!(app.agent_name, "Test Agent");
     app.items.clear();
 

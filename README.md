@@ -81,6 +81,20 @@ bind = "127.0.0.1:0"
 # advertise_url = "http://host.containers.internal:{port}/mcp"
 max_search_matches = 50
 max_tree_entries = 200
+
+[keybindings]
+quit_or_cancel = "Ctrl+C"
+cancel = "Esc"
+help = "F1"
+submit = "Enter"
+newline = ["Shift+Enter", "Alt+Enter", "Ctrl+J"]
+scroll_up = "PgUp"
+scroll_down = "PgDn"
+history_prev = "Up"
+history_next = "Down"
+mode_picker = "Ctrl+M"
+model_picker = "Ctrl+O"
+toggle_thoughts = "Ctrl+T"
 ```
 
 ### CLI Options
@@ -140,11 +154,14 @@ All built-in MCP tools are strictly **read-only** and scoped to the repository r
 
 ## TUI Keybindings & Commands
 
-Press **`F1`** (or `/help`) inside `devacp` to open the full keybindings & commands popup:
+All TUI shortcuts can be customized in the `[keybindings]` section of
+`devacp.toml` or `~/.config/devacp/config.toml` (single key string, list of
+keys, or `[]` to unbind). Press **`F1`** (default, or `/help`) inside `devacp`
+to open the full keybindings & commands popup:
 
 - `F1` — Toggle help popup
 - `Enter` — Send prompt
-- `Alt+Enter` / `Shift+Enter` — Insert newline
+- `Shift+Enter` / `Alt+Enter` / `Ctrl+J` — Insert newline (`Shift+Enter` uses Kitty keyboard protocol where supported; `Ctrl+J` works in all terminals)
 - `Esc` — Cancel active generation / close popup
 - `Ctrl+C` — Cancel generation, or quit when idle
 - `Up` / `Down` — Prompt input history

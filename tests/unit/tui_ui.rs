@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::acp::protocol::{AgentInfo, ModeInfo, ModelInfo, SessionModelsState, SessionModesState};
+use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -41,7 +42,14 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
         config_options: vec![],
         meta: None,
     };
-    let app = AppState::new(repo, "opencode".into(), &init, &sess, "http".into());
+    let app = AppState::new(
+        repo,
+        "opencode".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+    );
     (tmp, app)
 }
 
@@ -178,4 +186,58 @@ fn renders_live_mcp_call_counter_and_transport_variants() {
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let status_off = row_text(terminal.backend().buffer(), 11);
     assert!(status_off.contains("MCP:off"), "got: {status_off}");
+}
+
+#[test]
+fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = crate::acp::protocol::InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "OpenCode".into(),
+            version: Some("2.4.5".into()),
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = crate::acp::protocol::SessionNewResult {
+        session_id: "ses_1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+        meta: None,
+    };
+    let custom_kb: KeyBindings = toml::from_str(
+        r#"
+        help = "F2"
+        cancel = "Ctrl+G"
+        mode_picker = "Ctrl+P"
+        "#,
+    )
+    .unwrap();
+    let mut app = AppState::new(repo, "opencode".into(), &init, &sess, "http".into(), custom_kb);
+    assert!(matches!(
+        &app.items[1],
+        ChatItem::SystemNotice(msg) if msg.contains("Press F2 (or /help)")
+    ));
+
+    app.is_generating = true;
+    let backend = TestBackend::new(120, 48);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let status = row_text(terminal.backend().buffer(), 47);
+    assert!(status.contains("Ctrl+G:stop"), "got: {status}");
+    assert!(status.contains("F2:help"), "got: {status}");
+
+    app.modal = Some(ActiveModal::Help);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_full: String = (0..48)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_full.contains("F2 / Ctrl+G / q to close"));
+    assert!(help_full.contains("Ctrl+P"));
+    assert!(help_full.contains("Ctrl+G"));
+    assert!(help_full.contains("repo_git_show"));
 }

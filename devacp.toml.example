@@ -11,6 +11,22 @@ bind = "127.0.0.1:0"
 max_search_matches = 50
 max_tree_entries = 200
 
+# Optional TUI keybindings override.
+# Each action accepts a key string ("F1", "Ctrl+C", "PgUp") or an array of keys (or [] to unbind).
+[keybindings]
+quit_or_cancel = "Ctrl+C"
+cancel = "Esc"
+help = "F1"
+submit = "Enter"
+newline = ["Shift+Enter", "Alt+Enter", "Ctrl+J"]
+scroll_up = "PgUp"
+scroll_down = "PgDn"
+history_prev = "Up"
+history_next = "Down"
+mode_picker = "Ctrl+M"
+model_picker = "Ctrl+O"
+toggle_thoughts = "Ctrl+T"
+
 [agents.agy]
 command = "agy"
 args = ["acp"]
