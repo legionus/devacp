@@ -4,8 +4,9 @@ use crate::acp::protocol::{
     ClientCapabilities, ClientInfo, FsCapabilities, InitializeParams, InitializeResult,
     JsonRpcError, McpHttpHeader, McpServerConfig, McpServerHttp, McpServerStdio,
     PermissionOutcome, PermissionRequest, PermissionRequestParams, PromptContentBlock,
-    SessionCancelParams, SessionNewParams, SessionNewResult, SessionPromptParams,
-    SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
+    SessionCancelParams, SessionDeleteParams, SessionLoadParams, SessionNewParams,
+    SessionNewResult, SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams,
+    SessionSetModeParams, SessionUpdate,
 };
 use crate::config::{AgentPreset, McpTransportMode};
 use crate::io_util::{BoundedReadError, read_bounded_line};
@@ -266,6 +267,61 @@ impl AcpClient {
             mcp_servers,
         };
         self.request("session/new", params).await
+    }
+
+    pub async fn session_load(
+        &self,
+        session_id: String,
+        repo: &RepoContext,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<SessionNewResult> {
+        let params = SessionLoadParams {
+            session_id: session_id.clone(),
+            cwd: repo.root.to_string_lossy().into_owned(),
+            mcp_servers,
+        };
+        let val: Value = self.request("session/load", params).await?;
+        let resolved_id = val
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&session_id)
+            .to_string();
+        let models = val
+            .get("models")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .map(serde_json::from_value)
+            .transpose()?;
+        let modes = val
+            .get("modes")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .map(serde_json::from_value)
+            .transpose()?;
+        let config_options = val
+            .get("configOptions")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let meta = val.get("_meta").cloned().filter(|v| !v.is_null());
+        Ok(SessionNewResult {
+            session_id: resolved_id,
+            models,
+            modes,
+            config_options,
+            meta,
+        })
+    }
+
+    pub async fn session_delete(&self, session_id: String) -> Result<()> {
+        let fut = self.request::<_, Value>("session/delete", SessionDeleteParams { session_id });
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
+            .await
+            .map_err(|_| anyhow!("Timed out waiting for ACP session/delete"))?;
+        res.map(|_| ())
     }
 
     pub fn prompt_async(self: &Arc<Self>, session_id: String, text: String) {

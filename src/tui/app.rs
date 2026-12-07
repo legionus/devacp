@@ -48,6 +48,8 @@ pub enum ActiveModal {
 
 pub enum LocalCommandOutcome {
     Handled,
+    Clear,
+    ListSessions,
     ForwardToAgent(String),
     SetMode(String),
     SetModel(String),
@@ -62,7 +64,10 @@ pub struct AppState {
     #[allow(dead_code)]
     pub agent_version: String,
     pub session_id: String,
+    pub devacp_session_id: Option<String>,
     pub session_title: Option<String>,
+    pub flushed_item_count: usize,
+    pub pending_replay_context: Option<String>,
     pub current_mode: String,
     pub available_modes: Vec<ModeInfo>,
     pub current_model: String,
@@ -174,7 +179,10 @@ impl AppState {
             agent_name,
             agent_version,
             session_id: sess.session_id.clone(),
+            devacp_session_id: None,
             session_title: None,
+            flushed_item_count: items.len(),
+            pending_replay_context: None,
             current_mode,
             available_modes,
             current_model,
@@ -339,14 +347,8 @@ impl AppState {
                 self.modal = Some(ActiveModal::Help);
                 LocalCommandOutcome::Handled
             }
-            "/clear" => {
-                self.items.clear();
-                self.scroll_offset = 0;
-                self.auto_scroll = true;
-                self.items
-                    .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
-                LocalCommandOutcome::Handled
-            }
+            "/clear" => LocalCommandOutcome::Clear,
+            "/sessions" => LocalCommandOutcome::ListSessions,
             "/thoughts" => {
                 self.show_thoughts = !self.show_thoughts;
                 self.items.push(ChatItem::SystemNotice(format!(

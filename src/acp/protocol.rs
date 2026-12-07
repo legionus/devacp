@@ -54,6 +54,22 @@ impl InitializeResult {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
     }
+
+    pub fn supports_load_session(&self) -> bool {
+        self.agent_capabilities
+            .get("loadSession")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn supports_session_delete(&self) -> bool {
+        matches!(
+            self.agent_capabilities
+                .get("sessionCapabilities")
+                .and_then(|s| s.get("delete")),
+            Some(v) if !v.is_null() && v.as_bool() != Some(false)
+        )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +135,20 @@ pub enum McpServerConfig {
 pub struct SessionNewParams {
     pub cwd: String,
     pub mcp_servers: Vec<McpServerConfig>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLoadParams {
+    pub session_id: String,
+    pub cwd: String,
+    pub mcp_servers: Vec<McpServerConfig>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeleteParams {
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

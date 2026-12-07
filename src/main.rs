@@ -9,6 +9,7 @@ mod keybindings;
 mod mcp;
 mod repo;
 mod sanitize;
+mod sessions;
 mod status_bar;
 mod theme;
 mod tui;
@@ -16,7 +17,8 @@ mod tui;
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpTransportMode};
 use crate::repo::RepoContext;
-use crate::tui::runner::{TuiMcpOptions, TuiUiConfig};
+use crate::sessions::SessionStore;
+use crate::tui::runner::{ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -59,6 +61,10 @@ struct TuiArgs {
     /// Initial ACP mode (e.g. default, accept-edits, auto, plan)
     #[arg(long, value_name = "MODE")]
     mode: Option<String>,
+
+    /// Resume a previous devacp session (latest for repo if ID omitted)
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
+    resume: Option<String>,
 
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
@@ -127,6 +133,16 @@ enum Commands {
         #[arg(long, value_name = "URL")]
         mcp_advertise_url: Option<String>,
     },
+    /// List saved devacp sessions for the repository
+    Sessions {
+        /// Repository or workspace directory
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -162,6 +178,10 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Some(Commands::Sessions { repo, config }) => {
+            init_logging(None, false)?;
+            run_list_sessions(repo.as_deref(), config.as_deref())
+        }
         None => {
             init_logging(cli.tui.log_file.as_deref(), false)?;
             let cfg = AppConfig::load(cli.tui.config.as_deref())?;
@@ -181,13 +201,24 @@ async fn main() -> Result<()> {
                 status_bar: cfg.status_bar,
             };
 
+            let resume = match cli.tui.resume {
+                None => ResumeTarget::None,
+                Some(ref id) if id.trim().is_empty() => ResumeTarget::Latest,
+                Some(id) => ResumeTarget::Id(id),
+            };
+            let sess_opts = TuiSessionOptions {
+                config: cfg.sessions,
+                resume,
+                initial_mode: cli.tui.mode,
+            };
+
             tui::runner::run_tui(
                 repo_ctx,
                 agent_label,
                 preset,
                 mcp_opts,
                 ui_cfg,
-                cli.tui.mode,
+                sess_opts,
             )
             .await
         }
@@ -356,11 +387,46 @@ async fn run_check(
         );
     }
 
+    if cfg.sessions.delete_agent_session_on_exit
+        && init.supports_session_delete()
+        && client.session_delete(sess.session_id.clone()).await.is_ok()
+    {
+        println!("Agent session   : deleted (session/delete)");
+    }
+
     client.shutdown().await;
     if let Some(srv) = attached.http_server {
         srv.shutdown().await;
     }
     stderr_task.abort();
+    Ok(())
+}
+
+fn run_list_sessions(
+    repo_path: Option<&std::path::Path>,
+    config_path: Option<&std::path::Path>,
+) -> Result<()> {
+    let cfg = AppConfig::load(config_path)?;
+    let repo_ctx = RepoContext::discover(repo_path)?;
+    let store = SessionStore::from_config(&cfg.sessions);
+    let list = store.list_for_repo(&repo_ctx.root)?;
+    if list.is_empty() {
+        println!("No saved sessions for {}.", repo_ctx.root.display());
+        return Ok(());
+    }
+    println!("Saved sessions for {}:", repo_ctx.root.display());
+    for s in list {
+        let model = if s.model.is_empty() { "-" } else { &s.model };
+        let preview = if s.preview.is_empty() {
+            "(no messages)"
+        } else {
+            &s.preview
+        };
+        println!(
+            "  {}  agent={}  model={}  msgs={}  \"{}\"",
+            s.id, s.agent, model, s.message_count, preview
+        );
+    }
     Ok(())
 }
 

@@ -167,5 +167,37 @@ format = "#{unknown_var}"
 "##,
     )
     .unwrap();
-    assert!(AppConfig::from_file(bad.path()).is_err());
+    let err_sb = AppConfig::from_file(bad.path()).is_err();
+    assert!(err_sb);
+}
+
+#[test]
+fn parses_sessions_config_with_delete_on_exit_default_true() {
+    let defaults = AppConfig::default();
+    assert!(defaults.sessions.enabled);
+    assert!(defaults.sessions.delete_agent_session_on_exit);
+    assert_eq!(defaults.sessions.max_replay_bytes, 16 * 1024);
+    assert!(defaults.sessions.dir.is_none());
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+[sessions]
+enabled = true
+dir = "/tmp/devacp-custom-sessions"
+delete_agent_session_on_exit = false
+max_replay_bytes = 4096
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert!(cfg.sessions.enabled);
+    assert_eq!(
+        cfg.sessions.dir.as_deref(),
+        Some(std::path::Path::new("/tmp/devacp-custom-sessions"))
+    );
+    assert!(!cfg.sessions.delete_agent_session_on_exit);
+    assert_eq!(cfg.sessions.max_replay_bytes, 4096);
 }

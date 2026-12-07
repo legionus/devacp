@@ -561,6 +561,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 Line::from("  /model [id]        Switch model (or open picker)"),
                 Line::from("  /thoughts          Toggle reasoning block visibility"),
                 Line::from("  /repo              Show current git repo summary"),
+                Line::from("  /sessions          List saved devacp sessions for this repo"),
                 Line::from("  /clear             Clear chat transcript"),
                 Line::from("  /quit | /exit      Exit devacp"),
                 Line::default(),

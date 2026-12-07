@@ -152,3 +152,46 @@ fn detects_http_mcp_capability_and_serializes_http_server() {
     assert_eq!(val["url"], "http://127.0.0.1:12345/mcp");
     assert_eq!(val["headers"][0]["name"], "Authorization");
 }
+
+#[test]
+fn detects_load_session_and_session_delete_capabilities() {
+    let opencode_init: InitializeResult = serde_json::from_str(
+        r#"{
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": {
+                    "list": {},
+                    "delete": {},
+                    "resume": {}
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert!(opencode_init.supports_load_session());
+    assert!(opencode_init.supports_session_delete());
+
+    let agy_init: InitializeResult = serde_json::from_str(
+        r#"{
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true}
+        }"#,
+    )
+    .unwrap();
+    assert!(agy_init.supports_load_session());
+    assert!(!agy_init.supports_session_delete());
+
+    let disabled_delete: InitializeResult = serde_json::from_str(
+        r#"{
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": false,
+                "sessionCapabilities": {"delete": false}
+            }
+        }"#,
+    )
+    .unwrap();
+    assert!(!disabled_delete.supports_load_session());
+    assert!(!disabled_delete.supports_session_delete());
+}

@@ -76,6 +76,14 @@ modal_selected_fg = "black"
 [status_bar]
 format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
 
+# Client-side session logging and agent session cleanup.
+# Sessions are stored as private (0600) JSONL logs in $XDG_DATA_HOME/devacp/sessions.
+[sessions]
+enabled = true
+# dir = "/path/to/sessions"
+delete_agent_session_on_exit = true
+max_replay_bytes = 16384
+
 [agents.agy]
 command = "agy"
 args = ["acp"]

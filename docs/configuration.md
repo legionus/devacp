@@ -77,12 +77,39 @@ TUI flags:
 - `--mcp-transport <auto|http|stdio>` — Override `[mcp].transport`.
 - `--mcp-bind <ADDR>` — Override `[mcp].bind`.
 - `--mcp-advertise-url <URL>` — Override `[mcp].advertise_url` (supports `{port}`).
+- `--resume [ID]` — Resume a previous `devacp` session (latest for repo if `ID` omitted).
 - `--log-file <PATH>` — Write diagnostic logs to a file instead of `stderr`.
 
 Subcommands:
 
 - `devacp mcp-serve --repo <PATH> [--log-file <PATH>]` — Run the standalone `stdio` JSON-RPC 2.0 MCP server.
 - `devacp check ...` — Non-interactive ACP handshake and MCP attachment check.
+- `devacp sessions [--repo <PATH>] [--config <PATH>]` — List saved `devacp` sessions for a repository.
+
+## Session Logs & Cleanup (`[sessions]`)
+
+`devacp` keeps its own canonical JSONL transcript for each session (created
+with `0600` permissions in `$XDG_DATA_HOME/devacp/sessions` or
+`~/.local/share/devacp/sessions`), independent of whether the ACP agent runs
+in a disposable container or supports `loadSession`.
+
+```toml
+[sessions]
+enabled = true
+# dir = "/path/to/sessions"
+delete_agent_session_on_exit = true
+max_replay_bytes = 16384
+```
+
+- `delete_agent_session_on_exit = true` (default) sends ACP `session/delete` on
+  exit when the agent advertises `sessionCapabilities.delete` (such as
+  `opencode acp`), avoiding duplicate session logs on the agent side.
+- When resuming (`--resume [ID]`):
+  - If `delete_agent_session_on_exit = false`, the same agent is used, and it
+    supports `loadSession`, `devacp` attempts native `session/load`.
+  - Otherwise, `devacp` opens a fresh `session/new` and prepends a bounded
+    `<previous_session_context>` replay (up to `max_replay_bytes`) to the first
+    prompt.
 
 ## Isolated / Remote Agents (`podman` & `ssh`)
 

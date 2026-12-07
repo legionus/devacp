@@ -58,6 +58,33 @@ fn default_max_tree_entries() -> usize {
     200
 }
 
+fn default_max_replay_bytes() -> usize {
+    16 * 1024
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub delete_agent_session_on_exit: bool,
+    #[serde(default = "default_max_replay_bytes")]
+    pub max_replay_bytes: usize,
+}
+
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: None,
+            delete_agent_session_on_exit: true,
+            max_replay_bytes: default_max_replay_bytes(),
+        }
+    }
+}
+
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
@@ -83,6 +110,8 @@ pub struct AppConfig {
     pub theme: Theme,
     #[serde(default)]
     pub status_bar: StatusBarConfig,
+    #[serde(default)]
+    pub sessions: SessionsConfig,
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
 }
@@ -144,6 +173,7 @@ impl Default for AppConfig {
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
             status_bar: StatusBarConfig::default(),
+            sessions: SessionsConfig::default(),
             agents: default_agents(),
         }
     }
