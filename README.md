@@ -134,6 +134,7 @@ All built-in MCP tools are strictly **read-only** and scoped to the repository r
 | `repo_read_context` | Targeted line-range or symbol-name file reader with 1-based line numbers |
 | `repo_git_status` | Branch tracking summary, staged/unstaged/untracked lists, and diff stat |
 | `repo_git_diff` | Unified diff (`--no-ext-diff --no-textconv`) with validated base revision and path filter |
+| `repo_git_show` | Show a specific commit's metadata, `--stat`, and unified diff (`--no-ext-diff --no-textconv`, including root commits) |
 | `repo_git_log` | Recent commits with optional path, `--grep`, and `--stat` filters |
 | `repo_related_files` | Local imports/`mod` references, reverse repo mentions, and git co-change history |
 

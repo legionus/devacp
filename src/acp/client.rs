@@ -443,6 +443,7 @@ pub struct AttachedMcp {
     pub http_server: Option<EmbeddedHttpMcp>,
     pub label: String,
     pub endpoint_url: Option<String>,
+    pub call_count: Option<Arc<AtomicU64>>,
 }
 
 pub async fn attach_embedded_mcp(
@@ -459,6 +460,7 @@ pub async fn attach_embedded_mcp(
             http_server: None,
             label: "off".to_string(),
             endpoint_url: None,
+            call_count: None,
         });
     }
 
@@ -471,6 +473,7 @@ pub async fn attach_embedded_mcp(
     if use_http {
         let srv = EmbeddedHttpMcp::start(repo.clone(), bind, advertise_url).await?;
         let url = srv.url.clone();
+        let call_count = Some(srv.call_count_handle());
         let descriptor = McpServerConfig::Http(McpServerHttp {
             transport_type: "http".to_string(),
             name: "devacp-repo".to_string(),
@@ -485,6 +488,7 @@ pub async fn attach_embedded_mcp(
             http_server: Some(srv),
             label: "http".to_string(),
             endpoint_url: Some(url),
+            call_count,
         });
     }
 
@@ -493,6 +497,7 @@ pub async fn attach_embedded_mcp(
         http_server: None,
         label: "stdio".to_string(),
         endpoint_url: None,
+        call_count: None,
     })
 }
 

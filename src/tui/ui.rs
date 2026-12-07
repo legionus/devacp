@@ -268,10 +268,20 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         "dir".to_string()
     };
     let repo_label = sanitize_single_line(&app.repo.repo_name());
+    let mcp_calls = app.mcp_calls();
     let mcp_badge = if app.mcp_mode == "off" {
         "MCP:off".to_string()
+    } else if let Some(calls) = mcp_calls {
+        format!("MCP:devacp-repo({}:{calls})", app.mcp_mode)
     } else {
         format!("MCP:devacp-repo({})", app.mcp_mode)
+    };
+    let mcp_style = if mcp_calls.unwrap_or(0) > 0 {
+        Style::default()
+            .fg(Color::Magenta)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Magenta)
     };
 
     let mut spans = vec![
@@ -296,7 +306,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             Style::default().fg(Color::LightBlue),
         ),
         Span::styled(" | ", Style::default().fg(Color::DarkGray)),
-        Span::styled(mcp_badge, Style::default().fg(Color::Magenta)),
+        Span::styled(mcp_badge, mcp_style),
     ];
 
     if app.usage_size > 0 {

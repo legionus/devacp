@@ -51,10 +51,11 @@ fn setup_sample_git_repo() -> (tempfile::TempDir, RepoContext) {
 }
 
 #[test]
-fn all_nine_tools_execute_against_git_repo() {
+fn all_ten_tools_execute_against_git_repo() {
     let (_dir, repo) = setup_sample_git_repo();
     let reg = ToolRegistry::new(repo);
-    assert_eq!(reg.descriptors().len(), 9);
+    assert_eq!(reg.descriptors().len(), 10);
+    assert_eq!(reg.call_count(), 0);
 
     let overview = reg.call_tool("repo_overview", json!({})).unwrap();
     assert!(overview.contains("Git repo: true"));
@@ -92,6 +93,24 @@ fn all_nine_tools_execute_against_git_repo() {
     assert!(diff.contains("-    42"));
     assert!(diff.contains("+    43"));
 
+    let show = reg.call_tool("repo_git_show", json!({})).unwrap();
+    assert!(show.contains("initial commit"));
+    assert!(show.contains("src/helper.rs"));
+    assert!(show.contains("+    42"));
+
+    let show_stat_only = reg
+        .call_tool("repo_git_show", json!({ "rev": "HEAD", "patch": false }))
+        .unwrap();
+    assert!(show_stat_only.contains("initial commit"));
+    assert!(show_stat_only.contains("src/helper.rs"));
+    assert!(!show_stat_only.contains("diff --git"));
+
+    let show_path = reg
+        .call_tool("repo_git_show", json!({ "path": "src/helper.rs" }))
+        .unwrap();
+    assert!(show_path.contains("src/helper.rs"));
+    assert!(!show_path.contains("Cargo.toml"));
+
     let log = reg.call_tool("repo_git_log", json!({ "limit": 5 })).unwrap();
     assert!(log.contains("initial commit"));
 
@@ -99,6 +118,11 @@ fn all_nine_tools_execute_against_git_repo() {
         .call_tool("repo_related_files", json!({ "path": "src/main.rs" }))
         .unwrap();
     assert!(related.contains("src/helper.rs"));
+
+    assert_eq!(reg.call_count(), 12);
+    let err_unknown = reg.call_tool("nonexistent_tool", json!({})).unwrap_err();
+    assert!(matches!(err_unknown, ToolError::UnknownTool(_)));
+    assert_eq!(reg.call_count(), 12);
 }
 
 #[test]
@@ -135,4 +159,24 @@ fn blocks_git_internals_and_git_flag_injection() {
         .call_tool("repo_git_diff", json!({ "base": "--no-index" }))
         .unwrap_err();
     assert!(err_diff2.to_string().contains("leading '-'"));
+
+    let err_show_flag = reg
+        .call_tool("repo_git_show", json!({ "rev": "--output=/tmp/pwn" }))
+        .unwrap_err();
+    assert!(err_show_flag.to_string().contains("leading '-'"));
+
+    let err_show_colon = reg
+        .call_tool("repo_git_show", json!({ "rev": "HEAD:Cargo.toml" }))
+        .unwrap_err();
+    assert!(err_show_colon.to_string().contains("object syntax"));
+
+    let err_show_git = reg
+        .call_tool("repo_git_show", json!({ "path": ".git/config" }))
+        .unwrap_err();
+    assert!(err_show_git.to_string().contains(".git internals"));
+
+    let err_show_traversal = reg
+        .call_tool("repo_git_show", json!({ "path": "../../etc/passwd" }))
+        .unwrap_err();
+    assert!(err_show_traversal.to_string().contains("escapes repository root"));
 }

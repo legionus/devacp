@@ -142,3 +142,40 @@ fn formats_compact_tokens_cleanly() {
     assert_eq!(format_compact_tokens(9_300), "9.3k");
     assert_eq!(format_compact_tokens(1_048_576), "1.0M");
 }
+
+#[test]
+fn renders_live_mcp_call_counter_and_transport_variants() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let (_tmp, mut app) = make_test_app();
+    let counter = Arc::new(AtomicU64::new(0));
+    app.mcp_call_count = Some(Arc::clone(&counter));
+
+    let backend = TestBackend::new(120, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let status0 = row_text(terminal.backend().buffer(), 11);
+    assert!(status0.contains("MCP:devacp-repo(http:0)"), "got: {status0}");
+
+    counter.fetch_add(3, Ordering::Relaxed);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let status3 = row_text(terminal.backend().buffer(), 11);
+    assert!(status3.contains("MCP:devacp-repo(http:3)"), "got: {status3}");
+
+    app.mcp_call_count = None;
+    app.mcp_mode = "stdio".into();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let status_stdio = row_text(terminal.backend().buffer(), 11);
+    assert!(
+        status_stdio.contains("MCP:devacp-repo(stdio)"),
+        "got: {status_stdio}"
+    );
+    assert!(!status_stdio.contains("stdio:"));
+
+    app.mcp_mode = "off".into();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let status_off = row_text(terminal.backend().buffer(), 11);
+    assert!(status_off.contains("MCP:off"), "got: {status_off}");
+}

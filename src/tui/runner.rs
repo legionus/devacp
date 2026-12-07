@@ -52,6 +52,7 @@ pub async fn run_tui(
     let sess = client.session_new(&repo, attached.servers).await?;
 
     let mut app = AppState::new(repo, agent_label, &init, &sess, attached.label);
+    app.mcp_call_count = attached.call_count;
     let http_server = attached.http_server;
 
     if let Some(mode_id) = initial_mode

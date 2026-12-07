@@ -12,6 +12,9 @@ use axum::routing::post;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -28,6 +31,7 @@ pub struct EmbeddedHttpMcp {
     pub bind_addr: SocketAddr,
     pub url: String,
     bearer_token: String,
+    call_count: Arc<AtomicU64>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -61,8 +65,10 @@ impl EmbeddedHttpMcp {
             allowed_hosts.insert(auth.to_ascii_lowercase());
         }
 
+        let registry = Arc::new(ToolRegistry::new(repo));
+        let call_count = registry.call_count_handle();
         let state = HttpMcpState {
-            registry: Arc::new(ToolRegistry::new(repo)),
+            registry,
             expected_auth,
             allowed_hosts,
         };
@@ -91,6 +97,7 @@ impl EmbeddedHttpMcp {
             bind_addr: actual_addr,
             url,
             bearer_token,
+            call_count,
             shutdown_tx: Some(shutdown_tx),
             task: Some(task),
         })
@@ -98,6 +105,15 @@ impl EmbeddedHttpMcp {
 
     pub fn bearer_token(&self) -> &str {
         &self.bearer_token
+    }
+
+    pub fn call_count_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.call_count)
+    }
+
+    #[cfg(test)]
+    pub fn call_count(&self) -> u64 {
+        self.call_count.load(Ordering::Relaxed)
     }
 
     pub async fn shutdown(mut self) {

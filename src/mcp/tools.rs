@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -180,6 +182,29 @@ fn default_diff_lines() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoGitShowArgs {
+    /// Commit revision to inspect (e.g. "HEAD", "HEAD~1", commit hash, tag; default: "HEAD").
+    #[serde(default = "default_git_rev")]
+    pub rev: String,
+    /// Include changed files `--stat` summary (default: true).
+    #[serde(default = "default_true")]
+    pub stat: bool,
+    /// Include unified diff patch (default: true). Set false for metadata + stat only.
+    #[serde(default = "default_true")]
+    pub patch: bool,
+    /// Optional relative path filter.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Maximum output lines to return before truncating (default: 300).
+    #[serde(default = "default_diff_lines")]
+    pub max_lines: usize,
+}
+
+fn default_git_rev() -> String {
+    "HEAD".to_string()
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RepoGitLogArgs {
     /// Maximum number of commits to show (default: 15).
     #[serde(default = "default_log_limit")]
@@ -214,11 +239,24 @@ fn default_related_limit() -> usize {
 
 pub struct ToolRegistry {
     repo: RepoContext,
+    call_count: Arc<AtomicU64>,
 }
 
 impl ToolRegistry {
     pub fn new(repo: RepoContext) -> Self {
-        Self { repo }
+        Self {
+            repo,
+            call_count: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn call_count_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.call_count)
+    }
+
+    #[cfg(test)]
+    pub fn call_count(&self) -> u64 {
+        self.call_count.load(Ordering::Relaxed)
     }
 
     pub fn descriptors(&self) -> Vec<ToolDescriptor> {
@@ -255,8 +293,13 @@ impl ToolRegistry {
             },
             ToolDescriptor {
                 name: "repo_git_diff",
-                description: "Show unified git diff for unstaged, staged, or revision-compared changes, optionally filtered by path and capped in lines.",
+                description: "Show unified git diff for unstaged, staged, or revision-compared changes (use repo_git_show to inspect a single commit), optionally filtered by path and capped in lines.",
                 input_schema: schema_json::<RepoGitDiffArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_show",
+                description: "Show a specific git commit's metadata, message, --stat summary, and unified diff (works on root commits too; default rev: HEAD).",
+                input_schema: schema_json::<RepoGitShowArgs>(),
             },
             ToolDescriptor {
                 name: "repo_git_log",
@@ -273,6 +316,22 @@ impl ToolRegistry {
 
     pub fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
         let normalized_args = if args.is_null() { json!({}) } else { args };
+        if !matches!(
+            name,
+            "repo_overview"
+                | "repo_tree"
+                | "repo_search"
+                | "repo_symbols"
+                | "repo_read_context"
+                | "repo_git_status"
+                | "repo_git_diff"
+                | "repo_git_show"
+                | "repo_git_log"
+                | "repo_related_files"
+        ) {
+            return Err(ToolError::UnknownTool(name.to_string()));
+        }
+        self.call_count.fetch_add(1, Ordering::Relaxed);
         match name {
             "repo_overview" => {
                 let parsed: RepoOverviewArgs = parse_args(normalized_args)?;
@@ -302,6 +361,10 @@ impl ToolRegistry {
                 let parsed: RepoGitDiffArgs = parse_args(normalized_args)?;
                 self.repo_git_diff(parsed)
             }
+            "repo_git_show" => {
+                let parsed: RepoGitShowArgs = parse_args(normalized_args)?;
+                self.repo_git_show(parsed)
+            }
             "repo_git_log" => {
                 let parsed: RepoGitLogArgs = parse_args(normalized_args)?;
                 self.repo_git_log(parsed)
@@ -310,7 +373,7 @@ impl ToolRegistry {
                 let parsed: RepoRelatedFilesArgs = parse_args(normalized_args)?;
                 self.repo_related_files(parsed)
             }
-            _ => Err(ToolError::UnknownTool(name.to_string())),
+            _ => unreachable!("tool name validated above"),
         }
     }
 
@@ -917,6 +980,75 @@ impl ToolRegistry {
         writeln!(
             out,
             "\n\n... diff truncated at {max_lines} of {} lines (narrow with `path` or increase `max_lines`)",
+            lines.len()
+        )
+        .unwrap();
+        Ok(out)
+    }
+
+    fn repo_git_show(&self, args: RepoGitShowArgs) -> Result<String, ToolError> {
+        let rev = args.rev.trim();
+        let rev = if rev.is_empty() { "HEAD" } else { rev };
+        RepoContext::validate_git_rev(rev).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        if rev.contains(':') {
+            return Err(ToolError::InvalidArgs(
+                "Invalid git revision: ':' object syntax is not allowed (use repo_read_context to read files)"
+                    .to_string(),
+            ));
+        }
+
+        let resolved = self
+            .repo
+            .run_git(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        let commit_oid = resolved.trim();
+        if commit_oid.is_empty() || !commit_oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ToolError::Execution(format!(
+                "Failed to resolve '{rev}' to a commit object id"
+            )));
+        }
+
+        let mut cmd_args: Vec<String> = vec![
+            "show".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+        ];
+        if args.patch {
+            cmd_args.push("--patch".into());
+        } else {
+            cmd_args.push("--no-patch".into());
+        }
+        if args.stat {
+            cmd_args.push("--stat".into());
+        }
+        cmd_args.push(commit_oid.to_string());
+
+        if let Some(path) = args.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let safe = self.resolve_public_repo_path(path)?;
+            cmd_args.push("--".into());
+            cmd_args.push(self.repo.relative_display(&safe));
+        } else {
+            cmd_args.push("--".into());
+        }
+
+        let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+        let output = self
+            .repo
+            .run_git(&arg_refs)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        if output.trim().is_empty() {
+            return Ok("(empty commit output)".to_string());
+        }
+        let max_lines = args.max_lines.clamp(20, 2000);
+        let lines: Vec<&str> = output.lines().collect();
+        if lines.len() <= max_lines {
+            return Ok(output);
+        }
+        let mut out = lines[..max_lines].join("\n");
+        writeln!(
+            out,
+            "\n\n... commit output truncated at {max_lines} of {} lines (narrow with `path`, set `patch: false`, or increase `max_lines`)",
             lines.len()
         )
         .unwrap();

@@ -134,7 +134,7 @@ async fn handle_request(
                         "name": "devacp-repo",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, and inspect git state/history/related files with repo_git_* and repo_related_files."
+                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, and inspect git state/history/commits/related files with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files."
                 }
             })
         }

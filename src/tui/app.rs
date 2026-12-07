@@ -7,6 +7,8 @@ use crate::acp::protocol::{
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,7 @@ pub struct AppState {
     pub usage_used: u64,
     pub usage_size: u64,
     pub mcp_mode: String,
+    pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub is_generating: bool,
     pub show_thoughts: bool,
     pub tick: usize,
@@ -171,6 +174,7 @@ impl AppState {
             usage_used: 0,
             usage_size: 0,
             mcp_mode,
+            mcp_call_count: None,
             is_generating: false,
             show_thoughts: true,
             tick: 0,
@@ -187,6 +191,12 @@ impl AppState {
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }
+    }
+
+    pub fn mcp_calls(&self) -> Option<u64> {
+        self.mcp_call_count
+            .as_ref()
+            .map(|c| c.load(Ordering::Relaxed))
     }
 
     pub fn reset_stream_sanitizers(&mut self) {

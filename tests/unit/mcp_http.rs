@@ -120,7 +120,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     .await;
     assert_eq!(status, 202);
 
-    // 7. tools/list -> 200 OK with 9 tools
+    // 7. tools/list -> 200 OK with 10 tools
     let (status, resp_body) = send_http(
         srv.bind_addr,
         "POST",
@@ -131,7 +131,8 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     .await;
     assert_eq!(status, 200);
     let list_json: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
-    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(srv.call_count(), 0);
 
     // 8. tools/call -> 200 OK
     let (status, resp_body) = send_http(
@@ -143,6 +144,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     )
     .await;
     assert_eq!(status, 200);
+    assert_eq!(srv.call_count(), 1);
     let call_json: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
     assert_eq!(call_json["result"]["isError"], false);
     assert!(
@@ -273,6 +275,12 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
         "Expected no devacp mcp-serve subprocess, got:\n{ps_out}"
     );
 
+    let calls = attached
+        .call_count
+        .as_ref()
+        .unwrap()
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(calls >= 1, "Expected >= 1 HTTP MCP call, got {calls}");
     assert!(saw_tool, "Expected tool call event");
     assert!(reply.contains("/srv/ya-agent"), "Reply: {reply}");
     assert!(reply.contains("Cargo.toml"), "Reply: {reply}");
