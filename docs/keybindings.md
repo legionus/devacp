@@ -63,6 +63,17 @@ default.
 - **Single characters**: any printable character, including `"+"` and
   `"Ctrl++"`
 
+## Chat Transcript Selection Mode
+
+Press **`Tab`** in the chat input box (without modifying active input text) to
+focus the conversation transcript and select individual user/assistant messages:
+
+- `j` / `k` or `Down` / `Up` — Move selection between messages (`g`/`G` for first/last).
+- `f` — Fork a new child session up to and including the selected message.
+- `x` or `Space` — Toggle excluding the selected message from agent context (rebuilds the ACP session before the next prompt).
+- `d` — Delete the selected message from the session and SQLite history (rebuilds the ACP session before the next prompt).
+- `Tab`, `i`, or `Esc` — Return focus to the chat input box.
+
 ## Sessions & Memories Index (Mutt-Style) Controls
 
 - **Switch View Mode:** `1` switches to **Sessions**, `2` switches to

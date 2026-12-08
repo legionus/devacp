@@ -25,7 +25,8 @@ Partial overrides preserve default colors for all omitted keys.
 | `agent_gutter` | `"cyan"` | Left gutter for agent responses |
 | `thinking_gutter` | `"dark_gray"` | Left gutter for agent thinking blocks |
 | `plan_gutter` | `"blue"` | Left gutter and `Plan` header for plan blocks |
-| `system_gutter` | `"dark_gray"` | Left gutter for system notices |
+| `system_gutter` | `"dark_gray"` | Left gutter for system notices and excluded messages |
+| `selected_gutter` | `"yellow"` | Left gutter and transcript divider accent for the selected message in `Tab` transcript mode |
 
 ### Transcript Text & Markdown
 

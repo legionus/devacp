@@ -18,7 +18,7 @@ const MAX_SESSION_EVENTS: usize = 10_000;
 const MAX_LIST_RESULTS: usize = 2_000;
 const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
 const MAX_TAGS_PER_ITEM: usize = 32;
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -382,6 +382,7 @@ pub struct LoadedSession {
     pub id: String,
     #[allow(dead_code)]
     pub parent_session_id: Option<String>,
+    pub fork_from_seq: Option<i64>,
     pub repo_root: String,
     #[allow(dead_code)]
     pub repo_name: String,
@@ -413,6 +414,18 @@ pub struct CreateSessionParams {
     pub mode: String,
     pub acp_session_id: String,
     pub title: String,
+    pub ts: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForkSessionParams {
+    pub source_session_id: String,
+    pub new_session_id: String,
+    pub up_to_seq: Option<i64>,
+    pub title: String,
+    pub agent: String,
+    pub model: String,
+    pub mode: String,
     pub ts: u64,
 }
 
@@ -619,7 +632,7 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<()> {
+    pub fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<i64> {
         validate_session_id(session_id)?;
         let bounded = record.clone().bounded();
         let ts = bounded.ts() as i64;
@@ -635,6 +648,7 @@ impl SessionStore {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![session_id, ts, kind, text_body, payload_json],
         )?;
+        let seq = tx.last_insert_rowid();
 
         match &bounded {
             SessionRecord::UserMessage { text, .. } => {
@@ -729,7 +743,7 @@ impl SessionStore {
         }
 
         tx.commit()?;
-        Ok(())
+        Ok(seq)
     }
 
     pub fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
@@ -740,7 +754,8 @@ impl SessionStore {
                 ts: unix_now(),
                 title: clean,
             },
-        )
+        )?;
+        Ok(())
     }
 
     pub fn mark_session_end(&self, session_id: &str, agent_session_deleted: bool) -> Result<()> {
@@ -750,7 +765,166 @@ impl SessionStore {
                 ts: unix_now(),
                 agent_session_deleted,
             },
-        )
+        )?;
+        Ok(())
+    }
+
+    pub fn set_event_excluded(
+        &self,
+        session_id: &str,
+        event_seq: i64,
+        excluded: bool,
+    ) -> Result<bool> {
+        validate_session_id(session_id)?;
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let affected = conn.execute(
+            "UPDATE session_events
+             SET excluded = ?3
+             WHERE session_id = ?1 AND seq = ?2
+               AND kind IN ('user_message', 'assistant_message')",
+            params![session_id, event_seq, i64::from(excluded)],
+        )?;
+        Ok(affected > 0)
+    }
+
+    pub fn delete_event(&self, session_id: &str, event_seq: i64) -> Result<bool> {
+        validate_session_id(session_id)?;
+        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction()?;
+        let affected = tx.execute(
+            "DELETE FROM session_events
+             WHERE session_id = ?1 AND seq = ?2
+               AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call')",
+            params![session_id, event_seq],
+        )?;
+        if affected > 0 {
+            recompute_session_aggregates(&tx, session_id)?;
+        }
+        tx.commit()?;
+        Ok(affected > 0)
+    }
+
+    pub fn fork_session_from_seq(&self, p: &ForkSessionParams) -> Result<LoadedSession> {
+        validate_session_id(&p.source_session_id)?;
+        validate_session_id(&p.new_session_id)?;
+
+        {
+            let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+            let tx = conn.transaction()?;
+
+            let source_meta: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT repo_root, repo_name, git_branch FROM sessions WHERE id = ?1",
+                    params![p.source_session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((repo_root, repo_name, git_branch)) = source_meta else {
+                return Err(anyhow!("Source session '{}' not found", p.source_session_id));
+            };
+
+            if let Some(target_seq) = p.up_to_seq {
+                let exists: Option<i64> = tx
+                    .query_row(
+                        "SELECT seq FROM session_events WHERE session_id = ?1 AND seq = ?2",
+                        params![p.source_session_id, target_seq],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(anyhow!(
+                        "Event #{target_seq} not found in session '{}'",
+                        p.source_session_id
+                    ));
+                }
+            }
+
+            let clean_title = truncate_chars(&sanitize_single_line(&p.title), 200);
+            let clean_agent = sanitize_single_line(&p.agent);
+            let clean_model = sanitize_single_line(&p.model);
+            let clean_mode = sanitize_single_line(&p.mode);
+
+            tx.execute(
+                "INSERT INTO sessions (
+                    id, parent_session_id, fork_from_seq, repo_root, repo_name, git_branch,
+                    agent, model, mode, title, preview,
+                    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?11, 0, '', 1)",
+                params![
+                    p.new_session_id,
+                    p.source_session_id,
+                    p.up_to_seq,
+                    repo_root,
+                    repo_name,
+                    git_branch,
+                    clean_agent,
+                    clean_model,
+                    clean_mode,
+                    clean_title,
+                    p.ts as i64,
+                ],
+            )?;
+
+            let meta_rec = SessionRecord::Meta {
+                ts: p.ts,
+                devacp_session_id: p.new_session_id.clone(),
+                parent_session_id: Some(p.source_session_id.clone()),
+                repo_root,
+                repo_name,
+                git_branch,
+                agent: clean_agent,
+                model: clean_model,
+                mode: clean_mode,
+                acp_session_id: String::new(),
+                title: clean_title.clone(),
+            };
+            let meta_json = serde_json::to_string(&meta_rec)?;
+            tx.execute(
+                "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    p.new_session_id,
+                    p.ts as i64,
+                    meta_rec.kind(),
+                    clean_title,
+                    meta_json
+                ],
+            )?;
+
+            let mut rows_to_copy: Vec<(i64, String, String, String)> = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT ts, kind, text_body, payload_json
+                     FROM session_events
+                     WHERE session_id = ?1
+                       AND excluded = 0
+                       AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call')
+                       AND (?2 IS NULL OR seq <= ?2)
+                     ORDER BY seq ASC
+                     LIMIT ?3",
+                )?;
+                let mapped = stmt.query_map(
+                    params![p.source_session_id, p.up_to_seq, MAX_SESSION_EVENTS as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                for r in mapped {
+                    rows_to_copy.push(r?);
+                }
+            }
+
+            for (ev_ts, kind, text_body, payload_json) in rows_to_copy {
+                tx.execute(
+                    "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json, excluded)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                    params![p.new_session_id, ev_ts, kind, text_body, payload_json],
+                )?;
+            }
+
+            recompute_session_aggregates(&tx, &p.new_session_id)?;
+            tx.commit()?;
+        }
+
+        self.load_session(&p.new_session_id)
     }
 
     pub fn list_all_repos(&self) -> Result<Vec<RepoFolderSummary>> {
@@ -1084,7 +1258,9 @@ impl SessionStore {
 
         let mut stmt = conn.prepare(
             "SELECT kind, text_body FROM session_events
-             WHERE session_id = ?1 AND kind IN ('user_message', 'assistant_message')
+             WHERE session_id = ?1
+               AND excluded = 0
+               AND kind IN ('user_message', 'assistant_message')
              ORDER BY seq ASC
              LIMIT ?2",
         )?;
@@ -1517,6 +1693,7 @@ impl SessionStore {
 
         struct LoadedMetaRow {
             parent_session_id: Option<String>,
+            fork_from_seq: Option<i64>,
             repo_root: String,
             repo_name: String,
             git_branch: String,
@@ -1530,22 +1707,23 @@ impl SessionStore {
 
         let meta = conn
             .query_row(
-                "SELECT parent_session_id, repo_root, repo_name, git_branch,
+                "SELECT parent_session_id, fork_from_seq, repo_root, repo_name, git_branch,
                         agent, model, mode, title, last_acp_session_id, agent_session_deleted
                  FROM sessions WHERE id = ?1",
                 params![session_id],
                 |r| {
                     Ok(LoadedMetaRow {
                         parent_session_id: r.get(0)?,
-                        repo_root: r.get(1)?,
-                        repo_name: r.get(2)?,
-                        git_branch: r.get(3)?,
-                        agent: r.get(4)?,
-                        model: r.get(5)?,
-                        mode: r.get(6)?,
-                        title: r.get(7)?,
-                        last_acp_sid: r.get(8)?,
-                        deleted_col: r.get(9)?,
+                        fork_from_seq: r.get(1)?,
+                        repo_root: r.get(2)?,
+                        repo_name: r.get(3)?,
+                        git_branch: r.get(4)?,
+                        agent: r.get(5)?,
+                        model: r.get(6)?,
+                        mode: r.get(7)?,
+                        title: r.get(8)?,
+                        last_acp_sid: r.get(9)?,
+                        deleted_col: r.get(10)?,
                     })
                 },
             )
@@ -1553,6 +1731,7 @@ impl SessionStore {
 
         let Some(LoadedMetaRow {
             parent_session_id,
+            fork_from_seq,
             repo_root,
             repo_name,
             git_branch,
@@ -1568,13 +1747,13 @@ impl SessionStore {
         };
 
         let mut stmt = conn.prepare(
-            "SELECT payload_json FROM session_events
+            "SELECT seq, excluded, payload_json FROM session_events
              WHERE session_id = ?1
              ORDER BY seq ASC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
-            r.get::<_, String>(0)
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?))
         })?;
 
         let mut items: Vec<ChatItem> = Vec::new();
@@ -1602,7 +1781,7 @@ impl SessionStore {
         let mut resolved_title = sanitize_single_line(&title);
 
         for row in rows {
-            let payload = row?;
+            let (seq, excluded, payload) = row?;
             let Ok(rec) = serde_json::from_str::<SessionRecord>(&payload) else {
                 continue;
             };
@@ -1633,22 +1812,37 @@ impl SessionStore {
                 }
                 SessionRecord::UserMessage { text, .. } => {
                     let clean = sanitize_terminal_text(&text);
-                    replay_turns.push(ReplayTurn {
-                        role: ReplayRole::User,
-                        text: clean.clone(),
+                    if !excluded {
+                        replay_turns.push(ReplayTurn {
+                            role: ReplayRole::User,
+                            text: clean.clone(),
+                        });
+                    }
+                    items.push(ChatItem::UserMessage {
+                        seq: Some(seq),
+                        excluded,
+                        text: clean,
                     });
-                    items.push(ChatItem::UserMessage(clean));
                 }
                 SessionRecord::AssistantMessage { text, .. } => {
                     let clean = sanitize_terminal_text(&text);
-                    replay_turns.push(ReplayTurn {
-                        role: ReplayRole::Assistant,
-                        text: clean.clone(),
+                    if !excluded {
+                        replay_turns.push(ReplayTurn {
+                            role: ReplayRole::Assistant,
+                            text: clean.clone(),
+                        });
+                    }
+                    items.push(ChatItem::AssistantMessage {
+                        seq: Some(seq),
+                        excluded,
+                        text: clean,
                     });
-                    items.push(ChatItem::AssistantMessage(clean));
                 }
                 SessionRecord::Thought { text, .. } => {
-                    items.push(ChatItem::ThoughtBlock(sanitize_terminal_text(&text)));
+                    items.push(ChatItem::ThoughtBlock {
+                        seq: Some(seq),
+                        text: sanitize_terminal_text(&text),
+                    });
                 }
                 SessionRecord::ToolCall {
                     id,
@@ -1660,6 +1854,7 @@ impl SessionStore {
                     ..
                 } => {
                     items.push(ChatItem::ToolCallBlock {
+                        seq: Some(seq),
                         id,
                         title: sanitize_single_line(&title),
                         kind: kind.as_deref().map(sanitize_single_line),
@@ -1694,6 +1889,7 @@ impl SessionStore {
         Ok(LoadedSession {
             id: session_id.to_string(),
             parent_session_id,
+            fork_from_seq,
             repo_root,
             repo_name: sanitize_single_line(&repo_name),
             git_branch: sanitize_single_line(&git_branch),
@@ -1801,7 +1997,7 @@ impl SessionLogger {
         self.pending_create.is_none()
     }
 
-    pub fn append(&mut self, record: &SessionRecord) -> Result<()> {
+    pub fn append(&mut self, record: &SessionRecord) -> Result<Option<i64>> {
         if let Some(pending) = self.pending_create.as_mut() {
             match record {
                 SessionRecord::UserMessage { .. } | SessionRecord::AssistantMessage { .. } => {
@@ -1815,30 +2011,30 @@ impl SessionLogger {
                     if !tags.is_empty() {
                         self.store.set_session_tags(&self.session_id, &tags)?;
                     }
-                    return self.store.append_event(&self.session_id, record);
+                    return self.store.append_event(&self.session_id, record).map(Some);
                 }
                 SessionRecord::ModeChange { mode, .. } => {
                     pending.mode = sanitize_single_line(mode);
-                    return Ok(());
+                    return Ok(None);
                 }
                 SessionRecord::ModelChange { model, .. } => {
                     pending.model = sanitize_single_line(model);
-                    return Ok(());
+                    return Ok(None);
                 }
                 SessionRecord::TitleChange { title, .. } => {
                     pending.title = truncate_chars(&sanitize_single_line(title), 200);
-                    return Ok(());
+                    return Ok(None);
                 }
                 SessionRecord::Meta { .. }
                 | SessionRecord::Thought { .. }
                 | SessionRecord::ToolCall { .. }
                 | SessionRecord::PermissionDecision { .. }
                 | SessionRecord::SessionEnd { .. } => {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
-        self.store.append_event(&self.session_id, record)
+        self.store.append_event(&self.session_id, record).map(Some)
     }
 
     pub fn update_title(&mut self, title: &str) -> Result<()> {
@@ -2443,6 +2639,94 @@ fn restrict_file_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn recompute_session_aggregates(tx: &rusqlite::Transaction<'_>, session_id: &str) -> Result<()> {
+    let message_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM session_events
+         WHERE session_id = ?1 AND kind IN ('user_message', 'assistant_message')",
+        params![session_id],
+        |r| r.get(0),
+    )?;
+
+    let first_user: Option<String> = tx
+        .query_row(
+            "SELECT text_body FROM session_events
+             WHERE session_id = ?1 AND kind = 'user_message'
+             ORDER BY seq ASC LIMIT 1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let preview = first_user
+        .as_deref()
+        .map(|s| truncate_chars(&sanitize_single_line(s), 72))
+        .unwrap_or_default();
+
+    let (title, created_ts): (String, i64) = tx.query_row(
+        "SELECT title, created_ts FROM sessions WHERE id = ?1",
+        params![session_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let max_ev_ts: Option<i64> = tx.query_row(
+        "SELECT MAX(ts) FROM session_events WHERE session_id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )?;
+    let updated_ts = max_ev_ts.unwrap_or(created_ts).max(created_ts);
+
+    tx.execute(
+        "UPDATE sessions
+         SET message_count = ?2, preview = ?3, updated_ts = ?4
+         WHERE id = ?1",
+        params![session_id, message_count, preview, updated_ts],
+    )?;
+
+    tx.execute(
+        "DELETE FROM session_fts WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    if !title.trim().is_empty() {
+        tx.execute(
+            "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+            params![session_id, title],
+        )?;
+    }
+
+    let mut bodies = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT text_body FROM session_events
+             WHERE session_id = ?1
+               AND kind IN ('user_message', 'assistant_message')
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            bodies.push(r?);
+        }
+    }
+    for body in bodies {
+        if !body.trim().is_empty() {
+            tx.execute(
+                "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+                params![session_id, body],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn init_schema(conn: &Connection) -> Result<()> {
     let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
@@ -2455,6 +2739,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS sessions (
             id                    TEXT PRIMARY KEY,
             parent_session_id     TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            fork_from_seq         INTEGER,
             repo_root             TEXT NOT NULL,
             repo_name             TEXT NOT NULL,
             git_branch            TEXT NOT NULL DEFAULT '',
@@ -2482,7 +2767,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             ts           INTEGER NOT NULL,
             kind         TEXT NOT NULL,
             text_body    TEXT NOT NULL DEFAULT '',
-            payload_json TEXT NOT NULL
+            payload_json TEXT NOT NULL,
+            excluded     INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_session_events_session_seq
             ON session_events(session_id, seq ASC);
@@ -2530,6 +2816,16 @@ fn init_schema(conn: &Connection) -> Result<()> {
         );",
     )
     .context("Failed to initialize sessions SQLite schema")?;
+
+    if !has_column(conn, "sessions", "fork_from_seq")? {
+        conn.execute("ALTER TABLE sessions ADD COLUMN fork_from_seq INTEGER", [])?;
+    }
+    if !has_column(conn, "session_events", "excluded")? {
+        conn.execute(
+            "ALTER TABLE session_events ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
 
     if version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

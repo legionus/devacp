@@ -716,3 +716,174 @@ fn deferred_session_only_persists_after_first_message() {
     assert_eq!(saved[0].message_count, 1);
     assert_eq!(saved[0].preview, "First real question");
 }
+
+#[test]
+fn excludes_deletes_and_forks_from_specific_message_seq() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/devacp");
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "1000-src".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            acp_session_id: "acp_1".into(),
+            title: "Branchable thread".into(),
+            ts: 1000,
+        })
+        .unwrap();
+
+    let seq1 = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::UserMessage {
+                ts: 1001,
+                text: "keep alpha question".into(),
+            },
+        )
+        .unwrap();
+    let seq2 = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::AssistantMessage {
+                ts: 1002,
+                text: "noisy beta answer".into(),
+            },
+        )
+        .unwrap();
+    let seq_thought = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::Thought {
+                ts: 1003,
+                text: "ephemeral scratch reasoning".into(),
+            },
+        )
+        .unwrap();
+    let seq_tool = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::ToolCall {
+                ts: 1003,
+                id: "tc_1".into(),
+                title: "repo_search".into(),
+                kind: Some("search".into()),
+                status: "completed".into(),
+                input: Some("{\"q\":\"alpha\"}".into()),
+                output: Some("1 match".into()),
+            },
+        )
+        .unwrap();
+    let seq3 = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::UserMessage {
+                ts: 1004,
+                text: "follow-up gamma".into(),
+            },
+        )
+        .unwrap();
+    let seq4 = store
+        .append_event(
+            "1000-src",
+            &SessionRecord::AssistantMessage {
+                ts: 1005,
+                text: "later delta answer".into(),
+            },
+        )
+        .unwrap();
+
+    // 1. Exclude seq2 -> kept in items (excluded=true), omitted from replay_turns & MCP read.
+    assert!(store.set_event_excluded("1000-src", seq2, true).unwrap());
+    let loaded = store.load_session("1000-src").unwrap();
+    assert_eq!(loaded.replay_turns.len(), 3);
+    assert!(loaded.items.iter().any(|item| matches!(
+        item,
+        ChatItem::ThoughtBlock { seq: Some(s), text }
+            if *s == seq_thought && text == "ephemeral scratch reasoning"
+    )));
+    assert!(loaded.items.iter().any(|item| matches!(
+        item,
+        ChatItem::ToolCallBlock { seq: Some(s), title, .. }
+            if *s == seq_tool && title == "repo_search"
+    )));
+    assert!(
+        loaded
+            .replay_turns
+            .iter()
+            .all(|t| t.text != "noisy beta answer")
+    );
+    assert!(loaded.items.iter().any(|item| matches!(
+        item,
+        ChatItem::AssistantMessage { seq: Some(s), excluded: true, text }
+            if *s == seq2 && text == "noisy beta answer"
+    )));
+    let slice = store
+        .read_session_turns_for_repo(repo, "1000-src", 0, 10, 4096)
+        .unwrap();
+    assert_eq!(slice.total_turns, 3);
+
+    // 2. Fork up to seq3 -> copies non-excluded events <= seq3 (seq1, seq_thought, seq3), skips seq2 and seq4.
+    let forked = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: "1000-src".into(),
+            new_session_id: "2000-fork".into(),
+            up_to_seq: Some(seq3),
+            title: "Fork: Branchable thread".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            ts: 2000,
+        })
+        .unwrap();
+    assert_eq!(forked.parent_session_id.as_deref(), Some("1000-src"));
+    assert_eq!(forked.fork_from_seq, Some(seq3));
+    assert_eq!(forked.replay_turns.len(), 2);
+    assert_eq!(forked.replay_turns[0].text, "keep alpha question");
+    assert_eq!(forked.replay_turns[1].text, "follow-up gamma");
+
+    // 3. Delete thought, tool_call, seq1, and seq4 in source -> recomputes aggregates and FTS.
+    assert!(store.delete_event("1000-src", seq_thought).unwrap());
+    assert!(store.delete_event("1000-src", seq_tool).unwrap());
+    assert!(store.delete_event("1000-src", seq1).unwrap());
+    assert!(store.delete_event("1000-src", seq4).unwrap());
+    let src_after = store.load_session("1000-src").unwrap();
+    assert_eq!(src_after.items.len(), 2);
+    assert!(
+        src_after
+            .items
+            .iter()
+            .all(|i| !matches!(i, ChatItem::ThoughtBlock { .. } | ChatItem::ToolCallBlock { .. }))
+    );
+    let summary = store
+        .list_sessions(Some(repo), "")
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "1000-src")
+        .unwrap();
+    assert_eq!(summary.message_count, 2);
+    assert_eq!(summary.preview, "follow-up gamma");
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "alpha", None, 10)
+            .unwrap()
+            .into_iter()
+            .all(|hit| hit.summary.id != "1000-src")
+    );
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "delta", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleting parent leaves independent forked session intact.
+    assert!(store.delete_session("1000-src").unwrap());
+    let forked_still = store.load_session("2000-fork").unwrap();
+    assert_eq!(forked_still.replay_turns.len(), 2);
+}

@@ -80,6 +80,7 @@ thinking_gutter = 240
     assert_eq!(theme.thinking_gutter.color(), Color::Indexed(240));
     assert_eq!(theme.thinking_text.color(), Color::Reset);
     assert_eq!(theme.divider.color(), Color::DarkGray);
+    assert_eq!(theme.selected_gutter.color(), Color::Yellow);
 
     let serialized = toml::to_string(&theme).unwrap();
     let round_trip: Theme = toml::from_str(&serialized).unwrap();

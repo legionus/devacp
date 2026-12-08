@@ -6,7 +6,7 @@ use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{
-    ActiveModal, AppState, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
+    ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
     compact_json_preview,
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
@@ -53,7 +53,19 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         .split(area);
 
     render_transcript(frame, chunks[0], app);
-    render_divider(frame, chunks[1], &app.theme);
+    if app.chat_focus == ChatFocus::Transcript {
+        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  Tab/Esc:input) ";
+        let pad = "─".repeat((chunks[1].width as usize).saturating_sub(label.chars().count()));
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_chars(&format!("{label}{pad}"), chunks[1].width as usize),
+                fg_style(app.theme.selected_gutter.color()).add_modifier(Modifier::BOLD),
+            ))),
+            chunks[1],
+        );
+    } else {
+        render_divider(frame, chunks[1], &app.theme);
+    }
     render_input(frame, chunks[2], app);
     render_divider(frame, chunks[3], &app.theme);
     render_status_bar(frame, chunks[4], app);
@@ -83,31 +95,79 @@ fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'stat
 
 fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
+    let sep_width = area.width as usize;
     let theme = &app.theme;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_line_range: Option<(usize, usize)> = None;
+    let mut needs_sep = false;
 
-    for item in &app.items {
+    for (idx, item) in app.items.iter().enumerate() {
+        let is_selected =
+            app.chat_focus == ChatFocus::Transcript && app.selected_message_idx == Some(idx);
+
         match item {
-            ChatItem::UserMessage(text) => {
-                for l in wrap_plain_lines(text, width) {
+            ChatItem::UserMessage { excluded, text, .. } => {
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
+                let msg_start = lines.len();
+                let gutter = if *excluded {
+                    theme.system_gutter.color()
+                } else {
+                    theme.prompt_gutter.color()
+                };
+                if *excluded {
                     lines.push(gutter_line(
-                        Some(theme.prompt_gutter.color()),
-                        vec![Span::styled(l, fg_style(theme.user_text.color()))],
+                        Some(gutter),
+                        vec![Span::styled(
+                            "[excluded from context]",
+                            fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                        )],
                     ));
                 }
-                lines.push(Line::default());
+                let text_color = if *excluded {
+                    theme.system_text.color()
+                } else {
+                    theme.user_text.color()
+                };
+                for l in wrap_plain_lines(text, width) {
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(l, fg_style(text_color))],
+                    ));
+                }
+                if lines.len() == msg_start {
+                    lines.push(gutter_line(Some(gutter), Vec::new()));
+                }
+                let msg_end = lines.len();
+                if is_selected {
+                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
+                    selected_line_range = Some((msg_start, msg_end));
+                }
+                needs_sep = true;
             }
-            ChatItem::ThoughtBlock(text) => {
+            ChatItem::ThoughtBlock { text, .. } => {
                 if !app.show_thoughts {
                     continue;
                 }
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
+                let msg_start = lines.len();
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
                         Some(theme.thinking_gutter.color()),
                         vec![Span::styled(l, fg_style(theme.thinking_text.color()))],
                     ));
                 }
-                lines.push(Line::default());
+                if lines.len() == msg_start {
+                    lines.push(gutter_line(
+                        Some(theme.thinking_gutter.color()),
+                        Vec::new(),
+                    ));
+                }
+                let msg_end = lines.len();
+                if is_selected {
+                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
+                    selected_line_range = Some((msg_start, msg_end));
+                }
+                needs_sep = true;
             }
             ChatItem::ToolCallBlock {
                 title,
@@ -117,6 +177,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 output_preview,
                 ..
             } => {
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
+                let msg_start = lines.len();
                 let (icon, color) = match status.as_str() {
                     "completed" => ("✓", theme.tool_completed.color()),
                     "failed" | "error" => ("✗", theme.tool_failed.color()),
@@ -164,8 +226,15 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         ));
                     }
                 }
+                let msg_end = lines.len();
+                if is_selected {
+                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
+                    selected_line_range = Some((msg_start, msg_end));
+                }
+                needs_sep = true;
             }
             ChatItem::PlanBlock(entries) => {
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
                 let plan_gutter = theme.plan_gutter.color();
                 lines.push(gutter_line(
                     Some(plan_gutter),
@@ -182,13 +251,41 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         ));
                     }
                 }
-                lines.push(Line::default());
+                needs_sep = true;
             }
-            ChatItem::AssistantMessage(text) => {
-                render_markdown_lines(text, width, theme, &mut lines);
-                lines.push(Line::default());
+            ChatItem::AssistantMessage { excluded, text, .. } => {
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
+                let msg_start = lines.len();
+                if *excluded {
+                    let gutter = theme.system_gutter.color();
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(
+                            "[excluded from context]",
+                            fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                        )],
+                    ));
+                    for l in wrap_plain_lines(text, width) {
+                        lines.push(gutter_line(
+                            Some(gutter),
+                            vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                        ));
+                    }
+                } else {
+                    render_markdown_lines(text, width, theme, &mut lines);
+                }
+                if lines.len() == msg_start {
+                    lines.push(gutter_line(Some(theme.agent_gutter.color()), Vec::new()));
+                }
+                let msg_end = lines.len();
+                if is_selected {
+                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
+                    selected_line_range = Some((msg_start, msg_end));
+                }
+                needs_sep = true;
             }
             ChatItem::SystemNotice(text) => {
+                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
                         Some(theme.system_gutter.color()),
@@ -202,7 +299,18 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let total_lines = lines.len();
     let visible_height = area.height as usize;
     app.max_scroll = total_lines.saturating_sub(visible_height);
-    if app.auto_scroll {
+    if app.chat_focus == ChatFocus::Transcript
+        && let Some((sel_start, sel_end)) = selected_line_range
+        && visible_height > 0
+    {
+        if sel_start < app.scroll_offset {
+            app.scroll_offset = sel_start;
+        } else if sel_end > app.scroll_offset + visible_height {
+            app.scroll_offset = sel_end.saturating_sub(visible_height).min(sel_start);
+        }
+        app.scroll_offset = app.scroll_offset.min(app.max_scroll);
+        app.auto_scroll = false;
+    } else if app.auto_scroll {
         app.scroll_offset = app.max_scroll;
     } else {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
@@ -218,6 +326,35 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 }
 
+fn push_transcript_sep(
+    needs_sep: &mut bool,
+    lines: &mut Vec<Line<'static>>,
+    width: usize,
+    theme: &Theme,
+) {
+    if *needs_sep {
+        lines.push(Line::from(Span::styled(
+            "─".repeat(width),
+            fg_style(theme.divider.color()),
+        )));
+        *needs_sep = false;
+    }
+}
+
+fn highlight_selected_message(
+    lines: &mut [Line<'static>],
+    msg_start: usize,
+    msg_end: usize,
+    theme: &Theme,
+) {
+    let bg = theme.selected_gutter.color();
+    for line in &mut lines[msg_start..msg_end] {
+        if let Some(first_span) = line.spans.first_mut() {
+            *first_span = Span::styled(" ", Style::default().bg(bg));
+        }
+    }
+}
+
 fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -228,13 +365,13 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
         ])
         .split(area);
 
+    let input_gutter_color = if app.chat_focus == ChatFocus::Transcript {
+        app.theme.divider.color()
+    } else {
+        app.theme.prompt_gutter.color()
+    };
     let gutter_lines: Vec<Line<'static>> = (0..area.height)
-        .map(|_| {
-            Line::from(Span::styled(
-                " ",
-                Style::default().bg(app.theme.prompt_gutter.color()),
-            ))
-        })
+        .map(|_| Line::from(Span::styled(" ", Style::default().bg(input_gutter_color))))
         .collect();
     frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
 
@@ -258,7 +395,11 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
         frame.render_widget(para, text_area);
     }
 
-    if app.modal.is_none() && text_area.width > 0 && text_area.height > 0 {
+    if app.modal.is_none()
+        && app.chat_focus == ChatFocus::Input
+        && text_area.width > 0
+        && text_area.height > 0
+    {
         let cursor_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
         let cursor_y =
             text_area.y + (cy.saturating_sub(scroll_y) as u16).min(text_area.height.saturating_sub(1));
@@ -643,6 +784,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from(format!("  {:<24} {}", kb.model_picker.display_joined(), "Open model selector")),
                     Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
                     Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
+                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, f:fork, x:exclude, d:delete)")),
                     Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
                     Line::default(),
                     Line::from(Span::styled(

@@ -188,6 +188,8 @@ pub struct Theme {
     pub plan_gutter: ThemeColor,
     #[serde(default = "default_dark_gray")]
     pub system_gutter: ThemeColor,
+    #[serde(default = "default_yellow")]
+    pub selected_gutter: ThemeColor,
 
     #[serde(default = "default_white")]
     pub user_text: ThemeColor,
@@ -301,6 +303,7 @@ impl Default for Theme {
             thinking_gutter: default_dark_gray(),
             plan_gutter: default_blue(),
             system_gutter: default_dark_gray(),
+            selected_gutter: default_yellow(),
             user_text: default_white(),
             agent_text: default_reset(),
             thinking_text: default_reset(),

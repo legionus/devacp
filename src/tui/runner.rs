@@ -9,14 +9,15 @@ use crate::mcp::tools::McpStoreContext;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
-    CreateSessionParams, LoadedSession, MemoryEntry, MemorySaveParams, MemorySource,
-    SessionLogger, SessionRecord, SessionStore, build_replay_context, generate_session_id,
-    parse_tag_list, prepend_replay_context, unix_now, validate_memory_key,
+    CreateSessionParams, ForkSessionParams, LoadedSession, MemoryEntry, MemorySaveParams,
+    MemorySource, SessionLogger, SessionRecord, SessionStore, build_replay_context,
+    generate_session_id, parse_tag_list, prepend_replay_context, unix_now, validate_memory_key,
 };
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{
-    ActiveModal, AppState, ChatItem, LocalCommandOutcome, MemoryEditorField, MemoryEditorState,
+    ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome, MemoryEditorField,
+    MemoryEditorState,
 };
 use crate::tui::editor;
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
@@ -959,8 +960,15 @@ async fn run_pending_chat_action(
                     "fresh agent context"
                 }
             };
+            let noun = if loaded.fork_from_seq.is_some()
+                || (loaded.parent_session_id.is_some() && !resumed_natively)
+            {
+                "Branched"
+            } else {
+                "Resumed"
+            };
             app.items.push(ChatItem::SystemNotice(format!(
-                "Resumed session {} ({}).",
+                "{noun} session {} ({}).",
                 loaded.id, how
             )));
             app.flushed_item_count = app.items.len();
@@ -985,12 +993,16 @@ fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
     app.items = loaded.items.clone();
     app.flushed_item_count = app.items.len();
     app.devacp_session_id = Some(loaded.id.clone());
+    app.active_parent_session_id = loaded.parent_session_id.clone();
     app.session_title = if loaded.title.is_empty() {
         None
     } else {
         Some(loaded.title.clone())
     };
     app.pending_replay_context = None;
+    app.chat_focus = ChatFocus::Input;
+    app.selected_message_idx = None;
+    app.needs_acp_rebuild = false;
     app.scroll_offset = 0;
     app.auto_scroll = true;
 }
@@ -1002,17 +1014,17 @@ fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) 
     };
     let start = app.flushed_item_count.min(app.items.len());
     let ts = unix_now();
-    for item in &app.items[start..] {
+    for item in &mut app.items[start..] {
         let rec = match item {
-            ChatItem::UserMessage(text) => Some(SessionRecord::UserMessage {
+            ChatItem::UserMessage { text, .. } => Some(SessionRecord::UserMessage {
                 ts,
                 text: text.clone(),
             }),
-            ChatItem::AssistantMessage(text) => Some(SessionRecord::AssistantMessage {
+            ChatItem::AssistantMessage { text, .. } => Some(SessionRecord::AssistantMessage {
                 ts,
                 text: text.clone(),
             }),
-            ChatItem::ThoughtBlock(text) => Some(SessionRecord::Thought {
+            ChatItem::ThoughtBlock { text, .. } => Some(SessionRecord::Thought {
                 ts,
                 text: text.clone(),
             }),
@@ -1023,6 +1035,7 @@ fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) 
                 status,
                 input_preview,
                 output_preview,
+                seq: _,
             } => Some(SessionRecord::ToolCall {
                 ts,
                 id: id.clone(),
@@ -1034,8 +1047,10 @@ fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) 
             }),
             ChatItem::PlanBlock(_) | ChatItem::SystemNotice(_) => None,
         };
-        if let Some(r) = rec {
-            let _ = log.append(&r);
+        if let Some(r) = rec
+            && let Ok(Some(seq)) = log.append(&r)
+        {
+            item.set_event_seq(seq);
         }
     }
     app.flushed_item_count = app.items.len();
@@ -1339,24 +1354,9 @@ async fn handle_index_key(
                 app.index.status_flash = Some("No session selected to fork.".to_string());
                 return;
             };
-            let Ok(loaded) = store.load_session(&summary.id) else {
-                app.index.status_flash = Some("Failed to load session for fork.".to_string());
-                return;
-            };
-            let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) else {
-                app.index.status_flash = Some(format!(
-                    "Cannot fork: directory '{}' does not exist.",
-                    loaded.repo_root
-                ));
-                return;
-            };
-            let (parent_id, replay, title) =
-                fork_params_from_loaded(&loaded, sess_cfg.max_replay_bytes);
-            start_new_chat_session(
-                repo_ctx,
-                parent_id,
-                replay,
-                title,
+            if let Err(msg) = fork_session_and_attach(
+                &summary.id,
+                None,
                 app,
                 runtime_mgr,
                 store,
@@ -1364,7 +1364,10 @@ async fn handle_index_key(
                 sess_cfg,
                 initial_mode,
             )
-            .await;
+            .await
+            {
+                app.index.status_flash = Some(msg);
+            }
         }
         KeyCode::Enter => match app.index.focus {
             IndexFocus::Folders => {
@@ -1605,6 +1608,19 @@ async fn handle_chat_key(
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
 ) -> Option<ExternalEditTarget> {
+    if app.chat_focus == ChatFocus::Transcript {
+        return handle_transcript_key(
+            app,
+            runtime_mgr,
+            key,
+            store,
+            logger,
+            sess_cfg,
+            initial_mode,
+        )
+        .await;
+    }
+
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
             KeyAction::QuitOrCancel => {}
@@ -1670,6 +1686,8 @@ async fn handle_chat_key(
                     LocalCommandOutcome::Clear => {
                         flush_unlogged_items(app, logger);
                         app.items.clear();
+                        app.chat_focus = ChatFocus::Input;
+                        app.selected_message_idx = None;
                         app.scroll_offset = 0;
                         app.auto_scroll = true;
                         app.items
@@ -1777,27 +1795,9 @@ async fn handle_chat_key(
                             ));
                             return None;
                         };
-                        let Ok(loaded) = store.load_session(&cur_id) else {
-                            app.items.push(ChatItem::SystemNotice(
-                                "Cannot fork: failed to load current session.".to_string(),
-                            ));
-                            return None;
-                        };
-                        let Ok(repo_ctx) =
-                            RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()))
-                        else {
-                            app.items.push(ChatItem::SystemNotice(
-                                "Cannot fork: repository directory no longer exists.".to_string(),
-                            ));
-                            return None;
-                        };
-                        let (parent_id, replay, title) =
-                            fork_params_from_loaded(&loaded, sess_cfg.max_replay_bytes);
-                        start_new_chat_session(
-                            repo_ctx,
-                            parent_id,
-                            replay,
-                            title,
+                        if let Err(msg) = fork_session_and_attach(
+                            &cur_id,
+                            None,
                             app,
                             runtime_mgr,
                             store,
@@ -1805,7 +1805,10 @@ async fn handle_chat_key(
                             sess_cfg,
                             initial_mode,
                         )
-                        .await;
+                        .await
+                        {
+                            app.items.push(ChatItem::SystemNotice(msg));
+                        }
                     }
                     LocalCommandOutcome::Quit => {
                         app.should_quit = true;
@@ -1840,13 +1843,13 @@ async fn handle_chat_key(
                             ));
                             return None;
                         }
-                        let Some(client) = runtime_mgr.ready_client() else {
+                        if runtime_mgr.ready_client().is_none() {
                             app.items.push(ChatItem::SystemNotice(format!(
                                 "ACP agent is not ready (status: {}).",
                                 app.agent_status
                             )));
                             return None;
-                        };
+                        }
                         if app.session_id.is_empty() {
                             app.items.push(ChatItem::SystemNotice(
                                 "ACP session is still initializing; please wait.".to_string(),
@@ -1864,8 +1867,27 @@ async fn handle_chat_key(
                             )));
                             return None;
                         }
+                        if app.needs_acp_rebuild
+                            && let Err(e) =
+                                rebuild_acp_session_for_context(app, runtime_mgr, store, sess_cfg)
+                                    .await
+                        {
+                            app.input = prompt_text;
+                            app.cursor_chars = app.input.chars().count();
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Failed to rebuild agent context: {e}"
+                            )));
+                            return None;
+                        }
+                        let Some(client) = runtime_mgr.ready_client() else {
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "ACP agent is not ready (status: {}).",
+                                app.agent_status
+                            )));
+                            return None;
+                        };
                         let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
-                        app.items.push(ChatItem::UserMessage(prompt_text.clone()));
+                        app.items.push(ChatItem::user(prompt_text.clone()));
                         flush_unlogged_items(app, logger);
                         if !was_persisted && logger.as_ref().is_some_and(|l| l.is_persisted()) {
                             let _ = app.index.refresh(store);
@@ -1886,6 +1908,16 @@ async fn handle_chat_key(
     }
 
     match key.code {
+        KeyCode::Tab
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            if !app.enter_transcript_focus() {
+                app.items.push(ChatItem::SystemNotice(
+                    "No messages in transcript to select.".to_string(),
+                ));
+            }
+        }
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete_char(),
         KeyCode::Left => app.move_left(),
@@ -1903,17 +1935,327 @@ async fn handle_chat_key(
     None
 }
 
-fn fork_params_from_loaded(
-    loaded: &LoadedSession,
-    max_replay_bytes: usize,
-) -> (Option<String>, Option<String>, String) {
-    let replay = build_replay_context(&loaded.replay_turns, max_replay_bytes);
-    let title = if loaded.title.is_empty() {
+#[allow(clippy::too_many_arguments)]
+async fn handle_transcript_key(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: KeyEvent,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) -> Option<ExternalEditTarget> {
+    if let Some(action) = app.keybindings.resolve(key) {
+        match action {
+            KeyAction::QuitOrCancel => return None,
+            KeyAction::Help => {
+                app.modal = Some(ActiveModal::Help);
+                return None;
+            }
+            KeyAction::SessionsIndex => {
+                switch_to_index(app, store, logger, IndexMode::Sessions);
+                return None;
+            }
+            KeyAction::ToggleThoughts => {
+                app.show_thoughts = !app.show_thoughts;
+                app.sync_selection_after_visibility_change();
+                return None;
+            }
+            KeyAction::ModePicker => {
+                app.open_mode_picker();
+                return None;
+            }
+            KeyAction::ModelPicker => {
+                app.open_model_picker();
+                return None;
+            }
+            KeyAction::ScrollUp => {
+                app.scroll_up(10);
+                return None;
+            }
+            KeyAction::ScrollDown => {
+                app.scroll_down(10);
+                return None;
+            }
+            KeyAction::Cancel => {
+                app.exit_transcript_focus();
+                return None;
+            }
+            KeyAction::HistoryPrev
+            | KeyAction::HistoryNext
+            | KeyAction::Submit
+            | KeyAction::Newline
+            | KeyAction::ExternalEditor => {}
+        }
+    }
+
+    match key.code {
+        KeyCode::Tab | KeyCode::Char('i') => {
+            app.exit_transcript_focus();
+        }
+        KeyCode::Up | KeyCode::Char('k') => app.select_prev_message(),
+        KeyCode::Down | KeyCode::Char('j') => app.select_next_message(),
+        KeyCode::Home | KeyCode::Char('g') => app.select_first_message(),
+        KeyCode::End | KeyCode::Char('G') => app.select_last_message(),
+        KeyCode::Char('x') | KeyCode::Char(' ') => {
+            if app.read_only {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session is read-only (repository directory missing on disk).".to_string(),
+                ));
+                return None;
+            }
+            if app.is_generating {
+                app.items.push(ChatItem::SystemNotice(
+                    "Wait for generation to finish or cancel before excluding messages."
+                        .to_string(),
+                ));
+                return None;
+            }
+            flush_unlogged_items(app, logger);
+            let idx = app.selected_message_idx?;
+            let item = app.items.get_mut(idx)?;
+            if matches!(
+                item,
+                ChatItem::ThoughtBlock { .. } | ChatItem::ToolCallBlock { .. }
+            ) {
+                app.items.push(ChatItem::SystemNotice(
+                    "Thinking and tool call blocks are already omitted from agent context; press 'd' to delete."
+                        .to_string(),
+                ));
+                return None;
+            }
+            let new_excluded = !item.is_excluded();
+            if let (Some(sid), Some(seq)) = (&app.devacp_session_id, item.event_seq())
+                && logger.as_ref().is_some_and(|l| l.is_persisted())
+                && let Err(e) = store.set_event_excluded(sid, seq, new_excluded)
+            {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Failed to update message flag: {e}"
+                )));
+                return None;
+            }
+            item.set_excluded(new_excluded);
+            app.needs_acp_rebuild = true;
+        }
+        KeyCode::Char('d') => {
+            if app.read_only {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session is read-only (repository directory missing on disk).".to_string(),
+                ));
+                return None;
+            }
+            if app.is_generating {
+                app.items.push(ChatItem::SystemNotice(
+                    "Wait for generation to finish or cancel before deleting messages.".to_string(),
+                ));
+                return None;
+            }
+            flush_unlogged_items(app, logger);
+            let idx = app.selected_message_idx?;
+            let selectable = app.selectable_message_indices();
+            let old_pos = selectable.iter().position(|&i| i == idx).unwrap_or(0);
+            let seq = app.items.get(idx).and_then(ChatItem::event_seq);
+            let affects_context = app
+                .items
+                .get(idx)
+                .is_some_and(ChatItem::is_in_replay_context);
+            if let (Some(sid), Some(event_seq)) = (&app.devacp_session_id, seq)
+                && logger.as_ref().is_some_and(|l| l.is_persisted())
+                && let Err(e) = store.delete_event(sid, event_seq)
+            {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Failed to delete message: {e}"
+                )));
+                return None;
+            }
+            if idx < app.items.len() {
+                app.items.remove(idx);
+                if idx < app.flushed_item_count {
+                    app.flushed_item_count -= 1;
+                }
+            }
+            if affects_context {
+                app.needs_acp_rebuild = true;
+            }
+            let _ = app.index.refresh(store);
+            let remaining = app.selectable_message_indices();
+            if remaining.is_empty() {
+                app.selected_message_idx = None;
+                app.exit_transcript_focus();
+            } else {
+                app.selected_message_idx = Some(remaining[old_pos.min(remaining.len() - 1)]);
+            }
+        }
+        KeyCode::Char('f') => {
+            if app.is_generating {
+                app.items.push(ChatItem::SystemNotice(
+                    "Wait for generation to finish or cancel before forking.".to_string(),
+                ));
+                return None;
+            }
+            flush_unlogged_items(app, logger);
+            let idx = app.selected_message_idx?;
+            let Some(seq) = app.items.get(idx).and_then(ChatItem::event_seq) else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Cannot fork: selected message is not persisted yet.".to_string(),
+                ));
+                return None;
+            };
+            if !logger.as_ref().is_some_and(|l| l.is_persisted()) {
+                app.items.push(ChatItem::SystemNotice(
+                    "Cannot fork: session is not persisted yet.".to_string(),
+                ));
+                return None;
+            }
+            let Some(cur_id) = app.devacp_session_id.clone() else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Cannot fork: no active saved session.".to_string(),
+                ));
+                return None;
+            };
+            if let Err(msg) = fork_session_and_attach(
+                &cur_id,
+                Some(seq),
+                app,
+                runtime_mgr,
+                store,
+                logger,
+                sess_cfg,
+                initial_mode,
+            )
+            .await
+            {
+                app.items.push(ChatItem::SystemNotice(msg));
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fork_session_and_attach(
+    source_session_id: &str,
+    up_to_seq: Option<i64>,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    initial_mode: Option<&str>,
+) -> std::result::Result<(), String> {
+    if !sess_cfg.enabled {
+        return Err("Cannot fork: session persistence is disabled.".to_string());
+    }
+    let source = store
+        .load_session(source_session_id)
+        .map_err(|e| format!("Failed to load session for fork: {e}"))?;
+    if !PathBuf::from(&source.repo_root).exists() {
+        return Err(format!(
+            "Cannot fork: directory '{}' does not exist.",
+            source.repo_root
+        ));
+    }
+    let new_id = generate_session_id().map_err(|e| format!("Failed to allocate session id: {e}"))?;
+    let title = if source.title.is_empty() {
         String::new()
     } else {
-        truncate_chars(&format!("Fork: {}", loaded.title), 200)
+        truncate_chars(&format!("Fork: {}", source.title), 200)
     };
-    (Some(loaded.id.clone()), replay, title)
+    let forked = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: source.id,
+            new_session_id: new_id,
+            up_to_seq,
+            title,
+            agent: source.last_agent.unwrap_or_else(|| app.agent_label.clone()),
+            model: source
+                .last_model
+                .unwrap_or_else(|| app.current_model.clone()),
+            mode: source.last_mode.unwrap_or_else(|| app.current_mode.clone()),
+            ts: unix_now(),
+        })
+        .map_err(|e| format!("Failed to fork session: {e}"))?;
+
+    let _ = app.index.refresh(store);
+    open_existing_session(
+        &forked.id,
+        app,
+        runtime_mgr,
+        store,
+        logger,
+        sess_cfg,
+        initial_mode,
+    )
+    .await;
+    Ok(())
+}
+
+async fn rebuild_acp_session_for_context(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    sess_cfg: &SessionsConfig,
+) -> Result<()> {
+    let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
+        return Err(anyhow::anyhow!("ACP runtime is not ready"));
+    };
+
+    if !app.session_id.is_empty()
+        && rt.init.supports_session_delete()
+    {
+        let _ = rt.client.session_delete(app.session_id.clone()).await;
+    }
+
+    let sess = rt
+        .client
+        .session_new(&rt.repo, rt.attached_servers.clone())
+        .await?;
+
+    let prev_mode = app.current_mode.clone();
+    let prev_model = app.current_model.clone();
+    app.session_id = sess.session_id.clone();
+    app.usage_used = 0;
+    app.usage_size = 0;
+
+    if !prev_mode.is_empty()
+        && apply_mode_selection(&rt.client, sess.session_id.clone(), prev_mode.clone())
+            .await
+            .is_ok()
+    {
+        app.current_mode = prev_mode;
+    }
+    if !prev_model.is_empty()
+        && rt
+            .client
+            .set_config_option(sess.session_id.clone(), "model".to_string(), prev_model.clone())
+            .await
+            .is_ok()
+    {
+        app.current_model = prev_model;
+    }
+
+    if sess_cfg.enabled
+        && let Some(ref sid) = app.devacp_session_id
+    {
+        let _ = store.attach_resume_meta(
+            sid,
+            &app.agent_label,
+            &app.current_model,
+            &app.current_mode,
+            &sess.session_id,
+            rt.repo.branch.as_deref().unwrap_or(""),
+        );
+    }
+
+    app.pending_replay_context =
+        build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
+    app.needs_acp_rebuild = false;
+    app.items.push(ChatItem::SystemNotice(
+        "Rebuilt agent context from active messages.".to_string(),
+    ));
+    app.flushed_item_count = app.items.len();
+    Ok(())
 }
 
 fn handle_prompt_edit_key(key: KeyEvent, draft: &mut String) -> Option<bool> {

@@ -7,7 +7,7 @@ use crate::acp::protocol::{
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
-use crate::sessions::MemoryEntry;
+use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::index::{AppView, IndexState};
@@ -18,12 +18,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatFocus {
+    #[default]
+    Input,
+    Transcript,
+}
+
 #[derive(Debug, Clone)]
 pub enum ChatItem {
-    UserMessage(String),
-    AssistantMessage(String),
-    ThoughtBlock(String),
+    UserMessage {
+        seq: Option<i64>,
+        excluded: bool,
+        text: String,
+    },
+    AssistantMessage {
+        seq: Option<i64>,
+        excluded: bool,
+        text: String,
+    },
+    ThoughtBlock {
+        seq: Option<i64>,
+        text: String,
+    },
     ToolCallBlock {
+        seq: Option<i64>,
         id: String,
         title: String,
         kind: Option<String>,
@@ -33,6 +52,91 @@ pub enum ChatItem {
     },
     PlanBlock(Vec<String>),
     SystemNotice(String),
+}
+
+impl ChatItem {
+    pub fn user(text: String) -> Self {
+        Self::UserMessage {
+            seq: None,
+            excluded: false,
+            text,
+        }
+    }
+
+    pub fn assistant(text: String) -> Self {
+        Self::AssistantMessage {
+            seq: None,
+            excluded: false,
+            text,
+        }
+    }
+
+    pub fn thought(text: String) -> Self {
+        Self::ThoughtBlock { seq: None, text }
+    }
+
+    pub fn is_selectable(&self, show_thoughts: bool) -> bool {
+        match self {
+            Self::UserMessage { .. }
+            | Self::AssistantMessage { .. }
+            | Self::ToolCallBlock { .. } => true,
+            Self::ThoughtBlock { .. } => show_thoughts,
+            _ => false,
+        }
+    }
+
+    pub fn is_in_replay_context(&self) -> bool {
+        matches!(
+            self,
+            Self::UserMessage {
+                excluded: false,
+                ..
+            } | Self::AssistantMessage {
+                excluded: false,
+                ..
+            }
+        )
+    }
+
+    pub fn event_seq(&self) -> Option<i64> {
+        match self {
+            Self::UserMessage { seq, .. }
+            | Self::AssistantMessage { seq, .. }
+            | Self::ThoughtBlock { seq, .. }
+            | Self::ToolCallBlock { seq, .. } => *seq,
+            _ => None,
+        }
+    }
+
+    pub fn set_event_seq(&mut self, new_seq: i64) {
+        match self {
+            Self::UserMessage { seq, .. }
+            | Self::AssistantMessage { seq, .. }
+            | Self::ThoughtBlock { seq, .. }
+            | Self::ToolCallBlock { seq, .. } => {
+                *seq = Some(new_seq);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_excluded(&self) -> bool {
+        match self {
+            Self::UserMessage { excluded, .. } | Self::AssistantMessage { excluded, .. } => {
+                *excluded
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_excluded(&mut self, value: bool) {
+        match self {
+            Self::UserMessage { excluded, .. } | Self::AssistantMessage { excluded, .. } => {
+                *excluded = value;
+            }
+            _ => {}
+        }
+    }
 }
 
 pub enum ActiveModal {
@@ -296,6 +400,9 @@ pub struct AppState {
     pub show_thoughts: bool,
     pub tick: usize,
     pub items: Vec<ChatItem>,
+    pub chat_focus: ChatFocus,
+    pub selected_message_idx: Option<usize>,
+    pub needs_acp_rebuild: bool,
     pub scroll_offset: usize,
     pub max_scroll: usize,
     pub auto_scroll: bool,
@@ -462,6 +569,9 @@ impl AppState {
             show_thoughts: true,
             tick: 0,
             items,
+            chat_focus: ChatFocus::Input,
+            selected_message_idx: None,
+            needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
             auto_scroll: true,
@@ -535,6 +645,9 @@ impl AppState {
             show_thoughts: true,
             tick: 0,
             items: Vec::new(),
+            chat_focus: ChatFocus::Input,
+            selected_message_idx: None,
+            needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
             auto_scroll: true,
@@ -692,6 +805,104 @@ impl AppState {
         }
     }
 
+    pub fn selectable_message_indices(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| item.is_selectable(self.show_thoughts).then_some(idx))
+            .collect()
+    }
+
+    pub fn sync_selection_after_visibility_change(&mut self) {
+        if self.chat_focus != ChatFocus::Transcript {
+            return;
+        }
+        let indices = self.selectable_message_indices();
+        if indices.is_empty() {
+            self.selected_message_idx = None;
+            self.chat_focus = ChatFocus::Input;
+            return;
+        }
+        if let Some(cur) = self.selected_message_idx {
+            if indices.contains(&cur) {
+                return;
+            }
+            let next = indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > cur)
+                .or_else(|| indices.last().copied());
+            self.selected_message_idx = next;
+        } else {
+            self.selected_message_idx = indices.last().copied();
+        }
+    }
+
+    pub fn enter_transcript_focus(&mut self) -> bool {
+        let indices = self.selectable_message_indices();
+        if indices.is_empty() {
+            return false;
+        }
+        let preserved = self
+            .selected_message_idx
+            .filter(|idx| indices.contains(idx));
+        self.selected_message_idx = preserved.or_else(|| indices.last().copied());
+        self.chat_focus = ChatFocus::Transcript;
+        true
+    }
+
+    pub fn exit_transcript_focus(&mut self) {
+        self.chat_focus = ChatFocus::Input;
+    }
+
+    fn shift_selected_message(&mut self, delta: isize) {
+        let indices = self.selectable_message_indices();
+        if indices.is_empty() {
+            self.selected_message_idx = None;
+            return;
+        }
+        let cur_pos = self
+            .selected_message_idx
+            .and_then(|cur| indices.iter().position(|&idx| idx == cur))
+            .unwrap_or(indices.len() - 1);
+        let next_pos = (cur_pos as isize + delta)
+            .clamp(0, (indices.len() - 1) as isize) as usize;
+        self.selected_message_idx = Some(indices[next_pos]);
+    }
+
+    pub fn select_prev_message(&mut self) {
+        self.shift_selected_message(-1);
+    }
+
+    pub fn select_next_message(&mut self) {
+        self.shift_selected_message(1);
+    }
+
+    pub fn select_first_message(&mut self) {
+        self.selected_message_idx = self.selectable_message_indices().first().copied();
+    }
+
+    pub fn select_last_message(&mut self) {
+        self.selected_message_idx = self.selectable_message_indices().last().copied();
+    }
+
+    pub fn active_replay_turns(&self) -> Vec<ReplayTurn> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ChatItem::UserMessage { excluded: false, text, .. } => Some(ReplayTurn {
+                    role: ReplayRole::User,
+                    text: text.clone(),
+                }),
+                ChatItem::AssistantMessage { excluded: false, text, .. } => Some(ReplayTurn {
+                    role: ReplayRole::Assistant,
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn handle_slash_or_prompt(&mut self, raw: &str) -> LocalCommandOutcome {
         let trimmed = raw.trim();
         if !trimmed.starts_with('/') {
@@ -812,10 +1023,10 @@ impl AppState {
                 if clean.is_empty() {
                     return;
                 }
-                if let Some(ChatItem::AssistantMessage(buf)) = self.items.last_mut() {
+                if let Some(ChatItem::AssistantMessage { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
                 } else {
-                    self.items.push(ChatItem::AssistantMessage(clean));
+                    self.items.push(ChatItem::assistant(clean));
                 }
             }
             SessionUpdate::AgentThoughtChunk(text) => {
@@ -824,10 +1035,10 @@ impl AppState {
                 if clean.is_empty() {
                     return;
                 }
-                if let Some(ChatItem::ThoughtBlock(buf)) = self.items.last_mut() {
+                if let Some(ChatItem::ThoughtBlock { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
                 } else {
-                    self.items.push(ChatItem::ThoughtBlock(clean));
+                    self.items.push(ChatItem::thought(clean));
                 }
             }
             SessionUpdate::UserMessageChunk(_) => {}
@@ -972,6 +1183,7 @@ impl AppState {
                 status: existing_status,
                 input_preview: existing_in,
                 output_preview: existing_out,
+                seq: _,
             } = item
                 && *existing_id == id
             {
@@ -994,6 +1206,7 @@ impl AppState {
             }
         }
         self.items.push(ChatItem::ToolCallBlock {
+            seq: None,
             id,
             title: title.unwrap_or_else(|| "tool".to_string()),
             kind,

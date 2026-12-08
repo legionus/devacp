@@ -65,9 +65,9 @@ fn row_text(buf: &Buffer, y: u16) -> String {
 fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    app.items.push(ChatItem::UserMessage("hello user".into()));
-    app.items.push(ChatItem::ThoughtBlock("thinking step".into()));
-    app.items.push(ChatItem::AssistantMessage("hello agent".into()));
+    app.items.push(ChatItem::user("hello user".into()));
+    app.items.push(ChatItem::thought("thinking step".into()));
+    app.items.push(ChatItem::assistant("hello agent".into()));
     app.usage_used = 9_300;
     app.usage_size = 1_000_000;
     app.input = "next prompt".into();
@@ -96,6 +96,10 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
     assert!(y4.starts_with("  hello agent"));
     assert_eq!(buf[(0, 4)].bg, Color::Cyan);
 
+    // Horizontal divider lines separate messages (row 1 and row 3)
+    assert!(row_text(buf, 1).chars().all(|c| c == '─'));
+    assert!(row_text(buf, 3).chars().all(|c| c == '─'));
+
     // Horizontal rules above (row 16) and below (row 18) Prompt (row 17)
     assert!(row_text(buf, 16).chars().all(|c| c == '─'));
 
@@ -121,8 +125,8 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
 fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    app.items.push(ChatItem::ThoughtBlock("secret thought".into()));
-    app.items.push(ChatItem::AssistantMessage("visible reply".into()));
+    app.items.push(ChatItem::thought("secret thought".into()));
+    app.items.push(ChatItem::assistant("visible reply".into()));
     app.show_thoughts = false;
 
     let backend = TestBackend::new(100, 24);
@@ -267,10 +271,10 @@ markdown_code = "#abcdef"
     )
     .unwrap();
     app.items.clear();
-    app.items.push(ChatItem::UserMessage("hello user".into()));
-    app.items.push(ChatItem::ThoughtBlock("thinking step".into()));
+    app.items.push(ChatItem::user("hello user".into()));
+    app.items.push(ChatItem::thought("thinking step".into()));
     app.items
-        .push(ChatItem::AssistantMessage("see `code`".into()));
+        .push(ChatItem::assistant("see `code`".into()));
 
     let backend = TestBackend::new(100, 14);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -593,4 +597,92 @@ fn renders_memory_editor_modal_new_edit_and_error() {
     assert!(edit_full.contains("Edit Memory — devacp"), "got: {edit_full}");
     assert!(edit_full.contains("conventions"), "got: {edit_full}");
     assert!(edit_full.contains("Keep functions small."), "got: {edit_full}");
+}
+
+#[test]
+fn renders_transcript_selection_highlight_and_excluded_badge() {
+    use crate::tui::app::ChatFocus;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(1),
+        excluded: false,
+        text: "first question".into(),
+    });
+    app.items.push(ChatItem::AssistantMessage {
+        seq: Some(2),
+        excluded: true,
+        text: "stale answer\nline two".into(),
+    });
+    app.chat_focus = ChatFocus::Transcript;
+    app.selected_message_idx = Some(1);
+
+    let backend = TestBackend::new(100, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full: String = (0..14)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Row 0: user message, Row 1: horizontal separator, Row 2..=4: selected excluded message
+    assert!(row_text(buf, 1).chars().all(|c| c == '─'));
+    assert!(!full.contains('▶'));
+    assert!(full.contains("  [excluded from context]"), "got: {full}");
+    assert!(full.contains("stale answer"), "got: {full}");
+    assert!(full.contains("line two"), "got: {full}");
+    assert!(
+        full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete"),
+        "got: {full}"
+    );
+    // All lines of the selected message have default yellow gutter, no ▶ symbol
+    for y in 2..=4 {
+        assert_eq!(buf[(0, y)].symbol(), " ");
+        assert_eq!(buf[(0, y)].bg, Color::Yellow);
+    }
+
+    // Custom selected_gutter theme override applies to both gutter and transcript divider
+    app.theme = toml::from_str("selected_gutter = \"magenta\"").unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf2 = terminal.backend().buffer();
+    assert_eq!(buf2[(0, 2)].bg, Color::Magenta);
+    assert_eq!(buf2[(0, 10)].fg, Color::Magenta);
+
+    // Selected ThoughtBlock also renders highlighted left gutter
+    app.theme = Theme::default();
+    app.items.push(ChatItem::ThoughtBlock {
+        seq: Some(3),
+        text: "reasoning step".into(),
+    });
+    app.selected_message_idx = Some(2);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf3 = terminal.backend().buffer();
+    assert!(row_text(buf3, 6).contains("reasoning step"));
+    assert_eq!(buf3[(0, 6)].bg, Color::Yellow);
+
+    // Selected ToolCallBlock highlights header, in:, and out: lines in selected_gutter
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(4),
+        id: "tc1".into(),
+        title: "repo_search".into(),
+        kind: Some("search".into()),
+        status: "completed".into(),
+        input_preview: Some("q=alpha".into()),
+        output_preview: Some("1 hit".into()),
+    });
+    app.selected_message_idx = Some(3);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf4 = terminal.backend().buffer();
+    let tool_rows: Vec<u16> = (0..10)
+        .filter(|&y| {
+            let line = row_text(buf4, y);
+            line.contains("repo_search") || line.contains("in: q=alpha") || line.contains("out: 1 hit")
+        })
+        .collect();
+    assert_eq!(tool_rows.len(), 3);
+    for y in tool_rows {
+        assert_eq!(buf4[(0, y)].bg, Color::Yellow);
+    }
 }

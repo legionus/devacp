@@ -91,9 +91,99 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
 
     assert_eq!(app.items.len(), 1);
     match &app.items[0] {
-        ChatItem::AssistantMessage(text) => assert_eq!(text, "Hello World!"),
+        ChatItem::AssistantMessage { text, .. } => assert_eq!(text, "Hello World!"),
         other => panic!("Expected AssistantMessage, got {other:?}"),
     }
+}
+
+#[test]
+fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
+    let (_tmp, mut app) = (
+        tempfile::tempdir().unwrap(),
+        AppState::new_standalone(
+            None,
+            None,
+            "test".into(),
+            "http".into(),
+            KeyBindings::default(),
+            Theme::default(),
+            crate::status_bar::StatusBarConfig::default(),
+        ),
+    );
+    assert!(!app.enter_transcript_focus());
+
+    app.items = vec![
+        ChatItem::SystemNotice("connected".into()),
+        ChatItem::UserMessage {
+            seq: Some(10),
+            excluded: false,
+            text: "q1".into(),
+        },
+        ChatItem::ThoughtBlock {
+            seq: Some(20),
+            text: "thinking".into(),
+        },
+        ChatItem::ToolCallBlock {
+            seq: Some(21),
+            id: "tc1".into(),
+            title: "repo_search".into(),
+            kind: Some("search".into()),
+            status: "completed".into(),
+            input_preview: None,
+            output_preview: None,
+        },
+        ChatItem::AssistantMessage {
+            seq: Some(11),
+            excluded: true,
+            text: "bad a1".into(),
+        },
+        ChatItem::UserMessage {
+            seq: Some(12),
+            excluded: false,
+            text: "q2".into(),
+        },
+    ];
+
+    assert!(app.enter_transcript_focus());
+    assert_eq!(app.chat_focus, ChatFocus::Transcript);
+    assert_eq!(app.selected_message_idx, Some(5));
+
+    // When show_thoughts == true, both ThoughtBlock (idx 2) and ToolCallBlock (idx 3) are selectable.
+    app.select_prev_message();
+    assert_eq!(app.selected_message_idx, Some(4));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_idx, Some(3));
+    assert_eq!(app.items[3].event_seq(), Some(21));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_idx, Some(2));
+    assert_eq!(app.items[2].event_seq(), Some(20));
+
+    // Hiding thoughts while ThoughtBlock is selected moves selection to next visible item (ToolCallBlock idx 3).
+    app.show_thoughts = false;
+    app.sync_selection_after_visibility_change();
+    assert_eq!(app.selected_message_idx, Some(3));
+
+    app.select_prev_message();
+    assert_eq!(app.selected_message_idx, Some(1));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_idx, Some(1));
+
+    app.select_next_message();
+    assert_eq!(app.selected_message_idx, Some(3));
+    app.select_next_message();
+    assert_eq!(app.selected_message_idx, Some(4));
+    app.select_last_message();
+    assert_eq!(app.selected_message_idx, Some(5));
+    app.select_first_message();
+    assert_eq!(app.selected_message_idx, Some(1));
+
+    let active = app.active_replay_turns();
+    assert_eq!(active.len(), 2);
+    assert_eq!(active[0].text, "q1");
+    assert_eq!(active[1].text, "q2");
+
+    app.exit_transcript_focus();
+    assert_eq!(app.chat_focus, ChatFocus::Input);
 }
 
 #[test]

@@ -40,7 +40,7 @@ cargo build --release
 |---|---|
 | [Configuration & CLI](docs/configuration.md) | Config discovery order, agent presets, `[mcp]`, CLI flags, `podman`/`ssh`, MCP tools |
 | [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, supported modifiers/keys, `Shift+Enter`, slash commands |
-| [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all 35 customizable color keys |
+| [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all 36 customizable color keys |
 | [Status Bar Format](docs/status-bar.md) | `[status_bar]` tmux-style `chat_format` and `index_format`, variables, conditionals, `%=` alignment |
 | [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
 | [devacp.toml.example](devacp.toml.example) | Full annotated example configuration file |
