@@ -529,3 +529,68 @@ index_format = " #{mode} (#{folder}): #{?messages,#{messages},empty}%=#{help_key
     assert!(custom_status.starts_with(" Memories (All): empty"), "got: {custom_status}");
     assert!(custom_status.ends_with("F1"), "got: {custom_status}");
 }
+
+#[test]
+fn renders_memory_editor_modal_new_edit_and_error() {
+    use crate::sessions::{MemoryEntry, MemorySource, MemorySummary};
+    use crate::status_bar::StatusBarConfig;
+    use crate::tui::app::MemoryEditorState;
+    use std::path::PathBuf;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+
+    let mut ed = MemoryEditorState::new_blank(PathBuf::from("/tmp/devacp"), "devacp".into());
+    ed.error = Some("Invalid key".into());
+    app.modal = Some(ActiveModal::MemoryEditor(ed));
+
+    let backend = TestBackend::new(110, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("New Memory — devacp"), "got: {full}");
+    assert!(full.contains("Ctrl+E=editor"), "got: {full}");
+    assert!(full.contains("Key:"), "got: {full}");
+    assert!(full.contains("Title:"), "got: {full}");
+    assert!(full.contains("Tags:"), "got: {full}");
+    assert!(full.contains("Content (Markdown)"), "got: {full}");
+    assert!(full.contains("Invalid key"), "got: {full}");
+
+    let entry = MemoryEntry {
+        summary: MemorySummary {
+            id: 7,
+            repo_root: "/tmp/devacp".into(),
+            repo_name: "devacp".into(),
+            key: "conventions".into(),
+            title: "Code Style".into(),
+            source: MemorySource::User,
+            agent: "user".into(),
+            snippet: "Keep functions small.".into(),
+            tags: vec!["style".into()],
+            created_ts: 10,
+            updated_ts: 20,
+        },
+        content: "Keep functions small.".into(),
+    };
+    app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::from_entry(
+        &entry,
+    )));
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let edit_full: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(edit_full.contains("Edit Memory — devacp"), "got: {edit_full}");
+    assert!(edit_full.contains("conventions"), "got: {edit_full}");
+    assert!(edit_full.contains("Keep functions small."), "got: {edit_full}");
+}

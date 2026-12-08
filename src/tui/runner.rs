@@ -9,12 +9,16 @@ use crate::mcp::tools::McpStoreContext;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
-    CreateSessionParams, LoadedSession, SessionLogger, SessionRecord, SessionStore,
-    build_replay_context, generate_session_id, parse_tag_list, prepend_replay_context, unix_now,
+    CreateSessionParams, LoadedSession, MemoryEntry, MemorySaveParams, MemorySource,
+    SessionLogger, SessionRecord, SessionStore, build_replay_context, generate_session_id,
+    parse_tag_list, prepend_replay_context, unix_now, validate_memory_key,
 };
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::tui::app::{ActiveModal, AppState, ChatItem, LocalCommandOutcome};
+use crate::tui::app::{
+    ActiveModal, AppState, ChatItem, LocalCommandOutcome, MemoryEditorField, MemoryEditorState,
+};
+use crate::tui::editor;
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::ui;
 use crate::util::truncate_chars;
@@ -476,19 +480,8 @@ pub async fn run_tui(
         orig_hook(info);
     }));
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    if supports_keyboard_enhancement().unwrap_or(false)
-        && execute!(
-            stdout,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )
-        .is_ok()
-    {
-        KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::SeqCst);
-    }
-    let backend = CrosstermBackend::new(stdout);
+    enter_tui_terminal()?;
+    let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
@@ -500,6 +493,7 @@ pub async fn run_tui(
         &store,
         &mut logger,
         &sess_opts.config,
+        &sess_opts.memory,
         sess_opts.initial_mode.as_deref(),
     )
     .await;
@@ -527,6 +521,22 @@ fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
     }
 }
 
+fn enter_tui_terminal() -> Result<()> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    if supports_keyboard_enhancement().unwrap_or(false)
+        && execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok()
+    {
+        KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
 fn restore_terminal() -> Result<()> {
     let mut stdout = io::stdout();
     if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::SeqCst) {
@@ -535,6 +545,12 @@ fn restore_terminal() -> Result<()> {
     disable_raw_mode()?;
     execute!(stdout, LeaveAlternateScreen, DisableMouseCapture)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalEditTarget {
+    ChatInput,
+    MemoryEditorContent,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -546,6 +562,7 @@ async fn event_loop(
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
 ) -> Result<()> {
     let mut term_events = EventStream::new();
@@ -556,6 +573,8 @@ async fn event_loop(
         if app.should_quit {
             break;
         }
+
+        let mut pending_ext_edit: Option<ExternalEditTarget> = None;
 
         tokio::select! {
             _ = tick_interval.tick() => {
@@ -600,13 +619,14 @@ async fn event_loop(
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
                         if key.kind != KeyEventKind::Release {
-                            handle_key_event(
+                            pending_ext_edit = handle_key_event(
                                 app,
                                 runtime_mgr,
                                 key,
                                 store,
                                 logger,
                                 sess_cfg,
+                                mem_cfg,
                                 initial_mode,
                             ).await;
                         }
@@ -630,6 +650,72 @@ async fn event_loop(
                         break;
                     }
                     None => break,
+                }
+            }
+        }
+
+        if let Some(target) = pending_ext_edit {
+            drop(term_events);
+            run_external_edit_target(terminal, app, target, mem_cfg).await?;
+            term_events = EventStream::new();
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_external_edit_target(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut AppState,
+    target: ExternalEditTarget,
+    mem_cfg: &MemoryConfig,
+) -> Result<()> {
+    let (initial_text, max_bytes) = match target {
+        ExternalEditTarget::ChatInput => (app.input.clone(), editor::MAX_CHAT_EDITOR_BYTES),
+        ExternalEditTarget::MemoryEditorContent => match &app.modal {
+            Some(ActiveModal::MemoryEditor(ed)) => {
+                (ed.content.text.clone(), mem_cfg.max_memory_bytes)
+            }
+            _ => return Ok(()),
+        },
+    };
+
+    restore_terminal()?;
+    let edit_res = tokio::task::spawn_blocking(move || {
+        editor::edit_in_external_editor(&initial_text, ".md", max_bytes)
+    })
+    .await;
+    enter_tui_terminal()?;
+    terminal.clear()?;
+
+    let outcome = match edit_res {
+        Ok(res) => res,
+        Err(e) => Err(anyhow::anyhow!("External editor task failed: {e}")),
+    };
+
+    match target {
+        ExternalEditTarget::ChatInput => match outcome {
+            Ok(edited) => {
+                app.input = edited;
+                app.cursor_chars = app.input.chars().count();
+                app.history_idx = None;
+            }
+            Err(e) => {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "External editor failed: {e}"
+                )));
+            }
+        },
+        ExternalEditTarget::MemoryEditorContent => {
+            if let Some(ActiveModal::MemoryEditor(ed)) = &mut app.modal {
+                match outcome {
+                    Ok(edited) => {
+                        ed.content.set_text(edited);
+                        ed.error = None;
+                    }
+                    Err(e) => {
+                        ed.error = Some(format!("External editor failed: {e}"));
+                    }
                 }
             }
         }
@@ -999,6 +1085,7 @@ fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<Sessio
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_key_event(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -1006,8 +1093,9 @@ async fn handle_key_event(
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
-) {
+) -> Option<ExternalEditTarget> {
     if app.keybindings.quit_or_cancel.matches(key) {
         if app.view == AppView::Chat && app.is_generating {
             if let Some(client) = runtime_mgr.ready_client()
@@ -1023,24 +1111,44 @@ async fn handle_key_event(
         } else {
             app.should_quit = true;
         }
-        return;
+        return None;
     }
 
     if app.modal.is_some() {
-        handle_modal_key(app, runtime_mgr, key, store, logger, sess_cfg).await;
-        return;
+        return handle_modal_key(app, runtime_mgr, key, store, logger, sess_cfg, mem_cfg).await;
     }
 
     match app.view {
         AppView::Index => {
-            handle_index_key(app, runtime_mgr, key, store, logger, sess_cfg, initial_mode).await;
+            handle_index_key(
+                app,
+                runtime_mgr,
+                key,
+                store,
+                logger,
+                sess_cfg,
+                mem_cfg,
+                initial_mode,
+            )
+            .await;
+            None
         }
         AppView::Chat => {
-            handle_chat_key(app, runtime_mgr, key, store, logger, sess_cfg, initial_mode).await;
+            handle_chat_key(
+                app,
+                runtime_mgr,
+                key,
+                store,
+                logger,
+                sess_cfg,
+                initial_mode,
+            )
+            .await
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_index_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -1048,6 +1156,7 @@ async fn handle_index_key(
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
 ) {
     if app.index.limit_editing {
@@ -1170,19 +1279,60 @@ async fn handle_index_key(
                     Some("No existing repository directory selected.".to_string());
                 return;
             };
-            start_new_chat_session(
-                repo_ctx,
-                None,
-                None,
-                String::new(),
-                app,
-                runtime_mgr,
-                store,
-                logger,
-                sess_cfg,
-                initial_mode,
-            )
-            .await;
+            match app.index.mode {
+                IndexMode::Sessions => {
+                    start_new_chat_session(
+                        repo_ctx,
+                        None,
+                        None,
+                        String::new(),
+                        app,
+                        runtime_mgr,
+                        store,
+                        logger,
+                        sess_cfg,
+                        initial_mode,
+                    )
+                    .await;
+                }
+                IndexMode::Memories => {
+                    if !mem_cfg.enabled {
+                        app.index.status_flash =
+                            Some("Memory storage is disabled in config.".to_string());
+                        return;
+                    }
+                    app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::new_blank(
+                        repo_ctx.root.clone(),
+                        repo_ctx.repo_name(),
+                    )));
+                }
+            }
+        }
+        KeyCode::Char('e') => {
+            if app.index.mode == IndexMode::Memories {
+                if !mem_cfg.enabled {
+                    app.index.status_flash =
+                        Some("Memory storage is disabled in config.".to_string());
+                    return;
+                }
+                let Some(mem) = app.index.selected_memory().cloned() else {
+                    app.index.status_flash = Some("No memory note selected to edit.".to_string());
+                    return;
+                };
+                match store.get_memory_by_id(mem.id) {
+                    Ok(Some(entry)) => {
+                        app.modal =
+                            Some(ActiveModal::MemoryEditor(MemoryEditorState::from_entry(&entry)));
+                    }
+                    Ok(None) => {
+                        app.index.status_flash = Some("Memory note no longer exists.".into());
+                        let _ = app.index.refresh(store);
+                    }
+                    Err(e) => {
+                        app.index.status_flash = Some(format!("Failed to load memory: {e}"));
+                    }
+                }
+            }
         }
         KeyCode::Char('f') => {
             let Some(summary) = app.index.selected_session().cloned() else {
@@ -1264,6 +1414,12 @@ async fn handle_index_key(
 fn resolve_target_repo_for_new(app: &AppState) -> Option<RepoContext> {
     if let Some(ref filter) = app.index.active_repo_filter
         && let Ok(ctx) = RepoContext::discover(Some(filter.as_path()))
+    {
+        return Some(ctx);
+    }
+    if app.index.mode == IndexMode::Memories
+        && let Some(mem) = app.index.selected_memory()
+        && let Ok(ctx) = RepoContext::discover(Some(PathBuf::from(&mem.repo_root).as_path()))
     {
         return Some(ctx);
     }
@@ -1448,12 +1604,29 @@ async fn handle_chat_key(
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
-) {
+) -> Option<ExternalEditTarget> {
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
             KeyAction::QuitOrCancel => {}
             KeyAction::Help => {
                 app.modal = Some(ActiveModal::Help);
+            }
+            KeyAction::ExternalEditor => {
+                if app.read_only {
+                    app.items.push(ChatItem::SystemNotice(
+                        "Session is read-only (repository directory missing on disk)."
+                            .to_string(),
+                    ));
+                    return None;
+                }
+                if app.is_generating {
+                    app.items.push(ChatItem::SystemNotice(
+                        "Wait for generation to finish or cancel before opening external editor."
+                            .to_string(),
+                    ));
+                    return None;
+                }
+                return Some(ExternalEditTarget::ChatInput);
             }
             KeyAction::SessionsIndex => {
                 switch_to_index(app, store, logger, IndexMode::Sessions);
@@ -1490,7 +1663,7 @@ async fn handle_chat_key(
             KeyAction::Submit => {
                 let raw = app.take_input();
                 if raw.trim().is_empty() {
-                    return;
+                    return None;
                 }
                 match app.handle_slash_or_prompt(&raw) {
                     LocalCommandOutcome::Handled => {}
@@ -1528,7 +1701,7 @@ async fn handle_chat_key(
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot manage tags: session logging is disabled.".to_string(),
                             ));
-                            return;
+                            return None;
                         };
                         let trimmed = raw_tags.trim();
                         if trimmed.is_empty() {
@@ -1551,7 +1724,7 @@ async fn handle_chat_key(
                                 }
                             }
                             app.flushed_item_count = app.items.len();
-                            return;
+                            return None;
                         }
 
                         let res = if trimmed.split_whitespace().any(|t| t.starts_with('+') || t.starts_with('-')) {
@@ -1596,19 +1769,19 @@ async fn handle_chat_key(
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot fork: send at least one message first.".to_string(),
                             ));
-                            return;
+                            return None;
                         }
                         let Some(cur_id) = app.devacp_session_id.clone() else {
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot fork: no active saved session.".to_string(),
                             ));
-                            return;
+                            return None;
                         };
                         let Ok(loaded) = store.load_session(&cur_id) else {
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot fork: failed to load current session.".to_string(),
                             ));
-                            return;
+                            return None;
                         };
                         let Ok(repo_ctx) =
                             RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()))
@@ -1616,7 +1789,7 @@ async fn handle_chat_key(
                             app.items.push(ChatItem::SystemNotice(
                                 "Cannot fork: repository directory no longer exists.".to_string(),
                             ));
-                            return;
+                            return None;
                         };
                         let (parent_id, replay, title) =
                             fork_params_from_loaded(&loaded, sess_cfg.max_replay_bytes);
@@ -1665,20 +1838,20 @@ async fn handle_chat_key(
                                 "Session is read-only (repository directory missing on disk)."
                                     .to_string(),
                             ));
-                            return;
+                            return None;
                         }
                         let Some(client) = runtime_mgr.ready_client() else {
                             app.items.push(ChatItem::SystemNotice(format!(
                                 "ACP agent is not ready (status: {}).",
                                 app.agent_status
                             )));
-                            return;
+                            return None;
                         };
                         if app.session_id.is_empty() {
                             app.items.push(ChatItem::SystemNotice(
                                 "ACP session is still initializing; please wait.".to_string(),
                             ));
-                            return;
+                            return None;
                         }
                         if app.is_generating {
                             let cancel_label = app
@@ -1689,7 +1862,7 @@ async fn handle_chat_key(
                             app.items.push(ChatItem::SystemNotice(format!(
                                 "Agent is still generating; press {cancel_label} to cancel first."
                             )));
-                            return;
+                            return None;
                         }
                         let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
                         app.items.push(ChatItem::UserMessage(prompt_text.clone()));
@@ -1709,7 +1882,7 @@ async fn handle_chat_key(
                 }
             }
         }
-        return;
+        return None;
     }
 
     match key.code {
@@ -1727,6 +1900,7 @@ async fn handle_chat_key(
         }
         _ => {}
     }
+    None
 }
 
 fn fork_params_from_loaded(
@@ -1780,11 +1954,9 @@ async fn handle_modal_key(
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
-) {
-    let modal = app.modal.take();
-    let Some(mut modal) = modal else {
-        return;
-    };
+    mem_cfg: &MemoryConfig,
+) -> Option<ExternalEditTarget> {
+    let mut modal = app.modal.take()?;
     let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
 
     match &mut modal {
@@ -1809,12 +1981,12 @@ async fn handle_modal_key(
                 if let Some(tx) = reply.take() {
                     let _ = tx.send(PermissionOutcome::Cancelled);
                 }
-                return;
+                return None;
             }
             let count = req.options.len();
             if handle_list_nav(key.code, selected, count) {
                 app.modal = Some(modal);
-                return;
+                return None;
             }
             match key.code {
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
@@ -1862,12 +2034,12 @@ async fn handle_modal_key(
         }
         ActiveModal::ModePicker { selected } => {
             if is_cancel {
-                return;
+                return None;
             }
             let count = app.available_modes.len();
             if handle_list_nav(key.code, selected, count) {
                 app.modal = Some(modal);
-                return;
+                return None;
             }
             match key.code {
                 KeyCode::Enter => {
@@ -1885,12 +2057,12 @@ async fn handle_modal_key(
         }
         ActiveModal::ModelPicker { selected } => {
             if is_cancel {
-                return;
+                return None;
             }
             let count = app.available_models.len();
             if handle_list_nav(key.code, selected, count) {
                 app.modal = Some(modal);
-                return;
+                return None;
             }
             match key.code {
                 KeyCode::Enter => {
@@ -1908,12 +2080,12 @@ async fn handle_modal_key(
         }
         ActiveModal::FolderPicker { selected } => {
             if is_cancel {
-                return;
+                return None;
             }
             let count = app.index.folder_count();
             if handle_list_nav(key.code, selected, count) {
                 app.modal = Some(modal);
-                return;
+                return None;
             }
             match key.code {
                 KeyCode::Enter => {
@@ -1926,15 +2098,122 @@ async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::MemoryViewer { scroll, .. } => {
+        ActiveModal::MemoryViewer { entry, scroll } => {
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
-                return;
+                return None;
             }
             match key.code {
+                KeyCode::Char('e') => {
+                    if !mem_cfg.enabled {
+                        app.index.status_flash =
+                            Some("Memory storage is disabled in config.".to_string());
+                        return None;
+                    }
+                    app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::from_entry(
+                        entry,
+                    )));
+                    return None;
+                }
                 KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
                 KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
                 KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
                 KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                _ => {}
+            }
+            app.modal = Some(modal);
+        }
+        ActiveModal::MemoryEditor(ed) => {
+            if is_cancel {
+                return None;
+            }
+            if app.keybindings.external_editor.matches(key) {
+                app.modal = Some(modal);
+                return Some(ExternalEditTarget::MemoryEditorContent);
+            }
+            if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                match save_memory_from_editor(ed, store, mem_cfg) {
+                    Ok(saved) => {
+                        let _ = app.index.refresh(store);
+                        app.index.mode = IndexMode::Memories;
+                        if let Some(pos) = app
+                            .index
+                            .memory_rows
+                            .iter()
+                            .position(|m| m.id == saved.summary.id)
+                        {
+                            app.index.selected_memory_row = pos;
+                        }
+                        app.index.status_flash =
+                            Some(format!("Saved memory '{}'.", saved.summary.key));
+                        return None;
+                    }
+                    Err(e) => {
+                        ed.error = Some(e.to_string());
+                        app.modal = Some(modal);
+                        return None;
+                    }
+                }
+            }
+            match key.code {
+                KeyCode::Tab => {
+                    ed.focus = ed.focus.next();
+                }
+                KeyCode::BackTab => {
+                    ed.focus = ed.focus.prev();
+                }
+                KeyCode::Enter => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.insert_char('\n');
+                        ed.error = None;
+                    } else {
+                        ed.focus = ed.focus.next();
+                    }
+                }
+                KeyCode::Up => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_up_line();
+                    } else if ed.focus != MemoryEditorField::Key {
+                        ed.focus = ed.focus.prev();
+                    }
+                }
+                KeyCode::Down => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_down_line();
+                    } else {
+                        ed.focus = ed.focus.next();
+                    }
+                }
+                KeyCode::Left => ed.active_buffer_mut().move_left(),
+                KeyCode::Right => ed.active_buffer_mut().move_right(),
+                KeyCode::Home => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_line_home();
+                    } else {
+                        ed.active_buffer_mut().move_home();
+                    }
+                }
+                KeyCode::End => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_line_end();
+                    } else {
+                        ed.active_buffer_mut().move_end();
+                    }
+                }
+                KeyCode::Backspace => {
+                    ed.active_buffer_mut().backspace();
+                    ed.error = None;
+                }
+                KeyCode::Delete => {
+                    ed.active_buffer_mut().delete_char();
+                    ed.error = None;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    ed.active_buffer_mut().insert_char(c);
+                    ed.error = None;
+                }
                 _ => {}
             }
             app.modal = Some(modal);
@@ -1944,11 +2223,54 @@ async fn handle_modal_key(
                 || is_cancel
                 || matches!(key.code, KeyCode::Enter | KeyCode::Char('q'))
             {
-                return;
+                return None;
             }
             app.modal = Some(modal);
         }
     }
+    None
+}
+
+fn save_memory_from_editor(
+    ed: &MemoryEditorState,
+    store: &SessionStore,
+    mem_cfg: &MemoryConfig,
+) -> Result<MemoryEntry> {
+    if !mem_cfg.enabled {
+        return Err(anyhow::anyhow!("Memory storage is disabled in config."));
+    }
+    let key = validate_memory_key(&ed.key.text)?;
+    if ed.content.text.trim().is_empty() {
+        return Err(anyhow::anyhow!("Memory content cannot be empty."));
+    }
+    let tags = parse_tag_list(&ed.tags.text)?;
+    let is_rename = ed.original_key.as_deref().is_some_and(|orig| orig != key);
+    if is_rename && store.get_memory(&ed.repo_root, &key)?.is_some() {
+        return Err(anyhow::anyhow!(
+            "Memory key '{key}' already exists in this repository."
+        ));
+    }
+    let max_memories_per_repo = if is_rename {
+        mem_cfg.max_memories_per_repo.saturating_add(1)
+    } else {
+        mem_cfg.max_memories_per_repo
+    };
+    let saved = store.save_memory(&MemorySaveParams {
+        repo_root: ed.repo_root.to_string_lossy().into_owned(),
+        repo_name: ed.repo_name.clone(),
+        key,
+        title: ed.title.text.trim().to_string(),
+        content: ed.content.text.clone(),
+        source: MemorySource::User,
+        agent: "user".to_string(),
+        tags,
+        max_memories_per_repo,
+        max_memory_bytes: mem_cfg.max_memory_bytes,
+    })?;
+    if is_rename && let Some(orig) = &ed.original_key {
+        let _ = store.delete_memory(&ed.repo_root, orig);
+    }
+    Ok(saved)
 }
 
 fn handle_list_nav(code: KeyCode, selected: &mut usize, count: usize) -> bool {

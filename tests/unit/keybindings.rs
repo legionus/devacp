@@ -132,6 +132,10 @@ fn matches_key_events_accurately() {
         KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
         Some(KeyAction::SessionsIndex)
     );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)),
+        Some(KeyAction::ExternalEditor)
+    );
     assert_eq!(custom.toggle_thoughts.display_joined(), "(unbound)");
 }
 

@@ -95,3 +95,53 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
         other => panic!("Expected AssistantMessage, got {other:?}"),
     }
 }
+
+#[test]
+fn text_buffer_and_memory_editor_state_handle_multiline_utf8_and_fields() {
+    use crate::sessions::{MemoryEntry, MemorySource, MemorySummary};
+
+    let mut buf = TextBuffer::new("Привет\nмир!".to_string());
+    assert_eq!(buf.cursor_chars, 11);
+    buf.move_up_line();
+    assert_eq!(buf.cursor_chars, 4);
+    buf.insert_char('X');
+    assert_eq!(buf.text, "ПривXет\nмир!");
+    buf.move_line_home();
+    assert_eq!(buf.cursor_chars, 0);
+    buf.move_down_line();
+    assert_eq!(buf.cursor_chars, 8);
+    buf.move_line_end();
+    assert_eq!(buf.cursor_chars, 12);
+    buf.backspace();
+    assert_eq!(buf.text, "ПривXет\nмир");
+
+    let blank = MemoryEditorState::new_blank(PathBuf::from("/tmp/repo"), "repo".into());
+    assert_eq!(blank.focus, MemoryEditorField::Key);
+    assert!(blank.original_key.is_none());
+    assert_eq!(blank.focus.next(), MemoryEditorField::Title);
+    assert_eq!(blank.focus.prev(), MemoryEditorField::Content);
+
+    let entry = MemoryEntry {
+        summary: MemorySummary {
+            id: 42,
+            repo_root: "/tmp/repo".into(),
+            repo_name: "repo".into(),
+            key: "build-notes".into(),
+            title: "Build".into(),
+            source: MemorySource::User,
+            agent: "user".into(),
+            snippet: "cargo test".into(),
+            tags: vec!["rust".into(), "ci".into()],
+            created_ts: 100,
+            updated_ts: 200,
+        },
+        content: "cargo test".into(),
+    };
+    let ed = MemoryEditorState::from_entry(&entry);
+    assert_eq!(ed.original_key.as_deref(), Some("build-notes"));
+    assert_eq!(ed.key.text, "build-notes");
+    assert_eq!(ed.title.text, "Build");
+    assert_eq!(ed.tags.text, "rust, ci");
+    assert_eq!(ed.content.text, "cargo test");
+    assert_eq!(ed.focus, MemoryEditorField::Content);
+}

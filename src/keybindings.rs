@@ -292,6 +292,7 @@ pub enum KeyAction {
     ModelPicker,
     ToggleThoughts,
     SessionsIndex,
+    ExternalEditor,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -322,6 +323,8 @@ pub struct KeyBindings {
     pub toggle_thoughts: KeyBindingList,
     #[serde(default = "default_sessions_index")]
     pub sessions_index: KeyBindingList,
+    #[serde(default = "default_external_editor")]
+    pub external_editor: KeyBindingList,
 }
 
 fn combo(code: KeyCode, modifiers: KeyModifiers) -> KeyCombo {
@@ -384,6 +387,10 @@ fn default_sessions_index() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('b'), KeyModifiers::CONTROL)])
 }
 
+fn default_external_editor() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('e'), KeyModifiers::CONTROL)])
+}
+
 impl Default for KeyBindings {
     fn default() -> Self {
         Self {
@@ -400,12 +407,13 @@ impl Default for KeyBindings {
             model_picker: default_model_picker(),
             toggle_thoughts: default_toggle_thoughts(),
             sessions_index: default_sessions_index(),
+            external_editor: default_external_editor(),
         }
     }
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 13] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 14] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -420,6 +428,7 @@ impl KeyBindings {
             ("model_picker", KeyAction::ModelPicker, &self.model_picker),
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
             ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
+            ("external_editor", KeyAction::ExternalEditor, &self.external_editor),
         ]
     }
 

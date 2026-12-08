@@ -27,6 +27,7 @@ mode_picker = "Ctrl+M"
 model_picker = "Ctrl+O"
 toggle_thoughts = "Ctrl+T"
 sessions_index = "Ctrl+B"
+external_editor = "Ctrl+E"
 
 # Optional TUI color theme override.
 # Supported values: ANSI names ("cyan", "dark_gray", "light_blue", "reset"),

@@ -5,7 +5,10 @@ use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 #[cfg(test)]
 pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
-use crate::tui::app::{ActiveModal, AppState, ChatItem, compact_json_preview};
+use crate::tui::app::{
+    ActiveModal, AppState, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
+    compact_json_preview,
+};
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
@@ -525,7 +528,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             let s = &entry.summary;
             let block = Block::default()
                 .title(format!(
-                    " Memory: {} ({} | j/k/PgUp/PgDn=scroll, Esc/q=close) ",
+                    " Memory: {} ({} | e=edit, j/k/PgUp/PgDn=scroll, Esc/q=close) ",
                     s.key, s.repo_name
                 ))
                 .borders(Borders::ALL)
@@ -566,6 +569,9 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 Paragraph::new(view_lines).scroll((clamped_scroll as u16, 0)),
                 inner,
             );
+        }
+        ActiveModal::MemoryEditor(ed) => {
+            render_memory_editor(frame, area, app, ed);
         }
         ActiveModal::Help => {
             let popup = centered_rect(80, 88, area);
@@ -610,7 +616,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  j/k, Up/Down, g/G    Move cursor (PgUp/PgDn to page)"),
                     Line::from("  1 / 2 / M            Switch view: Sessions / Memories / Toggle"),
                     Line::from("  Enter                Open session or memory / switch folder"),
-                    Line::from("  m / n / f            New session / Fork selected session"),
+                    Line::from("  m / n / e / f        New session or memory / Edit memory / Fork session"),
                     Line::from("  T                    Edit tags on selected session or memory"),
                     Line::from("  d / u / $            Mark delete / unmark / expunge marked"),
                     Line::from("  l or /               Filter (~a ~r ~m ~t ~k ~s ~b, free text)"),
@@ -628,6 +634,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
                     Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
                     Line::from(format!("  {:<24} {}", kb.newline.display_joined(), "Insert newline in prompt")),
+                    Line::from(format!("  {:<24} {}", kb.external_editor.display_joined(), "Edit prompt in $VISUAL / $EDITOR")),
                     Line::from(format!("  {:<24} {}", kb.cancel.display_joined(), "Cancel generation / back to index when idle")),
                     Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
                     Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
@@ -710,6 +717,187 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             }
             frame.render_widget(Paragraph::new(help_lines).wrap(Wrap { trim: false }), inner);
         }
+    }
+}
+
+fn render_memory_editor(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    ed: &MemoryEditorState,
+) {
+    let theme = &app.theme;
+    let popup = centered_rect(80, 82, area);
+    frame.render_widget(Clear, popup);
+
+    let action = if ed.original_key.is_some() {
+        "Edit"
+    } else {
+        "New"
+    };
+    let ext_key = app
+        .keybindings
+        .external_editor
+        .primary_label()
+        .unwrap_or_else(|| "Ctrl+E".to_string());
+    let title = format!(
+        " {action} Memory — {} (Tab=field, Ctrl+S=save, {ext_key}=editor, Esc=cancel) ",
+        sanitize_single_line(&ed.repo_name)
+    );
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(fg_style(theme.modal_model.color()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.width < 12 || inner.height < 6 {
+        return;
+    }
+
+    let mut constraints = vec![
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(2),
+    ];
+    if ed.error.is_some() {
+        constraints.push(Constraint::Length(1));
+    }
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(inner);
+
+    let mut cursor_pos: Option<(u16, u16)> = None;
+    let fields = [
+        (0usize, "Key:   ", &ed.key, MemoryEditorField::Key, "e.g. build-quirks"),
+        (1usize, "Title: ", &ed.title, MemoryEditorField::Title, "short summary"),
+        (2usize, "Tags:  ", &ed.tags, MemoryEditorField::Tags, "comma-separated"),
+    ];
+    for (row_idx, label, buf, field_id, placeholder) in fields {
+        if let Some(pos) = render_editor_field_row(
+            frame,
+            rows[row_idx],
+            label,
+            buf,
+            ed.focus == field_id,
+            placeholder,
+            theme,
+        ) {
+            cursor_pos = Some(pos);
+        }
+    }
+
+    let hdr_prefix = if ed.focus == MemoryEditorField::Content {
+        "▶ Content (Markdown) "
+    } else {
+        "── Content (Markdown) "
+    };
+    let sep_len = (inner.width as usize).saturating_sub(hdr_prefix.chars().count());
+    let hdr_style = if ed.focus == MemoryEditorField::Content {
+        fg_style(theme.modal_mode.color()).add_modifier(Modifier::BOLD)
+    } else {
+        fg_style(theme.divider.color())
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("{hdr_prefix}{}", "─".repeat(sep_len)),
+            hdr_style,
+        ))),
+        rows[3],
+    );
+
+    let content_area = rows[4];
+    let text_width = content_area.width.max(1) as usize;
+    let (cx, cy) = cursor_xy(&ed.content.text, ed.content.cursor_chars, text_width);
+    let scroll_y = cy.saturating_sub(content_area.height.saturating_sub(1) as usize);
+    if ed.content.text.is_empty() && ed.focus != MemoryEditorField::Content {
+        frame.render_widget(
+            Paragraph::new("(Markdown note content)")
+                .style(fg_style(theme.system_text.color())),
+            content_area,
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(ed.content.text.as_str())
+                .style(fg_style(theme.user_text.color()))
+                .wrap(Wrap { trim: false })
+                .scroll((scroll_y as u16, 0)),
+            content_area,
+        );
+    }
+    if ed.focus == MemoryEditorField::Content && content_area.width > 0 && content_area.height > 0
+    {
+        let cur_x = content_area.x + (cx as u16).min(content_area.width.saturating_sub(1));
+        let cur_y = content_area.y
+            + (cy.saturating_sub(scroll_y) as u16).min(content_area.height.saturating_sub(1));
+        cursor_pos = Some((cur_x, cur_y));
+    }
+
+    if let Some(ref err) = ed.error {
+        let clean = truncate_chars(&sanitize_single_line(err), inner.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clean,
+                fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+            ))),
+            rows[5],
+        );
+    }
+
+    if let Some((cx, cy)) = cursor_pos {
+        frame.set_cursor_position((cx, cy));
+    }
+}
+
+fn render_editor_field_row(
+    frame: &mut Frame,
+    area: Rect,
+    label: &str,
+    buf: &TextBuffer,
+    focused: bool,
+    placeholder: &str,
+    theme: &Theme,
+) -> Option<(u16, u16)> {
+    let label_w = label.chars().count() as u16;
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(label_w), Constraint::Min(1)])
+        .split(area);
+
+    let label_style = if focused {
+        fg_style(theme.modal_mode.color()).add_modifier(Modifier::BOLD)
+    } else {
+        fg_style(theme.system_text.color())
+    };
+    frame.render_widget(Paragraph::new(label).style(label_style), cols[0]);
+
+    let val_w = cols[1].width.max(1) as usize;
+    let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
+    let cursor_w = unicode_width::UnicodeWidthStr::width(before_cursor.as_str());
+    let scroll_x = cursor_w.saturating_sub(val_w.saturating_sub(1));
+
+    if buf.text.is_empty() && !focused {
+        frame.render_widget(
+            Paragraph::new(placeholder).style(fg_style(theme.system_text.color())),
+            cols[1],
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(buf.text.as_str())
+                .style(fg_style(theme.user_text.color()))
+                .scroll((0, scroll_x as u16)),
+            cols[1],
+        );
+    }
+
+    if focused && cols[1].width > 0 {
+        let cur_x = cols[1].x
+            + (cursor_w.saturating_sub(scroll_x) as u16).min(cols[1].width.saturating_sub(1));
+        Some((cur_x, cols[1].y))
+    } else {
+        None
     }
 }
 

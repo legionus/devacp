@@ -54,7 +54,196 @@ pub enum ActiveModal {
         entry: MemoryEntry,
         scroll: usize,
     },
+    MemoryEditor(MemoryEditorState),
     Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextBuffer {
+    pub text: String,
+    /// Cursor position measured in Unicode scalar values (chars), NOT bytes.
+    pub cursor_chars: usize,
+}
+
+impl TextBuffer {
+    pub fn new(text: String) -> Self {
+        let cursor_chars = text.chars().count();
+        Self { text, cursor_chars }
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        self.cursor_chars = text.chars().count();
+        self.text = text;
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        buf_insert_char(&mut self.text, &mut self.cursor_chars, c);
+    }
+
+    pub fn backspace(&mut self) {
+        buf_backspace(&mut self.text, &mut self.cursor_chars);
+    }
+
+    pub fn delete_char(&mut self) {
+        buf_delete_char(&mut self.text, self.cursor_chars);
+    }
+
+    pub fn move_left(&mut self) {
+        self.cursor_chars = self.cursor_chars.saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        let max = self.text.chars().count();
+        if self.cursor_chars < max {
+            self.cursor_chars += 1;
+        }
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor_chars = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor_chars = self.text.chars().count();
+    }
+
+    fn line_bounds(&self) -> Vec<(usize, usize)> {
+        let mut lines = Vec::new();
+        let mut line_start = 0usize;
+        let mut count = 0usize;
+        for (idx, ch) in self.text.chars().enumerate() {
+            count = idx + 1;
+            if ch == '\n' {
+                lines.push((line_start, idx));
+                line_start = idx + 1;
+            }
+        }
+        lines.push((line_start, count));
+        lines
+    }
+
+    fn current_line_index(&self, lines: &[(usize, usize)]) -> usize {
+        for (i, &(start, end)) in lines.iter().enumerate() {
+            if self.cursor_chars >= start && self.cursor_chars <= end {
+                return i;
+            }
+        }
+        lines.len().saturating_sub(1)
+    }
+
+    pub fn move_line_home(&mut self) {
+        let lines = self.line_bounds();
+        let i = self.current_line_index(&lines);
+        self.cursor_chars = lines[i].0;
+    }
+
+    pub fn move_line_end(&mut self) {
+        let lines = self.line_bounds();
+        let i = self.current_line_index(&lines);
+        self.cursor_chars = lines[i].1;
+    }
+
+    pub fn move_up_line(&mut self) {
+        let lines = self.line_bounds();
+        let i = self.current_line_index(&lines);
+        if i == 0 {
+            return;
+        }
+        let col = self.cursor_chars.saturating_sub(lines[i].0);
+        let (prev_start, prev_end) = lines[i - 1];
+        self.cursor_chars = (prev_start + col).min(prev_end);
+    }
+
+    pub fn move_down_line(&mut self) {
+        let lines = self.line_bounds();
+        let i = self.current_line_index(&lines);
+        if i + 1 >= lines.len() {
+            return;
+        }
+        let col = self.cursor_chars.saturating_sub(lines[i].0);
+        let (next_start, next_end) = lines[i + 1];
+        self.cursor_chars = (next_start + col).min(next_end);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEditorField {
+    Key,
+    Title,
+    Tags,
+    Content,
+}
+
+impl MemoryEditorField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Key => Self::Title,
+            Self::Title => Self::Tags,
+            Self::Tags => Self::Content,
+            Self::Content => Self::Key,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Key => Self::Content,
+            Self::Title => Self::Key,
+            Self::Tags => Self::Title,
+            Self::Content => Self::Tags,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MemoryEditorState {
+    pub repo_root: PathBuf,
+    pub repo_name: String,
+    pub original_key: Option<String>,
+    pub key: TextBuffer,
+    pub title: TextBuffer,
+    pub tags: TextBuffer,
+    pub content: TextBuffer,
+    pub focus: MemoryEditorField,
+    pub error: Option<String>,
+}
+
+impl MemoryEditorState {
+    pub fn new_blank(repo_root: PathBuf, repo_name: String) -> Self {
+        Self {
+            repo_root,
+            repo_name,
+            original_key: None,
+            key: TextBuffer::new(String::new()),
+            title: TextBuffer::new(String::new()),
+            tags: TextBuffer::new(String::new()),
+            content: TextBuffer::new(String::new()),
+            focus: MemoryEditorField::Key,
+            error: None,
+        }
+    }
+
+    pub fn from_entry(entry: &MemoryEntry) -> Self {
+        Self {
+            repo_root: PathBuf::from(&entry.summary.repo_root),
+            repo_name: entry.summary.repo_name.clone(),
+            original_key: Some(entry.summary.key.clone()),
+            key: TextBuffer::new(entry.summary.key.clone()),
+            title: TextBuffer::new(entry.summary.title.clone()),
+            tags: TextBuffer::new(entry.summary.tags.join(", ")),
+            content: TextBuffer::new(entry.content.clone()),
+            focus: MemoryEditorField::Content,
+            error: None,
+        }
+    }
+
+    pub fn active_buffer_mut(&mut self) -> &mut TextBuffer {
+        match self.focus {
+            MemoryEditorField::Key => &mut self.key,
+            MemoryEditorField::Title => &mut self.title,
+            MemoryEditorField::Tags => &mut self.tags,
+            MemoryEditorField::Content => &mut self.content,
+        }
+    }
 }
 
 pub enum LocalCommandOutcome {
@@ -420,29 +609,15 @@ impl AppState {
     }
 
     pub fn insert_char(&mut self, c: char) {
-        let byte_idx = self.char_to_byte(self.cursor_chars);
-        self.input.insert(byte_idx, c);
-        self.cursor_chars += 1;
+        buf_insert_char(&mut self.input, &mut self.cursor_chars, c);
     }
 
     pub fn backspace(&mut self) {
-        if self.cursor_chars == 0 {
-            return;
-        }
-        let end_byte = self.char_to_byte(self.cursor_chars);
-        let start_byte = self.char_to_byte(self.cursor_chars - 1);
-        self.input.drain(start_byte..end_byte);
-        self.cursor_chars -= 1;
+        buf_backspace(&mut self.input, &mut self.cursor_chars);
     }
 
     pub fn delete_char(&mut self) {
-        let len_chars = self.input.chars().count();
-        if self.cursor_chars >= len_chars {
-            return;
-        }
-        let start_byte = self.char_to_byte(self.cursor_chars);
-        let end_byte = self.char_to_byte(self.cursor_chars + 1);
-        self.input.drain(start_byte..end_byte);
+        buf_delete_char(&mut self.input, self.cursor_chars);
     }
 
     pub fn move_left(&mut self) {
@@ -503,14 +678,6 @@ impl AppState {
             self.input = self.input_history[next_idx].clone();
             self.cursor_chars = self.input.chars().count();
         }
-    }
-
-    fn char_to_byte(&self, char_idx: usize) -> usize {
-        self.input
-            .char_indices()
-            .nth(char_idx)
-            .map(|(b, _)| b)
-            .unwrap_or(self.input.len())
     }
 
     pub fn scroll_up(&mut self, lines: usize) {
@@ -843,6 +1010,39 @@ pub fn compact_json_preview(val: &Value) -> String {
         _ => serde_json::to_string(val).unwrap_or_default(),
     };
     truncate_chars(&sanitize_single_line(&raw), 160)
+}
+
+fn char_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(text.len())
+}
+
+fn buf_insert_char(text: &mut String, cursor_chars: &mut usize, c: char) {
+    let byte_idx = char_to_byte(text, *cursor_chars);
+    text.insert(byte_idx, c);
+    *cursor_chars += 1;
+}
+
+fn buf_backspace(text: &mut String, cursor_chars: &mut usize) {
+    if *cursor_chars == 0 {
+        return;
+    }
+    let end_byte = char_to_byte(text, *cursor_chars);
+    let start_byte = char_to_byte(text, *cursor_chars - 1);
+    text.drain(start_byte..end_byte);
+    *cursor_chars -= 1;
+}
+
+fn buf_delete_char(text: &mut String, cursor_chars: usize) {
+    let len_chars = text.chars().count();
+    if cursor_chars >= len_chars {
+        return;
+    }
+    let start_byte = char_to_byte(text, cursor_chars);
+    let end_byte = char_to_byte(text, cursor_chars + 1);
+    text.drain(start_byte..end_byte);
 }
 
 #[cfg(test)]

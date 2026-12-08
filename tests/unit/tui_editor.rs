@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use std::path::Path;
+
+#[test]
+fn resolves_editor_precedence_and_quoted_arguments() {
+    assert_eq!(
+        resolve_editor_command(Some("nvim -u NONE"), Some("nano")).unwrap(),
+        ("nvim".to_string(), vec!["-u".to_string(), "NONE".to_string()])
+    );
+    assert_eq!(
+        resolve_editor_command(Some("   "), Some("\"/usr/bin/my editor\" --wait")).unwrap(),
+        (
+            "/usr/bin/my editor".to_string(),
+            vec!["--wait".to_string()]
+        )
+    );
+    assert_eq!(
+        resolve_editor_command(None, Some("")).unwrap(),
+        ("vi".to_string(), Vec::<String>::new())
+    );
+    assert!(resolve_editor_command(Some("vim\n"), None).is_err());
+    assert!(resolve_editor_command(Some("\"unterminated"), None).is_err());
+}
+
+#[test]
+fn edits_content_with_secure_temp_file_normalization_bounds_and_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("temp_path_marker.txt");
+    let marker_str = marker.to_string_lossy().into_owned();
+
+    // Success case: verify initial contents, 0600 permissions, CRLF + trailing newline normalization, and cleanup.
+    let ok_script_path = dir.path().join("edit_ok.py");
+    std::fs::write(
+        &ok_script_path,
+        r#"
+import os, sys
+marker, target = sys.argv[1], sys.argv[2]
+with open(marker, "w", encoding="utf-8") as mf:
+    mf.write(target)
+mode = os.stat(target).st_mode & 0o777
+assert mode == 0o600, f"unexpected mode {oct(mode)}"
+with open(target, "r", encoding="utf-8") as tf:
+    old = tf.read()
+assert old == "draft", f"unexpected initial: {old!r}"
+with open(target, "wb") as tf:
+    tf.write(b"line1\r\nline2\n")
+"#,
+    )
+    .unwrap();
+    let edited = edit_in_external_editor_with_cmd(
+        "python3",
+        &[
+            ok_script_path.to_string_lossy().into_owned(),
+            marker_str.clone(),
+        ],
+        "draft",
+        ".md",
+        4096,
+    )
+    .unwrap();
+    assert_eq!(edited, "line1\nline2");
+    let tracked = std::fs::read_to_string(&marker).unwrap();
+    assert!(
+        !Path::new(tracked.trim()).exists(),
+        "temp file was not cleaned up: {tracked}"
+    );
+
+    // Oversized output case: rejected cleanly and temp file still removed.
+    let big_script_path = dir.path().join("edit_big.py");
+    std::fs::write(
+        &big_script_path,
+        r#"
+import sys
+marker, target = sys.argv[1], sys.argv[2]
+with open(marker, "w", encoding="utf-8") as mf:
+    mf.write(target)
+with open(target, "w", encoding="utf-8") as tf:
+    tf.write("x" * 64)
+"#,
+    )
+    .unwrap();
+    let err = edit_in_external_editor_with_cmd(
+        "python3",
+        &[
+            big_script_path.to_string_lossy().into_owned(),
+            marker_str.clone(),
+        ],
+        "",
+        ".md",
+        16,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("exceeds maximum allowed size"), "err: {err}");
+    let tracked_big = std::fs::read_to_string(&marker).unwrap();
+    assert!(!Path::new(tracked_big.trim()).exists());
+
+    // Non-zero exit code case: propagates failure and removes temp file.
+    let fail_script_path = dir.path().join("edit_fail.py");
+    std::fs::write(
+        &fail_script_path,
+        r#"
+import sys
+marker, target = sys.argv[1], sys.argv[2]
+with open(marker, "w", encoding="utf-8") as mf:
+    mf.write(target)
+sys.exit(2)
+"#,
+    )
+    .unwrap();
+    let err2 = edit_in_external_editor_with_cmd(
+        "python3",
+        &[
+            fail_script_path.to_string_lossy().into_owned(),
+            marker_str,
+        ],
+        "",
+        ".md",
+        1024,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err2.contains("exited with status 2"), "err: {err2}");
+    let tracked_fail = std::fs::read_to_string(&marker).unwrap();
+    assert!(!Path::new(tracked_fail.trim()).exists());
+}

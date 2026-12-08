@@ -33,6 +33,7 @@ same normalized key combination.
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
 | `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and mutt-style Sessions Index |
+| `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
 
 ### `Shift+Enter` and Terminal Compatibility
 
@@ -69,9 +70,17 @@ default.
 - **Navigation:** `j`/`k` or `Up`/`Down`, `PgUp`/`PgDn`, `g`/`Home`, `G`/`End`.
 - **Folders sidebar:** `Tab` switches focus between repository folders and
   the item list; `b` toggles the sidebar; `c` opens the Folder Picker modal.
-- **Open / Create / Fork:** `Enter` opens the selected session (or Memory
-  Viewer popup in Memories view, or activates the focused folder); `m` or `n`
-  starts a new session; `f` forks the selected session as a child thread.
+- **Open / Create / Edit / Fork:** `Enter` opens the selected session (or
+  Memory Viewer popup in Memories view, or activates the focused folder); `m`
+  or `n` is context-dependent (`Sessions`: starts a new chat session;
+  `Memories`: opens the inline Memory Editor modal to create a note); `e` edits
+  the selected memory note (from the Memories table or `MemoryViewer`); `f`
+  forks the selected session as a child thread.
+- **Memory Editor & External Editor:** Inside the Memory Editor modal, use
+  `Tab`/`Shift+Tab` to move across `Key`, `Title`, `Tags`, and `Content`,
+  `Ctrl+S` to save, `external_editor` (`Ctrl+E`) to edit the Markdown body in
+  `$VISUAL`/`$EDITOR`, and `Esc` to cancel. `external_editor` (`Ctrl+E`) also
+  works in Chat to compose prompts in `$VISUAL`/`$EDITOR`.
 - **Tags:** `T` opens the inline `Tags:` prompt to edit tags on the selected
   session or memory note.
 - **Delete & Expunge:** `d` marks/unmarks the selected session or memory note
