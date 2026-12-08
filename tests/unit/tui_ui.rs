@@ -686,3 +686,29 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         assert_eq!(buf4[(0, y)].bg, Color::Yellow);
     }
 }
+
+#[test]
+fn transcript_dividers_do_not_overlap_vertical_scrollbar() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    for i in 0..8 {
+        app.items.push(ChatItem::user(format!("message {i}")));
+    }
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+
+    let sep_rows: Vec<u16> = (0..8)
+        .filter(|&y| (0..79).all(|x| buf[(x, y)].symbol() == "─"))
+        .collect();
+    assert!(!sep_rows.is_empty(), "expected visible separator rows");
+    for y in sep_rows {
+        assert_ne!(
+            buf[(79, y)].symbol(),
+            "─",
+            "separator overlapped scrollbar column at row {y}"
+        );
+    }
+}

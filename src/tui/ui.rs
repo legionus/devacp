@@ -316,10 +316,20 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
     }
 
-    let para = Paragraph::new(lines).scroll((app.scroll_offset as u16, 0));
-    frame.render_widget(para, area);
+    let has_scrollbar = total_lines > visible_height;
+    let text_area = if has_scrollbar {
+        Rect {
+            width: area.width.saturating_sub(1),
+            ..area
+        }
+    } else {
+        area
+    };
 
-    if total_lines > visible_height {
+    let para = Paragraph::new(lines).scroll((app.scroll_offset as u16, 0));
+    frame.render_widget(para, text_area);
+
+    if has_scrollbar {
         let mut sb_state = ScrollbarState::new(app.max_scroll).position(app.scroll_offset);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, area, &mut sb_state);
