@@ -634,7 +634,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert!(full.contains("stale answer"), "got: {full}");
     assert!(full.contains("line two"), "got: {full}");
     assert!(
-        full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete"),
+        full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy"),
         "got: {full}"
     );
     // All lines of the selected message have default yellow gutter, no ▶ symbol

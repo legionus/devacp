@@ -334,6 +334,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         theme: cfg.theme,
         status_bar: cfg.status_bar,
         default_message_format: cfg.message_format,
+        clipboard_command: cfg.clipboard_command,
         agents,
     };
 

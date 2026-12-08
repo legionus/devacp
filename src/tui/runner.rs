@@ -2,7 +2,9 @@
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig, PermissionOutcome};
-use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
+use crate::config::{
+    AgentPreset, ClipboardCommand, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
+};
 use crate::keybindings::KeyAction;
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::McpStoreContext;
@@ -19,8 +21,10 @@ use crate::tui::app::{
     ActiveModal, AgentOption, AppState, ChatFocus, ChatItem, LocalCommandOutcome,
     MemoryEditorField, MemoryEditorState,
 };
+use crate::tui::clipboard;
 use crate::tui::editor;
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
+use crate::tui::markdown::extract_last_code_block;
 use crate::tui::ui;
 use crate::util::truncate_chars;
 use anyhow::Result;
@@ -59,6 +63,7 @@ pub struct TuiUiConfig {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub default_message_format: MessageFormat,
+    pub clipboard_command: Option<ClipboardCommand>,
     pub agents: BTreeMap<String, AgentPreset>,
 }
 
@@ -155,6 +160,7 @@ struct RuntimeManager {
     preset: AgentPreset,
     presets: BTreeMap<String, AgentPreset>,
     default_message_format: MessageFormat,
+    clipboard_command: Option<ClipboardCommand>,
     mcp_opts: TuiMcpOptions,
     store_ctx: Option<McpStoreContext>,
     config_path: Option<PathBuf>,
@@ -169,6 +175,7 @@ impl RuntimeManager {
         preset: AgentPreset,
         presets: BTreeMap<String, AgentPreset>,
         default_message_format: MessageFormat,
+        clipboard_command: Option<ClipboardCommand>,
         mcp_opts: TuiMcpOptions,
         store_ctx: Option<McpStoreContext>,
         config_path: Option<PathBuf>,
@@ -181,6 +188,7 @@ impl RuntimeManager {
             preset,
             presets,
             default_message_format,
+            clipboard_command,
             mcp_opts,
             store_ctx,
             config_path,
@@ -555,6 +563,7 @@ pub async fn run_tui(
         preset,
         ui_cfg.agents,
         ui_cfg.default_message_format,
+        ui_cfg.clipboard_command,
         mcp_opts,
         mcp_store_ctx,
         sess_opts.config_path.clone(),
@@ -2122,6 +2131,45 @@ async fn handle_chat_key(
                         )
                         .await;
                     }
+                    LocalCommandOutcome::CopyLast { code_only } => {
+                        let last_reply = app.items.iter().rev().find_map(|item| match item {
+                            ChatItem::AssistantMessage { text, .. } => Some(text.as_str()),
+                            _ => None,
+                        });
+                        match last_reply {
+                            None => {
+                                app.items.push(ChatItem::SystemNotice(
+                                    "No assistant reply to copy.".to_string(),
+                                ));
+                            }
+                            Some(text) if code_only => match extract_last_code_block(text) {
+                                Some(code) => {
+                                    copy_text_and_notify(
+                                        app,
+                                        code,
+                                        "last code block",
+                                        runtime_mgr.clipboard_command.clone(),
+                                    )
+                                    .await;
+                                }
+                                None => {
+                                    app.items.push(ChatItem::SystemNotice(
+                                        "No code block found in the last assistant message."
+                                            .to_string(),
+                                    ));
+                                }
+                            },
+                            Some(text) => {
+                                copy_text_and_notify(
+                                    app,
+                                    text.to_string(),
+                                    "last assistant message",
+                                    runtime_mgr.clipboard_command.clone(),
+                                )
+                                .await;
+                            }
+                        }
+                    }
                     LocalCommandOutcome::ForwardToAgent(prompt_text) => {
                         if app.read_only {
                             app.items.push(ChatItem::SystemNotice(
@@ -2288,6 +2336,25 @@ async fn handle_transcript_key(
         KeyCode::Down | KeyCode::Char('j') => app.select_next_message(),
         KeyCode::Home | KeyCode::Char('g') => app.select_first_message(),
         KeyCode::End | KeyCode::Char('G') => app.select_last_message(),
+        KeyCode::Char('y') => {
+            if let Some(text) = app
+                .selected_message_idx
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+            {
+                copy_text_and_notify(
+                    app,
+                    text,
+                    "selected message",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to copy.".to_string(),
+                ));
+            }
+        }
         KeyCode::Char('x') | KeyCode::Char(' ') => {
             if app.read_only {
                 app.items.push(ChatItem::SystemNotice(
@@ -3022,6 +3089,39 @@ fn report_agent_switch_msg(app: &mut AppState, msg: String) {
     } else {
         app.items.push(ChatItem::SystemNotice(msg));
     }
+}
+
+async fn copy_text_and_notify(
+    app: &mut AppState,
+    text: String,
+    label: &str,
+    clipboard_command: Option<ClipboardCommand>,
+) {
+    if text.is_empty() {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Nothing to copy in {label}."
+        )));
+        return;
+    }
+    if text.len() > clipboard::MAX_CLIPBOARD_BYTES {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Cannot copy {label}: content exceeds {} byte limit.",
+            clipboard::MAX_CLIPBOARD_BYTES
+        )));
+        return;
+    }
+    let text_for_sys = text.clone();
+    let sys = tokio::task::spawn_blocking(move || {
+        clipboard::try_system_clipboard(&text_for_sys, clipboard_command.as_ref())
+    })
+    .await
+    .unwrap_or_default();
+    let osc52 = clipboard::write_osc52_stdout(&text);
+    let msg = match clipboard::format_copy_summary(label, &text, &sys, osc52) {
+        Ok(ok) => ok,
+        Err(err) => err,
+    };
+    app.items.push(ChatItem::SystemNotice(msg));
 }
 
 #[allow(clippy::too_many_arguments)]

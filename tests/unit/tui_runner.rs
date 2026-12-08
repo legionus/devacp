@@ -70,6 +70,7 @@ fn test_runtime_and_app(
         active_preset,
         catalog,
         default_format,
+        None,
         TuiMcpOptions {
             enabled: false,
             transport: McpTransportMode::Auto,

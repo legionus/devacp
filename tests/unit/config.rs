@@ -276,3 +276,54 @@ command = "custom-acp"
     std::fs::write(bad.path(), "message_format = \"html\"\n").unwrap();
     assert!(AppConfig::from_file(bad.path()).is_err());
 }
+
+#[test]
+fn parses_clipboard_command_as_string_or_array_and_rejects_invalid() {
+    let defaults = AppConfig::default();
+    assert!(defaults.clipboard_command.is_none());
+
+    let as_str = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        as_str.path(),
+        "clipboard_command = \"xclip -selection clipboard\"\n",
+    )
+    .unwrap();
+    let cfg_str = AppConfig::from_file(as_str.path()).unwrap();
+    assert_eq!(
+        cfg_str.clipboard_command,
+        Some(ClipboardCommand {
+            program: "xclip".into(),
+            args: vec!["-selection".into(), "clipboard".into()],
+        })
+    );
+
+    let as_arr = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        as_arr.path(),
+        "clipboard_command = [\"wl-copy\", \"--trim-newline\"]\n",
+    )
+    .unwrap();
+    let cfg_arr = AppConfig::from_file(as_arr.path()).unwrap();
+    assert_eq!(
+        cfg_arr.clipboard_command,
+        Some(ClipboardCommand {
+            program: "wl-copy".into(),
+            args: vec!["--trim-newline".into()],
+        })
+    );
+
+    for bad_toml in [
+        "clipboard_command = \"\"\n",
+        "clipboard_command = []\n",
+        "clipboard_command = [\"   \"]\n",
+        "clipboard_command = \"wl-copy 'unclosed\"\n",
+        "clipboard_command = [\"wl-copy\\n\"]\n",
+    ] {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), bad_toml).unwrap();
+        assert!(
+            AppConfig::from_file(f.path()).is_err(),
+            "expected error for {bad_toml:?}"
+        );
+    }
+}

@@ -2,6 +2,7 @@
 
 use crate::status_bar::fg_style;
 use crate::theme::Theme;
+use crate::tui::syntax::{highlight_code_block, style_for_token};
 use crate::tui::ui::{gutter_line, wrap_plain_lines};
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -39,6 +40,7 @@ struct MdRenderer<'a> {
     pending_spans: Vec<Span<'static>>,
     need_blank_line: bool,
     in_code_block: bool,
+    code_lang: Option<String>,
     code_buf: String,
     list_stack: Vec<Option<u64>>,
     pending_list_marker: Option<Span<'static>>,
@@ -60,6 +62,7 @@ impl<'a> MdRenderer<'a> {
             pending_spans: Vec::new(),
             need_blank_line: false,
             in_code_block: false,
+            code_lang: None,
             code_buf: String::new(),
             list_stack: Vec::new(),
             pending_list_marker: None,
@@ -272,20 +275,26 @@ impl<'a> MdRenderer<'a> {
             Tag::CodeBlock(kind) => {
                 self.flush_pending_spans();
                 self.ensure_block_sep();
-                if let CodeBlockKind::Fenced(lang) = kind {
-                    let trimmed = lang.trim();
-                    let header = if trimmed.is_empty() {
-                        "```".to_string()
-                    } else {
-                        format!("```{trimmed}")
-                    };
-                    self.lines.push(gutter_line(
-                        Some(self.gutter),
-                        vec![Span::styled(
-                            header,
-                            fg_style(self.theme.markdown_fence.color()),
-                        )],
-                    ));
+                match kind {
+                    CodeBlockKind::Fenced(lang) => {
+                        let trimmed = lang.trim();
+                        self.code_lang = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                        let header = if trimmed.is_empty() {
+                            "```".to_string()
+                        } else {
+                            format!("```{trimmed}")
+                        };
+                        self.lines.push(gutter_line(
+                            Some(self.gutter),
+                            vec![Span::styled(
+                                header,
+                                fg_style(self.theme.markdown_fence.color()),
+                            )],
+                        ));
+                    }
+                    CodeBlockKind::Indented => {
+                        self.code_lang = None;
+                    }
                 }
                 self.in_code_block = true;
                 self.code_buf.clear();
@@ -404,16 +413,36 @@ impl<'a> MdRenderer<'a> {
             }
             TagEnd::CodeBlock => {
                 self.in_code_block = false;
+                let lang = self.code_lang.take();
                 let code_text = std::mem::take(&mut self.code_buf);
                 let trimmed_eof = code_text.strip_suffix('\n').unwrap_or(&code_text);
                 let code_w = self.width.saturating_sub(2).max(8);
-                let style = fg_style(self.theme.markdown_code.color());
-                for raw_line in trimmed_eof.split('\n') {
-                    for wrapped in wrap_plain_lines(raw_line, code_w) {
-                        self.lines.push(gutter_line(
-                            Some(self.gutter),
-                            vec![Span::styled(format!("│ {wrapped}"), style)],
-                        ));
+                let pipe_span = Span::styled("│ ", fg_style(self.theme.markdown_fence.color()));
+
+                if let Some(ref lang_str) = lang
+                    && let Some(highlighted) = highlight_code_block(lang_str, trimmed_eof)
+                {
+                    for line_tokens in highlighted {
+                        let styled: Vec<(String, Style)> = line_tokens
+                            .into_iter()
+                            .map(|(txt, kind)| (txt, style_for_token(kind, self.theme)))
+                            .collect();
+                        for wrapped in wrap_styled_code_line(&styled, code_w) {
+                            let mut spans = Vec::with_capacity(1 + wrapped.len());
+                            spans.push(pipe_span.clone());
+                            spans.extend(wrapped);
+                            self.lines.push(gutter_line(Some(self.gutter), spans));
+                        }
+                    }
+                } else {
+                    let style = fg_style(self.theme.markdown_code.color());
+                    for raw_line in trimmed_eof.split('\n') {
+                        for wrapped in wrap_plain_lines(raw_line, code_w) {
+                            self.lines.push(gutter_line(
+                                Some(self.gutter),
+                                vec![pipe_span.clone(), Span::styled(wrapped, style)],
+                            ));
+                        }
                     }
                 }
                 self.need_blank_line = true;
@@ -747,6 +776,82 @@ fn wrap_styled_spans(
         lines.pop();
     }
     lines
+}
+
+fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
+    let max_w = width.max(1);
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut cur_w = 0usize;
+
+    for (text, style) in segments {
+        for ch in text.chars() {
+            if ch == '\t' {
+                for _ in 0..4 {
+                    if cur_w + 1 > max_w && cur_w > 0 {
+                        lines.push(Vec::new());
+                        cur_w = 0;
+                    }
+                    append_merged_span(
+                        lines.last_mut().expect("non-empty"),
+                        Span::styled(" ".to_string(), *style),
+                    );
+                    cur_w += 1;
+                }
+                continue;
+            }
+            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if cur_w + cw > max_w && cur_w > 0 {
+                lines.push(Vec::new());
+                cur_w = 0;
+            }
+            append_merged_span(
+                lines.last_mut().expect("non-empty"),
+                Span::styled(ch.to_string(), *style),
+            );
+            cur_w += cw;
+        }
+    }
+
+    lines
+}
+
+/// Extract the last non-empty fenced or indented code block from Markdown text.
+pub fn extract_last_code_block(md: &str) -> Option<String> {
+    let parser = Parser::new_ext(
+        md,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    );
+    let mut in_code = false;
+    let mut current = String::new();
+    let mut last_non_empty: Option<String> = None;
+
+    for event in parser {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code = true;
+                current.clear();
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code = false;
+                let trimmed = current.strip_suffix('\n').unwrap_or(&current);
+                if !trimmed.is_empty() {
+                    last_non_empty = Some(trimmed.to_string());
+                }
+                current.clear();
+            }
+            Event::Text(t) if in_code => {
+                current.push_str(&t);
+            }
+            _ => {}
+        }
+    }
+    if in_code {
+        let trimmed = current.strip_suffix('\n').unwrap_or(&current);
+        if !trimmed.is_empty() {
+            last_non_empty = Some(trimmed.to_string());
+        }
+    }
+    last_non_empty
 }
 
 #[cfg(test)]

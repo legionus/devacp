@@ -3,6 +3,8 @@
 
 default_agent = "agy"
 message_format = "markdown" # "markdown" or "raw"
+# Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
+# clipboard_command = "wl-copy"
 
 [mcp]
 enabled = true

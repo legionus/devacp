@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::config::split_shell_words;
+use crate::config::parse_command_words;
 use crate::util::random_hex;
 use anyhow::{Context, Result, anyhow};
 use std::fs::{File, OpenOptions};
@@ -31,26 +31,7 @@ pub fn resolve_editor_command(
         .find(|s| !s.trim().is_empty())
         .unwrap_or("vi");
 
-    if raw_untrimmed.chars().any(char::is_control) {
-        return Err(anyhow!(
-            "Editor command contains disallowed control characters"
-        ));
-    }
-    let raw = raw_untrimmed.trim();
-
-    let mut words = split_shell_words(raw)?;
-    if words.is_empty() || words[0].is_empty() {
-        return Err(anyhow!("Editor command is empty"));
-    }
-    let program = words.remove(0);
-    if program.chars().any(char::is_control)
-        || words.iter().any(|arg| arg.chars().any(char::is_control))
-    {
-        return Err(anyhow!(
-            "Editor command contains disallowed control characters"
-        ));
-    }
-    Ok((program, words))
+    parse_command_words(raw_untrimmed, "Editor command")
 }
 
 /// Edit `initial` text in `$VISUAL` / `$EDITOR` (falling back to `vi`).

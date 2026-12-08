@@ -90,3 +90,53 @@ fn renders_gfm_tables_with_alignment_and_width_clamping() {
         );
     }
 }
+
+#[test]
+fn highlights_diff_and_rust_fenced_blocks_and_extracts_last_code_block() {
+    let md = "\
+Here is the commit:
+
+```diff
+diff --git a/src/main.rs b/src/main.rs
+@@ -1,2 +1,3 @@
+ fn main() {
++    println!(\"added line that is intentionally quite long to wrap\");
+-    println!(\"removed\");
+```
+
+And Rust:
+
+```rust
+fn hello() {}
+```";
+    let mut lines = Vec::new();
+    render_markdown_lines(md, 44, &Theme::default(), &mut lines);
+
+    let has_colored_text = |lines: &[Line<'static>], needle: &str, expected: Color| {
+        lines.iter().any(|l| {
+            l.spans
+                .iter()
+                .any(|s| s.content.contains(needle) && s.style.fg == Some(expected))
+        })
+    };
+
+    assert!(has_colored_text(&lines, "diff --git", Color::Yellow));
+    assert!(has_colored_text(&lines, "@@", Color::Cyan));
+    assert!(has_colored_text(&lines, "println!", Color::Green));
+    assert!(has_colored_text(&lines, "removed", Color::Red));
+    assert!(has_colored_text(&lines, "fn", Color::Magenta));
+
+    // Every wrapped line of the diff still starts with gutter + `│ `
+    for l in &lines {
+        let joined: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+        if joined.contains("intentionally") || joined.contains("to wrap") {
+            assert!(joined.starts_with("  │ "), "got: {joined:?}");
+        }
+    }
+
+    assert_eq!(
+        extract_last_code_block(md).as_deref(),
+        Some("fn hello() {}")
+    );
+    assert!(extract_last_code_block("no code block here").is_none());
+}

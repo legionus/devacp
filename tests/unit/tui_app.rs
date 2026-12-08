@@ -318,3 +318,56 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
         LocalCommandOutcome::SwitchAgent(ref name) if name == "agy"
     ));
 }
+
+#[test]
+fn copy_slash_command_and_item_copyable_text_work_cleanly() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/copy"),
+        LocalCommandOutcome::CopyLast { code_only: false }
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/copy code"),
+        LocalCommandOutcome::CopyLast { code_only: true }
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/copy bogus"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(msg)) if msg.contains("Usage: /copy or /copy code")
+    ));
+
+    assert_eq!(
+        ChatItem::assistant("hello".into()).copyable_text().as_deref(),
+        Some("hello")
+    );
+    assert_eq!(
+        ChatItem::user("prompt".into()).copyable_text().as_deref(),
+        Some("prompt")
+    );
+    assert!(ChatItem::SystemNotice("notice".into()).copyable_text().is_none());
+    let tc = ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "t1".into(),
+        title: "repo_search".into(),
+        kind: Some("search".into()),
+        status: "completed".into(),
+        input_preview: Some("q=foo".into()),
+        output_preview: Some("bar".into()),
+    };
+    assert_eq!(
+        tc.copyable_text().as_deref(),
+        Some("repo_search [search] (completed)\nin: q=foo\nout: bar")
+    );
+}

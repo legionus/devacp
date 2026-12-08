@@ -5,8 +5,10 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
 use anyhow::{Context, Result, anyhow};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -159,12 +161,90 @@ impl Default for McpConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl ClipboardCommand {
+    pub fn parse_str(raw: &str) -> Result<Self> {
+        let (program, args) = parse_command_words(raw, "Clipboard command")?;
+        Ok(Self { program, args })
+    }
+
+    pub fn from_parts(mut parts: Vec<String>) -> Result<Self> {
+        if parts.is_empty() {
+            return Err(anyhow!("Clipboard command cannot be empty"));
+        }
+        if parts.iter().any(|p| p.chars().any(char::is_control)) {
+            return Err(anyhow!(
+                "Clipboard command contains disallowed control characters"
+            ));
+        }
+        let program = parts.remove(0);
+        if program.trim().is_empty() {
+            return Err(anyhow!("Clipboard command program cannot be empty"));
+        }
+        Ok(Self {
+            program,
+            args: parts,
+        })
+    }
+}
+
+impl Serialize for ClipboardCommand {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        if self.args.is_empty() {
+            serializer.serialize_str(&self.program)
+        } else {
+            let mut parts = Vec::with_capacity(1 + self.args.len());
+            parts.push(self.program.as_str());
+            parts.extend(self.args.iter().map(String::as_str));
+            parts.serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ClipboardCommand {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct ClipboardCommandVisitor;
+
+        impl<'de> Visitor<'de> for ClipboardCommandVisitor {
+            type Value = ClipboardCommand;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a command string or non-empty list of command arguments")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                ClipboardCommand::parse_str(v).map_err(de::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut parts = Vec::new();
+                while let Some(elem) = seq.next_element::<String>()? {
+                    parts.push(elem);
+                }
+                ClipboardCommand::from_parts(parts).map_err(de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_any(ClipboardCommandVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_agent_name")]
     pub default_agent: String,
     #[serde(default)]
     pub message_format: MessageFormat,
+    #[serde(default)]
+    pub clipboard_command: Option<ClipboardCommand>,
     #[serde(default)]
     pub mcp: McpConfig,
     #[serde(default)]
@@ -240,6 +320,7 @@ impl Default for AppConfig {
         Self {
             default_agent: default_agent_name(),
             message_format: MessageFormat::default(),
+            clipboard_command: None,
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
@@ -402,6 +483,24 @@ pub fn split_shell_words(input: &str) -> Result<Vec<String>> {
         words.push(current);
     }
     Ok(words)
+}
+
+/// Parse a command string into `(program, args)` while rejecting control characters and empty input.
+pub fn parse_command_words(raw: &str, label: &str) -> Result<(String, Vec<String>)> {
+    if raw.chars().any(char::is_control) {
+        return Err(anyhow!("{label} contains disallowed control characters"));
+    }
+    let mut words = split_shell_words(raw.trim())?;
+    if words.is_empty() || words[0].is_empty() {
+        return Err(anyhow!("{label} is empty"));
+    }
+    let program = words.remove(0);
+    if program.chars().any(char::is_control)
+        || words.iter().any(|arg| arg.chars().any(char::is_control))
+    {
+        return Err(anyhow!("{label} contains disallowed control characters"));
+    }
+    Ok((program, words))
 }
 
 #[cfg(test)]

@@ -138,6 +138,37 @@ impl ChatItem {
             _ => {}
         }
     }
+
+    pub fn copyable_text(&self) -> Option<String> {
+        match self {
+            Self::UserMessage { text, .. }
+            | Self::AssistantMessage { text, .. }
+            | Self::ThoughtBlock { text, .. } => Some(text.clone()),
+            Self::ToolCallBlock {
+                title,
+                kind,
+                status,
+                input_preview,
+                output_preview,
+                ..
+            } => {
+                let kind_part = kind
+                    .as_deref()
+                    .map(|k| format!(" [{k}]"))
+                    .unwrap_or_default();
+                let mut out = format!("{title}{kind_part} ({status})");
+                if let Some(inp) = input_preview {
+                    out.push_str(&format!("\nin: {inp}"));
+                }
+                if let Some(outp) = output_preview {
+                    out.push_str(&format!("\nout: {outp}"));
+                }
+                Some(out)
+            }
+            Self::PlanBlock(entries) => Some(entries.join("\n")),
+            Self::SystemNotice(_) => None,
+        }
+    }
 }
 
 pub enum ActiveModal {
@@ -371,6 +402,7 @@ pub enum LocalCommandOutcome {
     SwitchAgent(String),
     SetTitle(String),
     ModifyTags(String),
+    CopyLast { code_only: bool },
     ForkSession,
     Quit,
 }
@@ -935,6 +967,18 @@ impl AppState {
                 LocalCommandOutcome::Handled
             }
             "/clear" => LocalCommandOutcome::Clear,
+            "/copy" => {
+                if rest.is_empty() {
+                    LocalCommandOutcome::CopyLast { code_only: false }
+                } else if rest.eq_ignore_ascii_case("code") {
+                    LocalCommandOutcome::CopyLast { code_only: true }
+                } else {
+                    self.items.push(ChatItem::SystemNotice(
+                        "Usage: /copy or /copy code".to_string(),
+                    ));
+                    LocalCommandOutcome::Handled
+                }
+            }
             "/sessions" => LocalCommandOutcome::OpenIndex,
             "/memory" | "/memories" => LocalCommandOutcome::OpenMemories,
             "/fork" => LocalCommandOutcome::ForkSession,

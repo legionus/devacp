@@ -29,6 +29,8 @@ sections:
 ```toml
 default_agent = "opencode"
 message_format = "markdown" # "markdown" (GFM) or "raw"
+# Optional system clipboard helper (string or array; auto-detects when omitted):
+# clipboard_command = "wl-copy" # or ["xclip", "-selection", "clipboard"]
 
 [agents.custom]
 command = "my-agent"
@@ -39,7 +41,10 @@ env = { LOG_LEVEL = "warn" }
 ```
 
 You can also switch message rendering at runtime in Chat with
-`/message_format raw` or `/message_format markdown`.
+`/message_format raw` or `/message_format markdown`. Set `clipboard_command`
+(string or argument array) to override which system clipboard utility receives
+copied text from `y` / `/copy`; when omitted, `devacp` auto-detects `wl-copy`,
+`xclip`, `xsel`, or `pbcopy` (and also emits OSC 52).
 
 You can override presets per run with `--agent <NAME>` or pass an ad-hoc
 command string via `--agent-cmd "<CMD>"`, or switch between configured presets at

@@ -70,6 +70,7 @@ Press **`Tab`** in the chat input box (without modifying active input text) to
 focus the conversation transcript and select individual user/assistant messages:
 
 - `j` / `k` or `Down` / `Up` — Move selection between messages (`g`/`G` for first/last).
+- `y` — Copy the selected message text cleanly to the clipboard (using configured `clipboard_command`, or auto-detected `wl-copy`/`xclip`/`xsel`/`pbcopy`, plus OSC 52) without gutters, frames, or scrollbars.
 - `f` — Fork a new child session up to and including the selected message.
 - `x` or `Space` — Toggle excluding the selected message from agent context (rebuilds the ACP session before the next prompt).
 - `d` — Delete the selected message from the session and SQLite history (rebuilds the ACP session before the next prompt).
@@ -117,7 +118,7 @@ focus the conversation transcript and select individual user/assistant messages:
   `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/agent [name]`, `/mode [id]`,
-  `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/repo`,
-  `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`,
-  `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan` or
-  `/compact`) is forwarded to the ACP agent.
+  `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/copy [code]`,
+  `/repo`, `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`,
+  `/memory`, `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan`
+  or `/compact`) is forwarded to the ACP agent.

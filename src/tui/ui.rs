@@ -56,7 +56,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     render_transcript(frame, chunks[0], app);
     if app.chat_focus == ChatFocus::Transcript {
-        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  Tab/Esc:input) ";
+        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  Tab/Esc:input) ";
         let pad = "─".repeat((chunks[1].width as usize).saturating_sub(label.chars().count()));
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -835,7 +835,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from(format!("  {:<24} {}", kb.agent_picker.display_joined(), "Open ACP agent selector")),
                     Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
                     Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
-                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, f:fork, x:exclude, d:delete)")),
+                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, y:copy, f:fork, x:exclude, d:delete)")),
                     Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
                     Line::default(),
                     Line::from(Span::styled(
@@ -885,8 +885,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  /tag [+|-tag ...]    Show or update tags for current session"),
                     Line::from("  /fork                Branch current session into a child thread"),
                     Line::from("  /sessions /memory    Switch to Sessions or Memories Index"),
-                    Line::from("  /clear               Clear chat transcript"),
-                    Line::from("  /quit | /exit        Exit devacp"),
+                    Line::from("  /copy [code]         Copy last reply (or its last code block)"),
+                    Line::from("  /clear | /quit       Clear chat transcript or exit devacp"),
                     Line::default(),
                     Line::from(Span::styled(
                         "Embedded devacp-repo MCP Tools (attached automatically):",

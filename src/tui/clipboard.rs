@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use crate::config::ClipboardCommand;
+use crate::sanitize::sanitize_single_line;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_OSC52_BYTES: usize = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemClipboardResult {
+    pub backend: Option<String>,
+    pub error: Option<String>,
+}
+
+const BASE64_TABLE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Encode arbitrary bytes using standard RFC 4648 Base64 with `=` padding.
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(BASE64_TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Format an OSC 52 terminal clipboard escape sequence, enforcing [`MAX_OSC52_BYTES`].
+pub fn format_osc52_sequence(text: &str) -> Option<String> {
+    if text.len() > MAX_OSC52_BYTES {
+        return None;
+    }
+    Some(format!("\x1b]52;c;{}\x07", base64_encode(text.as_bytes())))
+}
+
+/// Emit an OSC 52 clipboard sequence directly to `stdout` (useful over SSH/tmux).
+pub fn write_osc52_stdout(text: &str) -> bool {
+    let Some(seq) = format_osc52_sequence(text) else {
+        return false;
+    };
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(seq.as_bytes()).is_ok() && stdout.flush().is_ok()
+}
+
+fn system_clipboard_candidates() -> Vec<(&'static str, &'static [&'static str])> {
+    if cfg!(target_os = "macos") {
+        return vec![("pbcopy", &[])];
+    }
+
+    let mut out = Vec::new();
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+
+    if has_wayland {
+        out.push(("wl-copy", &[][..]));
+    }
+    if has_x11 {
+        out.push(("xclip", &["-selection", "clipboard"][..]));
+        out.push(("xsel", &["--clipboard", "--input"][..]));
+    }
+    out
+}
+
+fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(), String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("stdin write failed: {e}"));
+        }
+        drop(stdin);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("exited with status {status}"));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    // Clipboard holders such as xclip fork/stay resident to serve X11 selections.
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(format!("wait failed: {e}")),
+        }
+    }
+}
+
+/// Attempt to copy `text` via configured `clipboard_command` (if set) or auto-detected tools.
+pub fn try_system_clipboard(
+    text: &str,
+    configured: Option<&ClipboardCommand>,
+) -> SystemClipboardResult {
+    if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
+        return SystemClipboardResult::default();
+    }
+
+    if let Some(cmd) = configured {
+        return match run_clipboard_command(&cmd.program, &cmd.args, text) {
+            Ok(()) => SystemClipboardResult {
+                backend: Some(sanitize_single_line(&cmd.program)),
+                error: None,
+            },
+            Err(e) => SystemClipboardResult {
+                backend: None,
+                error: Some(sanitize_single_line(&format!(
+                    "clipboard_command '{}' failed: {e}",
+                    cmd.program
+                ))),
+            },
+        };
+    }
+
+    for (cmd, args) in system_clipboard_candidates() {
+        let owned_args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        if run_clipboard_command(cmd, &owned_args, text).is_ok() {
+            return SystemClipboardResult {
+                backend: Some(cmd.to_string()),
+                error: None,
+            };
+        }
+    }
+
+    SystemClipboardResult::default()
+}
+
+fn format_byte_size(bytes: usize) -> String {
+    if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_copy_summary(
+    label: &str,
+    text: &str,
+    sys: &SystemClipboardResult,
+    osc52_ok: bool,
+) -> Result<String, String> {
+    let lines = text.lines().count().max(1);
+    let size = format_byte_size(text.len());
+    let via = match (sys.backend.as_deref(), osc52_ok) {
+        (Some(backend), true) => format!("{backend} + OSC 52"),
+        (Some(backend), false) => backend.to_string(),
+        (None, true) => "OSC 52".to_string(),
+        (None, false) => {
+            if let Some(ref err) = sys.error {
+                return Err(format!("Copy failed ({label}, {size}): {err}."));
+            }
+            if text.len() > MAX_OSC52_BYTES {
+                return Err(format!(
+                    "Copy failed ({label}, {size}): no system clipboard tool available and text exceeds OSC 52 limit ({MAX_OSC52_BYTES} B)."
+                ));
+            }
+            return Err(format!(
+                "Copy failed ({label}): no clipboard tool or terminal stdout available."
+            ));
+        }
+    };
+    let mut msg = format!("Copied {label} ({lines} lines, {size}) via {via}.");
+    if let Some(ref err) = sys.error {
+        msg.push_str(&format!(" ({err})"));
+    }
+    Ok(msg)
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/tui_clipboard.rs"]
+mod tests;

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+
+#[test]
+fn encodes_rfc4648_base64_and_utf8() {
+    assert_eq!(base64_encode(b""), "");
+    assert_eq!(base64_encode(b"f"), "Zg==");
+    assert_eq!(base64_encode(b"fo"), "Zm8=");
+    assert_eq!(base64_encode(b"foo"), "Zm9v");
+    assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+    assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+    assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    assert_eq!(base64_encode("Привет".as_bytes()), "0J/RgNC40LLQtdGC");
+}
+
+#[test]
+fn formats_osc52_and_enforces_size_limit() {
+    let seq = format_osc52_sequence("hello").expect("small text fits");
+    assert_eq!(seq, "\x1b]52;c;aGVsbG8=\x07");
+
+    let oversized = "x".repeat(MAX_OSC52_BYTES + 1);
+    assert!(format_osc52_sequence(&oversized).is_none());
+}
+
+#[test]
+fn formats_copy_summary_across_backends() {
+    assert_eq!(
+        format_copy_summary(
+            "selected message",
+            "a\nb\nc",
+            &SystemClipboardResult {
+                backend: Some("wl-copy".into()),
+                error: None,
+            },
+            true,
+        )
+        .unwrap(),
+        "Copied selected message (3 lines, 5 B) via wl-copy + OSC 52."
+    );
+    assert_eq!(
+        format_copy_summary(
+            "last code block",
+            "fn main() {}",
+            &SystemClipboardResult::default(),
+            true,
+        )
+        .unwrap(),
+        "Copied last code block (1 lines, 12 B) via OSC 52."
+    );
+    assert!(
+        format_copy_summary(
+            "selected message",
+            "hello",
+            &SystemClipboardResult::default(),
+            false,
+        )
+        .unwrap_err()
+        .contains("Copy failed (selected message)")
+    );
+    let failed_configured = SystemClipboardResult {
+        backend: None,
+        error: Some("clipboard_command 'bad' failed: spawn failed".into()),
+    };
+    assert_eq!(
+        format_copy_summary("selected message", "hello", &failed_configured, true).unwrap(),
+        "Copied selected message (1 lines, 5 B) via OSC 52. (clipboard_command 'bad' failed: spawn failed)"
+    );
+    assert!(
+        format_copy_summary("selected message", "hello", &failed_configured, false)
+            .unwrap_err()
+            .contains("clipboard_command 'bad' failed")
+    );
+    let oversized = "x".repeat(MAX_OSC52_BYTES + 1);
+    assert!(
+        format_copy_summary(
+            "last message",
+            &oversized,
+            &SystemClipboardResult::default(),
+            false,
+        )
+        .unwrap_err()
+        .contains("exceeds OSC 52 limit")
+    );
+}
+
+#[test]
+fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_path = dir.path().join("captured.txt");
+    let script_path = dir.path().join("clip.py");
+    std::fs::write(
+        &script_path,
+        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())\n",
+    )
+    .unwrap();
+
+    let cmd = ClipboardCommand {
+        program: "python3".into(),
+        args: vec![
+            script_path.to_string_lossy().into_owned(),
+            out_path.to_string_lossy().into_owned(),
+        ],
+    };
+    let payload = "diff --git a/x b/x\n+Привет мир\n";
+    let res = try_system_clipboard(payload, Some(&cmd));
+    assert_eq!(res.backend.as_deref(), Some("python3"));
+    assert!(res.error.is_none(), "err: {:?}", res.error);
+    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), payload);
+
+    let missing = ClipboardCommand {
+        program: "definitely-nonexistent-clipboard-bin-xyz".into(),
+        args: vec![],
+    };
+    let fail_res = try_system_clipboard(payload, Some(&missing));
+    assert!(fail_res.backend.is_none());
+    assert!(
+        fail_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("clipboard_command 'definitely-nonexistent-clipboard-bin-xyz' failed"))
+    );
+}
