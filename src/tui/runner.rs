@@ -25,6 +25,7 @@ use crate::tui::clipboard;
 use crate::tui::editor;
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::markdown::extract_last_code_block;
+use crate::tui::pipe;
 use crate::tui::ui;
 use crate::util::truncate_chars;
 use anyhow::Result;
@@ -153,6 +154,11 @@ struct RuntimeBootMsg {
     result: std::result::Result<RepoRuntime, String>,
 }
 
+struct PipeDoneMsg {
+    session_id: Option<String>,
+    summary: String,
+}
+
 struct RuntimeManager {
     state: RuntimeState,
     generation: u64,
@@ -165,6 +171,7 @@ struct RuntimeManager {
     store_ctx: Option<McpStoreContext>,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+    pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
     pending_action: Option<PendingChatAction>,
 }
 
@@ -180,6 +187,7 @@ impl RuntimeManager {
         store_ctx: Option<McpStoreContext>,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+        pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
     ) -> Self {
         Self {
             state: RuntimeState::Idle,
@@ -193,6 +201,7 @@ impl RuntimeManager {
             store_ctx,
             config_path,
             boot_tx,
+            pipe_tx,
             pending_action: None,
         }
     }
@@ -450,6 +459,7 @@ pub async fn run_tui(
 ) -> Result<()> {
     let store = SessionStore::from_config(&sess_opts.config)?;
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
+    let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
 
     let mut resumed_loaded: Option<(LoadedSession, Option<RepoContext>)> = None;
     let mut initial_app = match &sess_opts.start {
@@ -568,6 +578,7 @@ pub async fn run_tui(
         mcp_store_ctx,
         sess_opts.config_path.clone(),
         boot_tx,
+        pipe_tx,
     );
     let mut logger: Option<SessionLogger> = None;
 
@@ -633,6 +644,7 @@ pub async fn run_tui(
         &mut initial_app,
         &mut runtime_mgr,
         &mut boot_rx,
+        &mut pipe_rx,
         &store,
         &mut logger,
         &sess_opts.config,
@@ -702,6 +714,7 @@ async fn event_loop(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
+    pipe_rx: &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
@@ -736,6 +749,13 @@ async fn event_loop(
                         sess_cfg,
                         initial_mode,
                     ).await;
+                }
+            }
+            maybe_pipe = pipe_rx.recv() => {
+                if let Some(msg) = maybe_pipe
+                    && (msg.session_id.is_none() || msg.session_id == app.devacp_session_id)
+                {
+                    app.items.push(ChatItem::SystemNotice(msg.summary));
                 }
             }
             maybe_ev = recv_acp_event(&mut runtime_mgr.state) => {
@@ -1234,6 +1254,7 @@ fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
     };
     app.pending_replay_context = None;
     app.chat_focus = ChatFocus::Input;
+    app.close_pipe_prompt();
     app.selected_message_idx = None;
     app.needs_acp_rebuild = false;
     app.scroll_offset = 0;
@@ -1970,7 +1991,7 @@ async fn handle_chat_key(
                     LocalCommandOutcome::Clear => {
                         flush_unlogged_items(app, logger);
                         app.items.clear();
-                        app.chat_focus = ChatFocus::Input;
+                        app.exit_transcript_focus();
                         app.selected_message_idx = None;
                         app.scroll_offset = 0;
                         app.auto_scroll = true;
@@ -2280,6 +2301,11 @@ async fn handle_transcript_key(
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
 ) -> Option<ExternalEditTarget> {
+    if app.pipe_prompt.is_some() {
+        handle_pipe_prompt_key(app, runtime_mgr, key);
+        return None;
+    }
+
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
             KeyAction::QuitOrCancel => return None,
@@ -2352,6 +2378,20 @@ async fn handle_transcript_key(
             } else {
                 app.items.push(ChatItem::SystemNotice(
                     "Nothing selected to copy.".to_string(),
+                ));
+            }
+        }
+        KeyCode::Char('|') => {
+            let has_text = app
+                .selected_message_idx
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+                .is_some();
+            if has_text {
+                app.open_pipe_prompt();
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to pipe.".to_string(),
                 ));
             }
         }
@@ -3081,6 +3121,110 @@ fn apply_agent_selection(
     app.usage_used = 0;
     app.usage_size = 0;
     app.message_format = msg_format;
+}
+
+fn handle_pipe_prompt_key(app: &mut AppState, runtime_mgr: &RuntimeManager, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.close_pipe_prompt();
+        }
+        KeyCode::Up => {
+            app.pipe_history_up();
+        }
+        KeyCode::Down => {
+            app.pipe_history_down();
+        }
+        KeyCode::Enter => {
+            let raw_cmd = app
+                .pipe_prompt
+                .as_ref()
+                .map(|b| b.text.clone())
+                .unwrap_or_default();
+            app.close_pipe_prompt();
+            let trimmed = raw_cmd.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            if raw_cmd.chars().any(char::is_control) {
+                app.items.push(ChatItem::SystemNotice(
+                    "Pipe command contains disallowed control characters.".to_string(),
+                ));
+                return;
+            }
+            app.record_pipe_history(&trimmed);
+            let Some(text) = app
+                .selected_message_idx
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+            else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to pipe.".to_string(),
+                ));
+                return;
+            };
+            if text.len() > pipe::MAX_PIPE_INPUT_BYTES {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Cannot pipe message: content exceeds {} byte limit.",
+                    pipe::MAX_PIPE_INPUT_BYTES
+                )));
+                return;
+            }
+            let cwd = app.repo.root.clone();
+            let session_id = app.devacp_session_id.clone();
+            let tx = runtime_mgr.pipe_tx.clone();
+            tokio::spawn(async move {
+                let outcome =
+                    pipe::pipe_text_to_shell(&trimmed, &text, &cwd, pipe::PIPE_TIMEOUT).await;
+                let summary = pipe::format_pipe_summary(&outcome);
+                let _ = tx.send(PipeDoneMsg {
+                    session_id,
+                    summary,
+                });
+            });
+        }
+        KeyCode::Left => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.move_left();
+            }
+        }
+        KeyCode::Right => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.move_right();
+            }
+        }
+        KeyCode::Home => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.move_home();
+            }
+        }
+        KeyCode::End => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.move_end();
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.backspace();
+            }
+            app.pipe_history_idx = None;
+        }
+        KeyCode::Delete => {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.delete_char();
+            }
+            app.pipe_history_idx = None;
+        }
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            if let Some(buf) = app.pipe_prompt.as_mut() {
+                buf.insert_char(c);
+            }
+            app.pipe_history_idx = None;
+        }
+        _ => {}
+    }
 }
 
 fn report_agent_switch_msg(app: &mut AppState, msg: String) {

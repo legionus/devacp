@@ -47,7 +47,7 @@ Core requirements for protecting the boundary between `devacp` and the agent:
    - All paths passed by an agent to MCP tools must be normalized and verified to reside within `repo.root` after resolving symlinks (`canonicalize` of the target or its nearest existing ancestor).
    - Direct access to `.git/` internals (e.g., `.git/config`, which may hold tokens or secrets, `.git/HEAD`, etc.) via file and search tools is forbidden.
 2. **Command & Argument Injection Defense:**
-   - External commands must never be spawned through a shell (`sh -c`); arguments must always be passed as an argument list (`Command::args`).
+   - External commands must never be spawned through a shell (`sh -c`); arguments must always be passed as an argument list (`Command::args`). The sole permitted exception is the explicit interactive user-typed pipe command (`|` in Transcript mode), where the command string originates strictly from manual keyboard input (never from an agent or config), message content is delivered exclusively via `stdin`, and captured output is bounded, sanitized, and timeout-limited.
    - Any git revisions or parameters supplied by an agent must be validated (disallowing leading `-`, whitespace, NUL, and control characters); positional paths must be separated with `--`, and `git diff` / `git show` must pass `--no-ext-diff` and `--no-textconv`.
 3. **Terminal Output Sanitization:**
    - All strings originating from an agent (responses, thoughts, tool call titles/arguments/outputs, session titles, permission requests, `stderr`) must be stripped of ANSI CSI/OSC/control/escape sequences before entering TUI state (terminal injection / UI spoofing defense).

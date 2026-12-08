@@ -634,7 +634,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert!(full.contains("stale answer"), "got: {full}");
     assert!(full.contains("line two"), "got: {full}");
     assert!(
-        full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy"),
+        full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe"),
         "got: {full}"
     );
     // All lines of the selected message have default yellow gutter, no ▶ symbol
@@ -642,6 +642,18 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         assert_eq!(buf[(0, y)].symbol(), " ");
         assert_eq!(buf[(0, y)].bg, Color::Yellow);
     }
+
+    // Inline Pipe prompt replaces bottom bar while keeping cursor inside command field
+    app.open_pipe_prompt();
+    if let Some(pbuf) = app.pipe_prompt.as_mut() {
+        pbuf.set_text("cat > /tmp/z".into());
+    }
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let pipe_row = row_text(terminal.backend().buffer(), 13);
+    assert!(pipe_row.starts_with("Pipe to: cat > /tmp/z"), "got: {pipe_row}");
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!((cursor.x, cursor.y), (9 + "cat > /tmp/z".len() as u16, 13));
+    app.close_pipe_prompt();
 
     // Custom selected_gutter theme override applies to both gutter and transcript divider
     app.theme = toml::from_str("selected_gutter = \"magenta\"").unwrap();

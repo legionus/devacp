@@ -59,6 +59,7 @@ fn test_runtime_and_app(
     app.available_agents = agent_options_from_presets(&catalog);
 
     let (boot_tx, boot_rx) = mpsc::unbounded_channel();
+    let (pipe_tx, _pipe_rx) = mpsc::unbounded_channel();
     let store_ctx = Some(McpStoreContext {
         store: store.clone(),
         sessions_enabled: true,
@@ -80,6 +81,7 @@ fn test_runtime_and_app(
         store_ctx,
         None,
         boot_tx,
+        pipe_tx,
     );
 
     (tmp, store, app, runtime_mgr, None, boot_rx)

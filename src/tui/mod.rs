@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod editor;
 pub mod index;
 pub mod markdown;
+pub mod pipe;
 pub mod runner;
 pub mod syntax;
 pub mod ui;

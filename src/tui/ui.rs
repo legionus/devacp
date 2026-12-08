@@ -56,7 +56,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     render_transcript(frame, chunks[0], app);
     if app.chat_focus == ChatFocus::Transcript {
-        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  Tab/Esc:input) ";
+        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) ";
         let pad = "─".repeat((chunks[1].width as usize).saturating_sub(label.chars().count()));
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -70,7 +70,23 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
     render_input(frame, chunks[2], app);
     render_divider(frame, chunks[3], &app.theme);
-    render_status_bar(frame, chunks[4], app);
+    if app.chat_focus == ChatFocus::Transcript
+        && let Some(ref buf) = app.pipe_prompt
+    {
+        if let Some((cx, cy)) = render_editor_field_row(
+            frame,
+            chunks[4],
+            "Pipe to: ",
+            buf,
+            app.modal.is_none(),
+            "",
+            &app.theme,
+        ) {
+            frame.set_cursor_position((cx, cy));
+        }
+    } else {
+        render_status_bar(frame, chunks[4], app);
+    }
 }
 
 fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -835,7 +851,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from(format!("  {:<24} {}", kb.agent_picker.display_joined(), "Open ACP agent selector")),
                     Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
                     Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
-                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, y:copy, f:fork, x:exclude, d:delete)")),
+                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, y:copy, |:pipe, f:fork, x:exclude, d:delete)")),
                     Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
                     Line::default(),
                     Line::from(Span::styled(

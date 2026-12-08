@@ -454,6 +454,9 @@ pub struct AppState {
     pub cursor_chars: usize,
     pub input_history: Vec<String>,
     pub history_idx: Option<usize>,
+    pub pipe_prompt: Option<TextBuffer>,
+    pub pipe_history: Vec<String>,
+    pub pipe_history_idx: Option<usize>,
     pub modal: Option<ActiveModal>,
     pub should_quit: bool,
     msg_sanitizer: TerminalSanitizer,
@@ -624,6 +627,9 @@ impl AppState {
             cursor_chars: 0,
             input_history: Vec::new(),
             history_idx: None,
+            pipe_prompt: None,
+            pipe_history: Vec::new(),
+            pipe_history_idx: None,
             modal: None,
             should_quit: false,
             msg_sanitizer: TerminalSanitizer::new(),
@@ -702,6 +708,9 @@ impl AppState {
             cursor_chars: 0,
             input_history: Vec::new(),
             history_idx: None,
+            pipe_prompt: None,
+            pipe_history: Vec::new(),
+            pipe_history_idx: None,
             modal: None,
             should_quit: false,
             msg_sanitizer: TerminalSanitizer::new(),
@@ -811,32 +820,49 @@ impl AppState {
     }
 
     pub fn history_up(&mut self) {
-        if self.input_history.is_empty() {
-            return;
+        if let Some(val) = step_history(&self.input_history, &mut self.history_idx, true) {
+            self.input = val;
+            self.cursor_chars = self.input.chars().count();
         }
-        let next_idx = match self.history_idx {
-            None => self.input_history.len() - 1,
-            Some(0) => 0,
-            Some(i) => i - 1,
-        };
-        self.history_idx = Some(next_idx);
-        self.input = self.input_history[next_idx].clone();
-        self.cursor_chars = self.input.chars().count();
     }
 
     pub fn history_down(&mut self) {
-        let Some(idx) = self.history_idx else {
-            return;
-        };
-        if idx + 1 >= self.input_history.len() {
-            self.history_idx = None;
-            self.input.clear();
-            self.cursor_chars = 0;
-        } else {
-            let next_idx = idx + 1;
-            self.history_idx = Some(next_idx);
-            self.input = self.input_history[next_idx].clone();
+        if let Some(val) = step_history(&self.input_history, &mut self.history_idx, false) {
+            self.input = val;
             self.cursor_chars = self.input.chars().count();
+        }
+    }
+
+    pub fn open_pipe_prompt(&mut self) {
+        self.pipe_prompt = Some(TextBuffer::new(String::new()));
+        self.pipe_history_idx = None;
+    }
+
+    pub fn close_pipe_prompt(&mut self) {
+        self.pipe_prompt = None;
+        self.pipe_history_idx = None;
+    }
+
+    pub fn pipe_history_up(&mut self) {
+        if let Some(buf) = self.pipe_prompt.as_mut()
+            && let Some(val) = step_history(&self.pipe_history, &mut self.pipe_history_idx, true)
+        {
+            buf.set_text(val);
+        }
+    }
+
+    pub fn pipe_history_down(&mut self) {
+        if let Some(buf) = self.pipe_prompt.as_mut()
+            && let Some(val) = step_history(&self.pipe_history, &mut self.pipe_history_idx, false)
+        {
+            buf.set_text(val);
+        }
+    }
+
+    pub fn record_pipe_history(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() && self.pipe_history.last().map(String::as_str) != Some(trimmed) {
+            self.pipe_history.push(trimmed.to_string());
         }
     }
 
@@ -867,7 +893,7 @@ impl AppState {
         let indices = self.selectable_message_indices();
         if indices.is_empty() {
             self.selected_message_idx = None;
-            self.chat_focus = ChatFocus::Input;
+            self.exit_transcript_focus();
             return;
         }
         if let Some(cur) = self.selected_message_idx {
@@ -900,6 +926,7 @@ impl AppState {
 
     pub fn exit_transcript_focus(&mut self) {
         self.chat_focus = ChatFocus::Input;
+        self.close_pipe_prompt();
     }
 
     fn shift_selected_message(&mut self, delta: isize) {
@@ -1368,3 +1395,28 @@ fn buf_delete_char(text: &mut String, cursor_chars: usize) {
 #[cfg(test)]
 #[path = "../../tests/unit/tui_app.rs"]
 mod tests;
+
+fn step_history(history: &[String], idx: &mut Option<usize>, up: bool) -> Option<String> {
+    if history.is_empty() {
+        return None;
+    }
+    if up {
+        let next = match *idx {
+            None => history.len() - 1,
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        *idx = Some(next);
+        Some(history[next].clone())
+    } else {
+        let cur = (*idx)?;
+        if cur + 1 >= history.len() {
+            *idx = None;
+            Some(String::new())
+        } else {
+            let next = cur + 1;
+            *idx = Some(next);
+            Some(history[next].clone())
+        }
+    }
+}

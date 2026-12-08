@@ -71,6 +71,7 @@ focus the conversation transcript and select individual user/assistant messages:
 
 - `j` / `k` or `Down` / `Up` — Move selection between messages (`g`/`G` for first/last).
 - `y` — Copy the selected message text cleanly to the clipboard (using configured `clipboard_command`, or auto-detected `wl-copy`/`xclip`/`xsel`/`pbcopy`, plus OSC 52) without gutters, frames, or scrollbars.
+- `|` — Pipe the selected message text into a user-typed shell command (`sh -c`, e.g. `cat > /tmp/z` or `wc -l`) in the repository directory (`Up`/`Down` for pipe history, non-interactive with bounded output and a 30s timeout).
 - `f` — Fork a new child session up to and including the selected message.
 - `x` or `Space` — Toggle excluding the selected message from agent context (rebuilds the ACP session before the next prompt).
 - `d` — Delete the selected message from the session and SQLite history (rebuilds the ACP session before the next prompt).

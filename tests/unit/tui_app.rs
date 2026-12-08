@@ -371,3 +371,46 @@ fn copy_slash_command_and_item_copyable_text_work_cleanly() {
         Some("repo_search [search] (completed)\nin: q=foo\nout: bar")
     );
 }
+
+#[test]
+fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::assistant("hello".into()));
+    assert!(app.enter_transcript_focus());
+
+    app.open_pipe_prompt();
+    assert!(app.pipe_prompt.is_some());
+    app.record_pipe_history("wc -l");
+    app.record_pipe_history("cat > /tmp/z");
+    app.record_pipe_history("cat > /tmp/z");
+    assert_eq!(app.pipe_history, vec!["wc -l", "cat > /tmp/z"]);
+
+    app.pipe_history_up();
+    assert_eq!(
+        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        Some("cat > /tmp/z")
+    );
+    app.pipe_history_up();
+    assert_eq!(
+        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        Some("wc -l")
+    );
+    app.pipe_history_down();
+    assert_eq!(
+        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        Some("cat > /tmp/z")
+    );
+    app.pipe_history_down();
+    assert_eq!(app.pipe_prompt.as_ref().map(|b| b.text.as_str()), Some(""));
+
+    app.exit_transcript_focus();
+    assert!(app.pipe_prompt.is_none());
+}
