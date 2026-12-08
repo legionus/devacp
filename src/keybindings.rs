@@ -290,6 +290,7 @@ pub enum KeyAction {
     HistoryNext,
     ModePicker,
     ModelPicker,
+    AgentPicker,
     ToggleThoughts,
     SessionsIndex,
     ExternalEditor,
@@ -319,6 +320,8 @@ pub struct KeyBindings {
     pub mode_picker: KeyBindingList,
     #[serde(default = "default_model_picker")]
     pub model_picker: KeyBindingList,
+    #[serde(default = "default_agent_picker")]
+    pub agent_picker: KeyBindingList,
     #[serde(default = "default_toggle_thoughts")]
     pub toggle_thoughts: KeyBindingList,
     #[serde(default = "default_sessions_index")]
@@ -379,6 +382,10 @@ fn default_model_picker() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('o'), KeyModifiers::CONTROL)])
 }
 
+fn default_agent_picker() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('g'), KeyModifiers::CONTROL)])
+}
+
 fn default_toggle_thoughts() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
 }
@@ -405,6 +412,7 @@ impl Default for KeyBindings {
             history_next: default_history_next(),
             mode_picker: default_mode_picker(),
             model_picker: default_model_picker(),
+            agent_picker: default_agent_picker(),
             toggle_thoughts: default_toggle_thoughts(),
             sessions_index: default_sessions_index(),
             external_editor: default_external_editor(),
@@ -413,7 +421,7 @@ impl Default for KeyBindings {
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 14] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 15] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -426,6 +434,7 @@ impl KeyBindings {
             ("history_next", KeyAction::HistoryNext, &self.history_next),
             ("mode_picker", KeyAction::ModePicker, &self.mode_picker),
             ("model_picker", KeyAction::ModelPicker, &self.model_picker),
+            ("agent_picker", KeyAction::AgentPicker, &self.agent_picker),
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
             ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
             ("external_editor", KeyAction::ExternalEditor, &self.external_editor),

@@ -136,6 +136,10 @@ fn matches_key_events_accurately() {
         KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)),
         Some(KeyAction::ExternalEditor)
     );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+        Some(KeyAction::AgentPicker)
+    );
     assert_eq!(custom.toggle_thoughts.display_joined(), "(unbound)");
 }
 

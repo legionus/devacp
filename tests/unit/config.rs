@@ -69,15 +69,16 @@ fn parses_and_validates_keybindings_in_config() {
         r#"
 [keybindings]
 help = "F2"
-cancel = ["Esc", "Ctrl+G"]
+cancel = ["Esc", "Ctrl+Q"]
 "#,
     )
     .unwrap();
 
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert_eq!(cfg.keybindings.help.display_joined(), "F2");
-    assert_eq!(cfg.keybindings.cancel.display_joined(), "Esc / Ctrl+G");
+    assert_eq!(cfg.keybindings.cancel.display_joined(), "Esc / Ctrl+Q");
     assert_eq!(cfg.keybindings.mode_picker.display_joined(), "Ctrl+M");
+    assert_eq!(cfg.keybindings.agent_picker.display_joined(), "Ctrl+G");
 
     // Invalid key string in TOML fails cleanly
     let bad_key = tempfile::NamedTempFile::new().unwrap();

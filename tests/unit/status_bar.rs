@@ -115,6 +115,7 @@ fn sample_index_ctx() -> IndexStatusBarContext<'static> {
         sort: "threads",
         marked_delete: 0,
         limit_query: "",
+        agent_name: "opencode",
         agent_status: "idle",
         help_label: Some("F1"),
     }
@@ -129,7 +130,10 @@ fn parses_and_renders_index_status_bar_format() {
 
     let left: String = sections[0].iter().map(|s| s.content.as_ref()).collect();
     let right: String = sections[1].iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(left, " Sessions | All | 4 | sort:threads | agent:idle");
+    assert_eq!(
+        left,
+        " Sessions | All | 4 | sort:threads | agent:opencode (idle)"
+    );
     assert_eq!(right, " F1:help");
 
     ctx.mode = "Memories";
@@ -142,25 +146,25 @@ fn parses_and_renders_index_status_bar_format() {
     let left2: String = sections2[0].iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         left2,
-        " Memories | devacp | 0 | sort:date-desc | del:2 | limit:~t sqlite | agent:idle"
+        " Memories | devacp | 0 | sort:date-desc | del:2 | limit:~t sqlite | agent:opencode (idle)"
     );
 
     let cond_fmt =
-        IndexStatusBarFormat::parse("#{mode}:#{?messages,#{messages} items,empty}%=#{help_key}")
+        IndexStatusBarFormat::parse("#{mode} (#{agent}):#{?messages,#{messages} items,empty}%=#{help_key}")
             .unwrap();
     let c0: String = cond_fmt.render_sections(&ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert_eq!(c0, "Memories:empty");
+    assert_eq!(c0, "Memories (opencode):empty");
     ctx.messages = 3;
     let c3: String = cond_fmt.render_sections(&ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert_eq!(c3, "Memories:3 items");
+    assert_eq!(c3, "Memories (opencode):3 items");
 
-    for bad in ["#{ctx}", "#{spinner}", "#{bogus}", "#{?agent,a,b}"] {
+    for bad in ["#{ctx}", "#{spinner}", "#{bogus}", "#{?model,a,b}"] {
         assert!(
             IndexStatusBarFormat::parse(bad).is_err(),
             "expected error for invalid index format {bad:?}"

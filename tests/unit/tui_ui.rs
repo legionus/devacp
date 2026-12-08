@@ -491,7 +491,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
     let sess_status = row_text(terminal.backend().buffer(), 9);
     assert!(
-        sess_status.starts_with(" Sessions | All | 0 | sort:threads | agent:idle"),
+        sess_status.starts_with(" Sessions | All | 0 | sort:threads | agent:opencode (idle)"),
         "got: {sess_status}"
     );
     assert!(sess_status.ends_with(" F1:help"), "got: {sess_status}");
@@ -507,7 +507,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
     let mem_status = row_text(terminal.backend().buffer(), 9);
     assert!(
-        mem_status.starts_with(" Memories | All | 0 | sort:date-desc | agent:idle"),
+        mem_status.starts_with(" Memories | All | 0 | sort:date-desc | agent:opencode (idle)"),
         "got: {mem_status}"
     );
 
@@ -516,7 +516,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let back_status = row_text(terminal.backend().buffer(), 9);
     assert!(
-        back_status.starts_with(" Sessions | All | 0 | sort:threads | agent:idle"),
+        back_status.starts_with(" Sessions | All | 0 | sort:threads | agent:opencode (idle)"),
         "got: {back_status}"
     );
     app.index.set_mode(IndexMode::Memories);
@@ -746,4 +746,50 @@ fn renders_assistant_message_respecting_markdown_vs_raw_format() {
         .join("\n");
     assert!(raw_view.contains("# Heading"), "got:\n{raw_view}");
     assert!(raw_view.contains("**bold**"), "got:\n{raw_view}");
+}
+
+#[test]
+fn renders_agent_picker_modal_and_index_help_shortcut() {
+    use crate::status_bar::StatusBarConfig;
+    use crate::tui::app::AgentOption;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.available_agents = vec![
+        AgentOption {
+            name: "agy".into(),
+            command_summary: "agy acp".into(),
+        },
+        AgentOption {
+            name: "opencode".into(),
+            command_summary: "opencode acp".into(),
+        },
+    ];
+    app.open_agent_picker();
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let picker_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(picker_full.contains("Select Agent"), "got:\n{picker_full}");
+    assert!(picker_full.contains("* opencode — opencode acp"), "got:\n{picker_full}");
+    assert!(picker_full.contains("  agy — agy acp"), "got:\n{picker_full}");
+
+    app.modal = Some(ActiveModal::Help);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_full.contains("a / Ctrl+G"), "got:\n{help_full}");
 }

@@ -26,6 +26,7 @@ history_prev = "Up"
 history_next = "Down"
 mode_picker = "Ctrl+M"
 model_picker = "Ctrl+O"
+agent_picker = "Ctrl+G"
 toggle_thoughts = "Ctrl+T"
 sessions_index = "Ctrl+B"
 external_editor = "Ctrl+E"
@@ -77,11 +78,11 @@ modal_selected_fg = "black"
 #   #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
 #   #{cancel_key}, #{session}, #{thoughts}
 # Index variables: #{mode}, #{folder}, #{messages}, #{sort}, #{del}, #{limit},
-#   #{agent_status}, #{help}, #{help_key}
+#   #{agent}, #{agent_status}, #{help}, #{help_key}
 # Conditionals: #{?var,then,else} or #{?!var,then,else}; right-align separator: %=
 [status_bar]
 chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
-index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}"
+index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 
 # Client-side session logging and agent session cleanup.
 # Sessions, events, threads (parent_session_id), and FTS5 search index are stored

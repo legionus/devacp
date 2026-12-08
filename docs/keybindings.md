@@ -31,6 +31,7 @@ same normalized key combination.
 | `history_next` | `"Down"` | Next prompt in input history |
 | `mode_picker` | `"Ctrl+M"` | Open ACP mode selector popup |
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
+| `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
 | `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and mutt-style Sessions Index |
 | `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
@@ -81,6 +82,10 @@ focus the conversation transcript and select individual user/assistant messages:
 - **Navigation:** `j`/`k` or `Up`/`Down`, `PgUp`/`PgDn`, `g`/`Home`, `G`/`End`.
 - **Folders sidebar:** `Tab` switches focus between repository folders and
   the item list; `b` toggles the sidebar; `c` opens the Folder Picker modal.
+- **Agent switching:** `a` (or `agent_picker`, default `Ctrl+G`) opens the Agent
+  Picker modal to switch between configured `[agents.*]` presets without
+  restarting `devacp`. Opening a saved session from the Index automatically
+  switches to that session's recorded `last_agent` if the preset exists.
 - **Open / Create / Edit / Fork:** `Enter` opens the selected session (or
   Memory Viewer popup in Memories view, or activates the focused folder); `m`
   or `n` is context-dependent (`Sessions`: starts a new chat session;
@@ -106,13 +111,13 @@ focus the conversation transcript and select individual user/assistant messages:
 
 - **Permission popup:** `Up`/`Down` (or `k`/`j`) + `Enter`, number keys
   `1..9`, or `cancel` (`Esc`) to reject.
-- **Mode / Model / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
+- **Mode / Model / Agent / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
   apply, or `cancel` (`Esc`) to close.
 - **Memory viewer:** `Up`/`Down`/`j`/`k`/`PgUp`/`PgDn` to scroll,
   `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
-- **Local slash commands:** `/help`, `/mode [id]`, `/model [id]`, `/thoughts`,
-  `/message_format [markdown|raw]`, `/repo`, `/title <text>`,
-  `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`, `/clear`,
-  `/quit` (`/exit`). Any other `/command` (such as `/plan` or `/compact`) is
-  forwarded to the ACP agent.
+- **Local slash commands:** `/help`, `/agent [name]`, `/mode [id]`,
+  `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/repo`,
+  `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`,
+  `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan` or
+  `/compact`) is forwarded to the ACP agent.

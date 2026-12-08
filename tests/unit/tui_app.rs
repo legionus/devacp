@@ -274,3 +274,47 @@ fn message_format_slash_command_switches_between_markdown_and_raw() {
     ));
     assert_eq!(app.message_format, MessageFormat::Markdown);
 }
+
+#[test]
+fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/agent"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.index.status_flash.as_deref(),
+        Some("No agent presets configured.")
+    );
+
+    app.available_agents = vec![
+        AgentOption {
+            name: "agy".into(),
+            command_summary: "agy acp".into(),
+        },
+        AgentOption {
+            name: "opencode".into(),
+            command_summary: "opencode acp".into(),
+        },
+    ];
+    app.open_agent_picker();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::AgentPicker { selected: 1 })
+    ));
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/agent agy"),
+        LocalCommandOutcome::SwitchAgent(ref name) if name == "agy"
+    ));
+}

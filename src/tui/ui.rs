@@ -642,6 +642,28 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 theme,
             );
         }
+        ActiveModal::AgentPicker { selected } => {
+            let rows: Vec<String> = app
+                .available_agents
+                .iter()
+                .map(|a| {
+                    let mark = if a.name == app.agent_label { "*" } else { " " };
+                    format!("{mark} {} — {}", a.name, a.command_summary)
+                })
+                .collect();
+            render_picker_modal(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (60, 50),
+                    title: " Select Agent (Enter=switch, Esc=close) ",
+                    accent: theme.modal_mode.color(),
+                    selected: *selected,
+                },
+                rows,
+                theme,
+            );
+        }
         ActiveModal::FolderPicker { selected } => {
             let is_mem = app.index.mode == IndexMode::Memories;
             let total: usize = app
@@ -783,6 +805,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  l or /               Filter (~a ~r ~m ~t ~k ~s ~b, free text)"),
                     Line::from("  o                    Cycle sort order"),
                     Line::from("  c / Tab / b          Change folder / focus sidebar / toggle sidebar"),
+                    Line::from(format!("  a / {:<16} Switch ACP agent preset", kb.agent_picker.display_joined())),
                     Line::from(format!("  {:<20} Return to active chat session", kb.sessions_index.display_joined())),
                     Line::from(format!("  {:<20} Quit devacp", kb.quit_or_cancel.display_joined())),
                 ]
@@ -800,8 +823,16 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
                     Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
                     Line::from(format!("  {:<24} {}", scroll_label, "Scroll transcript")),
-                    Line::from(format!("  {:<24} {}", kb.mode_picker.display_joined(), "Open mode selector")),
-                    Line::from(format!("  {:<24} {}", kb.model_picker.display_joined(), "Open model selector")),
+                    Line::from(format!(
+                        "  {:<24} {}",
+                        format!(
+                            "{} / {}",
+                            kb.mode_picker.display_joined(),
+                            kb.model_picker.display_joined()
+                        ),
+                        "Open mode / model selector"
+                    )),
+                    Line::from(format!("  {:<24} {}", kb.agent_picker.display_joined(), "Open ACP agent selector")),
                     Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
                     Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
                     Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, f:fork, x:exclude, d:delete)")),
@@ -845,8 +876,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                         fg_style(help_color).add_modifier(Modifier::BOLD),
                     )),
                     Line::from("  /help              Show this help"),
-                    Line::from("  /mode [id]         Switch agent mode (or open picker)"),
-                    Line::from("  /model [id]        Switch model (or open picker)"),
+                    Line::from("  /agent [name]        Switch ACP agent (or open picker)"),
+                    Line::from("  /mode /model [id]    Switch mode or model (or open picker)"),
                     Line::from("  /thoughts            Toggle reasoning block visibility"),
                     Line::from("  /message_format [f]  Set message rendering ('markdown' or 'raw')"),
                     Line::from("  /repo                Show current git repo summary"),
@@ -1680,6 +1711,7 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         None => "All",
     });
     let limit_query = sanitize_single_line(&app.index.limit_query);
+    let agent_name = sanitize_single_line(&app.agent_label);
     let agent_status = sanitize_single_line(&app.agent_status);
     let help_label = app.keybindings.help.primary_label();
 
@@ -1690,6 +1722,7 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         sort: app.index.active_sort_label(),
         marked_delete: app.index.active_marked_count(),
         limit_query: &limit_query,
+        agent_name: &agent_name,
         agent_status: &agent_status,
         help_label: help_label.as_deref(),
     };

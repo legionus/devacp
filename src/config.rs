@@ -294,6 +294,7 @@ impl AppConfig {
         xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "config.toml"])
     }
 
+    #[cfg(test)]
     pub fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
         preset.message_format.unwrap_or(self.message_format)
     }

@@ -10,7 +10,7 @@ Default configuration:
 ```toml
 [status_bar]
 chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
-index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}"
+index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 ```
 
 Each variable automatically uses its corresponding color from `[theme]`, while
@@ -55,6 +55,7 @@ characters) are rejected at config load time.
 | `#{sort}` | Active sort order label (`threads`, `date-desc`, `key`, ...) | `status_model` |
 | `#{del}` | Count of items marked for deletion (empty/falsy when `0`) | `status_busy` |
 | `#{limit}` | Active `Limit` filter query (empty when no filter is active) | `status_mode` |
+| `#{agent}` | Active agent preset name (e.g. `opencode`, `agy`) | `status_agent` |
 | `#{agent_status}` | Background ACP agent status (`idle`, `connecting...`, `ready`, ...) | `status_agent` |
 | `#{help}` | `<help_key>:help` (or `/help` if `help` is unbound) | `status_help` |
 | `#{help_key}` | Primary key label for the `help` action (empty if unbound) | `status_help` |

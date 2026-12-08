@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::keybindings::KeyBindings;
+use crate::status_bar::StatusBarConfig;
+use crate::theme::Theme;
+
+fn test_presets() -> HashMap<String, AgentPreset> {
+    let mut map = HashMap::new();
+    map.insert(
+        "agy".into(),
+        AgentPreset {
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env: HashMap::new(),
+            message_format: Some(MessageFormat::Raw),
+        },
+    );
+    map.insert(
+        "opencode".into(),
+        AgentPreset {
+            command: "opencode".into(),
+            args: vec!["acp".into()],
+            env: HashMap::new(),
+            message_format: None,
+        },
+    );
+    map
+}
+
+fn test_runtime_and_app(
+    default_format: MessageFormat,
+) -> (
+    tempfile::TempDir,
+    SessionStore,
+    AppState,
+    RuntimeManager,
+    Option<SessionLogger>,
+    mpsc::UnboundedReceiver<RuntimeBootMsg>,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("sessions.db");
+    let store = SessionStore::open(db_path).unwrap();
+
+    let raw_presets = test_presets();
+    let active_preset = raw_presets["opencode"].clone();
+    let catalog = build_agent_catalog(raw_presets, "opencode", &active_preset);
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.message_format = default_format;
+    app.available_agents = agent_options_from_presets(&catalog);
+
+    let (boot_tx, boot_rx) = mpsc::unbounded_channel();
+    let store_ctx = Some(McpStoreContext {
+        store: store.clone(),
+        sessions_enabled: true,
+        memory: MemoryConfig::default(),
+        agent_label: "opencode".into(),
+    });
+    let runtime_mgr = RuntimeManager::new(
+        "opencode".into(),
+        active_preset,
+        catalog,
+        default_format,
+        TuiMcpOptions {
+            enabled: false,
+            transport: McpTransportMode::Auto,
+            bind: "127.0.0.1:0".into(),
+            advertise_url: None,
+        },
+        store_ctx,
+        None,
+        boot_tx,
+    );
+
+    (tmp, store, app, runtime_mgr, None, boot_rx)
+}
+
+#[test]
+fn builds_sorted_catalog_including_adhoc_agent() {
+    let adhoc = AgentPreset {
+        command: "/usr/local/bin/custom-acp".into(),
+        args: vec!["--stdio".into()],
+        env: HashMap::new(),
+        message_format: Some(MessageFormat::Raw),
+    };
+    let catalog = build_agent_catalog(test_presets(), "custom-acp", &adhoc);
+    let names: Vec<&str> = catalog.keys().map(String::as_str).collect();
+    assert_eq!(names, vec!["agy", "custom-acp", "opencode"]);
+    assert_eq!(catalog["custom-acp"].command, "/usr/local/bin/custom-acp");
+
+    let opts = agent_options_from_presets(&catalog);
+    assert_eq!(opts.len(), 3);
+    assert_eq!(opts[0].name, "agy");
+    assert_eq!(opts[0].command_summary, "agy acp");
+    assert_eq!(opts[1].command_summary, "/usr/local/bin/custom-acp --stdio");
+}
+
+#[test]
+fn resolves_saved_session_agent_cases() {
+    let adhoc = test_presets()["opencode"].clone();
+    let catalog = build_agent_catalog(test_presets(), "opencode", &adhoc);
+
+    assert_eq!(
+        resolve_saved_session_agent(None, "opencode", &catalog),
+        SavedAgentResolution::KeepCurrent
+    );
+    assert_eq!(
+        resolve_saved_session_agent(Some(""), "opencode", &catalog),
+        SavedAgentResolution::KeepCurrent
+    );
+    assert_eq!(
+        resolve_saved_session_agent(Some("opencode"), "opencode", &catalog),
+        SavedAgentResolution::KeepCurrent
+    );
+    assert_eq!(
+        resolve_saved_session_agent(Some("agy"), "opencode", &catalog),
+        SavedAgentResolution::SwitchTo("agy".into(), catalog["agy"].clone())
+    );
+    assert_eq!(
+        resolve_saved_session_agent(Some("deleted\x1b[31m-agent"), "opencode", &catalog),
+        SavedAgentResolution::MissingPreset("deleted-agent".into())
+    );
+}
+
+#[test]
+fn apply_agent_selection_updates_app_runtime_and_message_format() {
+    let (_tmp, _store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.current_mode = "build".into();
+    app.current_model = "big-pickle".into();
+    app.usage_used = 1234;
+    app.usage_size = 9999;
+
+    let agy_preset = runtime_mgr.presets["agy"].clone();
+    apply_agent_selection("agy", agy_preset, &mut app, &mut runtime_mgr);
+    assert_eq!(app.agent_label, "agy");
+    assert_eq!(app.agent_name, "agy");
+    assert_eq!(app.message_format, MessageFormat::Raw);
+    assert!(app.current_mode.is_empty());
+    assert!(app.current_model.is_empty());
+    assert_eq!(app.usage_used, 0);
+    assert_eq!(app.usage_size, 0);
+    assert_eq!(
+        runtime_mgr.store_ctx.as_ref().map(|c| c.agent_label.as_str()),
+        Some("agy")
+    );
+
+    let oc_preset = runtime_mgr.presets["opencode"].clone();
+    apply_agent_selection("opencode", oc_preset, &mut app, &mut runtime_mgr);
+    assert_eq!(app.agent_label, "opencode");
+    assert_eq!(app.message_format, MessageFormat::Markdown);
+}
+
+#[tokio::test]
+async fn switch_agent_preset_handles_index_guards_and_errors() {
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let sess_cfg = SessionsConfig::default();
+
+    // Unknown preset shows available names
+    switch_agent_preset(
+        "nonexistent",
+        &mut app,
+        &mut runtime_mgr,
+        &store,
+        &mut logger,
+        &sess_cfg,
+        None,
+    )
+    .await;
+    assert!(
+        app.index
+            .status_flash
+            .as_deref()
+            .is_some_and(|s| s.contains("Unknown agent preset 'nonexistent'") && s.contains("agy"))
+    );
+
+    // Already active agent is a no-op with clear feedback
+    switch_agent_preset(
+        "opencode",
+        &mut app,
+        &mut runtime_mgr,
+        &store,
+        &mut logger,
+        &sess_cfg,
+        None,
+    )
+    .await;
+    assert_eq!(
+        app.index.status_flash.as_deref(),
+        Some("Already using agent 'opencode'.")
+    );
+
+    // Index switch updates agent_label, clears detached chat state, and applies per-agent format
+    app.items.push(ChatItem::SystemNotice("old".into()));
+    app.devacp_session_id = Some("old-id".into());
+    switch_agent_preset(
+        "agy",
+        &mut app,
+        &mut runtime_mgr,
+        &store,
+        &mut logger,
+        &sess_cfg,
+        None,
+    )
+    .await;
+    assert_eq!(app.agent_label, "agy");
+    assert_eq!(app.message_format, MessageFormat::Raw);
+    assert!(app.items.is_empty());
+    assert!(app.devacp_session_id.is_none());
+    assert_eq!(
+        app.index.status_flash.as_deref(),
+        Some("Switched agent to 'agy'.")
+    );
+
+    // Chat generating guard blocks switching
+    app.view = AppView::Chat;
+    app.is_generating = true;
+    switch_agent_preset(
+        "opencode",
+        &mut app,
+        &mut runtime_mgr,
+        &store,
+        &mut logger,
+        &sess_cfg,
+        None,
+    )
+    .await;
+    assert_eq!(app.agent_label, "agy");
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(msg)) if msg.contains("Wait for generation to finish")
+    ));
+
+    // Read-only Chat switches label and message_format cleanly without spawning ACP
+    app.is_generating = false;
+    app.read_only = true;
+    switch_agent_preset(
+        "opencode",
+        &mut app,
+        &mut runtime_mgr,
+        &store,
+        &mut logger,
+        &sess_cfg,
+        None,
+    )
+    .await;
+    assert_eq!(app.agent_label, "opencode");
+    assert_eq!(app.message_format, MessageFormat::Markdown);
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(msg)) if msg.contains("read-only")
+    ));
+}

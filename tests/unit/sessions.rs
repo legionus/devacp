@@ -887,3 +887,46 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     let forked_still = store.load_session("2000-fork").unwrap();
     assert_eq!(forked_still.replay_turns.len(), 2);
 }
+
+#[test]
+fn session_exists_and_deferred_pending_tags_track_persistence() {
+    let (_tmp, store) = open_temp_store();
+    assert!(!store.session_exists("nonexistent"));
+    assert!(!store.session_exists("invalid id!"));
+
+    let params = CreateSessionParams {
+        id: "3000-def".into(),
+        parent_session_id: None,
+        repo_root: "/tmp/r".into(),
+        repo_name: "r".into(),
+        git_branch: "main".into(),
+        agent: "opencode".into(),
+        model: "m".into(),
+        mode: "build".into(),
+        acp_session_id: "acp-3".into(),
+        title: String::new(),
+        ts: 1000,
+    };
+    let mut logger = SessionLogger::create_deferred(&store, params).unwrap();
+    assert!(!store.session_exists("3000-def"));
+
+    let tags = logger
+        .modify_tags(&["alpha".into(), "beta".into()], &[])
+        .unwrap();
+    assert_eq!(tags, vec!["alpha", "beta"]);
+    assert_eq!(logger.pending_tags(), &["alpha", "beta"]);
+    assert!(!store.session_exists("3000-def"));
+
+    logger
+        .append(&SessionRecord::UserMessage {
+            ts: 1001,
+            text: "hello".into(),
+        })
+        .unwrap();
+    assert!(logger.is_persisted());
+    assert!(store.session_exists("3000-def"));
+    assert_eq!(
+        store.get_session_tags("3000-def").unwrap(),
+        vec!["alpha", "beta"]
+    );
+}

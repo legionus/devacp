@@ -632,6 +632,24 @@ impl SessionStore {
         Ok(())
     }
 
+    pub fn session_exists(&self, session_id: &str) -> bool {
+        if validate_session_id(session_id).is_err() {
+            return false;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT 1 FROM sessions WHERE id = ?1",
+            params![session_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
     pub fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<i64> {
         validate_session_id(session_id)?;
         let bounded = record.clone().bounded();
@@ -1995,6 +2013,10 @@ impl SessionLogger {
 
     pub fn is_persisted(&self) -> bool {
         self.pending_create.is_none()
+    }
+
+    pub fn pending_tags(&self) -> &[String] {
+        &self.pending_tags
     }
 
     pub fn append(&mut self, record: &SessionRecord) -> Result<Option<i64>> {

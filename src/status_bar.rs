@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
     " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}";
 pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
-    " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent_status}%= #{help}";
+    " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
 const MAX_PARSE_DEPTH: usize = 8;
 
@@ -84,6 +84,7 @@ pub enum IndexStatusVar {
     Sort,
     Del,
     Limit,
+    Agent,
     AgentStatus,
     Help,
     HelpKey,
@@ -98,6 +99,7 @@ impl IndexStatusVar {
             "sort" => Ok(Self::Sort),
             "del" => Ok(Self::Del),
             "limit" => Ok(Self::Limit),
+            "agent" => Ok(Self::Agent),
             "agent_status" => Ok(Self::AgentStatus),
             "help" => Ok(Self::Help),
             "help_key" => Ok(Self::HelpKey),
@@ -249,6 +251,7 @@ pub struct IndexStatusBarContext<'a> {
     pub sort: &'a str,
     pub marked_delete: usize,
     pub limit_query: &'a str,
+    pub agent_name: &'a str,
     pub agent_status: &'a str,
     pub help_label: Option<&'a str>,
 }
@@ -536,6 +539,10 @@ fn eval_index_var(
         IndexStatusVar::Limit => (
             ctx.limit_query.to_string(),
             fg_style(theme.status_mode.color()),
+        ),
+        IndexStatusVar::Agent => (
+            ctx.agent_name.to_string(),
+            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD),
         ),
         IndexStatusVar::AgentStatus => (
             ctx.agent_status.to_string(),

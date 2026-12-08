@@ -16,8 +16,8 @@ use crate::sessions::{
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{
-    ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome, MemoryEditorField,
-    MemoryEditorState,
+    ActiveModal, AgentOption, AppState, ChatFocus, ChatItem, LocalCommandOutcome,
+    MemoryEditorField, MemoryEditorState,
 };
 use crate::tui::editor;
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
@@ -37,6 +37,7 @@ use crossterm::terminal::{
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,7 +58,8 @@ pub struct TuiUiConfig {
     pub keybindings: crate::keybindings::KeyBindings,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
-    pub message_format: MessageFormat,
+    pub default_message_format: MessageFormat,
+    pub agents: BTreeMap<String, AgentPreset>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +78,7 @@ pub enum TuiStartMode {
     ResumeSession {
         repo: Option<RepoContext>,
         target: ResumeTarget,
+        explicit_agent_override: bool,
     },
 }
 
@@ -90,6 +93,7 @@ pub struct TuiSessionOptions {
 
 struct RepoRuntime {
     repo: RepoContext,
+    agent_label: String,
     client: Arc<AcpClient>,
     event_rx: mpsc::UnboundedReceiver<AcpEvent>,
     init: InitializeResult,
@@ -112,11 +116,11 @@ enum RuntimeState {
     Idle,
     Connecting {
         repo_root: PathBuf,
+        agent_label: String,
         generation: u64,
     },
     Ready(Box<RepoRuntime>),
     Error {
-        #[allow(dead_code)]
         repo_root: PathBuf,
         #[allow(dead_code)]
         message: String,
@@ -132,6 +136,10 @@ enum PendingChatAction {
     AttachExisting {
         loaded: Box<LoadedSession>,
     },
+    ContinueCurrentSession {
+        was_persisted: bool,
+        deferred_tags: Vec<String>,
+    },
 }
 
 struct RuntimeBootMsg {
@@ -143,7 +151,10 @@ struct RuntimeBootMsg {
 struct RuntimeManager {
     state: RuntimeState,
     generation: u64,
+    agent_label: String,
     preset: AgentPreset,
+    presets: BTreeMap<String, AgentPreset>,
+    default_message_format: MessageFormat,
     mcp_opts: TuiMcpOptions,
     store_ctx: Option<McpStoreContext>,
     config_path: Option<PathBuf>,
@@ -152,8 +163,12 @@ struct RuntimeManager {
 }
 
 impl RuntimeManager {
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        agent_label: String,
         preset: AgentPreset,
+        presets: BTreeMap<String, AgentPreset>,
+        default_message_format: MessageFormat,
         mcp_opts: TuiMcpOptions,
         store_ctx: Option<McpStoreContext>,
         config_path: Option<PathBuf>,
@@ -162,7 +177,10 @@ impl RuntimeManager {
         Self {
             state: RuntimeState::Idle,
             generation: 0,
+            agent_label,
             preset,
+            presets,
+            default_message_format,
             mcp_opts,
             store_ctx,
             config_path,
@@ -171,14 +189,40 @@ impl RuntimeManager {
         }
     }
 
+    fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
+        preset.message_format.unwrap_or(self.default_message_format)
+    }
+
+    fn set_active_agent(&mut self, label: String, preset: AgentPreset) {
+        self.agent_label = label.clone();
+        self.preset = preset;
+        if let Some(ctx) = self.store_ctx.as_mut() {
+            ctx.agent_label = label;
+        }
+    }
+
+    fn current_runtime_repo_root(&self) -> Option<PathBuf> {
+        match &self.state {
+            RuntimeState::Ready(rt) => Some(rt.repo.root.clone()),
+            RuntimeState::Connecting { repo_root, .. }
+            | RuntimeState::Error { repo_root, .. } => Some(repo_root.clone()),
+            RuntimeState::Idle => None,
+        }
+    }
+
     fn ready_for(&self, repo_root: &PathBuf) -> bool {
-        matches!(&self.state, RuntimeState::Ready(rt) if &rt.repo.root == repo_root)
+        matches!(
+            &self.state,
+            RuntimeState::Ready(rt)
+                if &rt.repo.root == repo_root && rt.agent_label == self.agent_label
+        )
     }
 
     fn connecting_for(&self, repo_root: &PathBuf) -> bool {
         matches!(
             &self.state,
-            RuntimeState::Connecting { repo_root: r, .. } if r == repo_root
+            RuntimeState::Connecting { repo_root: r, agent_label: a, .. }
+                if r == repo_root && a == &self.agent_label
         )
     }
 
@@ -238,8 +282,10 @@ impl RuntimeManager {
         self.generation += 1;
         let generation = self.generation;
         let repo_root = repo.root.clone();
+        let agent_label = self.agent_label.clone();
         self.state = RuntimeState::Connecting {
             repo_root: repo_root.clone(),
+            agent_label: agent_label.clone(),
             generation,
         };
         app.agent_status = "connecting...".to_string();
@@ -256,6 +302,7 @@ impl RuntimeManager {
         tokio::spawn(async move {
             let result = boot_repo_runtime(
                 repo,
+                agent_label,
                 &preset,
                 enabled,
                 transport,
@@ -274,9 +321,62 @@ impl RuntimeManager {
     }
 }
 
+pub(crate) fn build_agent_catalog(
+    agents: HashMap<String, AgentPreset>,
+    active_label: &str,
+    active_preset: &AgentPreset,
+) -> BTreeMap<String, AgentPreset> {
+    let mut catalog: BTreeMap<String, AgentPreset> = agents.into_iter().collect();
+    catalog.insert(active_label.to_string(), active_preset.clone());
+    catalog
+}
+
+fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>) -> Vec<AgentOption> {
+    presets
+        .iter()
+        .map(|(name, preset)| {
+            let cmd = if preset.args.is_empty() {
+                preset.command.clone()
+            } else {
+                format!("{} {}", preset.command, preset.args.join(" "))
+            };
+            AgentOption {
+                name: name.clone(),
+                command_summary: sanitize_single_line(&cmd),
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SavedAgentResolution {
+    KeepCurrent,
+    SwitchTo(String, AgentPreset),
+    MissingPreset(String),
+}
+
+fn resolve_saved_session_agent(
+    saved_agent: Option<&str>,
+    current_agent: &str,
+    presets: &BTreeMap<String, AgentPreset>,
+) -> SavedAgentResolution {
+    let Some(raw) = saved_agent else {
+        return SavedAgentResolution::KeepCurrent;
+    };
+    if raw.trim().is_empty() || raw == current_agent {
+        return SavedAgentResolution::KeepCurrent;
+    }
+    if let Some(preset) = presets.get(raw) {
+        SavedAgentResolution::SwitchTo(raw.to_string(), preset.clone())
+    } else {
+        SavedAgentResolution::MissingPreset(sanitize_single_line(raw))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn boot_repo_runtime(
     repo: RepoContext,
+    agent_label: String,
     preset: &AgentPreset,
     mcp_enabled: bool,
     mcp_transport: McpTransportMode,
@@ -315,6 +415,7 @@ async fn boot_repo_runtime(
 
     Ok(RepoRuntime {
         repo,
+        agent_label,
         client,
         event_rx,
         init,
@@ -333,8 +434,8 @@ async fn recv_acp_event(state: &mut RuntimeState) -> Option<AcpEvent> {
 }
 
 pub async fn run_tui(
-    agent_label: String,
-    preset: AgentPreset,
+    mut agent_label: String,
+    mut preset: AgentPreset,
     mcp_opts: TuiMcpOptions,
     ui_cfg: TuiUiConfig,
     sess_opts: TuiSessionOptions,
@@ -342,11 +443,12 @@ pub async fn run_tui(
     let store = SessionStore::from_config(&sess_opts.config)?;
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
 
+    let mut resumed_loaded: Option<(LoadedSession, Option<RepoContext>)> = None;
     let mut initial_app = match &sess_opts.start {
         TuiStartMode::Index { initial_repo } => AppState::new_standalone(
             initial_repo.clone(),
             sess_opts.cwd_repo.clone(),
-            agent_label,
+            agent_label.clone(),
             mcp_label_hint(&mcp_opts),
             ui_cfg.keybindings,
             ui_cfg.theme,
@@ -356,7 +458,7 @@ pub async fn run_tui(
             let mut app = AppState::new_standalone(
                 Some(repo.clone()),
                 sess_opts.cwd_repo.clone(),
-                agent_label,
+                agent_label.clone(),
                 mcp_label_hint(&mcp_opts),
                 ui_cfg.keybindings,
                 ui_cfg.theme,
@@ -367,7 +469,11 @@ pub async fn run_tui(
                 .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
             app
         }
-        TuiStartMode::ResumeSession { repo, target } => {
+        TuiStartMode::ResumeSession {
+            repo,
+            target,
+            explicit_agent_override,
+        } => {
             let repo_path = repo.as_ref().map(|r| r.root.as_path());
             let q = match target {
                 ResumeTarget::Latest => None,
@@ -375,11 +481,33 @@ pub async fn run_tui(
             };
             let id = store.resolve_session(repo_path, q)?;
             let loaded = store.load_session(&id)?;
-            let target_repo_ctx = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
+            let target_repo_ctx =
+                RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
+            let mut missing_agent_notice: Option<String> = None;
+
+            if !explicit_agent_override && target_repo_ctx.is_some() {
+                match resolve_saved_session_agent(
+                    loaded.last_agent.as_deref(),
+                    &agent_label,
+                    &ui_cfg.agents,
+                ) {
+                    SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
+                        agent_label = saved_name;
+                        preset = new_preset;
+                    }
+                    SavedAgentResolution::MissingPreset(missing) => {
+                        missing_agent_notice = Some(format!(
+                            "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
+                        ));
+                    }
+                    SavedAgentResolution::KeepCurrent => {}
+                }
+            }
+
             let mut app = AppState::new_standalone(
                 target_repo_ctx.clone().or_else(|| repo.clone()),
                 sess_opts.cwd_repo.clone(),
-                agent_label,
+                agent_label.clone(),
                 mcp_label_hint(&mcp_opts),
                 ui_cfg.keybindings,
                 ui_cfg.theme,
@@ -387,6 +515,9 @@ pub async fn run_tui(
             );
             app.view = AppView::Chat;
             populate_app_from_loaded(&mut app, &loaded);
+            if let Some(notice) = missing_agent_notice {
+                app.items.push(ChatItem::SystemNotice(notice));
+            }
             if target_repo_ctx.is_none() {
                 app.read_only = true;
                 app.agent_status = "read-only".to_string();
@@ -398,11 +529,15 @@ pub async fn run_tui(
                 app.items
                     .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
             }
+            resumed_loaded = Some((loaded, target_repo_ctx));
             app
         }
     };
 
-    initial_app.message_format = ui_cfg.message_format;
+    initial_app.message_format = preset
+        .message_format
+        .unwrap_or(ui_cfg.default_message_format);
+    initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
     initial_app.index.refresh(&store)?;
 
     let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
@@ -416,7 +551,10 @@ pub async fn run_tui(
         None
     };
     let mut runtime_mgr = RuntimeManager::new(
+        agent_label,
         preset,
+        ui_cfg.agents,
+        ui_cfg.default_message_format,
         mcp_opts,
         mcp_store_ctx,
         sess_opts.config_path.clone(),
@@ -453,15 +591,8 @@ pub async fn run_tui(
                 )
                 .await;
         }
-        TuiStartMode::ResumeSession { repo, target } => {
-            let repo_path = repo.as_ref().map(|r| r.root.as_path());
-            let q = match target {
-                ResumeTarget::Latest => None,
-                ResumeTarget::Id(id) => Some(id.as_str()),
-            };
-            let id = store.resolve_session(repo_path, q)?;
-            let loaded = store.load_session(&id)?;
-            if let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) {
+        TuiStartMode::ResumeSession { .. } => {
+            if let Some((loaded, Some(repo_ctx))) = resumed_loaded {
                 runtime_mgr.pending_action = Some(PendingChatAction::AttachExisting {
                     loaded: Box::new(loaded),
                 });
@@ -988,6 +1119,97 @@ async fn run_pending_chat_action(
             }
             let _ = app.index.refresh(store);
         }
+        PendingChatAction::ContinueCurrentSession {
+            was_persisted,
+            deferred_tags,
+        } => {
+            let sess = match rt
+                .client
+                .session_new(&rt.repo, rt.attached_servers.clone())
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Failed to create ACP session: {}",
+                        sanitize_single_line(&e.to_string())
+                    )));
+                    app.flushed_item_count = app.items.len();
+                    return;
+                }
+            };
+
+            app.attach_agent_session(
+                rt.repo.clone(),
+                &rt.init,
+                &sess,
+                rt.mcp_label.clone(),
+                rt.mcp_call_count.as_ref().map(Arc::clone),
+            );
+            if let Some(mode_id) = initial_mode
+                && apply_mode_selection(&rt.client, sess.session_id.clone(), mode_id.to_string())
+                    .await
+                    .is_ok()
+            {
+                app.current_mode = sanitize_single_line(mode_id);
+            }
+
+            app.pending_replay_context =
+                build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
+            app.needs_acp_rebuild = false;
+
+            if sess_cfg.enabled {
+                if was_persisted && let Some(ref sid) = app.devacp_session_id {
+                    let _ = store.attach_resume_meta(
+                        sid,
+                        &app.agent_label,
+                        &app.current_model,
+                        &app.current_mode,
+                        &sess.session_id,
+                        rt.repo.branch.as_deref().unwrap_or(""),
+                    );
+                    *logger = SessionLogger::from_existing(store, sid.clone()).ok();
+                } else if let Some(sid) = app
+                    .devacp_session_id
+                    .clone()
+                    .or_else(|| generate_session_id().ok())
+                {
+                    let params = CreateSessionParams {
+                        id: sid.clone(),
+                        parent_session_id: app.active_parent_session_id.clone(),
+                        repo_root: rt.repo.root.to_string_lossy().into_owned(),
+                        repo_name: rt.repo.repo_name(),
+                        git_branch: rt.repo.branch.clone().unwrap_or_default(),
+                        agent: app.agent_label.clone(),
+                        model: app.current_model.clone(),
+                        mode: app.current_mode.clone(),
+                        acp_session_id: sess.session_id.clone(),
+                        title: app.session_title.clone().unwrap_or_default(),
+                        ts: unix_now(),
+                    };
+                    if let Ok(mut l) = SessionLogger::create_deferred(store, params) {
+                        if !deferred_tags.is_empty() {
+                            let _ = l.modify_tags(&deferred_tags, &[]);
+                        }
+                        app.devacp_session_id = Some(sid);
+                        *logger = Some(l);
+                    }
+                }
+            }
+
+            let ctx_desc = if app.pending_replay_context.is_some() {
+                "context replay on next prompt"
+            } else {
+                "fresh agent context"
+            };
+            app.items.extend(app.connection_notices());
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Switched to agent {} ({ctx_desc}).",
+                app.agent_name
+            )));
+            app.flushed_item_count = app.items.len();
+            let _ = app.index.refresh(store);
+        }
     }
 }
 
@@ -1132,7 +1354,17 @@ async fn handle_key_event(
     }
 
     if app.modal.is_some() {
-        return handle_modal_key(app, runtime_mgr, key, store, logger, sess_cfg, mem_cfg).await;
+        return handle_modal_key(
+            app,
+            runtime_mgr,
+            key,
+            store,
+            logger,
+            sess_cfg,
+            mem_cfg,
+            initial_mode,
+        )
+        .await;
     }
 
     match app.view {
@@ -1223,6 +1455,10 @@ async fn handle_index_key(
         }
         return;
     }
+    if app.keybindings.agent_picker.matches(key) {
+        app.open_agent_picker();
+        return;
+    }
 
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => app.index.move_up(),
@@ -1250,6 +1486,9 @@ async fn handle_index_key(
         }
         KeyCode::Char('c') => {
             app.open_folder_picker();
+        }
+        KeyCode::Char('a') => {
+            app.open_agent_picker();
         }
         KeyCode::Char('1') => app.index.set_mode(IndexMode::Sessions),
         KeyCode::Char('2') => app.index.set_mode(IndexMode::Memories),
@@ -1545,20 +1784,51 @@ async fn open_existing_session(
         }
     };
 
-    // Fast path: returning to the already-active live session on the same runtime.
-    if app.devacp_session_id.as_deref() == Some(loaded.id.as_str())
-        && !app.session_id.is_empty()
-        && let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()))
-        && runtime_mgr.ready_for(&repo_ctx.root)
-    {
-        app.view = AppView::Chat;
-        return;
+    let repo_ctx_res = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path()));
+    let mut missing_agent_notice: Option<String> = None;
+
+    if let Ok(ref repo_ctx) = repo_ctx_res {
+        match resolve_saved_session_agent(
+            loaded.last_agent.as_deref(),
+            &runtime_mgr.agent_label,
+            &runtime_mgr.presets,
+        ) {
+            SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
+                runtime_mgr
+                    .close_active_session_and_shutdown(
+                        app,
+                        logger,
+                        sess_cfg.delete_agent_session_on_exit,
+                    )
+                    .await;
+                apply_agent_selection(&saved_name, new_preset, app, runtime_mgr);
+            }
+            SavedAgentResolution::MissingPreset(missing) => {
+                missing_agent_notice = Some(format!(
+                    "Saved session used agent '{missing}', which is not configured; continuing with '{}'.",
+                    app.agent_label
+                ));
+            }
+            SavedAgentResolution::KeepCurrent => {}
+        }
+
+        // Fast path: returning to the already-active live session on the same runtime & agent.
+        if app.devacp_session_id.as_deref() == Some(loaded.id.as_str())
+            && !app.session_id.is_empty()
+            && runtime_mgr.ready_for(&repo_ctx.root)
+        {
+            app.view = AppView::Chat;
+            return;
+        }
     }
 
     app.view = AppView::Chat;
     populate_app_from_loaded(app, &loaded);
+    if let Some(notice) = missing_agent_notice {
+        app.items.push(ChatItem::SystemNotice(notice));
+    }
 
-    let Ok(repo_ctx) = RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())) else {
+    let Ok(repo_ctx) = repo_ctx_res else {
         runtime_mgr
             .close_active_session_and_shutdown(
                 app,
@@ -1670,6 +1940,9 @@ async fn handle_chat_key(
             }
             KeyAction::ModelPicker => {
                 app.open_model_picker();
+            }
+            KeyAction::AgentPicker => {
+                app.open_agent_picker();
             }
             KeyAction::ScrollUp => app.scroll_up(10),
             KeyAction::ScrollDown => app.scroll_down(10),
@@ -1837,6 +2110,18 @@ async fn handle_chat_key(
                             ));
                         }
                     }
+                    LocalCommandOutcome::SwitchAgent(target_name) => {
+                        switch_agent_preset(
+                            &target_name,
+                            app,
+                            runtime_mgr,
+                            store,
+                            logger,
+                            sess_cfg,
+                            initial_mode,
+                        )
+                        .await;
+                    }
                     LocalCommandOutcome::ForwardToAgent(prompt_text) => {
                         if app.read_only {
                             app.items.push(ChatItem::SystemNotice(
@@ -1969,6 +2254,10 @@ async fn handle_transcript_key(
             }
             KeyAction::ModelPicker => {
                 app.open_model_picker();
+                return None;
+            }
+            KeyAction::AgentPicker => {
+                app.open_agent_picker();
                 return None;
             }
             KeyAction::ScrollUp => {
@@ -2291,6 +2580,7 @@ fn switch_to_index(
     app.view = AppView::Index;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_modal_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -2299,6 +2589,7 @@ async fn handle_modal_key(
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
+    initial_mode: Option<&str>,
 ) -> Option<ExternalEditTarget> {
     let mut modal = app.modal.take()?;
     let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
@@ -2415,6 +2706,35 @@ async fn handle_modal_key(
                         && !app.session_id.is_empty()
                     {
                         apply_model_selection(app, &client, model.model_id, logger).await;
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::AgentPicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.available_agents.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(agent) = app.available_agents.get(*selected).cloned() {
+                        switch_agent_preset(
+                            &agent.name,
+                            app,
+                            runtime_mgr,
+                            store,
+                            logger,
+                            sess_cfg,
+                            initial_mode,
+                        )
+                        .await;
                     }
                 }
                 _ => {
@@ -2675,6 +2995,143 @@ async fn apply_mode_selection(
         .map(|_| ())
 }
 
+fn apply_agent_selection(
+    label: &str,
+    preset: AgentPreset,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+) {
+    let msg_format = runtime_mgr.effective_message_format(&preset);
+    runtime_mgr.set_active_agent(label.to_string(), preset);
+    app.agent_label = label.to_string();
+    app.agent_name = sanitize_single_line(label);
+    app.agent_version.clear();
+    app.current_mode.clear();
+    app.available_modes.clear();
+    app.current_model.clear();
+    app.available_models.clear();
+    app.config_options.clear();
+    app.usage_used = 0;
+    app.usage_size = 0;
+    app.message_format = msg_format;
+}
+
+fn report_agent_switch_msg(app: &mut AppState, msg: String) {
+    if app.view == AppView::Index {
+        app.index.status_flash = Some(msg);
+    } else {
+        app.items.push(ChatItem::SystemNotice(msg));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn switch_agent_preset(
+    target_name: &str,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    _initial_mode: Option<&str>,
+) {
+    let target = target_name.trim();
+    let Some(new_preset) = runtime_mgr.presets.get(target).cloned() else {
+        let available: Vec<&str> = runtime_mgr.presets.keys().map(String::as_str).collect();
+        report_agent_switch_msg(
+            app,
+            format!(
+                "Unknown agent preset '{}'. Available: {}",
+                sanitize_single_line(target),
+                available.join(", ")
+            ),
+        );
+        return;
+    };
+
+    if target == runtime_mgr.agent_label {
+        report_agent_switch_msg(app, format!("Already using agent '{target}'."));
+        return;
+    }
+
+    if app.view == AppView::Chat && app.is_generating {
+        report_agent_switch_msg(
+            app,
+            "Wait for generation to finish or cancel before switching agent.".to_string(),
+        );
+        return;
+    }
+
+    if app.view == AppView::Index {
+        let active_repo = runtime_mgr
+            .current_runtime_repo_root()
+            .and_then(|root| RepoContext::discover(Some(&root)).ok());
+        runtime_mgr
+            .close_active_session_and_shutdown(
+                app,
+                logger,
+                sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+        apply_agent_selection(target, new_preset, app, runtime_mgr);
+        app.items.clear();
+        app.devacp_session_id = None;
+        app.session_title = None;
+        app.active_parent_session_id = None;
+        app.pending_replay_context = None;
+        app.needs_acp_rebuild = false;
+        app.flushed_item_count = 0;
+
+        if let Some(repo) = active_repo {
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo,
+                    app,
+                    logger,
+                    sess_cfg.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        app.index.status_flash = Some(format!("Switched agent to '{target}'."));
+        return;
+    }
+
+    if app.read_only {
+        apply_agent_selection(target, new_preset, app, runtime_mgr);
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Switched active agent to '{target}' (session is read-only)."
+        )));
+        return;
+    }
+
+    flush_unlogged_items(app, logger);
+    let was_persisted = app
+        .devacp_session_id
+        .as_deref()
+        .is_some_and(|sid| store.session_exists(sid));
+    let deferred_tags = logger
+        .as_ref()
+        .map(|l| l.pending_tags().to_vec())
+        .unwrap_or_default();
+    let repo = app.repo.clone();
+
+    runtime_mgr
+        .close_active_session_and_shutdown(app, logger, sess_cfg.delete_agent_session_on_exit)
+        .await;
+    apply_agent_selection(target, new_preset, app, runtime_mgr);
+    app.items.push(ChatItem::SystemNotice(format!(
+        "Switching ACP agent to '{target}'..."
+    )));
+    app.flushed_item_count = app.items.len();
+
+    runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
+        was_persisted,
+        deferred_tags,
+    });
+    runtime_mgr
+        .ensure_repo_connected(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
+        .await;
+}
+
 async fn apply_model_selection(
     app: &mut AppState,
     client: &Arc<AcpClient>,
@@ -2705,3 +3162,7 @@ async fn apply_model_selection(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/tui_runner.rs"]
+mod tests;

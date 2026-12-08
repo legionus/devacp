@@ -152,6 +152,9 @@ pub enum ActiveModal {
     ModelPicker {
         selected: usize,
     },
+    AgentPicker {
+        selected: usize,
+    },
     FolderPicker {
         selected: usize,
     },
@@ -351,6 +354,12 @@ impl MemoryEditorState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOption {
+    pub name: String,
+    pub command_summary: String,
+}
+
 pub enum LocalCommandOutcome {
     Handled,
     Clear,
@@ -359,6 +368,7 @@ pub enum LocalCommandOutcome {
     ForwardToAgent(String),
     SetMode(String),
     SetModel(String),
+    SwitchAgent(String),
     SetTitle(String),
     ModifyTags(String),
     ForkSession,
@@ -374,11 +384,10 @@ pub struct AppState {
     pub cwd_repo: Option<RepoContext>,
     pub active_parent_session_id: Option<String>,
     pub repo: RepoContext,
-    #[allow(dead_code)]
     pub agent_label: String,
     pub agent_name: String,
-    #[allow(dead_code)]
     pub agent_version: String,
+    pub available_agents: Vec<AgentOption>,
     pub session_id: String,
     pub devacp_session_id: Option<String>,
     pub session_title: Option<String>,
@@ -549,6 +558,7 @@ impl AppState {
             agent_label,
             agent_name: meta.agent_name,
             agent_version: meta.agent_version,
+            available_agents: Vec::new(),
             session_id: sess.session_id.clone(),
             devacp_session_id: None,
             session_title: None,
@@ -626,6 +636,7 @@ impl AppState {
             agent_label,
             agent_name: clean_agent,
             agent_version: String::new(),
+            available_agents: Vec::new(),
             session_id: String::new(),
             devacp_session_id: None,
             session_title: None,
@@ -1007,6 +1018,14 @@ impl AppState {
                     LocalCommandOutcome::SetModel(rest.to_string())
                 }
             }
+            "/agent" => {
+                if rest.is_empty() {
+                    self.open_agent_picker();
+                    LocalCommandOutcome::Handled
+                } else {
+                    LocalCommandOutcome::SwitchAgent(rest.to_string())
+                }
+            }
             _ => LocalCommandOutcome::ForwardToAgent(raw.to_string()),
         }
     }
@@ -1039,6 +1058,24 @@ impl AppState {
             .position(|m| m.model_id == self.current_model)
             .unwrap_or(0);
         self.modal = Some(ActiveModal::ModelPicker { selected });
+    }
+
+    pub fn open_agent_picker(&mut self) {
+        if self.available_agents.is_empty() {
+            let msg = "No agent presets configured.".to_string();
+            if self.view == AppView::Index {
+                self.index.status_flash = Some(msg);
+            } else {
+                self.items.push(ChatItem::SystemNotice(msg));
+            }
+            return;
+        }
+        let selected = self
+            .available_agents
+            .iter()
+            .position(|a| a.name == self.agent_label)
+            .unwrap_or(0);
+        self.modal = Some(ActiveModal::AgentPicker { selected });
     }
 
     pub fn apply_session_update(&mut self, update: SessionUpdate) {

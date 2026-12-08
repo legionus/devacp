@@ -41,8 +41,13 @@ env = { LOG_LEVEL = "warn" }
 You can also switch message rendering at runtime in Chat with
 `/message_format raw` or `/message_format markdown`.
 
-You can also override presets per run with `--agent <NAME>` or pass an ad-hoc
-command string via `--agent-cmd "<CMD>"`.
+You can override presets per run with `--agent <NAME>` or pass an ad-hoc
+command string via `--agent-cmd "<CMD>"`, or switch between configured presets at
+runtime from the TUI (`a` or `Ctrl+G` in the Sessions Index; `/agent [name]` or
+`Ctrl+G` in Chat, continuing the current conversation via context replay). When
+opening a saved session from the Index (or with `--resume` when `--agent` /
+`--agent-cmd` is not passed), `devacp` automatically switches to that session's
+recorded `last_agent` if the preset exists in the config.
 
 ## Embedded MCP Server (`[mcp]`)
 
