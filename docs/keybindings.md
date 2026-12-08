@@ -112,6 +112,7 @@ focus the conversation transcript and select individual user/assistant messages:
   `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/mode [id]`, `/model [id]`, `/thoughts`,
-  `/repo`, `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`,
-  `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan` or
-  `/compact`) is forwarded to the ACP agent.
+  `/message_format [markdown|raw]`, `/repo`, `/title <text>`,
+  `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`, `/clear`,
+  `/quit` (`/exit`). Any other `/command` (such as `/plan` or `/compact`) is
+  forwarded to the ACP agent.

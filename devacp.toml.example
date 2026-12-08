@@ -2,6 +2,7 @@
 # Copy to ./devacp.toml or ~/.config/devacp/config.toml
 
 default_agent = "agy"
+message_format = "markdown" # "markdown" or "raw"
 
 [mcp]
 enabled = true
@@ -101,6 +102,7 @@ max_memory_bytes = 16384
 [agents.agy]
 command = "agy"
 args = ["acp"]
+# message_format = "raw"
 
 [agents.gemini]
 command = "gemini"

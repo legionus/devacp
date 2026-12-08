@@ -9,6 +9,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageFormat {
+    #[default]
+    Markdown,
+    Raw,
+}
+
+impl MessageFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Raw => "raw",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "markdown" | "md" => Ok(Self::Markdown),
+            "raw" | "plain" | "text" => Ok(Self::Raw),
+            other => Err(anyhow!(
+                "Invalid message format '{other}': expected 'markdown' or 'raw'"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentPreset {
     pub command: String,
@@ -16,6 +43,8 @@ pub struct AgentPreset {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub message_format: Option<MessageFormat>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -135,6 +164,8 @@ pub struct AppConfig {
     #[serde(default = "default_agent_name")]
     pub default_agent: String,
     #[serde(default)]
+    pub message_format: MessageFormat,
+    #[serde(default)]
     pub mcp: McpConfig,
     #[serde(default)]
     pub keybindings: KeyBindings,
@@ -162,6 +193,7 @@ pub fn default_agents() -> HashMap<String, AgentPreset> {
             command: "agy".to_string(),
             args: vec!["acp".to_string()],
             env: HashMap::new(),
+            message_format: None,
         },
     );
     map.insert(
@@ -170,6 +202,7 @@ pub fn default_agents() -> HashMap<String, AgentPreset> {
             command: "gemini".to_string(),
             args: vec!["--acp".to_string()],
             env: HashMap::new(),
+            message_format: None,
         },
     );
     map.insert(
@@ -178,6 +211,7 @@ pub fn default_agents() -> HashMap<String, AgentPreset> {
             command: "opencode".to_string(),
             args: vec!["acp".to_string()],
             env: HashMap::new(),
+            message_format: None,
         },
     );
     map.insert(
@@ -186,6 +220,7 @@ pub fn default_agents() -> HashMap<String, AgentPreset> {
             command: "claude-acp".to_string(),
             args: vec![],
             env: HashMap::new(),
+            message_format: None,
         },
     );
     map.insert(
@@ -194,6 +229,7 @@ pub fn default_agents() -> HashMap<String, AgentPreset> {
             command: "codex-acp".to_string(),
             args: vec![],
             env: HashMap::new(),
+            message_format: None,
         },
     );
     map
@@ -203,6 +239,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             default_agent: default_agent_name(),
+            message_format: MessageFormat::default(),
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
@@ -257,6 +294,10 @@ impl AppConfig {
         xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "config.toml"])
     }
 
+    pub fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
+        preset.message_format.unwrap_or(self.message_format)
+    }
+
     pub fn resolve_agent(
         &self,
         agent_name: Option<&str>,
@@ -273,6 +314,7 @@ impl AppConfig {
                     command: command.clone(),
                     args: args.to_vec(),
                     env: HashMap::new(),
+                    message_format: None,
                 },
             ));
         }

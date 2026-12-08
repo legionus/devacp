@@ -28,12 +28,18 @@ sections:
 
 ```toml
 default_agent = "opencode"
+message_format = "markdown" # "markdown" (GFM) or "raw"
 
 [agents.custom]
 command = "my-agent"
 args = ["--acp"]
 env = { LOG_LEVEL = "warn" }
+# Optional per-agent override ("markdown" or "raw"):
+# message_format = "raw"
 ```
+
+You can also switch message rendering at runtime in Chat with
+`/message_format raw` or `/message_format markdown`.
 
 You can also override presets per run with `--agent <NAME>` or pass an ad-hoc
 command string via `--agent-cmd "<CMD>"`.

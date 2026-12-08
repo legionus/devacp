@@ -3,5 +3,6 @@
 pub mod app;
 pub mod editor;
 pub mod index;
+pub mod markdown;
 pub mod runner;
 pub mod ui;

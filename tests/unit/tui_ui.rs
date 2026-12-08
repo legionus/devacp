@@ -712,3 +712,38 @@ fn transcript_dividers_do_not_overlap_vertical_scrollbar() {
         );
     }
 }
+
+#[test]
+fn renders_assistant_message_respecting_markdown_vs_raw_format() {
+    use crate::config::MessageFormat;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items
+        .push(ChatItem::assistant("# Heading\n**bold**".into()));
+
+    let backend = TestBackend::new(60, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Markdown mode strips literal `# ` and `**` markers and styles content
+    app.message_format = MessageFormat::Markdown;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let md_view: String = (0..6)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!md_view.contains("# Heading"), "got:\n{md_view}");
+    assert!(!md_view.contains("**bold**"), "got:\n{md_view}");
+    assert!(md_view.contains("Heading"), "got:\n{md_view}");
+    assert!(md_view.contains("bold"), "got:\n{md_view}");
+
+    // Raw mode preserves literal Markdown syntax verbatim
+    app.message_format = MessageFormat::Raw;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let raw_view: String = (0..6)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(raw_view.contains("# Heading"), "got:\n{raw_view}");
+    assert!(raw_view.contains("**bold**"), "got:\n{raw_view}");
+}

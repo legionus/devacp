@@ -4,6 +4,7 @@ use crate::acp::protocol::{
     AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest,
     SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
 };
+use crate::config::MessageFormat;
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
@@ -398,6 +399,7 @@ pub struct AppState {
     pub status_bar: StatusBarConfig,
     pub is_generating: bool,
     pub show_thoughts: bool,
+    pub message_format: MessageFormat,
     pub tick: usize,
     pub items: Vec<ChatItem>,
     pub chat_focus: ChatFocus,
@@ -567,6 +569,7 @@ impl AppState {
             status_bar: StatusBarConfig::default(),
             is_generating: false,
             show_thoughts: true,
+            message_format: MessageFormat::Markdown,
             tick: 0,
             items,
             chat_focus: ChatFocus::Input,
@@ -643,6 +646,7 @@ impl AppState {
             status_bar,
             is_generating: false,
             show_thoughts: true,
+            message_format: MessageFormat::Markdown,
             tick: 0,
             items: Vec::new(),
             chat_focus: ChatFocus::Input,
@@ -942,6 +946,28 @@ impl AppState {
                     "Reasoning/thoughts visibility: {}",
                     if self.show_thoughts { "shown" } else { "hidden" }
                 )));
+                LocalCommandOutcome::Handled
+            }
+            "/message_format" => {
+                if rest.is_empty() {
+                    self.items.push(ChatItem::SystemNotice(format!(
+                        "Message format: {} (usage: `/message_format markdown` or `/message_format raw`)",
+                        self.message_format.as_str()
+                    )));
+                } else {
+                    match MessageFormat::parse(rest) {
+                        Ok(fmt) => {
+                            self.message_format = fmt;
+                            self.items.push(ChatItem::SystemNotice(format!(
+                                "Message format set to '{}'.",
+                                fmt.as_str()
+                            )));
+                        }
+                        Err(e) => {
+                            self.items.push(ChatItem::SystemNotice(e.to_string()));
+                        }
+                    }
+                }
                 LocalCommandOutcome::Handled
             }
             "/repo" => {

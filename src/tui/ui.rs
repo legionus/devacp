@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::config::MessageFormat;
 use crate::sanitize::sanitize_single_line;
 use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 #[cfg(test)]
@@ -10,6 +11,7 @@ use crate::tui::app::{
     compact_json_preview,
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
+use crate::tui::markdown::render_markdown_lines;
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -82,7 +84,7 @@ fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
     );
 }
 
-fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'static> {
+pub(super) fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'static> {
     let mut spans = Vec::with_capacity(2 + rest.len());
     match color {
         Some(c) => spans.push(Span::styled(" ", Style::default().bg(c))),
@@ -269,6 +271,14 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         lines.push(gutter_line(
                             Some(gutter),
                             vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                        ));
+                    }
+                } else if app.message_format == MessageFormat::Raw {
+                    let gutter = theme.agent_gutter.color();
+                    for l in wrap_plain_lines(text, width) {
+                        lines.push(gutter_line(
+                            Some(gutter),
+                            vec![Span::styled(l, fg_style(theme.agent_text.color()))],
                         ));
                     }
                 } else {
@@ -837,15 +847,15 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     Line::from("  /help              Show this help"),
                     Line::from("  /mode [id]         Switch agent mode (or open picker)"),
                     Line::from("  /model [id]        Switch model (or open picker)"),
-                    Line::from("  /thoughts          Toggle reasoning block visibility"),
-                    Line::from("  /repo              Show current git repo summary"),
-                    Line::from("  /title <text>      Set title for current session"),
-                    Line::from("  /tag [+|-tag ...]  Show or update tags for current session"),
-                    Line::from("  /fork              Branch current session into a child thread"),
-                    Line::from("  /sessions          Switch back to Sessions Index"),
-                    Line::from("  /memory            Switch to Memories Index"),
-                    Line::from("  /clear             Clear chat transcript"),
-                    Line::from("  /quit | /exit      Exit devacp"),
+                    Line::from("  /thoughts            Toggle reasoning block visibility"),
+                    Line::from("  /message_format [f]  Set message rendering ('markdown' or 'raw')"),
+                    Line::from("  /repo                Show current git repo summary"),
+                    Line::from("  /title <text>        Set title for current session"),
+                    Line::from("  /tag [+|-tag ...]    Show or update tags for current session"),
+                    Line::from("  /fork                Branch current session into a child thread"),
+                    Line::from("  /sessions /memory    Switch to Sessions or Memories Index"),
+                    Line::from("  /clear               Clear chat transcript"),
+                    Line::from("  /quit | /exit        Exit devacp"),
                     Line::default(),
                     Line::from(Span::styled(
                         "Embedded devacp-repo MCP Tools (attached automatically):",
@@ -1152,7 +1162,7 @@ fn cursor_xy(text: &str, cursor_chars: usize, width: usize) -> (usize, usize) {
     (x, y)
 }
 
-fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
     let w = width.max(10);
     let mut result = Vec::new();
     for raw_line in text.split('\n') {
@@ -1176,96 +1186,6 @@ fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
         }
     }
     result
-}
-
-fn render_markdown_lines(text: &str, width: usize, theme: &Theme, out: &mut Vec<Line<'static>>) {
-    let mut in_code_block = false;
-    let agent_gutter = theme.agent_gutter.color();
-    for raw_line in text.split('\n') {
-        let trimmed = raw_line.trim_start();
-        if trimmed.starts_with("```") {
-            in_code_block = !in_code_block;
-            out.push(gutter_line(
-                Some(agent_gutter),
-                vec![Span::styled(
-                    raw_line.to_string(),
-                    fg_style(theme.markdown_fence.color()),
-                )],
-            ));
-            continue;
-        }
-        if in_code_block {
-            for l in wrap_plain_lines(raw_line, width.saturating_sub(2)) {
-                out.push(gutter_line(
-                    Some(agent_gutter),
-                    vec![Span::styled(
-                        format!("│ {l}"),
-                        fg_style(theme.markdown_code.color()),
-                    )],
-                ));
-            }
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            for l in wrap_plain_lines(raw_line, width) {
-                out.push(gutter_line(
-                    Some(agent_gutter),
-                    vec![Span::styled(
-                        l,
-                        fg_style(theme.markdown_heading.color()).add_modifier(Modifier::BOLD),
-                    )],
-                ));
-            }
-            continue;
-        }
-        for l in wrap_plain_lines(raw_line, width) {
-            out.push(render_inline_markdown_line(&l, theme));
-        }
-    }
-}
-
-fn render_inline_markdown_line(line: &str, theme: &Theme) -> Line<'static> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut buf = String::new();
-    let chars: Vec<char> = line.chars().collect();
-    let mut i = 0usize;
-    let mut in_code = false;
-    let mut in_bold = false;
-
-    while i < chars.len() {
-        if chars[i] == '`' {
-            if !buf.is_empty() {
-                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold, theme));
-            }
-            in_code = !in_code;
-            i += 1;
-            continue;
-        }
-        if !in_code && i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
-            if !buf.is_empty() {
-                spans.push(styled_span(std::mem::take(&mut buf), in_code, in_bold, theme));
-            }
-            in_bold = !in_bold;
-            i += 2;
-            continue;
-        }
-        buf.push(chars[i]);
-        i += 1;
-    }
-    if !buf.is_empty() {
-        spans.push(styled_span(buf, in_code, in_bold, theme));
-    }
-    gutter_line(Some(theme.agent_gutter.color()), spans)
-}
-
-fn styled_span(text: String, in_code: bool, in_bold: bool, theme: &Theme) -> Span<'static> {
-    let mut style = fg_style(theme.agent_text.color());
-    if in_code {
-        style = fg_style(theme.markdown_code.color());
-    } else if in_bold {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    Span::styled(text, style)
 }
 
 fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {

@@ -234,3 +234,44 @@ max_memory_bytes = 4096
     assert_eq!(cfg.memory.max_memories_per_repo, 100);
     assert_eq!(cfg.memory.max_memory_bytes, 4096);
 }
+
+#[test]
+fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
+    let defaults = AppConfig::default();
+    assert_eq!(defaults.message_format, MessageFormat::Markdown);
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+default_agent = "opencode"
+message_format = "raw"
+
+[agents.opencode]
+command = "opencode"
+args = ["acp"]
+message_format = "markdown"
+
+[agents.custom]
+command = "custom-acp"
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert_eq!(cfg.message_format, MessageFormat::Raw);
+    let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
+    let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
+    assert_eq!(
+        cfg.effective_message_format(&opencode_preset),
+        MessageFormat::Markdown
+    );
+    assert_eq!(
+        cfg.effective_message_format(&custom_preset),
+        MessageFormat::Raw
+    );
+
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad.path(), "message_format = \"html\"\n").unwrap();
+    assert!(AppConfig::from_file(bad.path()).is_err());
+}

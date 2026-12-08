@@ -235,3 +235,42 @@ fn text_buffer_and_memory_editor_state_handle_multiline_utf8_and_fields() {
     assert_eq!(ed.content.text, "cargo test");
     assert_eq!(ed.focus, MemoryEditorField::Content);
 }
+
+#[test]
+fn message_format_slash_command_switches_between_markdown_and_raw() {
+    let (_tmp, mut app) = (
+        tempfile::tempdir().unwrap(),
+        AppState::new_standalone(
+            None,
+            None,
+            "test".into(),
+            "http".into(),
+            KeyBindings::default(),
+            Theme::default(),
+            crate::status_bar::StatusBarConfig::default(),
+        ),
+    );
+    assert_eq!(app.message_format, MessageFormat::Markdown);
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/message_format"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/message_format raw"),
+        LocalCommandOutcome::Handled
+    ));
+    assert_eq!(app.message_format, MessageFormat::Raw);
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/message_format markdown"),
+        LocalCommandOutcome::Handled
+    ));
+    assert_eq!(app.message_format, MessageFormat::Markdown);
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/message_format invalid"),
+        LocalCommandOutcome::Handled
+    ));
+    assert_eq!(app.message_format, MessageFormat::Markdown);
+}

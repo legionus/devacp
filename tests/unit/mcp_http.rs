@@ -220,6 +220,7 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
         command: "opencode".to_string(),
         args: vec!["acp".to_string()],
         env: HashMap::new(),
+        message_format: None,
     };
 
     let (client, mut rx) = AcpClient::spawn(&preset, &repo.root).unwrap();

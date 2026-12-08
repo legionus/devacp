@@ -328,10 +328,12 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let cwd_repo = RepoContext::discover(None).ok();
     let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp);
 
+    let message_format = cfg.effective_message_format(&preset);
     let ui_cfg = TuiUiConfig {
         keybindings: cfg.keybindings,
         theme: cfg.theme,
         status_bar: cfg.status_bar,
+        message_format,
     };
 
     let start = if force_new {

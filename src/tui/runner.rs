@@ -2,7 +2,7 @@
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig, PermissionOutcome};
-use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, SessionsConfig};
+use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
 use crate::keybindings::KeyAction;
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::McpStoreContext;
@@ -57,6 +57,7 @@ pub struct TuiUiConfig {
     pub keybindings: crate::keybindings::KeyBindings,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
+    pub message_format: MessageFormat,
 }
 
 #[derive(Debug, Clone)]
@@ -401,6 +402,7 @@ pub async fn run_tui(
         }
     };
 
+    initial_app.message_format = ui_cfg.message_format;
     initial_app.index.refresh(&store)?;
 
     let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
