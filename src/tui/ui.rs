@@ -166,9 +166,9 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         })
         .collect();
 
-    // The block border adds 2 rows (top + bottom) around the content area.
+    // Borderless panel: content rows only, no border padding.
     let content_rows = rows.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
-    let popup_height = (content_rows as u16) + 2;
+    let popup_height = content_rows as u16;
     // Span the full width up to the transcript scrollbar column so command
     // descriptions are not truncated.
     let popup_width = area.width.saturating_sub(3).max(20);
@@ -182,23 +182,16 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         height: popup_height,
     };
 
-    frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(fg_style(app.theme.modal_mode.color()));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
-
     // Scroll the list so the selected row stays visible, pinned to the bottom
-    // edge of the window. `selected - inner.height` would cover rows
+    // edge of the window. `selected - height` would cover rows
     // `[sel-h, sel-1]`, hiding the selected row itself (the highlight vanished
     // at the frame edge before scrolling kicked in).
-    let scroll = state.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
     let list: Vec<ListItem> = rows
         .into_iter()
         .enumerate()
         .skip(scroll)
-        .take(inner.height as usize)
+        .take(popup.height as usize)
         .map(|(i, row)| {
             let style = if i == state.selected {
                 fg_style(app.theme.modal_selected_fg.color())
@@ -210,7 +203,11 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
             ListItem::new(row).style(style)
         })
         .collect();
-    frame.render_widget(List::new(list), inner);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        List::new(list).style(Style::default().bg(app.theme.bg_popup.color())),
+        popup,
+    );
 }
 
 fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
@@ -768,14 +765,14 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
     match modal {
         ActiveModal::Permission { req, selected, .. } => {
             let popup = centered_rect(72, 55, area);
-            frame.render_widget(Clear, popup);
             let perm_color = theme.modal_permission.color();
-            let block = Block::default()
-                .title(" Permission Request ")
-                .borders(Borders::ALL)
-                .border_style(fg_style(perm_color));
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
+            let inner = render_panel(
+                frame,
+                popup,
+                theme,
+                " Permission Request ",
+                perm_color,
+            );
 
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
@@ -946,17 +943,17 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         }
         ActiveModal::MemoryViewer { entry, scroll } => {
             let popup = centered_rect(78, 82, area);
-            frame.render_widget(Clear, popup);
             let s = &entry.summary;
-            let block = Block::default()
-                .title(format!(
+            let inner = render_panel(
+                frame,
+                popup,
+                theme,
+                &format!(
                     " Memory: {} ({} | e=edit, j/k/PgUp/PgDn=scroll, Esc/q=close) ",
                     s.key, s.repo_name
-                ))
-                .borders(Borders::ALL)
-                .border_style(fg_style(theme.modal_model.color()));
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
+                ),
+                theme.modal_model.color(),
+            );
 
             if inner.width == 0 || inner.height == 0 {
                 return;
@@ -997,7 +994,6 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
         }
         ActiveModal::Help => {
             let popup = centered_rect(80, 88, area);
-            frame.render_widget(Clear, popup);
             let help_color = theme.modal_help.color();
             let help_key = app
                 .keybindings
@@ -1010,12 +1006,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 .primary_label()
                 .unwrap_or_else(|| "Esc".to_string());
             let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
-            let block = Block::default()
-                .title(title)
-                .borders(Borders::ALL)
-                .border_style(fg_style(help_color));
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
+            let inner = render_panel(frame, popup, theme, &title, help_color);
 
             let kb = &app.keybindings;
             let scroll_label = format!(
@@ -1160,7 +1151,6 @@ fn render_memory_editor(
 ) {
     let theme = &app.theme;
     let popup = centered_rect(80, 82, area);
-    frame.render_widget(Clear, popup);
 
     let action = if ed.original_key.is_some() {
         "Edit"
@@ -1176,12 +1166,7 @@ fn render_memory_editor(
         " {action} Memory — {} (Tab=field, Ctrl+S=save, {ext_key}=editor, Esc=cancel) ",
         sanitize_single_line(&ed.repo_name)
     );
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(fg_style(theme.modal_model.color()));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = render_panel(frame, popup, theme, &title, theme.modal_model.color());
     if inner.width < 12 || inner.height < 6 {
         return;
     }
@@ -1348,13 +1333,7 @@ fn render_picker_modal(
     theme: &Theme,
 ) {
     let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
-    frame.render_widget(Clear, popup);
-    let block = Block::default()
-        .title(spec.title)
-        .borders(Borders::ALL)
-        .border_style(fg_style(spec.accent));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
 
     let list_items: Vec<ListItem> = rows
         .into_iter()
@@ -1371,6 +1350,44 @@ fn render_picker_modal(
         })
         .collect();
     frame.render_widget(List::new(list_items), inner);
+}
+
+/// Render a borderless floating panel: clear the area, fill it with the
+/// theme popup background, and draw an accent-colored title row at the top.
+/// Returns the content rect below the title row (empty when the panel is too
+/// small to show anything).
+fn render_panel(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    title: &str,
+    accent: Color,
+) -> Rect {
+    frame.render_widget(Clear, area);
+    let bg = theme.bg_popup.color();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_chars(title, area.width as usize),
+            fg_style(accent).add_modifier(Modifier::BOLD),
+        )))
+        .style(Style::default().bg(bg)),
+        area,
+    );
+    if area.height < 2 {
+        return Rect::default();
+    }
+    let content = Rect {
+        x: area.x,
+        y: area.y + 1,
+        width: area.width,
+        height: area.height - 1,
+    };
+    frame.render_widget(
+        Paragraph::new(" ")
+            .style(Style::default().bg(bg)),
+        content,
+    );
+    content
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
