@@ -1021,7 +1021,9 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             render_memory_editor(frame, area, app, ed);
         }
         ActiveModal::Help => {
-            let popup = centered_rect(80, 88, area);
+            // Full-screen help: a floating panel would blend into the
+            // bg_panel-colored index sidebar, so cover the whole screen.
+            let popup = area;
             let help_color = theme.modal_help.color();
             let help_key = app
                 .keybindings
@@ -1382,8 +1384,11 @@ fn render_picker_modal(
 
 /// Render a borderless floating panel: clear the area, fill it with the
 /// theme popup background, and draw an accent-colored title row at the top.
-/// Returns the content rect below the title row (empty when the panel is too
-/// small to show anything).
+/// A one-column accent bar runs down the left edge (followed by one spacer
+/// column) so the panel stays visually distinct from same-colored backgrounds
+/// underneath (e.g. the bg_panel index sidebar). Returns the content rect
+/// below the title row, inset past the accent bar (empty when the panel is
+/// too small to show anything).
 fn render_panel(
     frame: &mut Frame,
     area: Rect,
@@ -1392,33 +1397,68 @@ fn render_panel(
     accent: Color,
 ) -> Rect {
     frame.render_widget(Clear, area);
+
     let bg = theme.bg_popup.color();
+    // Paint the whole panel background first so every column (including the
+    // spacer next to the accent bar) uses the window background color.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
+            .style(Style::default().bg(bg)),
+        area,
+    );
+    // Accent bar on the left edge; content starts two columns later, leaving
+    // one background-colored spacer column between bar and text.
+    let bar = Rect {
+        x: area.x,
+        y: area.y,
+        width: 1.min(area.width),
+        height: area.height,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(bar.height as usize))))
+            .style(Style::default().bg(accent)),
+        bar,
+    );
+
+    let text_x = area.x.saturating_add(2);
+    let text_width = area.width.saturating_sub(2);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            truncate_chars(title, area.width as usize),
+            truncate_chars(title, text_width as usize),
             fg_style(accent).add_modifier(Modifier::BOLD),
         )))
         .style(Style::default().bg(bg)),
-        area,
+        Rect {
+            x: text_x,
+            y: area.y,
+            width: text_width,
+            height: 1,
+        },
     );
-    if area.height < 2 {
+    if area.height < 2 || text_width == 0 {
         return Rect::default();
     }
     let content = Rect {
-        x: area.x,
+        x: text_x,
         y: area.y + 1,
-        width: area.width,
+        width: text_width,
         height: area.height - 1,
     };
-    frame.render_widget(
-        Paragraph::new(" ")
-            .style(Style::default().bg(bg)),
-        content,
-    );
+    frame.render_widget(Paragraph::new(" ").style(Style::default().bg(bg)), content);
     content
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    // Keep a margin around the panel so it never touches the screen edges.
+    let inner = Rect {
+        x: r.x.saturating_add(2),
+        y: r.y.saturating_add(1),
+        width: r.width.saturating_sub(4),
+        height: r.height.saturating_sub(2),
+    };
+    if inner.width == 0 || inner.height == 0 {
+        return Rect::default();
+    }
     let v = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1426,7 +1466,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage(percent_y),
             Constraint::Percentage((100 - percent_y) / 2),
         ])
-        .split(r);
+        .split(inner);
     Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
