@@ -124,6 +124,7 @@ pub(crate) async fn run_pending_chat_action(
             }
 
             app.items = app.connection_notices();
+            app.transcript_cache.invalidate_all();
             app.pending_replay_context = replay_context;
             app.active_parent_session_id = parent_session_id.clone();
             app.session_title = if title.is_empty() {
@@ -384,6 +385,7 @@ pub(crate) async fn start_new_chat_session(
             "Connecting to ACP agent for {}...",
             repo_ctx.root.display()
         ))];
+        app.transcript_cache.invalidate_all();
         app.flushed_item_count = app.items.len();
         runtime_mgr.pending_action = Some(action);
         runtime_mgr

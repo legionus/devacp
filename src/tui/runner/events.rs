@@ -293,6 +293,7 @@ pub(crate) async fn switch_agent_preset(
             .await;
         crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
         app.items.clear();
+        app.transcript_cache.invalidate_all();
         app.devacp_session_id = None;
         app.session_title = None;
         app.active_parent_session_id = None;

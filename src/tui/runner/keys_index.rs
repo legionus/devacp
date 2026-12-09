@@ -141,6 +141,7 @@ pub(crate) async fn handle_index_key(
                             .await;
                         app.devacp_session_id = None;
                         app.items.clear();
+                        app.transcript_cache.invalidate_all();
                     }
                 }
                 Err(e) => {

@@ -1166,6 +1166,9 @@ impl AppState {
                 }
                 if let Some(ChatItem::AssistantMessage { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
+                    if let Some(last_idx) = self.items.len().checked_sub(1) {
+                        self.transcript_cache.invalidate_item(last_idx);
+                    }
                 } else {
                     self.items.push(ChatItem::assistant(clean));
                 }
@@ -1178,6 +1181,9 @@ impl AppState {
                 }
                 if let Some(ChatItem::ThoughtBlock { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
+                    if let Some(last_idx) = self.items.len().checked_sub(1) {
+                        self.transcript_cache.invalidate_item(last_idx);
+                    }
                 } else {
                     self.items.push(ChatItem::thought(clean));
                 }
@@ -1316,7 +1322,7 @@ impl AppState {
         input_preview: Option<String>,
         output_preview: Option<String>,
     ) {
-        for item in self.items.iter_mut().rev() {
+        for (idx, item) in self.items.iter_mut().enumerate().rev() {
             if let ChatItem::ToolCallBlock {
                 id: existing_id,
                 title: existing_title,
@@ -1343,6 +1349,7 @@ impl AppState {
                 if output_preview.is_some() {
                     *existing_out = output_preview;
                 }
+                self.transcript_cache.invalidate_item(idx);
                 return;
             }
         }

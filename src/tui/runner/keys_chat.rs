@@ -109,6 +109,7 @@ pub(crate) async fn handle_chat_key(
                     LocalCommandOutcome::Clear => {
                         flush_unlogged_items(app, logger);
                         app.items.clear();
+                        app.transcript_cache.invalidate_all();
                         app.exit_transcript_focus();
                         app.selected_message_idx = None;
                         app.scroll_offset = 0;
@@ -552,6 +553,7 @@ async fn handle_transcript_key(
                 return None;
             }
             item.set_excluded(new_excluded);
+            app.transcript_cache.invalidate_item(idx);
             app.needs_acp_rebuild = true;
         }
         KeyCode::Char('d') => {
@@ -587,6 +589,11 @@ async fn handle_transcript_key(
             }
             if idx < app.items.len() {
                 app.items.remove(idx);
+                app.transcript_cache.remove_item(idx);
+                // Invalidate the item that shifted into position idx (its separator may change).
+                if idx < app.items.len() {
+                    app.transcript_cache.invalidate_item(idx);
+                }
                 if idx < app.flushed_item_count {
                     app.flushed_item_count -= 1;
                 }
