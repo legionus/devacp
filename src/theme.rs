@@ -9,6 +9,12 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeColor(pub Color);
 
+impl Default for ThemeColor {
+    fn default() -> Self {
+        Self(Color::Reset)
+    }
+}
+
 impl ThemeColor {
     pub const fn color(self) -> Color {
         self.0
@@ -176,165 +182,289 @@ impl<'de> Deserialize<'de> for ThemeColor {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Theme {
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_divider")]
     pub divider: ThemeColor,
-    #[serde(default = "default_green")]
+    #[serde(default = "default_prompt_gutter")]
     pub prompt_gutter: ThemeColor,
-    #[serde(default = "default_cyan")]
+    #[serde(default = "default_agent_gutter")]
     pub agent_gutter: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_thinking_gutter")]
     pub thinking_gutter: ThemeColor,
-    #[serde(default = "default_blue")]
+    #[serde(default = "default_plan_gutter")]
     pub plan_gutter: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_system_gutter")]
     pub system_gutter: ThemeColor,
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_selected_gutter")]
     pub selected_gutter: ThemeColor,
 
-    #[serde(default = "default_white")]
+    #[serde(default = "default_user_text")]
     pub user_text: ThemeColor,
-    #[serde(default = "default_reset")]
+    #[serde(default = "default_agent_text")]
     pub agent_text: ThemeColor,
-    #[serde(default = "default_reset")]
+    #[serde(default = "default_thinking_text")]
     pub thinking_text: ThemeColor,
-    #[serde(default = "default_light_blue")]
+    #[serde(default = "default_plan_text")]
     pub plan_text: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_system_text")]
     pub system_text: ThemeColor,
-    #[serde(default = "default_cyan")]
+    #[serde(default = "default_markdown_heading")]
     pub markdown_heading: ThemeColor,
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_markdown_code")]
     pub markdown_code: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_markdown_fence")]
     pub markdown_fence: ThemeColor,
 
-    #[serde(default = "default_green")]
+    #[serde(default = "default_tool_completed")]
     pub tool_completed: ThemeColor,
-    #[serde(default = "default_red")]
+    #[serde(default = "default_tool_failed")]
     pub tool_failed: ThemeColor,
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_tool_running")]
     pub tool_running: ThemeColor,
-    #[serde(default = "default_light_yellow")]
+    #[serde(default = "default_tool_title")]
     pub tool_title: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_tool_input")]
     pub tool_input: ThemeColor,
-    #[serde(default = "default_gray")]
+    #[serde(default = "default_tool_output")]
     pub tool_output: ThemeColor,
 
-    #[serde(default = "default_green")]
+    #[serde(default = "default_status_idle")]
     pub status_idle: ThemeColor,
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_status_busy")]
     pub status_busy: ThemeColor,
-    #[serde(default = "default_dark_gray")]
+    #[serde(default = "default_status_separator")]
     pub status_separator: ThemeColor,
-    #[serde(default = "default_white")]
+    #[serde(default = "default_status_agent")]
     pub status_agent: ThemeColor,
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_status_model")]
     pub status_model: ThemeColor,
-    #[serde(default = "default_green")]
+    #[serde(default = "default_status_mode")]
     pub status_mode: ThemeColor,
-    #[serde(default = "default_light_blue")]
+    #[serde(default = "default_status_repo")]
     pub status_repo: ThemeColor,
-    #[serde(default = "default_magenta")]
+    #[serde(default = "default_status_mcp")]
     pub status_mcp: ThemeColor,
-    #[serde(default = "default_gray")]
+    #[serde(default = "default_status_ctx")]
     pub status_ctx: ThemeColor,
-    #[serde(default = "default_cyan")]
+    #[serde(default = "default_status_help")]
     pub status_help: ThemeColor,
 
-    #[serde(default = "default_yellow")]
+    #[serde(default = "default_modal_permission")]
     pub modal_permission: ThemeColor,
-    #[serde(default = "default_green")]
+    #[serde(default = "default_modal_mode")]
     pub modal_mode: ThemeColor,
-    #[serde(default = "default_cyan")]
+    #[serde(default = "default_modal_model")]
     pub modal_model: ThemeColor,
-    #[serde(default = "default_cyan")]
+    #[serde(default = "default_modal_help")]
     pub modal_help: ThemeColor,
-    #[serde(default = "default_black")]
+    #[serde(default = "default_modal_selected_fg")]
     pub modal_selected_fg: ThemeColor,
+
+    // Background colors. `reset` means "leave the terminal default", which
+    // keeps old configs and light-terminal setups working unchanged.
+    #[serde(default = "default_bg_base")]
+    pub bg_base: ThemeColor,
+    #[serde(default = "default_bg_panel")]
+    pub bg_panel: ThemeColor,
+    #[serde(default = "default_bg_input")]
+    pub bg_input: ThemeColor,
+    #[serde(default = "default_bg_status_bar")]
+    pub bg_status_bar: ThemeColor,
+    #[serde(default = "default_bg_selected")]
+    pub bg_selected: ThemeColor,
+    #[serde(default = "default_bg_popup")]
+    pub bg_popup: ThemeColor,
 }
 
-const fn default_reset() -> ThemeColor {
-    ThemeColor(Color::Reset)
+const fn default_divider() -> ThemeColor {
+    rgb(0x45, 0x47, 0x5a)
 }
-const fn default_black() -> ThemeColor {
-    ThemeColor(Color::Black)
+const fn default_prompt_gutter() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
 }
-const fn default_red() -> ThemeColor {
-    ThemeColor(Color::Red)
+const fn default_agent_gutter() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
 }
-const fn default_green() -> ThemeColor {
-    ThemeColor(Color::Green)
+const fn default_thinking_gutter() -> ThemeColor {
+    rgb(0x6c, 0x70, 0x86)
 }
-const fn default_yellow() -> ThemeColor {
-    ThemeColor(Color::Yellow)
+const fn default_plan_gutter() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
 }
-const fn default_blue() -> ThemeColor {
-    ThemeColor(Color::Blue)
+const fn default_system_gutter() -> ThemeColor {
+    rgb(0x6c, 0x70, 0x86)
 }
-const fn default_magenta() -> ThemeColor {
-    ThemeColor(Color::Magenta)
+const fn default_selected_gutter() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
 }
-const fn default_cyan() -> ThemeColor {
-    ThemeColor(Color::Cyan)
+const fn default_user_text() -> ThemeColor {
+    rgb(0xcd, 0xd6, 0xf4)
 }
-const fn default_gray() -> ThemeColor {
-    ThemeColor(Color::Gray)
+const fn default_agent_text() -> ThemeColor {
+    rgb(0xc1, 0xc6, 0xd6)
 }
-const fn default_dark_gray() -> ThemeColor {
-    ThemeColor(Color::DarkGray)
+const fn default_thinking_text() -> ThemeColor {
+    rgb(0x93, 0x99, 0xb2)
 }
-const fn default_light_yellow() -> ThemeColor {
-    ThemeColor(Color::LightYellow)
+const fn default_plan_text() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
 }
-const fn default_light_blue() -> ThemeColor {
-    ThemeColor(Color::LightBlue)
+const fn default_system_text() -> ThemeColor {
+    rgb(0x6c, 0x70, 0x86)
 }
-const fn default_white() -> ThemeColor {
-    ThemeColor(Color::White)
+const fn default_markdown_heading() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
+}
+const fn default_markdown_code() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_markdown_fence() -> ThemeColor {
+    rgb(0x6c, 0x70, 0x86)
+}
+const fn default_tool_completed() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
+}
+const fn default_tool_failed() -> ThemeColor {
+    rgb(0xf3, 0x8b, 0xa8)
+}
+const fn default_tool_running() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_tool_title() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_tool_input() -> ThemeColor {
+    rgb(0x6c, 0x70, 0x86)
+}
+const fn default_tool_output() -> ThemeColor {
+    rgb(0x93, 0x99, 0xb2)
+}
+const fn default_status_idle() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
+}
+const fn default_status_busy() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_status_separator() -> ThemeColor {
+    rgb(0x45, 0x47, 0x5a)
+}
+const fn default_status_agent() -> ThemeColor {
+    rgb(0xcd, 0xd6, 0xf4)
+}
+const fn default_status_model() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_status_mode() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
+}
+const fn default_status_repo() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
+}
+const fn default_status_mcp() -> ThemeColor {
+    rgb(0xf5, 0xc2, 0xe7)
+}
+const fn default_status_ctx() -> ThemeColor {
+    rgb(0x93, 0x99, 0xb2)
+}
+const fn default_status_help() -> ThemeColor {
+    rgb(0x89, 0xd4, 0xfa)
+}
+const fn default_modal_permission() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_modal_mode() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
+}
+const fn default_modal_model() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
+}
+const fn default_modal_help() -> ThemeColor {
+    rgb(0x89, 0xd4, 0xfa)
+}
+const fn default_modal_selected_fg() -> ThemeColor {
+    rgb(0x1e, 0x1e, 0x2e)
+}
+const fn default_bg_base() -> ThemeColor {
+    rgb(0x1e, 0x1e, 0x2e)
+}
+const fn default_bg_panel() -> ThemeColor {
+    rgb(0x31, 0x32, 0x44)
+}
+const fn default_bg_input() -> ThemeColor {
+    rgb(0x28, 0x28, 0x3a)
+}
+const fn default_bg_status_bar() -> ThemeColor {
+    rgb(0x18, 0x18, 0x25)
+}
+const fn default_bg_selected() -> ThemeColor {
+    rgb(0x45, 0x47, 0x5a)
+}
+const fn default_bg_popup() -> ThemeColor {
+    rgb(0x31, 0x32, 0x44)
 }
 
 impl Default for Theme {
     fn default() -> Self {
+        Self::catppuccin_muted()
+    }
+}
+
+impl Theme {
+    /// Catppuccin Muted palette used as the built-in default theme.
+    pub fn catppuccin_muted() -> Self {
         Self {
-            divider: default_dark_gray(),
-            prompt_gutter: default_green(),
-            agent_gutter: default_cyan(),
-            thinking_gutter: default_dark_gray(),
-            plan_gutter: default_blue(),
-            system_gutter: default_dark_gray(),
-            selected_gutter: default_yellow(),
-            user_text: default_white(),
-            agent_text: default_reset(),
-            thinking_text: default_reset(),
-            plan_text: default_light_blue(),
-            system_text: default_dark_gray(),
-            markdown_heading: default_cyan(),
-            markdown_code: default_yellow(),
-            markdown_fence: default_dark_gray(),
-            tool_completed: default_green(),
-            tool_failed: default_red(),
-            tool_running: default_yellow(),
-            tool_title: default_light_yellow(),
-            tool_input: default_dark_gray(),
-            tool_output: default_gray(),
-            status_idle: default_green(),
-            status_busy: default_yellow(),
-            status_separator: default_dark_gray(),
-            status_agent: default_white(),
-            status_model: default_yellow(),
-            status_mode: default_green(),
-            status_repo: default_light_blue(),
-            status_mcp: default_magenta(),
-            status_ctx: default_gray(),
-            status_help: default_cyan(),
-            modal_permission: default_yellow(),
-            modal_mode: default_green(),
-            modal_model: default_cyan(),
-            modal_help: default_cyan(),
-            modal_selected_fg: default_black(),
+            divider: rgb(0x45, 0x47, 0x5a),
+            prompt_gutter: rgb(0xa6, 0xe3, 0xa1),
+            agent_gutter: rgb(0x89, 0xb4, 0xfa),
+            thinking_gutter: rgb(0x6c, 0x70, 0x86),
+            plan_gutter: rgb(0x89, 0xb4, 0xfa),
+            system_gutter: rgb(0x6c, 0x70, 0x86),
+            selected_gutter: rgb(0xf9, 0xe2, 0xaf),
+
+            user_text: rgb(0xcd, 0xd6, 0xf4),
+            agent_text: rgb(0xc1, 0xc6, 0xd6),
+            thinking_text: rgb(0x93, 0x99, 0xb2),
+            plan_text: rgb(0x89, 0xb4, 0xfa),
+            system_text: rgb(0x6c, 0x70, 0x86),
+            markdown_heading: rgb(0x89, 0xb4, 0xfa),
+            markdown_code: rgb(0xf9, 0xe2, 0xaf),
+            markdown_fence: rgb(0x6c, 0x70, 0x86),
+
+            tool_completed: rgb(0xa6, 0xe3, 0xa1),
+            tool_failed: rgb(0xf3, 0x8b, 0xa8),
+            tool_running: rgb(0xf9, 0xe2, 0xaf),
+            tool_title: rgb(0xf9, 0xe2, 0xaf),
+            tool_input: rgb(0x6c, 0x70, 0x86),
+            tool_output: rgb(0x93, 0x99, 0xb2),
+
+            status_idle: rgb(0xa6, 0xe3, 0xa1),
+            status_busy: rgb(0xf9, 0xe2, 0xaf),
+            status_separator: rgb(0x45, 0x47, 0x5a),
+            status_agent: rgb(0xcd, 0xd6, 0xf4),
+            status_model: rgb(0xf9, 0xe2, 0xaf),
+            status_mode: rgb(0xa6, 0xe3, 0xa1),
+            status_repo: rgb(0x89, 0xb4, 0xfa),
+            status_mcp: rgb(0xf5, 0xc2, 0xe7),
+            status_ctx: rgb(0x93, 0x99, 0xb2),
+            status_help: rgb(0x89, 0xd4, 0xfa),
+
+            modal_permission: rgb(0xf9, 0xe2, 0xaf),
+            modal_mode: rgb(0xa6, 0xe3, 0xa1),
+            modal_model: rgb(0x89, 0xb4, 0xfa),
+            modal_help: rgb(0x89, 0xd4, 0xfa),
+            modal_selected_fg: rgb(0x1e, 0x1e, 0x2e),
+
+            bg_base: rgb(0x1e, 0x1e, 0x2e),
+            bg_panel: rgb(0x31, 0x32, 0x44),
+            bg_input: rgb(0x28, 0x28, 0x3a),
+            bg_status_bar: rgb(0x18, 0x18, 0x25),
+            bg_selected: rgb(0x45, 0x47, 0x5a),
+            bg_popup: rgb(0x31, 0x32, 0x44),
         }
     }
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> ThemeColor {
+    ThemeColor(Color::Rgb(r, g, b))
 }
 
 #[cfg(test)]

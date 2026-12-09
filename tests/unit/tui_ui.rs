@@ -83,18 +83,18 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
     // Transcript starts at row 0 (no top header, no borders)
     let y0 = row_text(buf, 0);
     assert!(y0.starts_with("  hello user"));
-    assert_eq!(buf[(0, 0)].bg, Color::Green);
+    assert_eq!(buf[(0, 0)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
 
-    // Row 2: ThoughtBlock with DarkGray gutter and normal text color
+    // Row 2: ThoughtBlock with muted gutter and thinking text color
     let y2 = row_text(buf, 2);
     assert!(y2.starts_with("  thinking step"));
-    assert_eq!(buf[(0, 2)].bg, Color::DarkGray);
-    assert_eq!(buf[(2, 2)].fg, Color::Reset);
+    assert_eq!(buf[(0, 2)].bg, Color::Rgb(0x6c, 0x70, 0x86));
+    assert_eq!(buf[(2, 2)].fg, Color::Rgb(0x93, 0x99, 0xb2));
 
-    // Row 4: AssistantMessage with Cyan gutter
+    // Row 4: AssistantMessage with blue gutter
     let y4 = row_text(buf, 4);
     assert!(y4.starts_with("  hello agent"));
-    assert_eq!(buf[(0, 4)].bg, Color::Cyan);
+    assert_eq!(buf[(0, 4)].bg, Color::Rgb(0x89, 0xb4, 0xfa));
 
     // Horizontal divider lines separate messages (row 1 and row 3)
     assert!(row_text(buf, 1).chars().all(|c| c == '─'));
@@ -105,7 +105,7 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
 
     let prompt_row = row_text(buf, 17);
     assert!(prompt_row.starts_with("  next prompt"));
-    assert_eq!(buf[(0, 17)].bg, Color::Green);
+    assert_eq!(buf[(0, 17)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
     assert_eq!(cursor_pos.map(|p| (p.x, p.y)), Some((2 + 11, 17)));
 
     assert!(row_text(buf, 18).chars().all(|c| c == '─'));
@@ -876,7 +876,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     // All lines of the selected message have default yellow gutter, no ▶ symbol
     for y in 2..=4 {
         assert_eq!(buf[(0, y)].symbol(), " ");
-        assert_eq!(buf[(0, y)].bg, Color::Yellow);
+        assert_eq!(buf[(0, y)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
     }
 
     // Inline Pipe prompt replaces bottom bar while keeping cursor inside command field
@@ -908,7 +908,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf3 = terminal.backend().buffer();
     assert!(row_text(buf3, 6).contains("reasoning step"));
-    assert_eq!(buf3[(0, 6)].bg, Color::Yellow);
+    assert_eq!(buf3[(0, 6)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
 
     // Selected ToolCallBlock highlights header, in:, and out: lines in selected_gutter
     app.items.push(ChatItem::ToolCallBlock {
@@ -931,7 +931,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .collect();
     assert_eq!(tool_rows.len(), 3);
     for y in tool_rows {
-        assert_eq!(buf4[(0, y)].bg, Color::Yellow);
+        assert_eq!(buf4[(0, y)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
     }
 }
 

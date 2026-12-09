@@ -130,7 +130,10 @@ thinking_gutter = 240
         cfg.theme.thinking_gutter.color(),
         ratatui::style::Color::Indexed(240)
     );
-    assert_eq!(cfg.theme.divider.color(), ratatui::style::Color::DarkGray);
+    assert_eq!(
+        cfg.theme.divider.color(),
+        ratatui::style::Color::Rgb(0x45, 0x47, 0x5a)
+    );
 
     let bad = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
