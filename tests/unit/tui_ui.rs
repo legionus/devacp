@@ -80,23 +80,24 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
 
     let buf = terminal.backend().buffer();
 
-    // Transcript starts at row 0 (no top header, no borders)
+    // Row 0: user message; row 1 is a blank spacer line between messages.
     let y0 = row_text(buf, 0);
     assert!(y0.starts_with("  hello user"));
     assert_eq!(buf[(0, 0)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
 
-    // Row 1: ThoughtBlock with muted gutter and thinking text color
-    let y1 = row_text(buf, 1);
-    assert!(y1.starts_with("  thinking step"));
-    assert_eq!(buf[(0, 1)].bg, Color::Rgb(0x6c, 0x70, 0x86));
-    assert_eq!(buf[(2, 1)].fg, Color::Rgb(0x93, 0x99, 0xb2));
-
-    // Row 2: AssistantMessage with blue gutter
+    // Row 2: ThoughtBlock with muted gutter and thinking text color
     let y2 = row_text(buf, 2);
-    assert!(y2.starts_with("  hello agent"));
-    assert_eq!(buf[(0, 2)].bg, Color::Rgb(0x89, 0xb4, 0xfa));
+    assert!(y2.starts_with("  thinking step"));
+    assert_eq!(buf[(0, 2)].bg, Color::Rgb(0x6c, 0x70, 0x86));
+    assert_eq!(buf[(2, 2)].fg, Color::Rgb(0x93, 0x99, 0xb2));
 
-    // No `─` divider rows anymore: messages are separated by background color.
+    // Row 4: AssistantMessage with blue gutter
+    let y4 = row_text(buf, 4);
+    assert!(y4.starts_with("  hello agent"));
+    assert_eq!(buf[(0, 4)].bg, Color::Rgb(0x89, 0xb4, 0xfa));
+
+    // No `─` divider rows anymore: messages are separated by blank spacer
+    // lines and background color.
     assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
     assert!(!row_text(buf, 3).chars().all(|c| c == '─'));
 
@@ -523,10 +524,10 @@ bg_status_bar = "#05050c"
     let buf = terminal.backend().buffer();
 
     assert_eq!(buf[(0, 0)].bg, Color::Rgb(0x11, 0x22, 0x33));
-    assert_eq!(buf[(0, 1)].bg, Color::Indexed(240));
-    assert_eq!(buf[(2, 1)].fg, Color::Gray);
-    assert_eq!(buf[(0, 2)].bg, Color::Magenta);
-    assert_eq!(buf[(6, 2)].fg, Color::Rgb(0xab, 0xcd, 0xef));
+    assert_eq!(buf[(0, 2)].bg, Color::Indexed(240));
+    assert_eq!(buf[(2, 2)].fg, Color::Gray);
+    assert_eq!(buf[(0, 4)].bg, Color::Magenta);
+    assert_eq!(buf[(6, 4)].fg, Color::Rgb(0xab, 0xcd, 0xef));
 
     // Custom backgrounds apply to transcript, input zone and status bar.
     assert_eq!(buf[(50, 5)].bg, Color::Rgb(0x0a, 0x0a, 0x14));
@@ -868,7 +869,8 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Row 0: user message, Rows 1..=3: selected excluded message (no separator rows)
+    // Row 0: user message; row 1 is a blank spacer line; rows 2..=4: selected
+    // excluded message (highlighted with bg_selected across the full width).
     assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
     assert!(!full.contains('▶'));
     assert!(full.contains("  [excluded from context]"), "got: {full}");
@@ -878,10 +880,12 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe"),
         "got: {full}"
     );
-    // All lines of the selected message have the selection background, no ▶ symbol
-    for y in 1..=3 {
+    // All lines of the selected message have the selection background except
+    // the first (gutter) cell, which keeps its own per-message color; no ▶ symbol.
+    for y in 2..=4 {
         assert_eq!(buf[(0, y)].symbol(), " ");
-        assert_eq!(buf[(0, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
+        assert_eq!(buf[(0, y)].bg, Color::Rgb(0x6c, 0x70, 0x86));
+        assert_eq!(buf[(1, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
     }
 
     // Inline Pipe prompt replaces bottom bar while keeping cursor inside command field
@@ -897,10 +901,11 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.close_pipe_prompt();
 
     // Custom bg_selected theme override applies to the selection highlight
+    // (gutter cell keeps its own color, so check column 1).
     app.theme = toml::from_str("bg_selected = \"magenta\"").unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf2 = terminal.backend().buffer();
-    assert_eq!(buf2[(0, 2)].bg, Color::Magenta);
+    assert_eq!(buf2[(1, 2)].bg, Color::Magenta);
 
     // Selected ThoughtBlock also renders highlighted left gutter
     app.theme = Theme::default();
@@ -911,8 +916,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.selected_message_key = Some(3);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf3 = terminal.backend().buffer();
-    assert!(row_text(buf3, 4).contains("reasoning step"));
-    assert_eq!(buf3[(0, 4)].bg, Color::Rgb(0x45, 0x47, 0x5a));
+    assert!(row_text(buf3, 6).contains("reasoning step"));
+    assert_eq!(buf3[(0, 6)].bg, Color::Rgb(0x6c, 0x70, 0x86));
+    assert_eq!(buf3[(1, 6)].bg, Color::Rgb(0x45, 0x47, 0x5a));
 
     // Selected ToolCallBlock highlights header, in:, and out: lines with bg_selected
     app.items.push(ChatItem::ToolCallBlock {
@@ -927,7 +933,10 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.selected_message_key = Some(4);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf4 = terminal.backend().buffer();
-    let tool_rows: Vec<u16> = (0..10)
+    // Transcript area is 11 rows tall (14 - divider - input - status), so the
+    // scan must cover rows 0..=10; with spacer lines the tool-call block now
+    // ends exactly on the last transcript row.
+    let tool_rows: Vec<u16> = (0..11)
         .filter(|&y| {
             let line = row_text(buf4, y);
             line.contains("repo_search") || line.contains("in: q=alpha") || line.contains("out: 1 hit")
@@ -935,7 +944,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .collect();
     assert_eq!(tool_rows.len(), 3);
     for y in tool_rows {
-        assert_eq!(buf4[(0, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
+        // Gutter cell keeps the tool color; the rest of the row is highlighted.
+        assert_eq!(buf4[(0, y)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
+        assert_eq!(buf4[(1, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
     }
 }
 

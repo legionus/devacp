@@ -40,23 +40,28 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
 
 fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let text_width = area.width.saturating_sub(2).max(1) as usize;
+    // The input zone is always at least two rows: a divider line on top
+    // (opencode-style) plus the text area itself.
     let input_height = count_wrapped_lines(&app.input, text_width)
-        .max(1)
         .clamp(1, 5) as u16;
 
-    // Borderless layout: transcript fills the top, then the input zone with
-    // its own background, then the status bar. No `─` divider rows anymore;
-    // areas are separated by background color instead.
+    // Borderless layout: transcript fills the top, then a divider row, then
+    // the input zone with its own background, then the status bar. Areas are
+    // separated by background color instead of full-width rules.
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
+            Constraint::Length(1),
             Constraint::Length(input_height),
             Constraint::Length(1),
         ])
         .split(area);
 
     render_transcript(frame, chunks[0], app);
+    // Divider row between transcript and input zone. In Transcript mode it
+    // doubles as the mode hint line so the input field itself always shows
+    // the prompt text.
     if app.chat_focus == ChatFocus::Transcript {
         let label = " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) ";
         frame.render_widget(
@@ -64,18 +69,23 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 truncate_chars(label, chunks[1].width as usize),
                 fg_style(app.theme.selected_gutter.color()).add_modifier(Modifier::BOLD),
             )))
-            .style(Style::default().bg(app.theme.bg_input.color())),
+            .style(Style::default().bg(app.theme.divider.color())),
             chunks[1],
         );
     } else {
-        render_input(frame, chunks[1], app);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::raw(" ".repeat(chunks[1].width as usize))))
+                .style(Style::default().bg(app.theme.divider.color())),
+            chunks[1],
+        );
     }
+    render_input(frame, chunks[2], app);
     if app.chat_focus == ChatFocus::Transcript
         && let Some(ref buf) = app.pipe_prompt
     {
         if let Some((cx, cy)) = render_editor_field_row(
             frame,
-            chunks[2],
+            chunks[3],
             "Pipe to: ",
             buf,
             app.modal.is_none(),
@@ -85,7 +95,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
             frame.set_cursor_position((cx, cy));
         }
     } else {
-        render_status_bar(frame, chunks[2], app);
+        render_status_bar(frame, chunks[3], app);
     }
 
     // Slash-command popup floats above the transcript, directly over the input.
@@ -171,8 +181,8 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     // Span the full width up to the transcript scrollbar column so command
     // descriptions are not truncated.
     let popup_width = area.width.saturating_sub(3).max(20);
-    // Anchor: bottom edge sits just above the input area (input + 2 separators
-    // + status bar from the bottom of the screen).
+    // Anchor: bottom edge sits just above the input zone (input zone + divider
+    // row + status bar from the bottom of the screen).
     let popup_y = area.height.saturating_sub(popup_height + 3);
     let popup = Rect {
         x: area.x.saturating_add(1),
@@ -261,6 +271,11 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         let n = app.transcript_cache.count(idx).unwrap_or(0);
         item_offsets.push(total_lines);
         total_lines += n;
+        // Blank spacer line between consecutive messages so they do not run
+        // into each other (the transcript background shows through it).
+        if idx + 1 < app.items.len() {
+            total_lines += 1;
+        }
     }
 
     // Compute selected message's absolute line range after all offsets known.
@@ -297,7 +312,9 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
     }
 
-    // Pass B: clone only the visible window of lines into a buffer.
+    // Pass B: clone only the visible window of lines into a buffer. Blocks are
+    // separated by one blank spacer line each, so blocks advance by `n + 1`
+    // in absolute coordinates while the last block has no trailing spacer.
     let mut visible: Vec<Line<'static>> = Vec::new();
     let mut line_cursor = 0usize;
     let window_end = app.scroll_offset + visible_height;
@@ -318,16 +335,30 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             visible.extend(block.lines[start..end].iter().cloned());
         }
         line_cursor += n;
+        if idx + 1 < app.items.len() {
+            // The spacer line after this block only belongs to the visible
+            // buffer when the block itself is (partially) on screen; blocks
+            // scrolled off above must not contribute spacers, or the content
+            // would drift down and get clipped at the bottom.
+            if line_cursor.saturating_sub(1) >= app.scroll_offset {
+                visible.push(Line::from(""));
+            }
+            line_cursor += 1;
+        }
     }
 
     // Apply selection highlight to the cloned visible slice (cache stays clean).
     if app.chat_focus == ChatFocus::Transcript
         && let Some(sel_idx) = app.selected_message_index()
     {
-        // Compute absolute range of the selected item within the visible buffer.
+        // Compute absolute range of the selected item within the visible buffer,
+        // counting the spacer line after every block except the last one.
         let mut abs_start = 0usize;
         for i in 0..sel_idx {
             abs_start += app.transcript_cache.count(i).unwrap_or(0);
+            if i + 1 < app.items.len() {
+                abs_start += 1;
+            }
         }
         if let Some(block) = app.transcript_cache.get(sel_idx) {
             // Absolute position of the message in the full transcript.
@@ -338,7 +369,13 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let rel_end = abs_msg_end.saturating_sub(app.scroll_offset);
             let visible_len = visible.len();
             if rel_start < visible_len {
-                highlight_selected_message(&mut visible, rel_start, rel_end.min(visible_len), theme);
+                highlight_selected_message(
+                    &mut visible,
+                    rel_start,
+                    rel_end.min(visible_len),
+                    theme,
+                    width,
+                );
             }
         }
     }
@@ -573,12 +610,27 @@ fn highlight_selected_message(
     msg_start: usize,
     msg_end: usize,
     theme: &Theme,
+    width: usize,
 ) {
+    // Paint the selected message band with `bg_selected`, but keep the first
+    // (gutter) cell in its own per-message color so the type indicator stays
+    // visible. Cells are painted left-to-right, so appending a filler span
+    // alone would not cover cells already owned by gutter/text spans: patch
+    // every span's background and append a full-width filler for the empty
+    // tail (Paragraph clips it at the render area width).
     let bg = theme.bg_selected.color();
     for line in &mut lines[msg_start..msg_end] {
-        if let Some(first_span) = line.spans.first_mut() {
-            *first_span = Span::styled(" ", Style::default().bg(bg));
+        let mut first_cell_kept = false;
+        for span in &mut line.spans {
+            if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0 {
+                // Leave the gutter cell's own background untouched.
+                first_cell_kept = true;
+                continue;
+            }
+            span.style = span.style.bg(bg);
         }
+        line.spans
+            .push(Span::styled(" ".repeat(width), Style::default().bg(bg)));
     }
 }
 
@@ -600,11 +652,9 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
         ])
         .split(area);
 
-    let input_gutter_color = if app.chat_focus == ChatFocus::Transcript {
-        app.theme.divider.color()
-    } else {
-        app.theme.prompt_gutter.color()
-    };
+    // The prompt gutter keeps its own color in both focus modes; the mode
+    // hint lives on the divider row above instead.
+    let input_gutter_color = app.theme.prompt_gutter.color();
     let gutter_lines: Vec<Line<'static>> = (0..area.height)
         .map(|_| Line::from(Span::styled(" ", Style::default().bg(input_gutter_color))))
         .collect();
