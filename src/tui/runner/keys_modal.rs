@@ -330,6 +330,23 @@ pub(crate) async fn handle_modal_key(
             {
                 return None;
             }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(10);
+                }
+                KeyCode::Home => app.help_scroll.offset = 0,
+                KeyCode::End => app.help_scroll.offset = usize::MAX,
+                _ => {}
+            }
             app.modal = Some(modal);
         }
     }

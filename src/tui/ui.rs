@@ -843,6 +843,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                 .options
                 .iter()
                 .enumerate()
+                .skip(selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
+                .take(chunks[1].height as usize)
                 .map(|(i, opt)| {
                     let prefix = if i == *selected { "▶ " } else { "  " };
                     let style = if i == *selected {
@@ -1168,7 +1170,16 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
                     help_lines.push(Line::from(format!("  /{} — {}", cmd.name, cmd.description)));
                 }
             }
-            frame.render_widget(Paragraph::new(help_lines).wrap(Wrap { trim: false }), inner);
+            // Clamp the scroll offset to the rendered content height so the
+            // End key (usize::MAX sentinel) lands on the last line.
+            let max_scroll = help_lines.len().saturating_sub(inner.height as usize);
+            let scroll_y = app.help_scroll.offset.min(max_scroll);
+            frame.render_widget(
+                Paragraph::new(help_lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((scroll_y as u16, 0)),
+                inner,
+            );
         }
     }
 }
@@ -1364,10 +1375,19 @@ fn render_picker_modal(
 ) {
     let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
+    // Scroll the list so the selected row stays visible (same windowing as
+    // the slash popup): rows above the viewport are skipped, and once the
+    // selection passes the bottom edge the window follows it down.
+    let scroll = spec.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
     let list_items: Vec<ListItem> = rows
         .into_iter()
         .enumerate()
+        .skip(scroll)
+        .take(inner.height as usize)
         .map(|(i, row)| {
             let style = if i == spec.selected {
                 fg_style(theme.modal_selected_fg.color())

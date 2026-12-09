@@ -51,6 +51,7 @@ pub(crate) async fn handle_chat_key(
         match action {
             KeyAction::QuitOrCancel => {}
             KeyAction::Help => {
+                app.help_scroll.offset = 0;
                 app.modal = Some(ActiveModal::Help);
             }
             KeyAction::ExternalEditor => {
@@ -482,6 +483,7 @@ async fn handle_transcript_key(
         match action {
             KeyAction::QuitOrCancel => return None,
             KeyAction::Help => {
+                app.help_scroll.offset = 0;
                 app.modal = Some(ActiveModal::Help);
                 return None;
             }

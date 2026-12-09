@@ -1157,3 +1157,83 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .join("\n");
     assert!(help_full.contains("a / Ctrl+G"), "got:\n{help_full}");
 }
+
+#[test]
+fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
+    use crate::status_bar::StatusBarConfig;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    // More models than fit in the picker window: the selection must scroll
+    // into view instead of disappearing below the bottom edge.
+    app.available_models = (0..30)
+        .map(|i| ModelInfo {
+            model_id: format!("model-{i:02}"),
+            name: format!("Model {i:02}"),
+            description: None,
+        })
+        .collect();
+    app.current_model = "model-25".into();
+    app.open_model_picker();
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let picker_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(picker_full.contains("Select Model"), "got:\n{picker_full}");
+    // Selected row visible, rows far above the window scrolled away.
+    assert!(picker_full.contains("* Model 25 (model-25)"), "got:\n{picker_full}");
+    assert!(!picker_full.contains("Model 00"), "got:\n{picker_full}");
+
+    // Help modal scrolls with j/k and clamps at the top. (new_standalone
+    // starts in the index view, so the short index help variant is rendered;
+    // it fits on screen, hence max_scroll == 0 and any offset clamps to top.)
+    app.modal = Some(ActiveModal::Help);
+    app.help_scroll.offset = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_top: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        help_top.contains("Sessions & Memories Index Keybindings"),
+        "got:\n{help_top}"
+    );
+
+    // Offset beyond the content clamps to the top (index help fits on screen).
+    app.help_scroll.offset = 15;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_clamped: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(help_top, help_clamped);
+
+    // The chat help variant is long enough to actually scroll.
+    app.view = AppView::Chat;
+    app.help_scroll.offset = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let chat_help_top: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(chat_help_top.contains("Keybindings:"), "got:\n{chat_help_top}");
+
+    app.help_scroll.offset = 15;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let chat_help_scrolled: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(chat_help_top, chat_help_scrolled);
+}

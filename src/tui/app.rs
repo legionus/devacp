@@ -199,6 +199,13 @@ pub enum ActiveModal {
     Help,
 }
 
+/// Vertical scroll offset (in wrapped lines) for the full-screen help modal.
+/// Kept outside `ActiveModal` so opening/closing help always starts at the top.
+#[derive(Debug, Default)]
+pub struct HelpScroll {
+    pub offset: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBuffer {
     pub text: String,
@@ -472,6 +479,8 @@ pub struct AppState {
     pub pipe_history: Vec<String>,
     pub pipe_history_idx: Option<usize>,
     pub modal: Option<ActiveModal>,
+    /// Vertical scroll offset of the full-screen help modal (reset on open).
+    pub help_scroll: HelpScroll,
     pub should_quit: bool,
     /// Fuzzy matcher for the slash-command popup; rebuilt whenever the
     /// agent's modes/models change (see [`AppState::rebuild_slash_matcher`]).
@@ -655,6 +664,7 @@ impl AppState {
             pipe_history: Vec::new(),
             pipe_history_idx: None,
             modal: None,
+            help_scroll: HelpScroll::default(),
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_commands),
             slash_popup: None,
@@ -741,6 +751,7 @@ impl AppState {
             pipe_history: Vec::new(),
             pipe_history_idx: None,
             modal: None,
+            help_scroll: HelpScroll::default(),
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
             slash_popup: None,

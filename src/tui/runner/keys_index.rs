@@ -65,6 +65,7 @@ pub(crate) async fn handle_index_key(
     app.index.status_flash = None;
 
     if app.keybindings.help.matches(key) || key.code == KeyCode::Char('?') {
+        app.help_scroll.offset = 0;
         app.modal = Some(ActiveModal::Help);
         return;
     }
