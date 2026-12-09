@@ -92,7 +92,12 @@ pub(crate) async fn handle_chat_key(
             KeyAction::AgentPicker => {
                 app.open_agent_picker();
             }
-            KeyAction::ScrollUp => app.scroll_up(10),
+            KeyAction::ScrollUp => {
+                app.scroll_up(10);
+                if app.scroll_offset == 0 {
+                    crate::tui::runner::events::load_older_window(app, store);
+                }
+            }
             KeyAction::ScrollDown => app.scroll_down(10),
             KeyAction::HistoryPrev => app.history_up(),
             KeyAction::HistoryNext => app.history_down(),
@@ -111,9 +116,10 @@ pub(crate) async fn handle_chat_key(
                         app.items.clear();
                         app.transcript_cache.invalidate_all();
                         app.exit_transcript_focus();
-                        app.selected_message_idx = None;
+                        app.selected_message_key = None;
                         app.scroll_offset = 0;
                         app.auto_scroll = true;
+                        app.window_start_seq = None;
                         app.items
                             .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
                         app.flushed_item_count = app.items.len();
@@ -484,7 +490,7 @@ async fn handle_transcript_key(
         KeyCode::End | KeyCode::Char('G') => app.select_last_message(),
         KeyCode::Char('y') => {
             if let Some(text) = app
-                .selected_message_idx
+                .selected_message_index()
                 .and_then(|i| app.items.get(i))
                 .and_then(ChatItem::copyable_text)
             {
@@ -503,7 +509,7 @@ async fn handle_transcript_key(
         }
         KeyCode::Char('|') => {
             let has_text = app
-                .selected_message_idx
+                .selected_message_index()
                 .and_then(|i| app.items.get(i))
                 .and_then(ChatItem::copyable_text)
                 .is_some();
@@ -530,7 +536,7 @@ async fn handle_transcript_key(
                 return None;
             }
             flush_unlogged_items(app, logger);
-            let idx = app.selected_message_idx?;
+            let idx = app.selected_message_index()?;
             let item = app.items.get_mut(idx)?;
             if matches!(
                 item,
@@ -570,9 +576,8 @@ async fn handle_transcript_key(
                 return None;
             }
             flush_unlogged_items(app, logger);
-            let idx = app.selected_message_idx?;
-            let selectable = app.selectable_message_indices();
-            let old_pos = selectable.iter().position(|&i| i == idx).unwrap_or(0);
+            let idx = app.selected_message_index()?;
+            let deleted_key = app.selection_key_at(idx);
             let seq = app.items.get(idx).and_then(ChatItem::event_seq);
             let affects_context = app
                 .items
@@ -602,12 +607,17 @@ async fn handle_transcript_key(
                 app.needs_acp_rebuild = true;
             }
             let _ = app.index.refresh(store);
-            let remaining = app.selectable_message_indices();
-            if remaining.is_empty() {
-                app.selected_message_idx = None;
-                app.exit_transcript_focus();
-            } else {
-                app.selected_message_idx = Some(remaining[old_pos.min(remaining.len() - 1)]);
+            // Selection is seq-based: deleting a non-selected message keeps the
+            // selection intact. If the selected message itself was deleted, fall
+            // back to the nearest remaining selectable message.
+            if app.selected_message_key == deleted_key {
+                let remaining = app.selectable_message_keys();
+                if remaining.is_empty() {
+                    app.selected_message_key = None;
+                    app.exit_transcript_focus();
+                } else {
+                    app.selected_message_key = Some(remaining[0]);
+                }
             }
         }
         KeyCode::Char('f') => {
@@ -618,7 +628,7 @@ async fn handle_transcript_key(
                 return None;
             }
             flush_unlogged_items(app, logger);
-            let idx = app.selected_message_idx?;
+            let idx = app.selected_message_index()?;
             let Some(seq) = app.items.get(idx).and_then(ChatItem::event_seq) else {
                 app.items.push(ChatItem::SystemNotice(
                     "Cannot fork: selected message is not persisted yet.".to_string(),
@@ -688,7 +698,7 @@ fn handle_pipe_prompt_key(app: &mut AppState, runtime_mgr: &RuntimeManager, key:
             }
             app.record_pipe_history(&trimmed);
             let Some(text) = app
-                .selected_message_idx
+                .selected_message_index()
                 .and_then(|i| app.items.get(i))
                 .and_then(ChatItem::copyable_text)
             else {

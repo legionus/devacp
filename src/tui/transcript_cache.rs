@@ -132,8 +132,6 @@ impl TranscriptRenderCache {
 
     /// Mark the block at `idx` as needing a re-render (in-place mutation of
     /// that item). The line count becomes unknown until it is re-stored.
-    // Not used until mutation hooks are wired in (next step).
-    #[allow(dead_code)]
     pub fn invalidate_item(&mut self, idx: usize) {
         if idx < self.blocks.len() {
             self.blocks[idx] = None;
@@ -146,8 +144,6 @@ impl TranscriptRenderCache {
     /// Remove the slot for item `idx`, shifting later slots down. Used after
     /// `items.remove(idx)`; the caller must then invalidate the item that
     /// shifted into position `idx` (its separator may change).
-    // Not used until mutation hooks are wired in (next step).
-    #[allow(dead_code)]
     pub fn remove_item(&mut self, idx: usize) {
         if idx < self.blocks.len() {
             self.blocks.remove(idx);

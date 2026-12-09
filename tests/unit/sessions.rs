@@ -930,3 +930,42 @@ fn session_exists_and_deferred_pending_tags_track_persistence() {
         vec!["alpha", "beta"]
     );
 }
+
+#[test]
+fn load_session_window_pages_recent_items_below_boundary() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/repo-window");
+    let mut logger = create_basic_session(&store, "4000-win", None, repo, "repo-window", "agent", "model", 1000);
+
+    // Append 10 user messages.
+    for i in 0..10 {
+        logger
+            .append(&SessionRecord::UserMessage {
+                ts: 1000 + i,
+                text: format!("msg {i}"),
+            })
+            .unwrap();
+    }
+
+    // Full window (no boundary) returns all 10 in ascending order.
+    let all = store.load_session_window("4000-win", None, 100).unwrap();
+    assert_eq!(all.len(), 10);
+    let first_seq = all.first().and_then(ChatItem::event_seq).unwrap();
+
+    // Window below (first_seq + 5) returns the 5 newest items below it.
+    let boundary = first_seq + 5;
+    let below = store.load_session_window("4000-win", Some(boundary), 100).unwrap();
+    assert_eq!(below.len(), 5);
+    assert_eq!(below.first().and_then(ChatItem::event_seq), Some(first_seq));
+    assert_eq!(below.last().and_then(ChatItem::event_seq), Some(boundary - 1));
+
+    // Limit caps the result to the newest N below the boundary.
+    let capped = store.load_session_window("4000-win", Some(boundary), 2).unwrap();
+    assert_eq!(capped.len(), 2);
+    assert_eq!(capped.first().and_then(ChatItem::event_seq), Some(boundary - 2));
+    assert_eq!(capped.last().and_then(ChatItem::event_seq), Some(boundary - 1));
+
+    // Boundary at the first seq returns nothing.
+    let empty = store.load_session_window("4000-win", Some(first_seq), 100).unwrap();
+    assert!(empty.is_empty());
+}

@@ -60,6 +60,47 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
     app.flushed_item_count = app.items.len();
 }
 
+/// Number of transcript items to page in per lazy-load step.
+const WINDOW_PAGE_SIZE: usize = 100;
+
+/// Lazily load older transcript items into the in-memory window when the user
+/// scrolls above the currently resident history. No-op when the full transcript
+/// is already resident (`window_start_seq == None`) or no session is attached.
+///
+/// Returns `true` when older items were prepended (the caller must keep the
+/// viewport anchored; the render cache is invalidated here because all item
+/// indices shift).
+pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> bool {
+    let Some(session_id) = app.devacp_session_id.as_deref() else {
+        return false;
+    };
+    // Only page when the viewport is at (or near) the top of the window.
+    if app.scroll_offset > WINDOW_PAGE_SIZE {
+        return false;
+    }
+    let before_seq = match app.window_start_seq.or_else(|| app.min_resident_seq()) {
+        Some(seq) => seq,
+        // No persisted item resident and no recorded window start: nothing to
+        // page below unless the session simply has no events yet.
+        None => return false,
+    };
+    let older = match store.load_session_window(session_id, Some(before_seq), WINDOW_PAGE_SIZE) {
+        Ok(items) if !items.is_empty() => items,
+        _ => return false,
+    };
+    let new_start = older.first().and_then(ChatItem::event_seq);
+    let n = app.prepend_window_items(older);
+    if n == 0 {
+        return false;
+    }
+    // The user scrolled to the top of the window; after prepending older
+    // history, jump to the very top so the newly loaded messages are visible.
+    app.scroll_offset = 0;
+    app.window_start_seq = new_start.or(app.window_start_seq);
+    app.transcript_cache.invalidate_all();
+    true
+}
+
 /// Apply a single ACP event to the application state.
 pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<SessionLogger>) {
     match ev {
@@ -300,6 +341,7 @@ pub(crate) async fn switch_agent_preset(
         app.pending_replay_context = None;
         app.needs_acp_rebuild = false;
         app.flushed_item_count = 0;
+        app.window_start_seq = None;
 
         if let Some(repo) = active_repo {
             runtime_mgr

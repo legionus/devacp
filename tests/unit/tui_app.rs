@@ -146,36 +146,37 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
 
     assert!(app.enter_transcript_focus());
     assert_eq!(app.chat_focus, ChatFocus::Transcript);
-    assert_eq!(app.selected_message_idx, Some(5));
+    // Selection is seq-based: last selectable item is UserMessage seq 12.
+    assert_eq!(app.selected_message_key, Some(12));
 
-    // When show_thoughts == true, both ThoughtBlock (idx 2) and ToolCallBlock (idx 3) are selectable.
+    // When show_thoughts == true, both ThoughtBlock (seq 20) and ToolCallBlock (seq 21) are selectable.
     app.select_prev_message();
-    assert_eq!(app.selected_message_idx, Some(4));
+    assert_eq!(app.selected_message_key, Some(11));
     app.select_prev_message();
-    assert_eq!(app.selected_message_idx, Some(3));
+    assert_eq!(app.selected_message_key, Some(21));
     assert_eq!(app.items[3].event_seq(), Some(21));
     app.select_prev_message();
-    assert_eq!(app.selected_message_idx, Some(2));
+    assert_eq!(app.selected_message_key, Some(20));
     assert_eq!(app.items[2].event_seq(), Some(20));
 
-    // Hiding thoughts while ThoughtBlock is selected moves selection to next visible item (ToolCallBlock idx 3).
+    // Hiding thoughts while ThoughtBlock is selected moves selection to next visible item (ToolCallBlock seq 21).
     app.show_thoughts = false;
     app.sync_selection_after_visibility_change();
-    assert_eq!(app.selected_message_idx, Some(3));
+    assert_eq!(app.selected_message_key, Some(21));
 
     app.select_prev_message();
-    assert_eq!(app.selected_message_idx, Some(1));
+    assert_eq!(app.selected_message_key, Some(10));
     app.select_prev_message();
-    assert_eq!(app.selected_message_idx, Some(1));
+    assert_eq!(app.selected_message_key, Some(10));
 
     app.select_next_message();
-    assert_eq!(app.selected_message_idx, Some(3));
+    assert_eq!(app.selected_message_key, Some(21));
     app.select_next_message();
-    assert_eq!(app.selected_message_idx, Some(4));
+    assert_eq!(app.selected_message_key, Some(11));
     app.select_last_message();
-    assert_eq!(app.selected_message_idx, Some(5));
+    assert_eq!(app.selected_message_key, Some(12));
     app.select_first_message();
-    assert_eq!(app.selected_message_idx, Some(1));
+    assert_eq!(app.selected_message_key, Some(10));
 
     let active = app.active_replay_turns();
     assert_eq!(active.len(), 2);
@@ -413,4 +414,134 @@ fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
 
     app.exit_transcript_focus();
     assert!(app.pipe_prompt.is_none());
+}
+
+#[test]
+fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // A persisted message that must never be dropped.
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(1),
+        excluded: false,
+        text: "keep me".into(),
+    });
+
+    // 60 ephemeral notices exceed the cap of 50.
+    for i in 0..60 {
+        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+    }
+    assert_eq!(app.items.len(), 61);
+
+    let removed = app.cap_ephemeral_items();
+    assert_eq!(removed, 10);
+    // Persisted message survives; oldest 10 notices dropped.
+    assert_eq!(app.items.len(), 51);
+    assert!(app.items.iter().any(|i| matches!(i, ChatItem::UserMessage { .. })));
+    assert!(app
+        .items
+        .iter()
+        .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 59")));
+    assert!(!app
+        .items
+        .iter()
+        .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 0")));
+
+    // Below the cap: no-op.
+    assert_eq!(app.cap_ephemeral_items(), 0);
+}
+
+#[test]
+fn prepend_window_items_inserts_at_front_and_reports_count() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(10),
+        excluded: false,
+        text: "newer".into(),
+    });
+
+    let older = vec![
+        ChatItem::UserMessage {
+            seq: Some(8),
+            excluded: false,
+            text: "older 1".into(),
+        },
+        ChatItem::UserMessage {
+            seq: Some(9),
+            excluded: false,
+            text: "older 2".into(),
+        },
+    ];
+    let n = app.prepend_window_items(older);
+    assert_eq!(n, 2);
+    assert_eq!(app.items.len(), 3);
+    assert_eq!(app.items[0].event_seq(), Some(8));
+    assert_eq!(app.items[2].event_seq(), Some(10));
+    assert_eq!(app.min_resident_seq(), Some(8));
+
+    // Empty prepend is a no-op.
+    assert_eq!(app.prepend_window_items(vec![]), 0);
+    assert_eq!(app.items.len(), 3);
+}
+
+#[test]
+fn selection_key_survives_window_prepend() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(10),
+        excluded: false,
+        text: "q1".into(),
+    });
+    app.items.push(ChatItem::AssistantMessage {
+        seq: Some(11),
+        excluded: false,
+        text: "a1".into(),
+    });
+
+    assert!(app.enter_transcript_focus());
+    assert_eq!(app.selected_message_key, Some(11));
+
+    // Simulate lazy window load: older items prepended at the front.
+    let older = vec![ChatItem::UserMessage {
+        seq: Some(8),
+        excluded: false,
+        text: "q0".into(),
+    }];
+    app.prepend_window_items(older);
+
+    // Selection key is seq-based, so it still resolves to the same message.
+    assert_eq!(app.selected_message_index(), Some(2));
+    assert_eq!(app.items[2].event_seq(), Some(11));
+
+    // Navigation now includes the newly loaded older item.
+    app.select_prev_message();
+    assert_eq!(app.selected_message_key, Some(10));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_key, Some(8));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_key, Some(8));
 }

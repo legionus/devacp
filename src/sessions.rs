@@ -443,6 +443,52 @@ impl std::fmt::Debug for SessionStore {
     }
 }
 
+/// Convert a persisted session event payload into a transcript `ChatItem`.
+/// Returns `None` for records that are not rendered as chat items (meta,
+/// permission decisions, mode/model/title changes, session end).
+fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatItem> {
+    let rec = serde_json::from_str::<SessionRecord>(payload).ok()?;
+    match rec {
+        SessionRecord::UserMessage { text, .. } => Some(ChatItem::UserMessage {
+            seq: Some(seq),
+            excluded,
+            text: sanitize_terminal_text(&text),
+        }),
+        SessionRecord::AssistantMessage { text, .. } => Some(ChatItem::AssistantMessage {
+            seq: Some(seq),
+            excluded,
+            text: sanitize_terminal_text(&text),
+        }),
+        SessionRecord::Thought { text, .. } => Some(ChatItem::ThoughtBlock {
+            seq: Some(seq),
+            text: sanitize_terminal_text(&text),
+        }),
+        SessionRecord::ToolCall {
+            id,
+            title,
+            kind,
+            status,
+            input,
+            output,
+            ..
+        } => Some(ChatItem::ToolCallBlock {
+            seq: Some(seq),
+            id,
+            title: sanitize_single_line(&title),
+            kind: kind.as_deref().map(sanitize_single_line),
+            status: sanitize_single_line(&status),
+            input_preview: input.as_deref().map(sanitize_single_line),
+            output_preview: output.as_deref().map(sanitize_single_line),
+        }),
+        SessionRecord::Meta { .. }
+        | SessionRecord::PermissionDecision { .. }
+        | SessionRecord::ModeChange { .. }
+        | SessionRecord::ModelChange { .. }
+        | SessionRecord::TitleChange { .. }
+        | SessionRecord::SessionEnd { .. } => None,
+    }
+}
+
 impl SessionStore {
     pub fn from_config(cfg: &SessionsConfig) -> Result<Self> {
         let db_path = cfg.db_path.clone().unwrap_or_else(default_sessions_db_path);
@@ -1921,6 +1967,49 @@ impl SessionStore {
             agent_session_deleted: deleted_col != 0,
             tags,
         })
+    }
+
+    /// Load a window of the most recent transcript items for `session_id`.
+    ///
+    /// Returns up to `limit` chat items with the highest seqs strictly below
+    /// `before_seq` (or the newest items overall when `before_seq` is `None`),
+    /// in ascending seq order. Only persisted transcript kinds are returned
+    /// (user/assistant messages, thoughts, tool calls); meta and bookkeeping
+    /// records are skipped. Used by the TUI to lazily page older history into
+    /// memory instead of keeping the full transcript resident.
+    pub fn load_session_window(
+        &self,
+        session_id: &str,
+        before_seq: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<ChatItem>> {
+        validate_session_id(session_id)?;
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+
+        // Fetch the newest rows below the boundary in descending order, then
+        // reverse into ascending seq order for the caller.
+        let mut stmt = conn.prepare(
+            "SELECT seq, excluded, payload_json FROM session_events
+             WHERE session_id = ?1
+               AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call')
+               AND (?2 IS NULL OR seq < ?2)
+             ORDER BY seq DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![session_id, before_seq, limit as i64],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?)),
+        )?;
+
+        let mut items: Vec<ChatItem> = Vec::new();
+        for row in rows {
+            let (seq, excluded, payload) = row?;
+            if let Some(item) = record_to_chat_item(seq, excluded, &payload) {
+                items.push(item);
+            }
+        }
+        items.reverse();
+        Ok(items)
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {

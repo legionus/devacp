@@ -158,7 +158,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     // Compute selected message's absolute line range after all offsets known.
     let mut selected_line_range: Option<(usize, usize)> = None;
     if app.chat_focus == ChatFocus::Transcript
-        && let Some(sel_idx) = app.selected_message_idx
+        && let Some(sel_idx) = app.selected_message_index()
         && sel_idx < app.items.len()
         && let Some(block) = app.transcript_cache.get(sel_idx)
     {
@@ -207,7 +207,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     // Apply selection highlight to the cloned visible slice (cache stays clean).
     if app.chat_focus == ChatFocus::Transcript
-        && let Some(sel_idx) = app.selected_message_idx
+        && let Some(sel_idx) = app.selected_message_index()
     {
         // Compute absolute range of the selected item within the visible buffer.
         let mut abs_start = 0usize;

@@ -445,11 +445,14 @@ pub struct AppState {
     pub tick: usize,
     pub items: Vec<ChatItem>,
     /// Per-item rendered-line cache for the virtualized transcript view.
-    // Not read until the renderer is wired to the cache (next step).
-    #[allow(dead_code)]
     pub transcript_cache: TranscriptRenderCache,
+    /// Minimum event seq currently resident in `items` (windowed history).
+    /// `None` means the full transcript is loaded or no session is attached.
+    pub window_start_seq: Option<i64>,
     pub chat_focus: ChatFocus,
-    pub selected_message_idx: Option<usize>,
+    /// Stable selection key: `Some(seq)` for persisted messages, `Some(-(idx+1))`
+    /// for unflushed items (negative encoding avoids collision with real seqs).
+    pub selected_message_key: Option<i64>,
     pub needs_acp_rebuild: bool,
     pub scroll_offset: usize,
     pub max_scroll: usize,
@@ -623,8 +626,9 @@ impl AppState {
             tick: 0,
             items,
             transcript_cache: TranscriptRenderCache::new(),
+            window_start_seq: None,
             chat_focus: ChatFocus::Input,
-            selected_message_idx: None,
+            selected_message_key: None,
             needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
@@ -705,8 +709,9 @@ impl AppState {
             tick: 0,
             items: Vec::new(),
             transcript_cache: TranscriptRenderCache::new(),
+            window_start_seq: None,
             chat_focus: ChatFocus::Input,
-            selected_message_idx: None,
+            selected_message_key: None,
             needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
@@ -885,6 +890,79 @@ impl AppState {
         }
     }
 
+    /// Prepend older transcript items loaded from the session store.
+    ///
+    /// `older` must be in ascending seq order and all strictly below the
+    /// current window start. Returns the number of items prepended. The
+    /// caller is responsible for updating `window_start_seq` and invalidating
+    /// the render cache (indices shift by `older.len()`).
+    pub fn prepend_window_items(&mut self, older: Vec<ChatItem>) -> usize {
+        let n = older.len();
+        if n == 0 {
+            return 0;
+        }
+        self.items.splice(0..0, older);
+        n
+    }
+
+    /// Minimum seq among persisted items currently in memory, or `None` when
+    /// no persisted item is resident (full transcript or empty window).
+    pub fn min_resident_seq(&self) -> Option<i64> {
+        self.items.iter().filter_map(ChatItem::event_seq).min()
+    }
+
+    /// Cap the number of ephemeral (non-persisted) items kept in memory.
+    ///
+    /// `SystemNotice` and `PlanBlock` items are never written to the session
+    /// store, so unbounded accumulation would grow memory without limit. When
+    /// the count exceeds `MAX_EPHEMERAL_ITEMS`, the oldest ephemeral items are
+    /// dropped from the front (they are informational only). Persisted items
+    /// and the streaming tail are never touched. Returns the number of items
+    /// removed; the caller must invalidate the render cache when > 0.
+    pub fn cap_ephemeral_items(&mut self) -> usize {
+        const MAX_EPHEMERAL_ITEMS: usize = 50;
+        let ephemeral_count = self
+            .items
+            .iter()
+            .filter(|i| matches!(i, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)))
+            .count();
+        if ephemeral_count <= MAX_EPHEMERAL_ITEMS {
+            return 0;
+        }
+        let mut to_remove = ephemeral_count - MAX_EPHEMERAL_ITEMS;
+        let mut removed = 0usize;
+        self.items.retain(|item| {
+            if to_remove > 0 && matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
+                to_remove -= 1;
+                removed += 1;
+                return false;
+            }
+            true
+        });
+        removed
+    }
+
+    /// Stable selection key for the item at `idx`: persisted messages use their
+    /// event seq; unflushed items use a negative synthetic key `-(idx+1)` that
+    /// cannot collide with real (positive) seqs.
+    pub fn selection_key_at(&self, idx: usize) -> Option<i64> {
+        self.items.get(idx).map(|item| match item.event_seq() {
+            Some(seq) => seq,
+            None => -(idx as i64 + 1),
+        })
+    }
+
+    /// Resolve a selection key back to the current item index, or `None` if the
+    /// selected message is no longer in memory.
+    pub fn selected_message_index(&self) -> Option<usize> {
+        let key = self.selected_message_key?;
+        if key < 0 {
+            let idx = (-key - 1) as usize;
+            return (idx < self.items.len()).then_some(idx);
+        }
+        self.items.iter().position(|item| item.event_seq() == Some(key))
+    }
+
     pub fn selectable_message_indices(&self) -> Vec<usize> {
         self.items
             .iter()
@@ -893,40 +971,44 @@ impl AppState {
             .collect()
     }
 
+    /// Selectable keys in transcript order (same ordering as indices).
+    pub fn selectable_message_keys(&self) -> Vec<i64> {
+        self.selectable_message_indices()
+            .iter()
+            .filter_map(|&idx| self.selection_key_at(idx))
+            .collect()
+    }
+
     pub fn sync_selection_after_visibility_change(&mut self) {
         if self.chat_focus != ChatFocus::Transcript {
             return;
         }
-        let indices = self.selectable_message_indices();
-        if indices.is_empty() {
-            self.selected_message_idx = None;
+        let keys = self.selectable_message_keys();
+        if keys.is_empty() {
+            self.selected_message_key = None;
             self.exit_transcript_focus();
             return;
         }
-        if let Some(cur) = self.selected_message_idx {
-            if indices.contains(&cur) {
+        if let Some(cur) = self.selected_message_key {
+            if keys.contains(&cur) {
                 return;
             }
-            let next = indices
-                .iter()
-                .copied()
-                .find(|&idx| idx > cur)
-                .or_else(|| indices.last().copied());
-            self.selected_message_idx = next;
+            let next = keys.iter().copied().find(|&k| k > cur).or_else(|| keys.last().copied());
+            self.selected_message_key = next;
         } else {
-            self.selected_message_idx = indices.last().copied();
+            self.selected_message_key = keys.last().copied();
         }
     }
 
     pub fn enter_transcript_focus(&mut self) -> bool {
-        let indices = self.selectable_message_indices();
-        if indices.is_empty() {
+        let keys = self.selectable_message_keys();
+        if keys.is_empty() {
             return false;
         }
         let preserved = self
-            .selected_message_idx
-            .filter(|idx| indices.contains(idx));
-        self.selected_message_idx = preserved.or_else(|| indices.last().copied());
+            .selected_message_key
+            .filter(|k| keys.contains(k));
+        self.selected_message_key = preserved.or_else(|| keys.last().copied());
         self.chat_focus = ChatFocus::Transcript;
         true
     }
@@ -937,18 +1019,18 @@ impl AppState {
     }
 
     fn shift_selected_message(&mut self, delta: isize) {
-        let indices = self.selectable_message_indices();
-        if indices.is_empty() {
-            self.selected_message_idx = None;
+        let keys = self.selectable_message_keys();
+        if keys.is_empty() {
+            self.selected_message_key = None;
             return;
         }
         let cur_pos = self
-            .selected_message_idx
-            .and_then(|cur| indices.iter().position(|&idx| idx == cur))
-            .unwrap_or(indices.len() - 1);
+            .selected_message_key
+            .and_then(|cur| keys.iter().position(|&k| k == cur))
+            .unwrap_or(keys.len() - 1);
         let next_pos = (cur_pos as isize + delta)
-            .clamp(0, (indices.len() - 1) as isize) as usize;
-        self.selected_message_idx = Some(indices[next_pos]);
+            .clamp(0, (keys.len() - 1) as isize) as usize;
+        self.selected_message_key = Some(keys[next_pos]);
     }
 
     pub fn select_prev_message(&mut self) {
@@ -960,11 +1042,11 @@ impl AppState {
     }
 
     pub fn select_first_message(&mut self) {
-        self.selected_message_idx = self.selectable_message_indices().first().copied();
+        self.selected_message_key = self.selectable_message_keys().first().copied();
     }
 
     pub fn select_last_message(&mut self) {
-        self.selected_message_idx = self.selectable_message_indices().last().copied();
+        self.selected_message_key = self.selectable_message_keys().last().copied();
     }
 
     pub fn active_replay_turns(&self) -> Vec<ReplayTurn> {
@@ -1322,7 +1404,12 @@ impl AppState {
         input_preview: Option<String>,
         output_preview: Option<String>,
     ) {
-        for (idx, item) in self.items.iter_mut().enumerate().rev() {
+        // Tool calls are updated while active, so the matching block is almost
+        // always near the tail. Bound the reverse scan to avoid O(n) walks over
+        // a large resident window; if not found in the tail, push a new block.
+        const TOOL_SCAN_TAIL: usize = 64;
+        let start = self.items.len().saturating_sub(TOOL_SCAN_TAIL);
+        for (idx, item) in self.items.iter_mut().enumerate().rev().take_while(|(i, _)| i >= &start) {
             if let ChatItem::ToolCallBlock {
                 id: existing_id,
                 title: existing_title,

@@ -19,7 +19,7 @@ use crate::tui::index::AppView;
 use crate::tui::runner::actions::agent_options_from_presets;
 
 pub(crate) use actions::build_agent_catalog;
-use crate::tui::runner::events::handle_runtime_boot_msg;
+use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
 use crate::tui::runner::keys_index::handle_index_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
 use crate::tui::runner::runtime::{
@@ -414,7 +414,12 @@ async fn event_loop(
                     Some(Ok(Event::Mouse(mouse))) => {
                         match mouse.kind {
                             MouseEventKind::ScrollUp => match app.view {
-                                AppView::Chat => app.scroll_up(3),
+                                AppView::Chat => {
+                                    app.scroll_up(3);
+                                    if app.scroll_offset == 0 {
+                                        load_older_window(app, store);
+                                    }
+                                }
                                 AppView::Index => app.index.move_up(),
                             },
                             MouseEventKind::ScrollDown => match app.view {
@@ -438,6 +443,11 @@ async fn event_loop(
             drop(term_events);
             run_external_edit_target(terminal, app, target, mem_cfg).await?;
             term_events = EventStream::new();
+        }
+
+        // Cap ephemeral (non-persisted) notices/plans to bound memory growth.
+        if app.cap_ephemeral_items() > 0 {
+            app.transcript_cache.invalidate_all();
         }
     }
 

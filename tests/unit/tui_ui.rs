@@ -616,7 +616,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         text: "stale answer\nline two".into(),
     });
     app.chat_focus = ChatFocus::Transcript;
-    app.selected_message_idx = Some(1);
+    app.selected_message_key = Some(2);
 
     let backend = TestBackend::new(100, 14);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -668,7 +668,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         seq: Some(3),
         text: "reasoning step".into(),
     });
-    app.selected_message_idx = Some(2);
+    app.selected_message_key = Some(3);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf3 = terminal.backend().buffer();
     assert!(row_text(buf3, 6).contains("reasoning step"));
@@ -684,7 +684,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         input_preview: Some("q=alpha".into()),
         output_preview: Some("1 hit".into()),
     });
-    app.selected_message_idx = Some(3);
+    app.selected_message_key = Some(4);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf4 = terminal.backend().buffer();
     let tool_rows: Vec<u16> = (0..10)

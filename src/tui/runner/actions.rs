@@ -134,6 +134,7 @@ pub(crate) async fn run_pending_chat_action(
             };
             app.scroll_offset = 0;
             app.auto_scroll = true;
+            app.window_start_seq = None;
 
             if sess_cfg.enabled
                 && let Ok(sid) = generate_session_id()
@@ -387,6 +388,7 @@ pub(crate) async fn start_new_chat_session(
         ))];
         app.transcript_cache.invalidate_all();
         app.flushed_item_count = app.items.len();
+        app.window_start_seq = None;
         runtime_mgr.pending_action = Some(action);
         runtime_mgr
             .ensure_repo_connected(
@@ -574,6 +576,18 @@ pub(crate) async fn rebuild_acp_session_for_context(
     let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
         return Err(anyhow::anyhow!("ACP runtime is not ready"));
     };
+
+    // Ensure the full transcript is resident before building replay context.
+    // In windowed mode only a subset of items may be in memory; reload the
+    // complete session from the store so `active_replay_turns()` sees everything.
+    if let Some(sid) = app.devacp_session_id.as_deref()
+        && let Ok(loaded) = store.load_session(sid)
+    {
+        app.items = loaded.items.clone();
+        app.transcript_cache.invalidate_all();
+        app.flushed_item_count = app.items.len();
+        app.window_start_seq = app.min_resident_seq();
+    }
 
     if !app.session_id.is_empty()
         && rt.init.supports_session_delete()
