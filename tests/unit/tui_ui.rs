@@ -726,6 +726,40 @@ fn transcript_dividers_do_not_overlap_vertical_scrollbar() {
 }
 
 #[test]
+fn transcript_scroll_into_block_middle_does_not_panic() {
+    use crate::tui::app::ChatFocus;
+
+    // Regression: when the viewport cuts into the middle of a cached block,
+    // Pass B used to compute `end = min(len, n - start)`, which inverted the
+    // slice range (`start > end`) and panicked. The window end must be clamped
+    // against the absolute window boundary instead.
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    for i in 0..6 {
+        app.items.push(ChatItem::user(format!("question number {i}")));
+        app.items.push(ChatItem::AssistantMessage {
+            seq: Some(i as i64 + 1),
+            excluded: false,
+            text: format!("answer {i}\nsecond line\nthird line"),
+        });
+    }
+    app.chat_focus = ChatFocus::Transcript;
+    app.auto_scroll = false;
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    // Draw once at the bottom so every block is cached with known counts.
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    // Scroll up by one line: the viewport now starts inside a multi-line block.
+    app.scroll_offset = 1;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+
+    // Scroll further so the window cuts into several blocks at once.
+    app.scroll_offset = 5;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+}
+
+#[test]
 fn renders_assistant_message_respecting_markdown_vs_raw_format() {
     use crate::config::MessageFormat;
 

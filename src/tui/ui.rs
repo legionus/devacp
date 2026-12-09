@@ -198,7 +198,10 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             && let Some(block) = app.transcript_cache.get(idx)
         {
             let start = app.scroll_offset.saturating_sub(line_cursor);
-            let end = (block.lines.len()).min(n - start);
+            // The window ends at `window_end` in absolute coordinates; clamp to
+            // the block's own length. Using `n - start` here would invert the
+            // range whenever the viewport cuts into the middle of a block.
+            let end = block.lines.len().min(window_end.saturating_sub(line_cursor));
             // Clone lines to avoid borrow issues later.
             visible.extend(block.lines[start..end].iter().cloned());
         }
