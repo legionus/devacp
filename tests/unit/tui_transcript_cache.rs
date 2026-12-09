@@ -18,30 +18,36 @@ fn sync_key_resets_cache_on_setting_change() {
     let mut cache = TranscriptRenderCache::new();
     let theme = Theme::default();
 
-    assert!(cache.sync_key(80, true, MessageFormat::Markdown, &theme));
+    assert!(cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme));
     cache.sync_len(2);
     cache.store(0, block(3));
     cache.store(1, block(2));
     assert!(cache.get(0).is_some());
 
     // Same settings: no reset.
-    assert!(!cache.sync_key(80, true, MessageFormat::Markdown, &theme));
+    assert!(!cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme));
     assert!(cache.get(0).is_some());
 
     // Width change resets everything.
-    assert!(cache.sync_key(79, true, MessageFormat::Markdown, &theme));
+    assert!(cache.sync_key(79, 80, true, MessageFormat::Markdown, &theme));
+    assert!(cache.get(0).is_none());
+
+    // sep_width change resets (tiny-terminal clamp edge case).
+    cache.sync_len(1);
+    cache.store(0, block(1));
+    assert!(cache.sync_key(79, 79, true, MessageFormat::Markdown, &theme));
     assert!(cache.get(0).is_none());
 
     // show_thoughts change resets.
     cache.sync_len(1);
     cache.store(0, block(1));
-    assert!(cache.sync_key(79, false, MessageFormat::Markdown, &theme));
+    assert!(cache.sync_key(79, 79, false, MessageFormat::Markdown, &theme));
     assert!(cache.get(0).is_none());
 
     // message_format change resets.
     cache.sync_len(1);
     cache.store(0, block(1));
-    assert!(cache.sync_key(79, false, MessageFormat::Raw, &theme));
+    assert!(cache.sync_key(79, 79, false, MessageFormat::Raw, &theme));
     assert!(cache.get(0).is_none());
 
     // Theme change resets.
@@ -49,66 +55,81 @@ fn sync_key_resets_cache_on_setting_change() {
     cache.store(0, block(1));
     let mut other = theme.clone();
     other.divider = crate::theme::ThemeColor(ratatui::style::Color::Red);
-    assert!(cache.sync_key(79, false, MessageFormat::Raw, &other));
+    assert!(cache.sync_key(79, 79, false, MessageFormat::Raw, &other));
     assert!(cache.get(0).is_none());
 }
 
 #[test]
-fn needs_render_tracks_slots_and_tail_watermark() {
+fn counts_track_stored_blocks_and_survive_eviction() {
     let mut cache = TranscriptRenderCache::new();
     let theme = Theme::default();
-    cache.sync_key(80, true, MessageFormat::Markdown, &theme);
+    cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme);
 
-    // Empty slots need rendering.
+    // Unknown counts before rendering.
     cache.sync_len(3);
-    assert!(cache.needs_render(0));
-    assert!(cache.needs_render(2));
+    assert_eq!(cache.count(0), None);
+    assert_eq!(cache.count(2), None);
 
     cache.store(0, block(1));
-    cache.store(1, block(1));
-    cache.store(2, block(1));
-    assert!(!cache.needs_render(0));
-    assert!(!cache.needs_render(2));
+    cache.store(1, block(4));
+    cache.store(2, block(2));
+    assert_eq!(cache.count(0), Some(1));
+    assert_eq!(cache.count(1), Some(4));
+    assert_eq!(cache.count(2), Some(2));
 
-    // Tail invalidation from index 1 marks 1..end dirty.
-    cache.invalidate_tail(1);
-    assert!(!cache.needs_render(0));
-    assert!(cache.needs_render(1));
-    assert!(cache.needs_render(2));
-
-    // After re-rendering the whole tail, the watermark can be advanced.
-    cache.mark_tail_clean(3);
-    assert!(!cache.needs_render(0));
-    assert!(!cache.needs_render(2));
+    // Eviction drops blocks but keeps counts.
+    let over_cap = 4097;
+    cache.sync_len(over_cap);
+    for i in 0..over_cap {
+        cache.store(i, block(1));
+    }
+    assert!(cache.get(0).is_none());
+    assert_eq!(cache.count(0), Some(1));
+    assert!(cache.get(over_cap - 1).is_some());
 }
 
 #[test]
-fn invalidate_from_drops_blocks_and_resets_watermark() {
+fn invalidate_item_clears_block_and_count() {
     let mut cache = TranscriptRenderCache::new();
     let theme = Theme::default();
-    cache.sync_key(80, true, MessageFormat::Markdown, &theme);
-    cache.sync_len(5);
-    for i in 0..5 {
+    cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme);
+    cache.sync_len(3);
+    for i in 0..3 {
         cache.store(i, block(1));
     }
-    cache.invalidate_tail(2);
 
-    // Simulate items.remove(3): drop slots from index 3 onward and mark
-    // them dirty (the old item 4 becomes the new item 3).
-    cache.invalidate_from(3);
-    assert!(cache.get(3).is_none());
+    cache.invalidate_item(1);
+    assert!(cache.get(1).is_none());
+    assert_eq!(cache.count(1), None);
+    // Neighbours untouched.
+    assert!(cache.get(0).is_some());
     assert!(cache.get(2).is_some());
+}
 
-    // Watermark clamped to the invalidation point.
-    cache.invalidate_tail(1);
-    assert!(cache.needs_render(1));
+#[test]
+fn remove_item_shifts_slots_down() {
+    let mut cache = TranscriptRenderCache::new();
+    let theme = Theme::default();
+    cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme);
+    cache.sync_len(4);
+    for i in 0..4 {
+        cache.store(i, block(i + 1));
+    }
+
+    // Simulate items.remove(2): old item 3 becomes the new item 2.
+    cache.remove_item(2);
+    assert_eq!(cache.count(2), Some(4));
+    assert!(cache.get(2).is_some());
+    // Slot count shrank with the item list.
+    cache.sync_len(3);
+    assert_eq!(cache.count(2), Some(4));
 }
 
 #[test]
 fn store_enforces_block_cap() {
     let mut cache = TranscriptRenderCache::new();
     let theme = Theme::default();
-    cache.sync_key(80, true, MessageFormat::Markdown, &theme);
+    cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme);
 
     // Store more blocks than the cap allows; oldest slots must be evicted.
     let over_cap = 4097;
@@ -126,11 +147,12 @@ fn store_enforces_block_cap() {
 fn invalidate_all_clears_everything() {
     let mut cache = TranscriptRenderCache::new();
     let theme = Theme::default();
-    cache.sync_key(80, true, MessageFormat::Markdown, &theme);
+    cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme);
     cache.sync_len(2);
     cache.store(0, block(1));
     cache.invalidate_all();
     assert!(cache.get(0).is_none());
+    assert_eq!(cache.count(0), None);
     // Key reset means the next sync_key reports a change.
-    assert!(cache.sync_key(80, true, MessageFormat::Markdown, &theme));
+    assert!(cache.sync_key(80, 80, true, MessageFormat::Markdown, &theme));
 }

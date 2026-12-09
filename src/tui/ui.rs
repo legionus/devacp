@@ -12,6 +12,7 @@ use crate::tui::app::{
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::markdown::render_markdown_lines;
+use crate::tui::transcript_cache::CachedBlock;
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -115,214 +116,56 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
     let sep_width = area.width as usize;
     let theme = &app.theme;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut selected_line_range: Option<(usize, usize)> = None;
-    let mut needs_sep = false;
 
-    for (idx, item) in app.items.iter().enumerate() {
-        let is_selected =
-            app.chat_focus == ChatFocus::Transcript && app.selected_message_idx == Some(idx);
+    // Reset the cache when render-affecting settings changed.
+    app.transcript_cache
+        .sync_key(width, sep_width, app.show_thoughts, app.message_format, theme);
+    app.transcript_cache.sync_len(app.items.len());
 
-        match item {
-            ChatItem::UserMessage { excluded, text, .. } => {
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                let msg_start = lines.len();
-                let gutter = if *excluded {
-                    theme.system_gutter.color()
-                } else {
-                    theme.prompt_gutter.color()
-                };
-                if *excluded {
-                    lines.push(gutter_line(
-                        Some(gutter),
-                        vec![Span::styled(
-                            "[excluded from context]",
-                            fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
-                        )],
-                    ));
-                }
-                let text_color = if *excluded {
-                    theme.system_text.color()
-                } else {
-                    theme.user_text.color()
-                };
-                for l in wrap_plain_lines(text, width) {
-                    lines.push(gutter_line(
-                        Some(gutter),
-                        vec![Span::styled(l, fg_style(text_color))],
-                    ));
-                }
-                if lines.len() == msg_start {
-                    lines.push(gutter_line(Some(gutter), Vec::new()));
-                }
-                let msg_end = lines.len();
-                if is_selected {
-                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
-                    selected_line_range = Some((msg_start, msg_end));
-                }
-                needs_sep = true;
-            }
-            ChatItem::ThoughtBlock { text, .. } => {
-                if !app.show_thoughts {
-                    continue;
-                }
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                let msg_start = lines.len();
-                for l in wrap_plain_lines(text, width) {
-                    lines.push(gutter_line(
-                        Some(theme.thinking_gutter.color()),
-                        vec![Span::styled(l, fg_style(theme.thinking_text.color()))],
-                    ));
-                }
-                if lines.len() == msg_start {
-                    lines.push(gutter_line(
-                        Some(theme.thinking_gutter.color()),
-                        Vec::new(),
-                    ));
-                }
-                let msg_end = lines.len();
-                if is_selected {
-                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
-                    selected_line_range = Some((msg_start, msg_end));
-                }
-                needs_sep = true;
-            }
-            ChatItem::ToolCallBlock {
-                title,
-                kind,
-                status,
-                input_preview,
-                output_preview,
-                ..
-            } => {
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                let msg_start = lines.len();
-                let (icon, color) = match status.as_str() {
-                    "completed" => ("✓", theme.tool_completed.color()),
-                    "failed" | "error" => ("✗", theme.tool_failed.color()),
-                    "in_progress" => ("⚙", theme.tool_running.color()),
-                    _ => ("⏳", theme.tool_running.color()),
-                };
-                let kind_badge = kind
-                    .as_deref()
-                    .map(|k| format!(" [{k}]"))
-                    .unwrap_or_default();
-                lines.push(gutter_line(
-                    Some(color),
-                    vec![
-                        Span::styled(
-                            format!("{icon} "),
-                            fg_style(color).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            title.clone(),
-                            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(kind_badge, fg_style(theme.tool_input.color())),
-                        Span::styled(format!(" ({status})"), fg_style(color)),
-                    ],
+    // Pass A: ensure every item has a known line count (rendering missing
+    // blocks), compute total_lines and the selected message's absolute line
+    // range. Hidden ThoughtBlocks render to an empty block.
+    let mut total_lines = 0usize;
+    let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
+    for idx in 0..app.items.len() {
+        let item = &app.items[idx];
+        if app.transcript_cache.count(idx).is_none() {
+            let needs_sep = sep_needed_before(&app.items, idx, app.show_thoughts);
+            let mut block = render_item_block(
+                item,
+                width,
+                theme,
+                app.show_thoughts,
+                app.message_format,
+            );
+            // Prepend separator if needed (render_item_block doesn't know about items list).
+            if needs_sep {
+                let sep_line = Line::from(Span::styled(
+                    "─".repeat(sep_width),
+                    fg_style(theme.divider.color()),
                 ));
-                if let Some(inp) = input_preview {
-                    for l in wrap_plain_lines(inp, width.saturating_sub(4)) {
-                        lines.push(gutter_line(
-                            Some(color),
-                            vec![Span::styled(
-                                format!("  in: {l}"),
-                                fg_style(theme.tool_input.color()),
-                            )],
-                        ));
-                    }
-                }
-                if let Some(out) = output_preview {
-                    for l in wrap_plain_lines(out, width.saturating_sub(4)) {
-                        lines.push(gutter_line(
-                            Some(color),
-                            vec![Span::styled(
-                                format!(" out: {l}"),
-                                fg_style(theme.tool_output.color()),
-                            )],
-                        ));
-                    }
-                }
-                let msg_end = lines.len();
-                if is_selected {
-                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
-                    selected_line_range = Some((msg_start, msg_end));
-                }
-                needs_sep = true;
+                block.lines.insert(0, sep_line);
+                block.msg_start += 1;
+                block.msg_end += 1;
             }
-            ChatItem::PlanBlock(entries) => {
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                let plan_gutter = theme.plan_gutter.color();
-                lines.push(gutter_line(
-                    Some(plan_gutter),
-                    vec![Span::styled(
-                        "Plan",
-                        fg_style(plan_gutter).add_modifier(Modifier::BOLD),
-                    )],
-                ));
-                for entry in entries {
-                    for l in wrap_plain_lines(entry, width) {
-                        lines.push(gutter_line(
-                            Some(plan_gutter),
-                            vec![Span::styled(l, fg_style(theme.plan_text.color()))],
-                        ));
-                    }
-                }
-                needs_sep = true;
-            }
-            ChatItem::AssistantMessage { excluded, text, .. } => {
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                let msg_start = lines.len();
-                if *excluded {
-                    let gutter = theme.system_gutter.color();
-                    lines.push(gutter_line(
-                        Some(gutter),
-                        vec![Span::styled(
-                            "[excluded from context]",
-                            fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
-                        )],
-                    ));
-                    for l in wrap_plain_lines(text, width) {
-                        lines.push(gutter_line(
-                            Some(gutter),
-                            vec![Span::styled(l, fg_style(theme.system_text.color()))],
-                        ));
-                    }
-                } else if app.message_format == MessageFormat::Raw {
-                    let gutter = theme.agent_gutter.color();
-                    for l in wrap_plain_lines(text, width) {
-                        lines.push(gutter_line(
-                            Some(gutter),
-                            vec![Span::styled(l, fg_style(theme.agent_text.color()))],
-                        ));
-                    }
-                } else {
-                    render_markdown_lines(text, width, theme, &mut lines);
-                }
-                if lines.len() == msg_start {
-                    lines.push(gutter_line(Some(theme.agent_gutter.color()), Vec::new()));
-                }
-                let msg_end = lines.len();
-                if is_selected {
-                    highlight_selected_message(&mut lines, msg_start, msg_end, theme);
-                    selected_line_range = Some((msg_start, msg_end));
-                }
-                needs_sep = true;
-            }
-            ChatItem::SystemNotice(text) => {
-                push_transcript_sep(&mut needs_sep, &mut lines, sep_width, theme);
-                for l in wrap_plain_lines(text, width) {
-                    lines.push(gutter_line(
-                        Some(theme.system_gutter.color()),
-                        vec![Span::styled(l, fg_style(theme.system_text.color()))],
-                    ));
-                }
-            }
+            app.transcript_cache.store(idx, block);
         }
+        let n = app.transcript_cache.count(idx).unwrap_or(0);
+        item_offsets.push(total_lines);
+        total_lines += n;
     }
 
-    let total_lines = lines.len();
+    // Compute selected message's absolute line range after all offsets known.
+    let mut selected_line_range: Option<(usize, usize)> = None;
+    if app.chat_focus == ChatFocus::Transcript
+        && let Some(sel_idx) = app.selected_message_idx
+        && sel_idx < app.items.len()
+        && let Some(block) = app.transcript_cache.get(sel_idx)
+    {
+        let abs_start = item_offsets[sel_idx];
+        selected_line_range = Some((abs_start + block.msg_start, abs_start + block.msg_end));
+    }
+
     let visible_height = area.height as usize;
     app.max_scroll = total_lines.saturating_sub(visible_height);
     if app.chat_focus == ChatFocus::Transcript
@@ -342,6 +185,49 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
     }
 
+    // Pass B: clone only the visible window of lines into a buffer.
+    let mut visible: Vec<Line<'static>> = Vec::new();
+    let mut line_cursor = 0usize;
+    let window_end = app.scroll_offset + visible_height;
+    for idx in 0..app.items.len() {
+        let n = app.transcript_cache.count(idx).unwrap_or(0);
+        if line_cursor >= window_end {
+            break;
+        }
+        if line_cursor + n > app.scroll_offset
+            && let Some(block) = app.transcript_cache.get(idx)
+        {
+            let start = app.scroll_offset.saturating_sub(line_cursor);
+            let end = (block.lines.len()).min(n - start);
+            // Clone lines to avoid borrow issues later.
+            visible.extend(block.lines[start..end].iter().cloned());
+        }
+        line_cursor += n;
+    }
+
+    // Apply selection highlight to the cloned visible slice (cache stays clean).
+    if app.chat_focus == ChatFocus::Transcript
+        && let Some(sel_idx) = app.selected_message_idx
+    {
+        // Compute absolute range of the selected item within the visible buffer.
+        let mut abs_start = 0usize;
+        for i in 0..sel_idx {
+            abs_start += app.transcript_cache.count(i).unwrap_or(0);
+        }
+        if let Some(block) = app.transcript_cache.get(sel_idx) {
+            // Absolute position of the message in the full transcript.
+            let abs_msg_start = abs_start + block.msg_start;
+            let abs_msg_end = abs_start + block.msg_end;
+            // Relative position within the visible buffer.
+            let rel_start = abs_msg_start.saturating_sub(app.scroll_offset);
+            let rel_end = abs_msg_end.saturating_sub(app.scroll_offset);
+            let visible_len = visible.len();
+            if rel_start < visible_len {
+                highlight_selected_message(&mut visible, rel_start, rel_end.min(visible_len), theme);
+            }
+        }
+    }
+
     let has_scrollbar = total_lines > visible_height;
     let text_area = if has_scrollbar {
         Rect {
@@ -352,7 +238,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         area
     };
 
-    let para = Paragraph::new(lines).scroll((app.scroll_offset as u16, 0));
+    let para = Paragraph::new(visible).scroll((0, 0));
     frame.render_widget(para, text_area);
 
     if has_scrollbar {
@@ -362,19 +248,226 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 }
 
-fn push_transcript_sep(
-    needs_sep: &mut bool,
-    lines: &mut Vec<Line<'static>>,
+/// Render a single `ChatItem` into a self-contained block of lines including
+/// its leading separator (if needed). Returns the block with msg_start/msg_end
+/// for selection highlighting.
+fn render_item_block(
+    item: &ChatItem,
     width: usize,
     theme: &Theme,
-) {
-    if *needs_sep {
-        lines.push(Line::from(Span::styled(
-            "─".repeat(width),
-            fg_style(theme.divider.color()),
-        )));
-        *needs_sep = false;
+    show_thoughts: bool,
+    message_format: MessageFormat,
+) -> CachedBlock {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut msg_start = 0usize;
+    let mut msg_end = 0usize;
+
+    match item {
+        ChatItem::UserMessage { excluded, text, .. } => {
+            msg_start = lines.len();
+            let gutter = if *excluded {
+                theme.system_gutter.color()
+            } else {
+                theme.prompt_gutter.color()
+            };
+            if *excluded {
+                lines.push(gutter_line(
+                    Some(gutter),
+                    vec![Span::styled(
+                        "[excluded from context]",
+                        fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                    )],
+                ));
+            }
+            let text_color = if *excluded {
+                theme.system_text.color()
+            } else {
+                theme.user_text.color()
+            };
+            for l in wrap_plain_lines(text, width) {
+                lines.push(gutter_line(
+                    Some(gutter),
+                    vec![Span::styled(l, fg_style(text_color))],
+                ));
+            }
+            if lines.len() == msg_start {
+                lines.push(gutter_line(Some(gutter), Vec::new()));
+            }
+            msg_end = lines.len();
+        }
+        ChatItem::ThoughtBlock { text, .. } => {
+            if !show_thoughts {
+                // Hidden: render as empty block.
+                return CachedBlock {
+                    lines: Vec::new(),
+                    msg_start: 0,
+                    msg_end: 0,
+                };
+            }
+            msg_start = lines.len();
+            for l in wrap_plain_lines(text, width) {
+                lines.push(gutter_line(
+                    Some(theme.thinking_gutter.color()),
+                    vec![Span::styled(l, fg_style(theme.thinking_text.color()))],
+                ));
+            }
+            if lines.len() == msg_start {
+                lines.push(gutter_line(
+                    Some(theme.thinking_gutter.color()),
+                    Vec::new(),
+                ));
+            }
+            msg_end = lines.len();
+        }
+        ChatItem::ToolCallBlock {
+            title,
+            kind,
+            status,
+            input_preview,
+            output_preview,
+            ..
+        } => {
+            msg_start = lines.len();
+            let (icon, color) = match status.as_str() {
+                "completed" => ("✓", theme.tool_completed.color()),
+                "failed" | "error" => ("✗", theme.tool_failed.color()),
+                "in_progress" => ("⚙", theme.tool_running.color()),
+                _ => ("⏳", theme.tool_running.color()),
+            };
+            let kind_badge = kind
+                .as_deref()
+                .map(|k| format!(" [{k}]"))
+                .unwrap_or_default();
+            lines.push(gutter_line(
+                Some(color),
+                vec![
+                    Span::styled(
+                        format!("{icon} "),
+                        fg_style(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        title.clone(),
+                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(kind_badge, fg_style(theme.tool_input.color())),
+                    Span::styled(format!(" ({status})"), fg_style(color)),
+                ],
+            ));
+            if let Some(inp) = input_preview {
+                for l in wrap_plain_lines(inp, width.saturating_sub(4)) {
+                    lines.push(gutter_line(
+                        Some(color),
+                        vec![Span::styled(
+                            format!("  in: {l}"),
+                            fg_style(theme.tool_input.color()),
+                        )],
+                    ));
+                }
+            }
+            if let Some(out) = output_preview {
+                for l in wrap_plain_lines(out, width.saturating_sub(4)) {
+                    lines.push(gutter_line(
+                        Some(color),
+                        vec![Span::styled(
+                            format!(" out: {l}"),
+                            fg_style(theme.tool_output.color()),
+                        )],
+                    ));
+                }
+            }
+            msg_end = lines.len();
+        }
+        ChatItem::PlanBlock(entries) => {
+            let plan_gutter = theme.plan_gutter.color();
+            lines.push(gutter_line(
+                Some(plan_gutter),
+                vec![Span::styled(
+                    "Plan",
+                    fg_style(plan_gutter).add_modifier(Modifier::BOLD),
+                )],
+            ));
+            for entry in entries {
+                for l in wrap_plain_lines(entry, width) {
+                    lines.push(gutter_line(
+                        Some(plan_gutter),
+                        vec![Span::styled(l, fg_style(theme.plan_text.color()))],
+                    ));
+                }
+            }
+        }
+        ChatItem::AssistantMessage { excluded, text, .. } => {
+            msg_start = lines.len();
+            if *excluded {
+                let gutter = theme.system_gutter.color();
+                lines.push(gutter_line(
+                    Some(gutter),
+                    vec![Span::styled(
+                        "[excluded from context]",
+                        fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                    )],
+                ));
+                for l in wrap_plain_lines(text, width) {
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                    ));
+                }
+            } else if message_format == MessageFormat::Raw {
+                let gutter = theme.agent_gutter.color();
+                for l in wrap_plain_lines(text, width) {
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(l, fg_style(theme.agent_text.color()))],
+                    ));
+                }
+            } else {
+                render_markdown_lines(text, width, theme, &mut lines);
+            }
+            if lines.len() == msg_start {
+                lines.push(gutter_line(Some(theme.agent_gutter.color()), Vec::new()));
+            }
+            msg_end = lines.len();
+        }
+        ChatItem::SystemNotice(text) => {
+            for l in wrap_plain_lines(text, width) {
+                lines.push(gutter_line(
+                    Some(theme.system_gutter.color()),
+                    vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                ));
+            }
+        }
     }
+
+    CachedBlock {
+        lines,
+        msg_start,
+        msg_end,
+    }
+}
+
+/// Determine if a separator line is needed before the given item.
+/// Walks backward to find the nearest preceding non-hidden item; returns true
+/// iff that item is a SET type (UserMessage, shown ThoughtBlock, ToolCallBlock,
+/// PlanBlock, AssistantMessage). SystemNotice consumes but doesn't set sep.
+fn sep_needed_before(items: &[ChatItem], idx: usize, show_thoughts: bool) -> bool {
+    // Walk backward to find the nearest preceding non-hidden item.
+    for i in (0..idx).rev() {
+        let prev = &items[i];
+        // Skip hidden ThoughtBlocks.
+        if matches!(prev, ChatItem::ThoughtBlock { .. }) && !show_thoughts {
+            continue;
+        }
+        // Found a non-hidden item: check if it's a SET type.
+        return matches!(
+            prev,
+            ChatItem::UserMessage { .. }
+                | ChatItem::AssistantMessage { .. }
+                | ChatItem::ToolCallBlock { .. }
+                | ChatItem::PlanBlock(_)
+        ) || (matches!(prev, ChatItem::ThoughtBlock { .. }) && show_thoughts);
+    }
+    // No preceding item: no separator needed.
+    false
 }
 
 fn highlight_selected_message(

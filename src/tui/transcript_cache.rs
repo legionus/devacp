@@ -8,10 +8,6 @@
 //! handed to ratatui; blocks outside the viewport are never re-rendered
 //! until their item or a render-affecting setting changes.
 
-// The cache is not wired into the transcript renderer yet (next step);
-// allow dead code until then so clippy stays clean. Remove once used.
-#![allow(dead_code)]
-
 use crate::config::MessageFormat;
 use crate::theme::Theme;
 use ratatui::text::Line;
@@ -24,6 +20,7 @@ const MAX_CACHED_BLOCKS: usize = 4096;
 #[derive(PartialEq)]
 struct CacheKey {
     width: usize,
+    sep_width: usize,
     show_thoughts: bool,
     message_format: MessageFormat,
     theme: Theme,
@@ -44,12 +41,10 @@ pub struct TranscriptRenderCache {
     key: Option<CacheKey>,
     /// Cached blocks aligned with `AppState::items` by index.
     blocks: Vec<Option<CachedBlock>>,
-    /// Whether any trailing-item invalidation is currently pending.
-    tail_dirty: bool,
-    /// Index from which trailing items must be re-rendered (streaming
-    /// appends, in-place field updates). Only meaningful when
-    /// `tail_dirty` is set.
-    tail_dirty_from: usize,
+    /// Per-item rendered line counts. Survives LRU block eviction so the
+    /// renderer can compute `total_lines` and selection ranges without
+    /// re-rendering; `None` means the count is unknown (stale or evicted).
+    counts: Vec<Option<usize>>,
 }
 
 impl TranscriptRenderCache {
@@ -57,8 +52,7 @@ impl TranscriptRenderCache {
         Self {
             key: None,
             blocks: Vec::new(),
-            tail_dirty: false,
-            tail_dirty_from: 0,
+            counts: Vec::new(),
         }
     }
 
@@ -67,26 +61,7 @@ impl TranscriptRenderCache {
     pub fn invalidate_all(&mut self) {
         self.key = None;
         self.blocks.clear();
-        self.tail_dirty = false;
-        self.tail_dirty_from = 0;
-    }
-
-    /// Mark all items from `from` (inclusive) to the end as needing a
-    /// re-render. Used after in-place mutations of trailing items.
-    pub fn invalidate_tail(&mut self, from: usize) {
-        if !self.tail_dirty {
-            self.tail_dirty = true;
-            self.tail_dirty_from = from;
-        } else {
-            self.tail_dirty_from = self.tail_dirty_from.min(from);
-        }
-    }
-
-    /// Drop cached blocks from `from` onward and mark those items dirty.
-    /// Used after in-place mutations or removals that shift item indices.
-    pub fn invalidate_from(&mut self, from: usize) {
-        self.blocks.truncate(from);
-        self.invalidate_tail(from);
+        self.counts.clear();
     }
 
     /// Reset the cache if render-affecting settings changed since the last
@@ -94,12 +69,14 @@ impl TranscriptRenderCache {
     pub fn sync_key(
         &mut self,
         width: usize,
+        sep_width: usize,
         show_thoughts: bool,
         message_format: MessageFormat,
         theme: &Theme,
     ) -> bool {
         let key = CacheKey {
             width,
+            sep_width,
             show_thoughts,
             message_format,
             theme: theme.clone(),
@@ -112,40 +89,27 @@ impl TranscriptRenderCache {
         true
     }
 
-    /// Ensure the block list has a slot for every current item, preserving
-    /// already-cached blocks. Shrinks (after removals) drop trailing slots.
+    /// Ensure the block and count lists have a slot for every current item,
+    /// preserving already-cached blocks. Shrinks (after removals) drop
+    /// trailing slots.
     pub fn sync_len(&mut self, items_len: usize) {
         if self.blocks.len() > items_len {
             self.blocks.truncate(items_len);
-            if self.tail_dirty && self.tail_dirty_from >= items_len {
-                self.tail_dirty = false;
-            } else {
-                self.tail_dirty_from = self.tail_dirty_from.min(items_len);
-            }
+            self.counts.truncate(items_len);
         } else {
             self.blocks.resize_with(items_len, || None);
+            self.counts.resize_with(items_len, || None);
         }
-    }
-
-    /// Whether the block at `idx` must be (re-)rendered.
-    pub fn needs_render(&self, idx: usize) -> bool {
-        self.blocks.get(idx).is_none_or(Option::is_none)
-            || (self.tail_dirty && idx >= self.tail_dirty_from)
-    }
-
-    /// Advance the tail watermark past every currently cached item once the
-    /// renderer has re-rendered all dirty trailing blocks.
-    pub fn mark_tail_clean(&mut self, items_len: usize) {
-        if self.tail_dirty && self.tail_dirty_from >= items_len {
-            self.tail_dirty = false;
-        }
-        self.tail_dirty_from = self.tail_dirty_from.max(items_len);
     }
 
     /// Store a freshly rendered block for item `idx`.
     pub fn store(&mut self, idx: usize, block: CachedBlock) {
         if idx < self.blocks.len() {
+            let n_lines = block.lines.len();
             self.blocks[idx] = Some(block);
+            if idx < self.counts.len() {
+                self.counts[idx] = Some(n_lines);
+            }
         }
         // Enforce the LRU-ish cap by dropping the oldest cached blocks.
         while self.cached_count() > MAX_CACHED_BLOCKS && !self.blocks.is_empty() {
@@ -159,6 +123,36 @@ impl TranscriptRenderCache {
     /// Borrow the cached block for item `idx`, if present.
     pub fn get(&self, idx: usize) -> Option<&CachedBlock> {
         self.blocks.get(idx)?.as_ref()
+    }
+
+    /// Known rendered line count for item `idx`, or `None` when unknown.
+    pub fn count(&self, idx: usize) -> Option<usize> {
+        self.counts.get(idx).copied().flatten()
+    }
+
+    /// Mark the block at `idx` as needing a re-render (in-place mutation of
+    /// that item). The line count becomes unknown until it is re-stored.
+    // Not used until mutation hooks are wired in (next step).
+    #[allow(dead_code)]
+    pub fn invalidate_item(&mut self, idx: usize) {
+        if idx < self.blocks.len() {
+            self.blocks[idx] = None;
+        }
+        if idx < self.counts.len() {
+            self.counts[idx] = None;
+        }
+    }
+
+    /// Remove the slot for item `idx`, shifting later slots down. Used after
+    /// `items.remove(idx)`; the caller must then invalidate the item that
+    /// shifted into position `idx` (its separator may change).
+    // Not used until mutation hooks are wired in (next step).
+    #[allow(dead_code)]
+    pub fn remove_item(&mut self, idx: usize) {
+        if idx < self.blocks.len() {
+            self.blocks.remove(idx);
+            self.counts.remove(idx);
+        }
     }
 
     fn cached_count(&self) -> usize {
