@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use crate::config::{MemoryConfig, SessionsConfig};
+use crate::sessions::{
+    MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
+    parse_tag_list, unix_now, validate_memory_key,
+};
+use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState};
+use crate::tui::index::IndexMode;
+use crate::tui::runner::actions::{apply_model_selection, switch_mode};
+use crate::tui::runner::events::switch_folder_and_runtime;
+use crate::tui::runner::runtime::RuntimeManager;
+use crate::tui::runner::terminal::ExternalEditTarget;
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// Handle a key press while a modal dialog is open.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_modal_key(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: KeyEvent,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
+    initial_mode: Option<&str>,
+) -> Option<ExternalEditTarget> {
+    let mut modal = app.modal.take()?;
+    let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
+
+    match &mut modal {
+        ActiveModal::Permission {
+            req,
+            reply,
+            selected,
+        } => {
+            let tool_title = req
+                .tool_call
+                .title
+                .clone()
+                .unwrap_or_else(|| "tool".to_string());
+            if is_cancel {
+                if let Some(log) = logger.as_mut() {
+                    let _ = log.append(&SessionRecord::PermissionDecision {
+                        ts: unix_now(),
+                        tool_title,
+                        outcome: "cancelled".to_string(),
+                    });
+                }
+                if let Some(tx) = reply.take() {
+                    let _ = tx.send(crate::acp::protocol::PermissionOutcome::Cancelled);
+                }
+                return None;
+            }
+            let count = req.options.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                    let idx = (c as usize) - ('1' as usize);
+                    if let Some(opt) = req.options.get(idx) {
+                        if let Some(log) = logger.as_mut() {
+                            let _ = log.append(&SessionRecord::PermissionDecision {
+                                ts: unix_now(),
+                                tool_title,
+                                outcome: opt.option_id.clone(),
+                            });
+                        }
+                        if let Some(tx) = reply.take() {
+                            let _ = tx.send(crate::acp::protocol::PermissionOutcome::Selected(
+                                opt.option_id.clone(),
+                            ));
+                        }
+                    } else {
+                        app.modal = Some(modal);
+                    }
+                }
+                KeyCode::Enter => {
+                    let outcome = req
+                        .options
+                        .get(*selected)
+                        .map(|o| {
+                            crate::acp::protocol::PermissionOutcome::Selected(o.option_id.clone())
+                        })
+                        .unwrap_or(crate::acp::protocol::PermissionOutcome::Cancelled);
+                    if let Some(log) = logger.as_mut() {
+                        let outcome_label = match &outcome {
+                            crate::acp::protocol::PermissionOutcome::Selected(id) => id.clone(),
+                            crate::acp::protocol::PermissionOutcome::Cancelled => {
+                                "cancelled".to_string()
+                            }
+                        };
+                        let _ = log.append(&SessionRecord::PermissionDecision {
+                            ts: unix_now(),
+                            tool_title,
+                            outcome: outcome_label,
+                        });
+                    }
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(outcome);
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::ModePicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.available_modes.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(mode) = app.available_modes.get(*selected).cloned()
+                        && let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        switch_mode(app, &client, mode.id, &mode.name, logger).await;
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::ModelPicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.available_models.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(model) = app.available_models.get(*selected).cloned()
+                        && let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        apply_model_selection(app, &client, model.model_id, logger).await;
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::AgentPicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.available_agents.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(agent) = app.available_agents.get(*selected).cloned() {
+                        crate::tui::runner::events::switch_agent_preset(
+                            &agent.name,
+                            app,
+                            runtime_mgr,
+                            store,
+                            logger,
+                            sess_cfg,
+                            initial_mode,
+                        )
+                        .await;
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::FolderPicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.index.folder_count();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    let chosen = *selected;
+                    switch_folder_and_runtime(app, runtime_mgr, chosen, store, logger, sess_cfg)
+                        .await;
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::MemoryViewer { entry, scroll } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            match key.code {
+                KeyCode::Char('e') => {
+                    if !mem_cfg.enabled {
+                        app.index.status_flash =
+                            Some("Memory storage is disabled in config.".to_string());
+                        return None;
+                    }
+                    app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::from_entry(
+                        entry,
+                    )));
+                    return None;
+                }
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                _ => {}
+            }
+            app.modal = Some(modal);
+        }
+        ActiveModal::MemoryEditor(ed) => {
+            if is_cancel {
+                return None;
+            }
+            if app.keybindings.external_editor.matches(key) {
+                app.modal = Some(modal);
+                return Some(ExternalEditTarget::MemoryEditorContent);
+            }
+            if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                match save_memory_from_editor(ed, store, mem_cfg) {
+                    Ok(saved) => {
+                        let _ = app.index.refresh(store);
+                        app.index.mode = IndexMode::Memories;
+                        if let Some(pos) = app
+                            .index
+                            .memory_rows
+                            .iter()
+                            .position(|m| m.id == saved.summary.id)
+                        {
+                            app.index.selected_memory_row = pos;
+                        }
+                        app.index.status_flash =
+                            Some(format!("Saved memory '{}'.", saved.summary.key));
+                        return None;
+                    }
+                    Err(e) => {
+                        ed.error = Some(e.to_string());
+                        app.modal = Some(modal);
+                        return None;
+                    }
+                }
+            }
+            match key.code {
+                KeyCode::Tab => {
+                    ed.focus = ed.focus.next();
+                }
+                KeyCode::BackTab => {
+                    ed.focus = ed.focus.prev();
+                }
+                KeyCode::Enter => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.insert_char('\n');
+                        ed.error = None;
+                    } else {
+                        ed.focus = ed.focus.next();
+                    }
+                }
+                KeyCode::Up => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_up_line();
+                    } else if ed.focus != MemoryEditorField::Key {
+                        ed.focus = ed.focus.prev();
+                    }
+                }
+                KeyCode::Down => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_down_line();
+                    } else {
+                        ed.focus = ed.focus.next();
+                    }
+                }
+                KeyCode::Left => ed.active_buffer_mut().move_left(),
+                KeyCode::Right => ed.active_buffer_mut().move_right(),
+                KeyCode::Home => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_line_home();
+                    } else {
+                        ed.active_buffer_mut().move_home();
+                    }
+                }
+                KeyCode::End => {
+                    if ed.focus == MemoryEditorField::Content {
+                        ed.content.move_line_end();
+                    } else {
+                        ed.active_buffer_mut().move_end();
+                    }
+                }
+                KeyCode::Backspace => {
+                    ed.active_buffer_mut().backspace();
+                    ed.error = None;
+                }
+                KeyCode::Delete => {
+                    ed.active_buffer_mut().delete_char();
+                    ed.error = None;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    ed.active_buffer_mut().insert_char(c);
+                    ed.error = None;
+                }
+                _ => {}
+            }
+            app.modal = Some(modal);
+        }
+        ActiveModal::Help => {
+            if app.keybindings.help.matches(key)
+                || is_cancel
+                || matches!(key.code, KeyCode::Enter | KeyCode::Char('q'))
+            {
+                return None;
+            }
+            app.modal = Some(modal);
+        }
+    }
+    None
+}
+
+/// Save the memory editor content to the store.
+fn save_memory_from_editor(
+    ed: &MemoryEditorState,
+    store: &SessionStore,
+    mem_cfg: &MemoryConfig,
+) -> Result<MemoryEntry> {
+    if !mem_cfg.enabled {
+        return Err(anyhow::anyhow!("Memory storage is disabled in config."));
+    }
+    let key = validate_memory_key(&ed.key.text)?;
+    if ed.content.text.trim().is_empty() {
+        return Err(anyhow::anyhow!("Memory content cannot be empty."));
+    }
+    let tags = parse_tag_list(&ed.tags.text)?;
+    let is_rename = ed.original_key.as_deref().is_some_and(|orig| orig != key);
+    if is_rename && store.get_memory(&ed.repo_root, &key)?.is_some() {
+        return Err(anyhow::anyhow!(
+            "Memory key '{key}' already exists in this repository."
+        ));
+    }
+    let max_memories_per_repo = if is_rename {
+        mem_cfg.max_memories_per_repo.saturating_add(1)
+    } else {
+        mem_cfg.max_memories_per_repo
+    };
+    let saved = store.save_memory(&MemorySaveParams {
+        repo_root: ed.repo_root.to_string_lossy().into_owned(),
+        repo_name: ed.repo_name.clone(),
+        key,
+        title: ed.title.text.trim().to_string(),
+        content: ed.content.text.clone(),
+        source: MemorySource::User,
+        agent: "user".to_string(),
+        tags,
+        max_memories_per_repo,
+        max_memory_bytes: mem_cfg.max_memory_bytes,
+    })?;
+    if is_rename && let Some(orig) = &ed.original_key {
+        let _ = store.delete_memory(&ed.repo_root, orig);
+    }
+    Ok(saved)
+}
+
+/// Navigate a list selection with arrow keys or j/k.
+fn handle_list_nav(code: KeyCode, selected: &mut usize, count: usize) -> bool {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            *selected = selected.saturating_sub(1);
+            true
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if count > 0 {
+                *selected = (*selected + 1).min(count - 1);
+            }
+            true
+        }
+        _ => false,
+    }
+}

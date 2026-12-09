@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
+use crate::acp::protocol::{InitializeResult, McpServerConfig};
+use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
+use crate::mcp::http::EmbeddedHttpMcp;
+use crate::mcp::tools::McpStoreContext;
+use crate::repo::RepoContext;
+use crate::sanitize::sanitize_single_line;
+use crate::sessions::{LoadedSession, SessionLogger};
+use crate::tui::app::{AppState, ChatFocus};
+use crate::tui::runner::PendingChatAction;
+use crate::tui::runner::TuiMcpOptions;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use tokio::sync::mpsc;
+
+pub(crate) struct RepoRuntime {
+    pub(crate) repo: RepoContext,
+    pub(crate) agent_label: String,
+    pub(crate) client: Arc<AcpClient>,
+    pub(crate) event_rx: mpsc::UnboundedReceiver<AcpEvent>,
+    pub(crate) init: InitializeResult,
+    pub(crate) attached_servers: Vec<McpServerConfig>,
+    pub(crate) mcp_label: String,
+    pub(crate) http_server: Option<EmbeddedHttpMcp>,
+    pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
+}
+
+impl RepoRuntime {
+    pub(crate) async fn shutdown(self) {
+        self.client.shutdown().await;
+        if let Some(srv) = self.http_server {
+            srv.shutdown().await;
+        }
+    }
+}
+
+pub(crate) enum RuntimeState {
+    Idle,
+    Connecting {
+        repo_root: PathBuf,
+        agent_label: String,
+        generation: u64,
+    },
+    Ready(Box<RepoRuntime>),
+    Error {
+        repo_root: PathBuf,
+        #[allow(dead_code)]
+        message: String,
+    },
+}
+
+pub(crate) struct RuntimeBootMsg {
+    pub(crate) generation: u64,
+    pub(crate) repo_root: PathBuf,
+    pub(crate) result: std::result::Result<RepoRuntime, String>,
+}
+
+pub(crate) struct PipeDoneMsg {
+    pub(crate) session_id: Option<String>,
+    pub(crate) summary: String,
+}
+
+pub(crate) struct RuntimeManager {
+    pub(crate) state: RuntimeState,
+    generation: u64,
+    pub(crate) agent_label: String,
+    preset: AgentPreset,
+    pub(crate) presets: BTreeMap<String, AgentPreset>,
+    default_message_format: MessageFormat,
+    pub(crate) clipboard_command: Option<ClipboardCommand>,
+    mcp_opts: TuiMcpOptions,
+    pub(crate) store_ctx: Option<McpStoreContext>,
+    config_path: Option<PathBuf>,
+    boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+    pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    pub(crate) pending_action: Option<PendingChatAction>,
+}
+
+impl RuntimeManager {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        agent_label: String,
+        preset: AgentPreset,
+        presets: BTreeMap<String, AgentPreset>,
+        default_message_format: MessageFormat,
+        clipboard_command: Option<ClipboardCommand>,
+        mcp_opts: TuiMcpOptions,
+        store_ctx: Option<McpStoreContext>,
+        config_path: Option<PathBuf>,
+        boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+        pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    ) -> Self {
+        Self {
+            state: RuntimeState::Idle,
+            generation: 0,
+            agent_label,
+            preset,
+            presets,
+            default_message_format,
+            clipboard_command,
+            mcp_opts,
+            store_ctx,
+            config_path,
+            boot_tx,
+            pipe_tx,
+            pending_action: None,
+        }
+    }
+
+    pub(crate) fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
+        preset.message_format.unwrap_or(self.default_message_format)
+    }
+
+    pub(crate) fn set_active_agent(&mut self, label: String, preset: AgentPreset) {
+        self.agent_label = label.clone();
+        self.preset = preset;
+        if let Some(ctx) = self.store_ctx.as_mut() {
+            ctx.agent_label = label;
+        }
+    }
+
+    pub(crate) fn current_runtime_repo_root(&self) -> Option<PathBuf> {
+        match &self.state {
+            RuntimeState::Ready(rt) => Some(rt.repo.root.clone()),
+            RuntimeState::Connecting { repo_root, .. }
+            | RuntimeState::Error { repo_root, .. } => Some(repo_root.clone()),
+            RuntimeState::Idle => None,
+        }
+    }
+
+    pub(crate) fn ready_for(&self, repo_root: &PathBuf) -> bool {
+        matches!(
+            &self.state,
+            RuntimeState::Ready(rt)
+                if &rt.repo.root == repo_root && rt.agent_label == self.agent_label
+        )
+    }
+
+    pub(crate) fn connecting_for(&self, repo_root: &PathBuf) -> bool {
+        matches!(
+            &self.state,
+            RuntimeState::Connecting { repo_root: r, agent_label: a, .. }
+                if r == repo_root && a == &self.agent_label
+        )
+    }
+
+    pub(crate) fn ready_client(&self) -> Option<Arc<AcpClient>> {
+        match &self.state {
+            RuntimeState::Ready(rt) => Some(Arc::clone(&rt.client)),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn close_active_session_and_shutdown(
+        &mut self,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        crate::tui::runner::events::flush_unlogged_items(app, logger);
+        app.is_generating = false;
+
+        let old = std::mem::replace(&mut self.state, RuntimeState::Idle);
+        if let RuntimeState::Ready(rt) = old {
+            if !app.session_id.is_empty() {
+                let agent_deleted = if delete_agent_session_on_exit
+                    && rt.init.supports_session_delete()
+                {
+                    rt.client
+                        .session_delete(app.session_id.clone())
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                };
+                if let Some(log) = logger.as_mut() {
+                    let _ = log.mark_end(agent_deleted);
+                }
+            }
+            rt.shutdown().await;
+        }
+        *logger = None;
+        app.detach_agent_runtime("idle".to_string());
+    }
+
+    pub(crate) async fn ensure_repo_connected(
+        &mut self,
+        repo: RepoContext,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        if self.ready_for(&repo.root) || self.connecting_for(&repo.root) {
+            return;
+        }
+
+        self.close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
+            .await;
+
+        self.generation += 1;
+        let generation = self.generation;
+        let repo_root = repo.root.clone();
+        let agent_label = self.agent_label.clone();
+        self.state = RuntimeState::Connecting {
+            repo_root: repo_root.clone(),
+            agent_label: agent_label.clone(),
+            generation,
+        };
+        app.agent_status = "connecting...".to_string();
+
+        let preset = self.preset.clone();
+        let enabled = self.mcp_opts.enabled;
+        let transport = self.mcp_opts.transport;
+        let bind = self.mcp_opts.bind.clone();
+        let advertise_url = self.mcp_opts.advertise_url.clone();
+        let store_ctx = self.store_ctx.clone();
+        let config_path = self.config_path.clone();
+        let tx = self.boot_tx.clone();
+
+        tokio::spawn(async move {
+            let result = boot_repo_runtime(
+                repo,
+                agent_label,
+                &preset,
+                enabled,
+                transport,
+                &bind,
+                advertise_url.as_deref(),
+                store_ctx,
+                config_path.as_deref(),
+            )
+            .await;
+            let _ = tx.send(RuntimeBootMsg {
+                generation,
+                repo_root,
+                result,
+            });
+        });
+    }
+}
+
+pub(crate) async fn recv_acp_event(state: &mut RuntimeState) -> Option<AcpEvent> {
+    match state {
+        RuntimeState::Ready(rt) => rt.event_rx.recv().await,
+        _ => std::future::pending().await,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn boot_repo_runtime(
+    repo: RepoContext,
+    agent_label: String,
+    preset: &AgentPreset,
+    mcp_enabled: bool,
+    mcp_transport: McpTransportMode,
+    mcp_bind: &str,
+    mcp_advertise_url: Option<&str>,
+    store_ctx: Option<McpStoreContext>,
+    config_path: Option<&std::path::Path>,
+) -> std::result::Result<RepoRuntime, String> {
+    let (client, event_rx) = AcpClient::spawn(preset, &repo.root)
+        .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
+    let init = match client.initialize().await {
+        Ok(v) => v,
+        Err(e) => {
+            client.shutdown().await;
+            return Err(sanitize_single_line(&format!("{e:#}")));
+        }
+    };
+    let attached = match attach_embedded_mcp(
+        &repo,
+        &init,
+        mcp_enabled,
+        mcp_transport,
+        mcp_bind,
+        mcp_advertise_url,
+        store_ctx,
+        config_path,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            client.shutdown().await;
+            return Err(sanitize_single_line(&format!("{e:#}")));
+        }
+    };
+
+    Ok(RepoRuntime {
+        repo,
+        agent_label,
+        client,
+        event_rx,
+        init,
+        attached_servers: attached.servers,
+        mcp_label: attached.label,
+        http_server: attached.http_server,
+        mcp_call_count: attached.call_count,
+    })
+}
+
+/// Resolve which agent preset a saved session should resume with.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SavedAgentResolution {
+    KeepCurrent,
+    SwitchTo(String, AgentPreset),
+    MissingPreset(String),
+}
+
+pub(crate) fn resolve_saved_session_agent(
+    saved_agent: Option<&str>,
+    current_agent: &str,
+    presets: &BTreeMap<String, AgentPreset>,
+) -> SavedAgentResolution {
+    let Some(raw) = saved_agent else {
+        return SavedAgentResolution::KeepCurrent;
+    };
+    if raw.trim().is_empty() || raw == current_agent {
+        return SavedAgentResolution::KeepCurrent;
+    }
+    if let Some(preset) = presets.get(raw) {
+        SavedAgentResolution::SwitchTo(raw.to_string(), preset.clone())
+    } else {
+        SavedAgentResolution::MissingPreset(sanitize_single_line(raw))
+    }
+}
+
+/// Attach a loaded session record to the app state when resuming.
+pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
+    app.items = loaded.items.clone();
+    app.flushed_item_count = app.items.len();
+    app.devacp_session_id = Some(loaded.id.clone());
+    app.active_parent_session_id = loaded.parent_session_id.clone();
+    app.session_title = if loaded.title.is_empty() {
+        None
+    } else {
+        Some(loaded.title.clone())
+    };
+    app.pending_replay_context = None;
+    app.chat_focus = ChatFocus::Input;
+    app.close_pipe_prompt();
+    app.selected_message_idx = None;
+    app.needs_acp_rebuild = false;
+    app.scroll_offset = 0;
+    app.auto_scroll = true;
+}

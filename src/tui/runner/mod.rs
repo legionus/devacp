@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pub(crate) mod actions;
+pub(crate) mod events;
+pub(crate) mod keys_chat;
+pub(crate) mod keys_index;
+pub(crate) mod keys_modal;
+pub(crate) mod runtime;
+pub(crate) mod terminal;
+
+use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
+use crate::mcp::tools::McpStoreContext;
+use crate::repo::RepoContext;
+use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
+use crate::status_bar::StatusBarConfig;
+use crate::theme::Theme;
+use crate::tui::app::{AppState, ChatItem};
+use crate::tui::index::AppView;
+use crate::tui::runner::actions::agent_options_from_presets;
+
+pub(crate) use actions::build_agent_catalog;
+use crate::tui::runner::events::handle_runtime_boot_msg;
+use crate::tui::runner::keys_index::handle_index_key;
+use crate::tui::runner::keys_modal::handle_modal_key;
+use crate::tui::runner::runtime::{
+    PipeDoneMsg, RuntimeBootMsg, RuntimeManager, RuntimeState, recv_acp_event,
+};
+use crate::tui::runner::terminal::{
+    ExternalEditTarget, enter_tui_terminal, restore_terminal, run_external_edit_target,
+};
+use anyhow::Result;
+use crossterm::event::{Event, EventStream, KeyEventKind, MouseEventKind};
+use futures::StreamExt;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub struct TuiMcpOptions {
+    pub enabled: bool,
+    pub transport: McpTransportMode,
+    pub bind: String,
+    pub advertise_url: Option<String>,
+}
+
+pub struct TuiUiConfig {
+    pub keybindings: crate::keybindings::KeyBindings,
+    pub theme: Theme,
+    pub status_bar: StatusBarConfig,
+    pub default_message_format: MessageFormat,
+    pub clipboard_command: Option<crate::config::ClipboardCommand>,
+    pub agents: BTreeMap<String, AgentPreset>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ResumeTarget {
+    Latest,
+    Id(String),
+}
+
+pub enum TuiStartMode {
+    Index {
+        initial_repo: Option<RepoContext>,
+    },
+    NewSession {
+        repo: RepoContext,
+    },
+    ResumeSession {
+        repo: Option<RepoContext>,
+        target: ResumeTarget,
+        explicit_agent_override: bool,
+    },
+}
+
+pub struct TuiSessionOptions {
+    pub config: SessionsConfig,
+    pub memory: MemoryConfig,
+    pub start: TuiStartMode,
+    pub initial_mode: Option<String>,
+    pub cwd_repo: Option<RepoContext>,
+    pub config_path: Option<PathBuf>,
+}
+
+pub(crate) enum PendingChatAction {
+    NewSession {
+        parent_session_id: Option<String>,
+        replay_context: Option<String>,
+        title: String,
+    },
+    AttachExisting {
+        loaded: Box<LoadedSession>,
+    },
+    ContinueCurrentSession {
+        was_persisted: bool,
+        deferred_tags: Vec<String>,
+    },
+}
+
+fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
+    if !mcp.enabled {
+        "off".to_string()
+    } else {
+        match mcp.transport {
+            McpTransportMode::Http => "http".to_string(),
+            McpTransportMode::Stdio => "stdio".to_string(),
+            McpTransportMode::Auto => "auto".to_string(),
+        }
+    }
+}
+
+pub async fn run_tui(
+    mut agent_label: String,
+    mut preset: AgentPreset,
+    mcp_opts: TuiMcpOptions,
+    ui_cfg: TuiUiConfig,
+    sess_opts: TuiSessionOptions,
+) -> Result<()> {
+    let store = SessionStore::from_config(&sess_opts.config)?;
+    let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
+    let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
+
+    let mut resumed_loaded: Option<(LoadedSession, Option<RepoContext>)> = None;
+    let mut initial_app = match &sess_opts.start {
+        TuiStartMode::Index { initial_repo } => AppState::new_standalone(
+            initial_repo.clone(),
+            sess_opts.cwd_repo.clone(),
+            agent_label.clone(),
+            mcp_label_hint(&mcp_opts),
+            ui_cfg.keybindings,
+            ui_cfg.theme,
+            ui_cfg.status_bar,
+        ),
+        TuiStartMode::NewSession { repo } => {
+            let mut app = AppState::new_standalone(
+                Some(repo.clone()),
+                sess_opts.cwd_repo.clone(),
+                agent_label.clone(),
+                mcp_label_hint(&mcp_opts),
+                ui_cfg.keybindings,
+                ui_cfg.theme,
+                ui_cfg.status_bar,
+            );
+            app.view = AppView::Chat;
+            app.items
+                .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+            app
+        }
+        TuiStartMode::ResumeSession {
+            repo,
+            target,
+            explicit_agent_override,
+        } => {
+            let repo_path = repo.as_ref().map(|r| r.root.as_path());
+            let q = match target {
+                ResumeTarget::Latest => None,
+                ResumeTarget::Id(id) => Some(id.as_str()),
+            };
+            let id = store.resolve_session(repo_path, q)?;
+            let loaded = store.load_session(&id)?;
+            let target_repo_ctx =
+                RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
+            let mut missing_agent_notice: Option<String> = None;
+
+            if !explicit_agent_override && target_repo_ctx.is_some() {
+                match runtime::resolve_saved_session_agent(
+                    loaded.last_agent.as_deref(),
+                    &agent_label,
+                    &ui_cfg.agents,
+                ) {
+                    runtime::SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
+                        agent_label = saved_name;
+                        preset = new_preset;
+                    }
+                    runtime::SavedAgentResolution::MissingPreset(missing) => {
+                        missing_agent_notice = Some(format!(
+                            "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
+                        ));
+                    }
+                    runtime::SavedAgentResolution::KeepCurrent => {}
+                }
+            }
+
+            let mut app = AppState::new_standalone(
+                target_repo_ctx.clone().or_else(|| repo.clone()),
+                sess_opts.cwd_repo.clone(),
+                agent_label.clone(),
+                mcp_label_hint(&mcp_opts),
+                ui_cfg.keybindings,
+                ui_cfg.theme,
+                ui_cfg.status_bar,
+            );
+            app.view = AppView::Chat;
+            runtime::populate_app_from_loaded(&mut app, &loaded);
+            if let Some(notice) = missing_agent_notice {
+                app.items.push(ChatItem::SystemNotice(notice));
+            }
+            if target_repo_ctx.is_none() {
+                app.read_only = true;
+                app.agent_status = "read-only".to_string();
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Repository directory '{}' does not exist; opened session read-only.",
+                    loaded.repo_root
+                )));
+            } else {
+                app.items
+                    .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+            }
+            resumed_loaded = Some((loaded, target_repo_ctx));
+            app
+        }
+    };
+
+    initial_app.message_format = preset
+        .message_format
+        .unwrap_or(ui_cfg.default_message_format);
+    initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
+    initial_app.index.refresh(&store)?;
+
+    let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
+        Some(McpStoreContext {
+            store: store.clone(),
+            sessions_enabled: sess_opts.config.enabled,
+            memory: sess_opts.memory.clone(),
+            agent_label: initial_app.agent_label.clone(),
+        })
+    } else {
+        None
+    };
+    let mut runtime_mgr = RuntimeManager::new(
+        agent_label,
+        preset,
+        ui_cfg.agents,
+        ui_cfg.default_message_format,
+        ui_cfg.clipboard_command,
+        mcp_opts,
+        mcp_store_ctx,
+        sess_opts.config_path.clone(),
+        boot_tx,
+        pipe_tx,
+    );
+    let mut logger: Option<SessionLogger> = None;
+
+    match &sess_opts.start {
+        TuiStartMode::Index {
+            initial_repo: Some(repo),
+        } => {
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo.clone(),
+                    &mut initial_app,
+                    &mut logger,
+                    sess_opts.config.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        TuiStartMode::Index { initial_repo: None } => {}
+        TuiStartMode::NewSession { repo } => {
+            runtime_mgr.pending_action = Some(PendingChatAction::NewSession {
+                parent_session_id: None,
+                replay_context: None,
+                title: String::new(),
+            });
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo.clone(),
+                    &mut initial_app,
+                    &mut logger,
+                    sess_opts.config.delete_agent_session_on_exit,
+                )
+                .await;
+        }
+        TuiStartMode::ResumeSession { .. } => {
+            if let Some((loaded, Some(repo_ctx))) = resumed_loaded {
+                runtime_mgr.pending_action = Some(PendingChatAction::AttachExisting {
+                    loaded: Box::new(loaded),
+                });
+                runtime_mgr
+                    .ensure_repo_connected(
+                        repo_ctx,
+                        &mut initial_app,
+                        &mut logger,
+                        sess_opts.config.delete_agent_session_on_exit,
+                    )
+                    .await;
+            }
+        }
+    }
+
+    let orig_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = restore_terminal();
+        orig_hook(info);
+    }));
+
+    enter_tui_terminal()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+
+    let res = event_loop(
+        &mut terminal,
+        &mut initial_app,
+        &mut runtime_mgr,
+        &mut boot_rx,
+        &mut pipe_rx,
+        &store,
+        &mut logger,
+        &sess_opts.config,
+        &sess_opts.memory,
+        sess_opts.initial_mode.as_deref(),
+    )
+    .await;
+
+    let _ = restore_terminal();
+    runtime_mgr
+        .close_active_session_and_shutdown(
+            &mut initial_app,
+            &mut logger,
+            sess_opts.config.delete_agent_session_on_exit,
+        )
+        .await;
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
+    pipe_rx: &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
+    initial_mode: Option<&str>,
+) -> Result<()> {
+    let mut term_events = EventStream::new();
+    let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
+
+    loop {
+        terminal.draw(|frame| crate::tui::ui::render(frame, app))?;
+        if app.should_quit {
+            break;
+        }
+
+        let mut pending_ext_edit: Option<ExternalEditTarget> = None;
+
+        tokio::select! {
+            _ = tick_interval.tick() => {
+                if app.is_generating {
+                    app.tick = app.tick.wrapping_add(1);
+                }
+            }
+            maybe_boot = boot_rx.recv() => {
+                if let Some(msg) = maybe_boot {
+                    handle_runtime_boot_msg(
+                        msg,
+                        app,
+                        runtime_mgr,
+                        store,
+                        logger,
+                        sess_cfg,
+                        initial_mode,
+                    ).await;
+                }
+            }
+            maybe_pipe = pipe_rx.recv() => {
+                if let Some(msg) = maybe_pipe
+                    && (msg.session_id.is_none() || msg.session_id == app.devacp_session_id)
+                {
+                    app.items.push(ChatItem::SystemNotice(msg.summary));
+                }
+            }
+            maybe_ev = recv_acp_event(&mut runtime_mgr.state) => {
+                match maybe_ev {
+                    Some(ev) => events::handle_acp_event(app, ev, logger),
+                    None => {
+                        app.is_generating = false;
+                        events::flush_unlogged_items(app, logger);
+                        app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
+                        let old = std::mem::replace(&mut runtime_mgr.state, RuntimeState::Idle);
+                        if let RuntimeState::Ready(rt) = old {
+                            let root = rt.repo.root.clone();
+                            rt.shutdown().await;
+                            runtime_mgr.state = RuntimeState::Error {
+                                repo_root: root,
+                                message: "disconnected".to_string(),
+                            };
+                        }
+                        app.detach_agent_runtime("disconnected".to_string());
+                    }
+                }
+            }
+            maybe_term = term_events.next() => {
+                match maybe_term {
+                    Some(Ok(Event::Key(key))) => {
+                        if key.kind != KeyEventKind::Release {
+                            pending_ext_edit = handle_key_event(
+                                app,
+                                runtime_mgr,
+                                key,
+                                store,
+                                logger,
+                                sess_cfg,
+                                mem_cfg,
+                                initial_mode,
+                            ).await;
+                        }
+                    }
+                    Some(Ok(Event::Mouse(mouse))) => {
+                        match mouse.kind {
+                            MouseEventKind::ScrollUp => match app.view {
+                                AppView::Chat => app.scroll_up(3),
+                                AppView::Index => app.index.move_up(),
+                            },
+                            MouseEventKind::ScrollDown => match app.view {
+                                AppView::Chat => app.scroll_down(3),
+                                AppView::Index => app.index.move_down(),
+                            },
+                            _ => {}
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => {
+                        app.items.push(ChatItem::SystemNotice(format!("Terminal error: {e}")));
+                        break;
+                    }
+                    None => break,
+                }
+            }
+        }
+
+        if let Some(target) = pending_ext_edit {
+            drop(term_events);
+            run_external_edit_target(terminal, app, target, mem_cfg).await?;
+            term_events = EventStream::new();
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_key_event(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: crossterm::event::KeyEvent,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    mem_cfg: &MemoryConfig,
+    initial_mode: Option<&str>,
+) -> Option<ExternalEditTarget> {
+    if app.keybindings.quit_or_cancel.matches(key) {
+        if app.view == AppView::Chat && app.is_generating {
+            if let Some(client) = runtime_mgr.ready_client()
+                && !app.session_id.is_empty()
+            {
+                let _ = client.cancel(app.session_id.clone());
+            }
+            app.is_generating = false;
+            app.reset_stream_sanitizers();
+            events::flush_unlogged_items(app, logger);
+            app.items
+                .push(ChatItem::SystemNotice("Generation cancelled.".to_string()));
+        } else {
+            app.should_quit = true;
+        }
+        return None;
+    }
+
+    if app.modal.is_some() {
+        return handle_modal_key(
+            app,
+            runtime_mgr,
+            key,
+            store,
+            logger,
+            sess_cfg,
+            mem_cfg,
+            initial_mode,
+        )
+        .await;
+    }
+
+    match app.view {
+        AppView::Index => {
+            handle_index_key(
+                app,
+                runtime_mgr,
+                key,
+                store,
+                logger,
+                sess_cfg,
+                mem_cfg,
+                initial_mode,
+            )
+            .await;
+            None
+        }
+        AppView::Chat => {
+            keys_chat::handle_chat_key(
+                app,
+                runtime_mgr,
+                key,
+                store,
+                logger,
+                sess_cfg,
+                initial_mode,
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner.rs"]
+mod tests;
