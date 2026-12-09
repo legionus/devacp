@@ -85,33 +85,35 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
     assert!(y0.starts_with("  hello user"));
     assert_eq!(buf[(0, 0)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
 
-    // Row 2: ThoughtBlock with muted gutter and thinking text color
+    // Row 1: ThoughtBlock with muted gutter and thinking text color
+    let y1 = row_text(buf, 1);
+    assert!(y1.starts_with("  thinking step"));
+    assert_eq!(buf[(0, 1)].bg, Color::Rgb(0x6c, 0x70, 0x86));
+    assert_eq!(buf[(2, 1)].fg, Color::Rgb(0x93, 0x99, 0xb2));
+
+    // Row 2: AssistantMessage with blue gutter
     let y2 = row_text(buf, 2);
-    assert!(y2.starts_with("  thinking step"));
-    assert_eq!(buf[(0, 2)].bg, Color::Rgb(0x6c, 0x70, 0x86));
-    assert_eq!(buf[(2, 2)].fg, Color::Rgb(0x93, 0x99, 0xb2));
+    assert!(y2.starts_with("  hello agent"));
+    assert_eq!(buf[(0, 2)].bg, Color::Rgb(0x89, 0xb4, 0xfa));
 
-    // Row 4: AssistantMessage with blue gutter
-    let y4 = row_text(buf, 4);
-    assert!(y4.starts_with("  hello agent"));
-    assert_eq!(buf[(0, 4)].bg, Color::Rgb(0x89, 0xb4, 0xfa));
+    // No `─` divider rows anymore: messages are separated by background color.
+    assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
+    assert!(!row_text(buf, 3).chars().all(|c| c == '─'));
 
-    // Horizontal divider lines separate messages (row 1 and row 3)
-    assert!(row_text(buf, 1).chars().all(|c| c == '─'));
-    assert!(row_text(buf, 3).chars().all(|c| c == '─'));
+    // Transcript area is painted with the base background color.
+    assert_eq!(buf[(60, 5)].bg, Color::Rgb(0x1e, 0x1e, 0x2e));
 
-    // Horizontal rules above (row 16) and below (row 18) Prompt (row 17)
-    assert!(row_text(buf, 16).chars().all(|c| c == '─'));
-
-    let prompt_row = row_text(buf, 17);
+    let prompt_row = row_text(buf, 18);
     assert!(prompt_row.starts_with("  next prompt"));
-    assert_eq!(buf[(0, 17)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
-    assert_eq!(cursor_pos.map(|p| (p.x, p.y)), Some((2 + 11, 17)));
+    assert_eq!(buf[(0, 18)].bg, Color::Rgb(0xa6, 0xe3, 0xa1));
+    assert_eq!(cursor_pos.map(|p| (p.x, p.y)), Some((2 + 11, 18)));
 
-    assert!(row_text(buf, 18).chars().all(|c| c == '─'));
+    // Input zone sits on its own background color.
+    assert_eq!(buf[(60, 18)].bg, Color::Rgb(0x28, 0x28, 0x3a));
 
-    // Status bar at row 19
+    // Status bar at row 19 with its own background color.
     let status = row_text(buf, 19);
+    assert_eq!(buf[(60, 19)].bg, Color::Rgb(0x18, 0x18, 0x25));
     assert!(status.contains("OpenCode"));
     assert!(status.contains("opencode/big-pickle"));
     assert!(status.contains("mode:build"));
@@ -145,7 +147,7 @@ fn renders_slash_popup_above_input_with_selected_row_highlight() {
     assert!(full.contains("/mode"), "popup missing /mode:\n{full}");
     assert!(full.contains("/model"), "popup missing /model:\n{full}");
     // The input line still shows what was typed.
-    let prompt_row = row_text(buf, 17);
+    let prompt_row = row_text(buf, 18);
     assert!(prompt_row.starts_with("  /mo"), "got: {prompt_row}");
 
     // Closing the popup removes it from the next frame.
@@ -493,7 +495,7 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
 }
 
 #[test]
-fn renders_custom_theme_colors_across_transcript_prompt_and_dividers() {
+fn renders_custom_theme_colors_across_transcript_prompt_and_backgrounds() {
     let (_tmp, mut app) = make_test_app();
     app.theme = toml::from_str(
         r##"
@@ -503,6 +505,9 @@ thinking_gutter = 240
 thinking_text = "gray"
 divider = "blue"
 markdown_code = "#abcdef"
+bg_base = "#0a0a14"
+bg_input = "#16162a"
+bg_status_bar = "#05050c"
 "##,
     )
     .unwrap();
@@ -518,15 +523,15 @@ markdown_code = "#abcdef"
     let buf = terminal.backend().buffer();
 
     assert_eq!(buf[(0, 0)].bg, Color::Rgb(0x11, 0x22, 0x33));
-    assert_eq!(buf[(0, 2)].bg, Color::Indexed(240));
-    assert_eq!(buf[(2, 2)].fg, Color::Gray);
-    assert_eq!(buf[(0, 4)].bg, Color::Magenta);
-    assert_eq!(buf[(6, 4)].fg, Color::Rgb(0xab, 0xcd, 0xef));
+    assert_eq!(buf[(0, 1)].bg, Color::Indexed(240));
+    assert_eq!(buf[(2, 1)].fg, Color::Gray);
+    assert_eq!(buf[(0, 2)].bg, Color::Magenta);
+    assert_eq!(buf[(6, 2)].fg, Color::Rgb(0xab, 0xcd, 0xef));
 
-    // Dividers above (row 10) and below (row 12) Prompt (row 11)
-    assert_eq!(buf[(0, 10)].fg, Color::Blue);
-    assert_eq!(buf[(0, 11)].bg, Color::Rgb(0x11, 0x22, 0x33));
-    assert_eq!(buf[(0, 12)].fg, Color::Blue);
+    // Custom backgrounds apply to transcript, input zone and status bar.
+    assert_eq!(buf[(50, 5)].bg, Color::Rgb(0x0a, 0x0a, 0x14));
+    assert_eq!(buf[(50, 12)].bg, Color::Rgb(0x16, 0x16, 0x2a));
+    assert_eq!(buf[(50, 13)].bg, Color::Rgb(0x05, 0x05, 0x0c));
 }
 
 #[test]
@@ -863,8 +868,8 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Row 0: user message, Row 1: horizontal separator, Row 2..=4: selected excluded message
-    assert!(row_text(buf, 1).chars().all(|c| c == '─'));
+    // Row 0: user message, Rows 1..=3: selected excluded message (no separator rows)
+    assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
     assert!(!full.contains('▶'));
     assert!(full.contains("  [excluded from context]"), "got: {full}");
     assert!(full.contains("stale answer"), "got: {full}");
@@ -873,10 +878,10 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         full.contains("Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe"),
         "got: {full}"
     );
-    // All lines of the selected message have default yellow gutter, no ▶ symbol
-    for y in 2..=4 {
+    // All lines of the selected message have the selection background, no ▶ symbol
+    for y in 1..=3 {
         assert_eq!(buf[(0, y)].symbol(), " ");
-        assert_eq!(buf[(0, y)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
+        assert_eq!(buf[(0, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
     }
 
     // Inline Pipe prompt replaces bottom bar while keeping cursor inside command field
@@ -891,12 +896,11 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert_eq!((cursor.x, cursor.y), (9 + "cat > /tmp/z".len() as u16, 13));
     app.close_pipe_prompt();
 
-    // Custom selected_gutter theme override applies to both gutter and transcript divider
-    app.theme = toml::from_str("selected_gutter = \"magenta\"").unwrap();
+    // Custom bg_selected theme override applies to the selection highlight
+    app.theme = toml::from_str("bg_selected = \"magenta\"").unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf2 = terminal.backend().buffer();
     assert_eq!(buf2[(0, 2)].bg, Color::Magenta);
-    assert_eq!(buf2[(0, 10)].fg, Color::Magenta);
 
     // Selected ThoughtBlock also renders highlighted left gutter
     app.theme = Theme::default();
@@ -907,10 +911,10 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.selected_message_key = Some(3);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf3 = terminal.backend().buffer();
-    assert!(row_text(buf3, 6).contains("reasoning step"));
-    assert_eq!(buf3[(0, 6)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
+    assert!(row_text(buf3, 4).contains("reasoning step"));
+    assert_eq!(buf3[(0, 4)].bg, Color::Rgb(0x45, 0x47, 0x5a));
 
-    // Selected ToolCallBlock highlights header, in:, and out: lines in selected_gutter
+    // Selected ToolCallBlock highlights header, in:, and out: lines with bg_selected
     app.items.push(ChatItem::ToolCallBlock {
         seq: Some(4),
         id: "tc1".into(),
@@ -931,12 +935,12 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .collect();
     assert_eq!(tool_rows.len(), 3);
     for y in tool_rows {
-        assert_eq!(buf4[(0, y)].bg, Color::Rgb(0xf9, 0xe2, 0xaf));
+        assert_eq!(buf4[(0, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
     }
 }
 
 #[test]
-fn transcript_dividers_do_not_overlap_vertical_scrollbar() {
+fn transcript_has_no_divider_rows_and_keeps_scrollbar_column_clear() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
     for i in 0..8 {
@@ -948,15 +952,18 @@ fn transcript_dividers_do_not_overlap_vertical_scrollbar() {
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
 
+    // No `─` separator rows anywhere in the transcript anymore.
     let sep_rows: Vec<u16> = (0..8)
         .filter(|&y| (0..79).all(|x| buf[(x, y)].symbol() == "─"))
         .collect();
-    assert!(!sep_rows.is_empty(), "expected visible separator rows");
-    for y in sep_rows {
+    assert!(sep_rows.is_empty(), "unexpected separator rows: {sep_rows:?}");
+
+    // The scrollbar column stays clear of message content.
+    for y in 0..8 {
         assert_ne!(
             buf[(79, y)].symbol(),
             "─",
-            "separator overlapped scrollbar column at row {y}"
+            "scrollbar column polluted at row {y}"
         );
     }
 }

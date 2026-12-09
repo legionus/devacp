@@ -3,8 +3,7 @@
 //! Per-item rendered-line cache for the virtualized transcript view.
 //!
 //! The transcript renderer walks `AppState::items` and produces one
-//! `Vec<Line>` block per item (including its leading separator, so every
-//! cached block is self-contained). Only the visible window of lines is
+//! `Vec<Line>` block per item. Only the visible window of lines is
 //! handed to ratatui; blocks outside the viewport are never re-rendered
 //! until their item or a render-affecting setting changes.
 
@@ -20,7 +19,6 @@ const MAX_CACHED_BLOCKS: usize = 4096;
 #[derive(PartialEq)]
 struct CacheKey {
     width: usize,
-    sep_width: usize,
     show_thoughts: bool,
     message_format: MessageFormat,
     theme: Theme,
@@ -28,7 +26,7 @@ struct CacheKey {
 
 /// One cached rendered block for a single `ChatItem`.
 pub struct CachedBlock {
-    /// Rendered lines including the leading separator line (if any).
+    /// Rendered lines of the item body.
     pub lines: Vec<Line<'static>>,
     /// Inclusive start of the selectable message body inside `lines`
     /// (used to apply the selection highlight without mutating the cache).
@@ -69,14 +67,12 @@ impl TranscriptRenderCache {
     pub fn sync_key(
         &mut self,
         width: usize,
-        sep_width: usize,
         show_thoughts: bool,
         message_format: MessageFormat,
         theme: &Theme,
     ) -> bool {
         let key = CacheKey {
             width,
-            sep_width,
             show_thoughts,
             message_format,
             theme: theme.clone(),

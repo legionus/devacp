@@ -44,39 +44,38 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         .max(1)
         .clamp(1, 5) as u16;
 
+    // Borderless layout: transcript fills the top, then the input zone with
+    // its own background, then the status bar. No `─` divider rows anymore;
+    // areas are separated by background color instead.
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
-            Constraint::Length(1),
             Constraint::Length(input_height),
-            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .split(area);
 
     render_transcript(frame, chunks[0], app);
     if app.chat_focus == ChatFocus::Transcript {
-        let label = "── Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) ";
-        let pad = "─".repeat((chunks[1].width as usize).saturating_sub(label.chars().count()));
+        let label = " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) ";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                truncate_chars(&format!("{label}{pad}"), chunks[1].width as usize),
+                truncate_chars(label, chunks[1].width as usize),
                 fg_style(app.theme.selected_gutter.color()).add_modifier(Modifier::BOLD),
-            ))),
+            )))
+            .style(Style::default().bg(app.theme.bg_input.color())),
             chunks[1],
         );
     } else {
-        render_divider(frame, chunks[1], &app.theme);
+        render_input(frame, chunks[1], app);
     }
-    render_input(frame, chunks[2], app);
-    render_divider(frame, chunks[3], &app.theme);
     if app.chat_focus == ChatFocus::Transcript
         && let Some(ref buf) = app.pipe_prompt
     {
         if let Some((cx, cy)) = render_editor_field_row(
             frame,
-            chunks[4],
+            chunks[2],
             "Pipe to: ",
             buf,
             app.modal.is_none(),
@@ -86,7 +85,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
             frame.set_cursor_position((cx, cy));
         }
     } else {
-        render_status_bar(frame, chunks[4], app);
+        render_status_bar(frame, chunks[2], app);
     }
 
     // Slash-command popup floats above the transcript, directly over the input.
@@ -234,40 +233,29 @@ pub(super) fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) ->
 
 fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
-    let sep_width = area.width as usize;
     let theme = &app.theme;
 
     // Reset the cache when render-affecting settings changed.
     app.transcript_cache
-        .sync_key(width, sep_width, app.show_thoughts, app.message_format, theme);
+        .sync_key(width, app.show_thoughts, app.message_format, theme);
     app.transcript_cache.sync_len(app.items.len());
 
     // Pass A: ensure every item has a known line count (rendering missing
     // blocks), compute total_lines and the selected message's absolute line
-    // range. Hidden ThoughtBlocks render to an empty block.
+    // range. Hidden ThoughtBlocks render to an empty block. Messages are no
+    // longer separated by `─` rules; the background color does that job.
     let mut total_lines = 0usize;
     let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
     for idx in 0..app.items.len() {
         let item = &app.items[idx];
         if app.transcript_cache.count(idx).is_none() {
-            let needs_sep = sep_needed_before(&app.items, idx, app.show_thoughts);
-            let mut block = render_item_block(
+            let block = render_item_block(
                 item,
                 width,
                 theme,
                 app.show_thoughts,
                 app.message_format,
             );
-            // Prepend separator if needed (render_item_block doesn't know about items list).
-            if needs_sep {
-                let sep_line = Line::from(Span::styled(
-                    "─".repeat(sep_width),
-                    fg_style(theme.divider.color()),
-                ));
-                block.lines.insert(0, sep_line);
-                block.msg_start += 1;
-                block.msg_end += 1;
-            }
             app.transcript_cache.store(idx, block);
         }
         let n = app.transcript_cache.count(idx).unwrap_or(0);
@@ -364,6 +352,14 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     } else {
         area
     };
+
+    // Base background for the transcript area (messages paint their own
+    // gutter/text colors on top of it).
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
+            .style(Style::default().bg(theme.bg_base.color())),
+        area,
+    );
 
     let para = Paragraph::new(visible).scroll((0, 0));
     frame.render_widget(para, text_area);
@@ -572,38 +568,13 @@ fn render_item_block(
     }
 }
 
-/// Determine if a separator line is needed before the given item.
-/// Walks backward to find the nearest preceding non-hidden item; returns true
-/// iff that item is a SET type (UserMessage, shown ThoughtBlock, ToolCallBlock,
-/// PlanBlock, AssistantMessage). SystemNotice consumes but doesn't set sep.
-fn sep_needed_before(items: &[ChatItem], idx: usize, show_thoughts: bool) -> bool {
-    // Walk backward to find the nearest preceding non-hidden item.
-    for i in (0..idx).rev() {
-        let prev = &items[i];
-        // Skip hidden ThoughtBlocks.
-        if matches!(prev, ChatItem::ThoughtBlock { .. }) && !show_thoughts {
-            continue;
-        }
-        // Found a non-hidden item: check if it's a SET type.
-        return matches!(
-            prev,
-            ChatItem::UserMessage { .. }
-                | ChatItem::AssistantMessage { .. }
-                | ChatItem::ToolCallBlock { .. }
-                | ChatItem::PlanBlock(_)
-        ) || (matches!(prev, ChatItem::ThoughtBlock { .. }) && show_thoughts);
-    }
-    // No preceding item: no separator needed.
-    false
-}
-
 fn highlight_selected_message(
     lines: &mut [Line<'static>],
     msg_start: usize,
     msg_end: usize,
     theme: &Theme,
 ) {
-    let bg = theme.selected_gutter.color();
+    let bg = theme.bg_selected.color();
     for line in &mut lines[msg_start..msg_end] {
         if let Some(first_span) = line.spans.first_mut() {
             *first_span = Span::styled(" ", Style::default().bg(bg));
@@ -612,6 +583,14 @@ fn highlight_selected_message(
 }
 
 fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
+    // The whole input zone sits on its own background color, separating it
+    // from the transcript without a divider row.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
+            .style(Style::default().bg(app.theme.bg_input.color())),
+        area,
+    );
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -704,10 +683,21 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let sections = app.status_bar.chat_format.render_sections(&ctx, &app.theme);
-    render_status_sections(frame, area, sections);
+    render_status_sections(frame, area, &app.theme, sections);
 }
 
-fn render_status_sections(frame: &mut Frame, area: Rect, mut sections: Vec<Vec<Span<'static>>>) {
+fn render_status_sections(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    mut sections: Vec<Vec<Span<'static>>>,
+) {
+    // Paint the status-bar background first; section spans keep their own fg.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
+            .style(Style::default().bg(theme.bg_status_bar.color())),
+        area,
+    );
     match sections.len() {
         0 => {}
         1 => {
@@ -1984,7 +1974,7 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let sections = app.status_bar.index_format.render_sections(&ctx, theme);
-    render_status_sections(frame, area, sections);
+    render_status_sections(frame, area, theme, sections);
 }
 
 #[cfg(test)]
