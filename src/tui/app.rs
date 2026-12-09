@@ -12,6 +12,7 @@ use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::index::{AppView, IndexState};
+use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
@@ -472,6 +473,11 @@ pub struct AppState {
     pub pipe_history_idx: Option<usize>,
     pub modal: Option<ActiveModal>,
     pub should_quit: bool,
+    /// Fuzzy matcher for the slash-command popup; rebuilt whenever the
+    /// agent's modes/models change (see [`AppState::rebuild_slash_matcher`]).
+    pub slash_matcher: SlashMatcher,
+    /// Live state of the slash-command autocomplete popup (`None` when closed).
+    pub slash_popup: Option<SlashCompleteState>,
     msg_sanitizer: TerminalSanitizer,
     thought_sanitizer: TerminalSanitizer,
 }
@@ -593,6 +599,8 @@ impl AppState {
             &keybindings,
         );
         let repo_root = repo.root.clone();
+        let slash_commands =
+            slash_complete::all_commands(&meta.available_modes, &meta.available_models);
 
         Self {
             view: AppView::Chat,
@@ -648,6 +656,8 @@ impl AppState {
             pipe_history_idx: None,
             modal: None,
             should_quit: false,
+            slash_matcher: SlashMatcher::new(slash_commands),
+            slash_popup: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }
@@ -732,6 +742,8 @@ impl AppState {
             pipe_history_idx: None,
             modal: None,
             should_quit: false,
+            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
+            slash_popup: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }
@@ -760,6 +772,7 @@ impl AppState {
         self.mcp_call_count = mcp_call_count;
         self.agent_status = "ready".to_string();
         self.read_only = false;
+        self.rebuild_slash_matcher();
     }
 
     pub fn detach_agent_runtime(&mut self, status: String) {
@@ -796,20 +809,116 @@ impl AppState {
         self.thought_sanitizer.reset();
     }
 
+    /// Rebuild the slash-command matcher after the agent's modes/models change.
+    pub fn rebuild_slash_matcher(&mut self) {
+        let cmds = slash_complete::all_commands(&self.available_modes, &self.available_models);
+        self.slash_matcher = SlashMatcher::new(cmds);
+        // Re-filter the open popup against the new command set, if any.
+        if self.slash_popup.is_some() {
+            self.refresh_slash_popup();
+        }
+    }
+
+    /// Recompute the slash popup state from the current input and cursor.
+    /// Closes the popup when the activation rules no longer hold.
+    pub fn refresh_slash_popup(&mut self) {
+        if !slash_complete::popup_active(&self.input, self.cursor_chars) {
+            self.slash_popup = None;
+            return;
+        }
+        let query = slash_complete::extract_query(&self.input, self.cursor_chars);
+        let mut matches = self.slash_matcher.match_indices(&query);
+        // Strict search found nothing: fall back to fuzzy matching against
+        // full command names (including arguments) so e.g. `pickle` can still
+        // find `/model opencode/big-pickle`.
+        if matches.is_empty() && !query.is_empty() {
+            matches = self.slash_matcher.fuzzy_fallback(&query);
+        }
+        match self.slash_popup.as_mut() {
+            Some(state) => {
+                state.query = query;
+                // Keep the highlight on a still-matching command when possible.
+                let prev_name = state
+                    .matches
+                    .get(state.selected)
+                    .and_then(|&idx| self.slash_matcher.command(idx))
+                    .map(|c| c.name.clone());
+                state.matches = matches;
+                state.selected = match &prev_name {
+                    Some(name) => state
+                        .matches
+                        .iter()
+                        .position(|&idx| {
+                            self.slash_matcher
+                                .command(idx)
+                                .is_some_and(|c| &c.name == name)
+                        })
+                        .unwrap_or(0),
+                    None => 0,
+                };
+            }
+            None => {
+                self.slash_popup = Some(SlashCompleteState { query, selected: 0, matches });
+            }
+        }
+    }
+
+    /// Move the popup highlight down (wrapping). No-op when closed.
+    pub fn slash_popup_next(&mut self) {
+        if let Some(state) = &mut self.slash_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = (state.selected + 1) % state.matches.len();
+        }
+    }
+
+    /// Move the popup highlight up (wrapping). No-op when closed.
+    pub fn slash_popup_prev(&mut self) {
+        if let Some(state) = &mut self.slash_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = if state.selected == 0 {
+                state.matches.len() - 1
+            } else {
+                state.selected - 1
+            };
+        }
+    }
+
+    /// The command currently highlighted in the popup, if any.
+    pub fn slash_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
+        let state = self.slash_popup.as_ref()?;
+        state.matches.get(state.selected).and_then(|&idx| self.slash_matcher.command(idx))
+    }
+
+    /// Substitute the highlighted popup command into the input, placing the
+    /// cursor after it. Closes the popup.
+    pub fn slash_popup_substitute(&mut self) {
+        if let Some(cmd) = self.slash_popup_selected().cloned() {
+            self.input = cmd.name;
+            self.cursor_chars = self.input.chars().count();
+        }
+        self.slash_popup = None;
+    }
+
     pub fn insert_char(&mut self, c: char) {
         buf_insert_char(&mut self.input, &mut self.cursor_chars, c);
+        self.refresh_slash_popup();
     }
 
     pub fn backspace(&mut self) {
         buf_backspace(&mut self.input, &mut self.cursor_chars);
+        self.refresh_slash_popup();
     }
 
     pub fn delete_char(&mut self) {
         buf_delete_char(&mut self.input, self.cursor_chars);
+        self.refresh_slash_popup();
     }
 
     pub fn move_left(&mut self) {
         self.cursor_chars = self.cursor_chars.saturating_sub(1);
+        self.refresh_slash_popup();
     }
 
     pub fn move_right(&mut self) {
@@ -817,20 +926,24 @@ impl AppState {
         if self.cursor_chars < max {
             self.cursor_chars += 1;
         }
+        self.refresh_slash_popup();
     }
 
     pub fn move_home(&mut self) {
         self.cursor_chars = 0;
+        self.refresh_slash_popup();
     }
 
     pub fn move_end(&mut self) {
         self.cursor_chars = self.input.chars().count();
+        self.refresh_slash_popup();
     }
 
     pub fn take_input(&mut self) -> String {
         let taken = std::mem::take(&mut self.input);
         self.cursor_chars = 0;
         self.history_idx = None;
+        self.slash_popup = None;
         let trimmed = taken.trim().to_string();
         if !trimmed.is_empty() && self.input_history.last() != Some(&trimmed) {
             self.input_history.push(trimmed);
@@ -843,6 +956,7 @@ impl AppState {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
         }
+        self.refresh_slash_popup();
     }
 
     pub fn history_down(&mut self) {
@@ -850,6 +964,7 @@ impl AppState {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
         }
+        self.refresh_slash_popup();
     }
 
     pub fn open_pipe_prompt(&mut self) {

@@ -545,3 +545,162 @@ fn selection_key_survives_window_prepend() {
     app.select_prev_message();
     assert_eq!(app.selected_message_key, Some(8));
 }
+
+#[test]
+fn slash_popup_opens_on_leading_slash_and_tracks_query() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // Typing `/` opens the popup with the full command list.
+    for ch in "/".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.slash_popup.is_some());
+    let total = app.slash_matcher.len();
+    assert_eq!(app.slash_popup.as_ref().unwrap().matches.len(), total);
+
+    // Narrowing to `/mo` keeps only mode/model-ish commands.
+    for ch in "mo".chars() {
+        app.insert_char(ch);
+    }
+    let state = app.slash_popup.as_ref().unwrap();
+    assert_eq!(state.query, "mo");
+    assert!(!state.matches.is_empty());
+    for &idx in &state.matches {
+        let name = app.slash_matcher.command(idx).unwrap().name.clone();
+        assert!(name.contains('m') && name.contains('o'), "unexpected: {name}");
+    }
+
+    // A space ends the command word: popup closes.
+    app.insert_char(' ');
+    assert!(app.slash_popup.is_none());
+
+    // Backspacing back into the command word reopens it.
+    app.backspace();
+    assert!(app.slash_popup.is_some());
+}
+
+#[test]
+fn slash_popup_ignores_slash_mid_sentence() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    for ch in "hello /world".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.slash_popup.is_none());
+}
+
+#[test]
+fn slash_popup_navigation_wraps_and_substitute_fills_input() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    for ch in "/".chars() {
+        app.insert_char(ch);
+    }
+    let count = app.slash_popup.as_ref().unwrap().matches.len();
+
+    // Down wraps from last to first; Up wraps back.
+    for _ in 0..count {
+        app.slash_popup_next();
+    }
+    assert_eq!(app.slash_popup.as_ref().unwrap().selected, 0);
+    app.slash_popup_prev();
+    assert_eq!(app.slash_popup.as_ref().unwrap().selected, count - 1);
+
+    // Substitute fills the input with the highlighted command and closes popup.
+    let expected = app.slash_popup_selected().unwrap().name.clone();
+    app.slash_popup_substitute();
+    assert_eq!(app.input, expected);
+    assert_eq!(app.cursor_chars, expected.chars().count());
+    assert!(app.slash_popup.is_none());
+}
+
+#[test]
+fn slash_matcher_rebuild_includes_agent_modes_and_models() {
+    use crate::acp::protocol::{ModeInfo, ModelInfo};
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    let base_len = app.slash_matcher.len();
+
+    app.available_modes = vec![ModeInfo {
+        id: "plan".into(),
+        name: "Plan".into(),
+        description: None,
+    }];
+    app.available_models = vec![ModelInfo {
+        model_id: "claude-x".into(),
+        name: "Claude X".into(),
+        description: None,
+    }];
+    app.rebuild_slash_matcher();
+    assert_eq!(app.slash_matcher.len(), base_len + 2);
+
+    // The new entries are reachable through the matcher (fuzzy matches only
+    // against the base name, so query the command word itself).
+    let mut found_mode = false;
+    let mut found_model = false;
+    for idx in app.slash_matcher.match_indices("mode") {
+        if app.slash_matcher.command(idx).unwrap().name == "/mode plan" {
+            found_mode = true;
+        }
+    }
+    for idx in app.slash_matcher.match_indices("model") {
+        if app.slash_matcher.command(idx).unwrap().name == "/model claude-x" {
+            found_model = true;
+        }
+    }
+    assert!(found_mode && found_model);
+
+    // An open popup is re-filtered against the new command set.
+    for ch in "/".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.slash_popup.is_some());
+    let with_agent = app.slash_popup.as_ref().unwrap().matches.len();
+    assert_eq!(with_agent, base_len + 2);
+
+    // Typing "mo" narrows to mode/model commands (prefix tier).
+    for ch in "mo".chars() {
+        app.insert_char(ch);
+    }
+    let state = app.slash_popup.as_ref().unwrap();
+    assert_eq!(state.query, "mo");
+    assert!(!state.matches.is_empty(), "Expected matches for 'mo' with agent commands");
+    // Verify /mode and /model are in the results.
+    let names: Vec<String> = state.matches.iter()
+        .map(|&idx| app.slash_matcher.command(idx).unwrap().name.clone())
+        .collect();
+    assert!(names.contains(&"/mode".to_string()), "Missing /mode in {names:?}");
+    assert!(names.contains(&"/model".to_string()), "Missing /model in {names:?}");
+}

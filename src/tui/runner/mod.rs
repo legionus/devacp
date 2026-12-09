@@ -465,6 +465,13 @@ async fn handle_key_event(
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
 ) -> Option<ExternalEditTarget> {
+    // The slash popup consumes Esc to close itself before the generic
+    // quit/cancel binding fires (Esc is also the default Cancel key).
+    if app.slash_popup.is_some() && app.keybindings.cancel.matches(key) {
+        app.slash_popup = None;
+        return None;
+    }
+
     if app.keybindings.quit_or_cancel.matches(key) {
         if app.view == AppView::Chat && app.is_generating {
             if let Some(client) = runtime_mgr.ready_client()

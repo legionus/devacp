@@ -41,6 +41,12 @@ pub(crate) async fn handle_chat_key(
         .await;
     }
 
+    // Slash-command popup intercepts navigation/selection keys before the
+    // generic keybinding resolution (Up/Down are history, Enter is submit).
+    if app.slash_popup.is_some() && handle_slash_popup_key(app, key) {
+        return None;
+    }
+
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
             KeyAction::QuitOrCancel => {}
@@ -415,6 +421,45 @@ pub(crate) async fn handle_chat_key(
         _ => {}
     }
     None
+}
+
+/// Handle a key press while the slash-command popup is visible. Returns `true`
+/// when the key was consumed by the popup (so generic handling must be skipped).
+fn handle_slash_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Up if plain => {
+            app.slash_popup_prev();
+            true
+        }
+        KeyCode::Down if plain => {
+            app.slash_popup_next();
+            true
+        }
+        KeyCode::Tab if plain => {
+            app.slash_popup_substitute();
+            true
+        }
+        KeyCode::Enter if plain => {
+            // Exact match: submit the typed text as-is. Otherwise substitute
+            // the highlighted command into the input and keep editing.
+            let exact = app
+                .slash_popup_selected()
+                .is_some_and(|cmd| cmd.name == app.input);
+            if !exact {
+                app.slash_popup_substitute();
+            } else {
+                app.slash_popup = None;
+            }
+            false
+        }
+        KeyCode::Esc => {
+            app.slash_popup = None;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Handle a key press while transcript selection focus is active.

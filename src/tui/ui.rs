@@ -88,6 +88,129 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     } else {
         render_status_bar(frame, chunks[4], app);
     }
+
+    // Slash-command popup floats above the transcript, directly over the input.
+    if app.slash_popup.is_some() && app.modal.is_none() {
+        render_slash_popup(frame, area, app);
+    }
+}
+
+/// Render the slash-command autocomplete popup as a floating box anchored
+/// above the chat input (like opencode's command palette).
+fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
+    let Some(state) = &app.slash_popup else { return };
+    if state.matches.is_empty() {
+        return;
+    }
+
+    // Row content: name + argument in one left-aligned column, description in
+    // a second column that starts right after the longest visible entry, so
+    // descriptions line up vertically (like opencode's command palette).
+    // The argument is rendered as `[hint]` for local commands and appended
+    // verbatim for agent variants (`/mode build`, `/model <id>`).
+    let inner_width = area.width.saturating_sub(2) as usize;
+    let label_of = |cmd: &crate::tui::slash_complete::SlashCommand| -> String {
+        if cmd.args_hint.is_empty() {
+            cmd.name.clone()
+        } else {
+            format!("{} [{}]", cmd.name, cmd.args_hint)
+        }
+    };
+    // Column width = longest label among the rows actually rendered (the rest
+    // scroll out of view and must not push descriptions off-screen).
+    let visible: Vec<&crate::tui::slash_complete::SlashCommand> = state
+        .matches
+        .iter()
+        .filter_map(|&idx| app.slash_matcher.command(idx))
+        .take(crate::tui::slash_complete::MAX_POPUP_ROWS)
+        .collect();
+    let label_col = visible
+        .iter()
+        .map(|cmd| label_of(cmd).chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(inner_width.saturating_sub(12));
+    let desc_width = inner_width.saturating_sub(label_col + 2);
+
+    // Build rows for *all* matches: the scroll window below is computed from
+    // `state.selected` over the full list, so truncating here would make
+    // `skip(scroll)` drop every row once the selection passes the cap and
+    // render an empty frame. Only the popup height is capped.
+    let rows: Vec<Line<'static>> = state
+        .matches
+        .iter()
+        .enumerate()
+        .map(|(i, &idx)| {
+            let Some(cmd) = app.slash_matcher.command(idx) else {
+                return Line::from("");
+            };
+            let selected = i == state.selected;
+            let name_style = if selected {
+                fg_style(app.theme.modal_selected_fg.color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(app.theme.user_text.color()).add_modifier(Modifier::BOLD)
+            };
+            let mut spans = vec![Span::styled(
+                truncate_chars(&label_of(cmd), label_col),
+                name_style,
+            )];
+            // Pad the label column so descriptions start at the same offset.
+            let pad = label_col.saturating_sub(label_of(cmd).chars().count());
+            spans.push(Span::raw(" ".repeat(pad + 2)));
+            spans.push(Span::styled(
+                truncate_chars(&cmd.description, desc_width),
+                fg_style(app.theme.agent_text.color()),
+            ));
+            Line::from(spans)
+        })
+        .collect();
+
+    // The block border adds 2 rows (top + bottom) around the content area.
+    let content_rows = rows.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
+    let popup_height = (content_rows as u16) + 2;
+    // Span the full width up to the transcript scrollbar column so command
+    // descriptions are not truncated.
+    let popup_width = area.width.saturating_sub(3).max(20);
+    // Anchor: bottom edge sits just above the input area (input + 2 separators
+    // + status bar from the bottom of the screen).
+    let popup_y = area.height.saturating_sub(popup_height + 3);
+    let popup = Rect {
+        x: area.x.saturating_add(1),
+        y: popup_y,
+        width: popup_width.min(area.width.saturating_sub(2)),
+        height: popup_height,
+    };
+
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(fg_style(app.theme.modal_mode.color()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    // Scroll the list so the selected row stays visible, pinned to the bottom
+    // edge of the window. `selected - inner.height` would cover rows
+    // `[sel-h, sel-1]`, hiding the selected row itself (the highlight vanished
+    // at the frame edge before scrolling kicked in).
+    let scroll = state.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let list: Vec<ListItem> = rows
+        .into_iter()
+        .enumerate()
+        .skip(scroll)
+        .take(inner.height as usize)
+        .map(|(i, row)| {
+            let style = if i == state.selected {
+                fg_style(app.theme.modal_selected_fg.color())
+                    .bg(app.theme.status_mode.color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListItem::new(row).style(style)
+        })
+        .collect();
+    frame.render_widget(List::new(list), inner);
 }
 
 fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {

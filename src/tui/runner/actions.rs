@@ -709,6 +709,7 @@ pub(crate) fn apply_agent_selection(
     app.usage_used = 0;
     app.usage_size = 0;
     app.message_format = msg_format;
+    app.rebuild_slash_matcher();
 }
 
 /// Apply the selected model, logging the change.

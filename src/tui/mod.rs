@@ -7,6 +7,7 @@ pub mod index;
 pub mod markdown;
 pub mod pipe;
 pub mod runner;
+pub mod slash_complete;
 pub mod syntax;
 pub mod transcript_cache;
 pub mod ui;

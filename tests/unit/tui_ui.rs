@@ -122,6 +122,242 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
 }
 
 #[test]
+fn renders_slash_popup_above_input_with_selected_row_highlight() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // Open the popup by typing `/mo` (matches /mode and /model entries).
+    for ch in "/mo".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.slash_popup.is_some());
+
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Command names and descriptions are visible in the popup area.
+    assert!(full.contains("/mode"), "popup missing /mode:\n{full}");
+    assert!(full.contains("/model"), "popup missing /model:\n{full}");
+    // The input line still shows what was typed.
+    let prompt_row = row_text(buf, 17);
+    assert!(prompt_row.starts_with("  /mo"), "got: {prompt_row}");
+
+    // Closing the popup removes it from the next frame.
+    app.slash_popup = None;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full_closed: String = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!full_closed.contains("Switch agent mode"), "popup still visible:\n{full_closed}");
+}
+
+#[test]
+fn slash_popup_narrows_from_m_to_mo_with_navigation() {
+    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    
+    // Add agent commands to the matcher.
+    app.available_modes = vec![ModeInfo {
+        id: "plan".into(),
+        name: "Plan".into(),
+        description: None,
+    }];
+    app.available_models = vec![ModelInfo {
+        model_id: "gpt-4o".into(),
+        name: "GPT-4o".into(),
+        description: None,
+    }];
+    app.rebuild_slash_matcher();
+    
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    
+    // Type "/m" and navigate down a few times.
+    for ch in "/m".chars() {
+        app.insert_char(ch);
+    }
+    app.slash_popup_next();
+    app.slash_popup_next();
+    
+    // Now type "o" to narrow to "/mo".
+    app.insert_char('o');
+    assert!(app.slash_popup.is_some());
+    let state = app.slash_popup.as_ref().unwrap();
+    eprintln!("After '/mo' with navigation: query={:?}, {} matches, selected={}", 
+        state.query, state.matches.len(), state.selected);
+    
+    assert!(!state.matches.is_empty(), "Expected matches for '/mo'");
+    
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    
+    assert!(full.contains("/mode"), "Popup missing /mode:\n{full}");
+    assert!(full.contains("/model"), "Popup missing /model:\n{full}");
+}
+
+#[test]
+fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
+    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    
+    // Add agent commands to the matcher.
+    app.available_modes = vec![ModeInfo {
+        id: "plan".into(),
+        name: "Plan".into(),
+        description: None,
+    }];
+    app.available_models = vec![ModelInfo {
+        model_id: "gpt-4o".into(),
+        name: "GPT-4o".into(),
+        description: None,
+    }];
+    app.rebuild_slash_matcher();
+    
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    
+    // Type "/m" — should show /memory, /message_format, /mode, /model, etc.
+    for ch in "/m".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.slash_popup.is_some());
+    let m_matches = app.slash_popup.as_ref().unwrap().matches.len();
+    eprintln!("After '/m': {} matches", m_matches);
+    for &idx in app.slash_popup.as_ref().unwrap().matches.iter().take(10) {
+        eprintln!("  {}", app.slash_matcher.command(idx).unwrap().name);
+    }
+    assert!(m_matches >= 4, "Expected at least 4 matches for 'm', got {m_matches}");
+    
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full_m: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full_m.contains("/mode"), "Popup for '/m' missing /mode:\n{full_m}");
+    assert!(full_m.contains("/model"), "Popup for '/m' missing /model:\n{full_m}");
+    
+    // Type "o" to narrow to "/mo" — should show /mode, /model (prefix tier).
+    app.insert_char('o');
+    assert!(app.slash_popup.is_some());
+    let state = app.slash_popup.as_ref().unwrap();
+    eprintln!("After '/mo': query={:?}, {} matches, selected={}", 
+        state.query, state.matches.len(), state.selected);
+    for &idx in state.matches.iter().take(10) {
+        eprintln!("  {}", app.slash_matcher.command(idx).unwrap().name);
+    }
+    let mo_matches = state.matches.len();
+    assert!(mo_matches > 0, "Expected matches for '/mo', got empty list");
+    
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full_mo: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    
+    // Verify /mode and /model are still visible in the popup.
+    assert!(full_mo.contains("/mode"), "Popup for '/mo' missing /mode:\n{full_mo}");
+    assert!(full_mo.contains("/model"), "Popup for '/mo' missing /model:\n{full_mo}");
+}
+
+#[test]
+fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
+    use crate::acp::protocol::{ModeInfo, ModelInfo};
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // Many agent models so the match list for `/m` exceeds MAX_POPUP_ROWS.
+    app.available_modes = vec![ModeInfo { id: "plan".into(), name: "Plan".into(), description: None }];
+    app.available_models = (0..12)
+        .map(|i| ModelInfo {
+            model_id: format!("model-{i}"),
+            name: format!("Model {i}"),
+            description: None,
+        })
+        .collect();
+    app.rebuild_slash_matcher();
+
+    for ch in "/m".chars() {
+        app.insert_char(ch);
+    }
+    let state = app.slash_popup.as_ref().unwrap();
+    assert!(state.matches.len() > crate::tui::slash_complete::MAX_POPUP_ROWS);
+
+    // Navigate the selection past the rendered row cap.
+    for _ in 0..crate::tui::slash_complete::MAX_POPUP_ROWS + 2 {
+        app.slash_popup_next();
+    }
+
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Regression: rows were truncated to MAX_POPUP_ROWS before the scroll
+    // window was computed, so `skip(scroll)` dropped every row and the popup
+    // rendered as an empty frame. Content must stay visible around the
+    // selected row.
+    assert!(full.contains("/model model-"), "popup empty with selection past cap:\n{full}");
+
+    // Regression: the scroll window was `[sel-h, sel-1]`, so once the
+    // selection reached the bottom edge the highlighted row itself fell out
+    // of view (highlight vanished before scrolling started). The selected
+    // row must always be rendered.
+    let selected_name = app.slash_popup_selected().unwrap().name.clone();
+    assert!(
+        full.contains(&selected_name),
+        "selected row '{selected_name}' not visible:\n{full}"
+    );
+}
+
+#[test]
+fn slash_popup_single_match_renders_content_inside_border() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // `/q` matches exactly one command: the popup must have a non-empty
+    // content area (border adds 2 rows on top of the single content row).
+    for ch in "/q".chars() {
+        app.insert_char(ch);
+    }
+    assert_eq!(app.slash_popup.as_ref().unwrap().matches.len(), 1);
+
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let full: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // The command name and description are visible, not just an empty frame.
+    assert!(full.contains("/quit"), "single-row popup missing /quit:\n{full}");
+    assert!(full.contains("Exit devacp"), "popup missing description:\n{full}");
+}
+
+#[test]
 fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
