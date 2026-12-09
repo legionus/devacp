@@ -214,6 +214,20 @@ pub struct Theme {
     #[serde(default = "default_markdown_fence")]
     pub markdown_fence: ThemeColor,
 
+    // Syntax-highlighting colors for fenced code blocks.
+    #[serde(default = "default_syntax_keyword")]
+    pub syntax_keyword: ThemeColor,
+    #[serde(default = "default_syntax_type")]
+    pub syntax_type: ThemeColor,
+    #[serde(default = "default_syntax_function")]
+    pub syntax_function: ThemeColor,
+    #[serde(default = "default_syntax_string")]
+    pub syntax_string: ThemeColor,
+    #[serde(default = "default_syntax_number")]
+    pub syntax_number: ThemeColor,
+    #[serde(default = "default_syntax_constant")]
+    pub syntax_constant: ThemeColor,
+
     #[serde(default = "default_tool_completed")]
     pub tool_completed: ThemeColor,
     #[serde(default = "default_tool_failed")]
@@ -319,6 +333,24 @@ const fn default_markdown_code() -> ThemeColor {
 }
 const fn default_markdown_fence() -> ThemeColor {
     rgb(0x6c, 0x70, 0x86)
+}
+const fn default_syntax_keyword() -> ThemeColor {
+    rgb(0xf5, 0xc2, 0xe7)
+}
+const fn default_syntax_type() -> ThemeColor {
+    rgb(0x94, 0xe2, 0xd5)
+}
+const fn default_syntax_function() -> ThemeColor {
+    rgb(0x89, 0xb4, 0xfa)
+}
+const fn default_syntax_string() -> ThemeColor {
+    rgb(0xa6, 0xe3, 0xa1)
+}
+const fn default_syntax_number() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
+}
+const fn default_syntax_constant() -> ThemeColor {
+    rgb(0xf9, 0xe2, 0xaf)
 }
 const fn default_tool_completed() -> ThemeColor {
     rgb(0xa6, 0xe3, 0xa1)
@@ -428,6 +460,13 @@ impl Theme {
             markdown_heading: rgb(0x89, 0xb4, 0xfa),
             markdown_code: rgb(0xf9, 0xe2, 0xaf),
             markdown_fence: rgb(0x6c, 0x70, 0x86),
+
+            syntax_keyword: rgb(0xf5, 0xc2, 0xe7),
+            syntax_type: rgb(0x94, 0xe2, 0xd5),
+            syntax_function: rgb(0x89, 0xb4, 0xfa),
+            syntax_string: rgb(0xa6, 0xe3, 0xa1),
+            syntax_number: rgb(0xf9, 0xe2, 0xaf),
+            syntax_constant: rgb(0xf9, 0xe2, 0xaf),
 
             tool_completed: rgb(0xa6, 0xe3, 0xa1),
             tool_failed: rgb(0xf3, 0x8b, 0xa8),

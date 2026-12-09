@@ -7,7 +7,7 @@ See [`devacp.toml.example`](../devacp.toml.example) for a complete reference
 file, and the dedicated guides for TUI customization:
 
 - [Keybindings](keybindings.md) (`[keybindings]`)
-- [Theme & Colors](theme.md) (`[theme]`)
+- [Theme & Colors](theme.md) (`[theme]` / `theme_file`, see also [`theme.toml.example`](../theme.toml.example))
 - [Status Bar Format](status-bar.md) (`[status_bar]`)
 
 ## Config Discovery Order

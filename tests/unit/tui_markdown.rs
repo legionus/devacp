@@ -123,11 +123,11 @@ fn hello() {}
         })
     };
 
-    assert!(has_colored_text(&lines, "diff --git", Color::Yellow));
+    assert!(has_colored_text(&lines, "diff --git", Color::Rgb(0xf9, 0xe2, 0xaf)));
     assert!(has_colored_text(&lines, "@@", Color::Rgb(0x89, 0xb4, 0xfa)));
     assert!(has_colored_text(&lines, "println!", Color::Rgb(0xa6, 0xe3, 0xa1)));
     assert!(has_colored_text(&lines, "removed", Color::Rgb(0xf3, 0x8b, 0xa8)));
-    assert!(has_colored_text(&lines, "fn", Color::Magenta));
+    assert!(has_colored_text(&lines, "fn", Color::Rgb(0xf5, 0xc2, 0xe7)));
 
     // Every wrapped line of the diff still starts with gutter + `│ `
     for l in &lines {

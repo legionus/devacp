@@ -33,50 +33,13 @@ toggle_thoughts = "Ctrl+T"
 sessions_index = "Ctrl+B"
 external_editor = "Ctrl+E"
 
-# Optional TUI color theme override.
-# Supported values: ANSI names ("cyan", "dark_gray", "light_blue", "reset"),
-# hex strings ("#RRGGBB" / "#RGB"), or 256-color palette indices (208 or "208").
-# Alternatively, put the same keys in a separate theme.toml file and point to it
-# with `theme_file` (relative paths resolve against this config's directory), or
-# drop a `theme.toml` next to this config / in ~/.config/devacp/ for auto-discovery.
+# Optional TUI color theme. The built-in default is the Catppuccin Muted
+# palette; override colors either inline via a [theme] table below, or (the
+# recommended way) in a separate theme.toml file referenced with `theme_file`
+# (relative paths resolve against this config's directory). A `theme.toml`
+# next to this config or in ~/.config/devacp/ is also auto-discovered.
+# See docs/theme.md for all keys and supported color formats.
 # theme_file = "theme.toml"
-[theme]
-divider = "dark_gray"
-prompt_gutter = "green"
-agent_gutter = "cyan"
-thinking_gutter = "dark_gray"
-plan_gutter = "blue"
-system_gutter = "dark_gray"
-selected_gutter = "yellow"
-user_text = "white"
-agent_text = "reset"
-thinking_text = "reset"
-plan_text = "light_blue"
-system_text = "dark_gray"
-markdown_heading = "cyan"
-markdown_code = "yellow"
-markdown_fence = "dark_gray"
-tool_completed = "green"
-tool_failed = "red"
-tool_running = "yellow"
-tool_title = "light_yellow"
-tool_input = "dark_gray"
-tool_output = "gray"
-status_idle = "green"
-status_busy = "yellow"
-status_separator = "dark_gray"
-status_agent = "white"
-status_model = "yellow"
-status_mode = "green"
-status_repo = "light_blue"
-status_mcp = "magenta"
-status_ctx = "gray"
-status_help = "cyan"
-modal_permission = "yellow"
-modal_mode = "green"
-modal_model = "cyan"
-modal_help = "cyan"
-modal_selected_fg = "black"
 
 # Optional tmux-style status bar formats (chat and index).
 # Chat variables: #{status}, #{spinner}, #{busy}, #{agent}, #{agent_version}, #{model},

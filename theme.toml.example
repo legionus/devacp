@@ -1,0 +1,71 @@
+# devacp theme example (Catppuccin Muted defaults)
+# Copy to ./theme.toml next to devacp.toml, or point at it with:
+#   theme_file = "theme.toml"
+# in the main config. A theme.toml next to the loaded config or in
+# ~/.config/devacp/ is auto-discovered without any theme_file entry.
+#
+# Supported values: ANSI names ("cyan", "dark_gray", "reset"), hex strings
+# ("#RRGGBB" / "#RGB"), or 256-color palette indices (208 or "208").
+# Omitted keys keep their built-in defaults; see docs/theme.md for all keys.
+
+# Layout & left gutters
+divider = "#45475a"
+prompt_gutter = "#a6e3a1"
+agent_gutter = "#89b4fa"
+thinking_gutter = "#6c7086"
+plan_gutter = "#89b4fa"
+system_gutter = "#6c7086"
+selected_gutter = "#f9e2af"
+
+# Transcript text & markdown
+user_text = "#cdd6f4"
+agent_text = "#c1c6d6"
+thinking_text = "#9399b2"
+plan_text = "#89b4fa"
+system_text = "#6c7086"
+markdown_heading = "#89b4fa"
+markdown_code = "#f9e2af"
+markdown_fence = "#6c7086"
+
+# Syntax highlighting inside fenced code blocks
+syntax_keyword = "#f5c2e7"
+syntax_type = "#94e2d5"
+syntax_function = "#89b4fa"
+syntax_string = "#a6e3a1"
+syntax_number = "#f9e2af"
+syntax_constant = "#f9e2af"
+
+# Tool calls
+tool_completed = "#a6e3a1"
+tool_failed = "#f38ba8"
+tool_running = "#f9e2af"
+tool_title = "#f9e2af"
+tool_input = "#6c7086"
+tool_output = "#9399b2"
+
+# Status bar
+status_idle = "#a6e3a1"
+status_busy = "#f9e2af"
+status_separator = "#45475a"
+status_agent = "#cdd6f4"
+status_model = "#f9e2af"
+status_mode = "#a6e3a1"
+status_repo = "#89b4fa"
+status_mcp = "#f5c2e7"
+status_ctx = "#9399b2"
+status_help = "#89d4fa"
+
+# Modals
+modal_permission = "#f9e2af"
+modal_mode = "#a6e3a1"
+modal_model = "#89b4fa"
+modal_help = "#89d4fa"
+modal_selected_fg = "#1e1e2e"
+
+# Backgrounds ("reset" leaves the terminal default)
+bg_base = "#1e1e2e"
+bg_panel = "#313244"
+bg_input = "#28283a"
+bg_status_bar = "#181825"
+bg_selected = "#45475a"
+bg_popup = "#313244"
