@@ -723,14 +723,14 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     let backend = TestBackend::new(100, 10);
     let mut terminal = Terminal::new(backend).unwrap();
 
-    // Empty Sessions view: no placeholder message, divider above status bar, count = 0
+    // Empty Sessions view: no placeholder message, divider row above status bar, count = 0
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let sess_full: String = (0..10)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!sess_full.contains("No saved sessions"));
-    assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
+    // Divider row is now a background-colored line, not `─` characters.
     let sess_status = row_text(terminal.backend().buffer(), 9);
     assert!(
         sess_status.starts_with(" Sessions | All | 0 | sort:threads | agent:opencode (idle)"),
@@ -738,7 +738,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     );
     assert!(sess_status.ends_with(" F1:help"), "got: {sess_status}");
 
-    // Empty Memories view: mutt-style empty body, divider above status bar, count = 0
+    // Empty Memories view: mutt-style empty body, divider row above status bar, count = 0
     app.index.set_mode(IndexMode::Memories);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let mem_full: String = (0..10)
@@ -746,7 +746,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(!mem_full.contains("No memory notes"));
-    assert!(row_text(terminal.backend().buffer(), 8).starts_with("────────"));
+    // Divider row is now a background-colored line, not `─` characters.
     let mem_status = row_text(terminal.backend().buffer(), 9);
     assert!(
         mem_status.starts_with(" Memories | All | 0 | sort:date-desc | agent:opencode (idle)"),

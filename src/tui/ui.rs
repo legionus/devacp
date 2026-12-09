@@ -19,8 +19,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
-    ScrollbarState, Wrap,
+    Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use std::path::Path;
 
@@ -216,17 +215,6 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     frame.render_widget(
         List::new(list).style(Style::default().bg(app.theme.bg_popup.color())),
         popup,
-    );
-}
-
-fn render_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
-    let line = "─".repeat(area.width as usize);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            line,
-            fg_style(theme.divider.color()),
-        ))),
-        area,
     );
 }
 
@@ -1559,7 +1547,12 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     if show_prompt_bar {
-        render_divider(frame, v_chunks[1], &app.theme);
+        // Divider row above the prompt bar.
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
+                .style(Style::default().bg(app.theme.divider.color())),
+            v_chunks[1],
+        );
         if app.index.tag_editing {
             render_bottom_prompt(
                 frame,
@@ -1586,10 +1579,20 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 app.index.limit_editing,
             );
         }
-        render_divider(frame, v_chunks[3], &app.theme);
+        // Divider row above the status bar.
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[3].width as usize))))
+                .style(Style::default().bg(app.theme.divider.color())),
+            v_chunks[3],
+        );
         render_index_status_bar(frame, v_chunks[4], app);
     } else {
-        render_divider(frame, v_chunks[1], &app.theme);
+        // Divider row above the status bar.
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
+                .style(Style::default().bg(app.theme.divider.color())),
+            v_chunks[1],
+        );
         render_index_status_bar(frame, v_chunks[2], app);
     }
 }
@@ -1597,13 +1600,15 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
 fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
     let focused = app.index.focus == IndexFocus::Folders;
-    let block = Block::default()
-        .borders(Borders::RIGHT)
-        .border_style(fg_style(theme.divider.color()));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
 
-    if inner.width == 0 || inner.height == 0 {
+    // Borderless sidebar: fill the whole area with the panel background color.
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
+            .style(Style::default().bg(theme.bg_panel.color())),
+        area,
+    );
+
+    if area.width == 0 || area.height == 0 {
         return;
     }
 
@@ -1614,8 +1619,8 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     } else {
         fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
     };
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(inner.height as usize);
-    let hdr = format!("{:<width$}", " Folders (Tab)", width = inner.width as usize);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+    let hdr = format!("{:<width$}", " Folders (Tab)", width = area.width as usize);
     lines.push(Line::from(Span::styled(hdr, hdr_style)));
 
     let is_mem = app.index.mode == IndexMode::Memories;
@@ -1625,7 +1630,7 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
         .iter()
         .map(|f| if is_mem { f.memory_count } else { f.session_count })
         .sum();
-    let max_rows = inner.height.saturating_sub(1) as usize;
+    let max_rows = area.height.saturating_sub(1) as usize;
     let total_folders = app.index.folder_count();
     let start = app
         .index
@@ -1655,12 +1660,12 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
             };
             format!("{mark} {} ({count})", f.repo_name)
         };
-        let clipped = truncate_chars(&label, inner.width as usize);
-        let padded = format!("{:<width$}", clipped, width = inner.width as usize);
+        let clipped = truncate_chars(&label, area.width as usize);
+        let padded = format!("{:<width$}", clipped, width = area.width as usize);
 
         let style = if is_cursor && focused {
             fg_style(theme.modal_selected_fg.color())
-                .bg(theme.modal_mode.color())
+                .bg(theme.bg_selected.color())
                 .add_modifier(Modifier::BOLD)
         } else if is_active {
             fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
@@ -1670,7 +1675,7 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
         lines.push(Line::from(Span::styled(padded, style)));
     }
 
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn adjust_scroll_window(selected: usize, scroll_offset: &mut usize, visible_rows: usize) {
@@ -1687,8 +1692,8 @@ fn index_header_line(hdr_text: &str, width: usize, theme: &Theme) -> Line<'stati
         truncate_chars(hdr_text, width),
         width = width
     );
-    let hdr_style = fg_style(theme.modal_selected_fg.color())
-        .bg(theme.status_agent.color())
+    let hdr_style = fg_style(theme.status_agent.color())
+        .bg(theme.bg_panel.color())
         .add_modifier(Modifier::BOLD);
     Line::from(Span::styled(hdr_padded, hdr_style))
 }
@@ -1702,12 +1707,12 @@ fn index_row_style(
 ) -> Style {
     if is_selected && focused_list {
         fg_style(theme.modal_selected_fg.color())
-            .bg(theme.modal_mode.color())
+            .bg(theme.bg_selected.color())
             .add_modifier(Modifier::BOLD)
     } else if is_marked_del {
         fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
     } else if is_selected {
-        fg_style(theme.user_text.color()).bg(Color::DarkGray)
+        fg_style(theme.user_text.color()).bg(theme.bg_selected.color())
     } else if is_highlighted {
         fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
     } else {
