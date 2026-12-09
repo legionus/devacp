@@ -12,6 +12,7 @@ use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::index::{AppView, IndexState};
+use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -443,6 +444,10 @@ pub struct AppState {
     pub message_format: MessageFormat,
     pub tick: usize,
     pub items: Vec<ChatItem>,
+    /// Per-item rendered-line cache for the virtualized transcript view.
+    // Not read until the renderer is wired to the cache (next step).
+    #[allow(dead_code)]
+    pub transcript_cache: TranscriptRenderCache,
     pub chat_focus: ChatFocus,
     pub selected_message_idx: Option<usize>,
     pub needs_acp_rebuild: bool,
@@ -617,6 +622,7 @@ impl AppState {
             message_format: MessageFormat::Markdown,
             tick: 0,
             items,
+            transcript_cache: TranscriptRenderCache::new(),
             chat_focus: ChatFocus::Input,
             selected_message_idx: None,
             needs_acp_rebuild: false,
@@ -698,6 +704,7 @@ impl AppState {
             message_format: MessageFormat::Markdown,
             tick: 0,
             items: Vec::new(),
+            transcript_cache: TranscriptRenderCache::new(),
             chat_focus: ChatFocus::Input,
             selected_message_idx: None,
             needs_acp_rebuild: false,

@@ -8,4 +8,5 @@ pub mod markdown;
 pub mod pipe;
 pub mod runner;
 pub mod syntax;
+pub mod transcript_cache;
 pub mod ui;
