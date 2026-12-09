@@ -174,19 +174,20 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         })
         .collect();
 
-    // Borderless panel: content rows only, no border padding.
+    // Borderless panel: content rows only, no border padding. Keep a one
+    // column left margin so the popup does not blend into the transcript.
     let content_rows = rows.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
     let popup_height = content_rows as u16;
     // Span the full width up to the transcript scrollbar column so command
     // descriptions are not truncated.
-    let popup_width = area.width.saturating_sub(3).max(20);
+    let popup_width = area.width.saturating_sub(4).max(20);
     // Anchor: bottom edge sits just above the input zone (input zone + divider
     // row + status bar from the bottom of the screen).
     let popup_y = area.height.saturating_sub(popup_height + 3);
     let popup = Rect {
-        x: area.x.saturating_add(1),
+        x: area.x.saturating_add(2),
         y: popup_y,
-        width: popup_width.min(area.width.saturating_sub(2)),
+        width: popup_width.min(area.width.saturating_sub(3)),
         height: popup_height,
     };
 
@@ -212,6 +213,19 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         })
         .collect();
     frame.render_widget(Clear, popup);
+    // Paint the one-column left margin with the popup background too, so the
+    // gap reads as part of the window instead of showing the transcript bg.
+    let margin = Rect {
+        x: popup.x.saturating_sub(1),
+        y: popup.y,
+        width: 1,
+        height: popup.height,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(margin.height as usize))))
+            .style(Style::default().bg(app.theme.bg_popup.color())),
+        margin,
+    );
     frame.render_widget(
         List::new(list).style(Style::default().bg(app.theme.bg_popup.color())),
         popup,
