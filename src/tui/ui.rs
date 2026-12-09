@@ -168,7 +168,11 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     let visible_height = area.height as usize;
     app.max_scroll = total_lines.saturating_sub(visible_height);
+    // Follow-selection only applies while the selection is pinned. Manual
+    // scrolling (PageUp/PageDown) clears the pin so a message taller than the
+    // viewport can be scrolled through; moving the selection re-pins it.
     if app.chat_focus == ChatFocus::Transcript
+        && app.selection_pinned
         && let Some((sel_start, sel_end)) = selected_line_range
         && visible_height > 0
     {

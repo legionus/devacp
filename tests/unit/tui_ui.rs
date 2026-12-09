@@ -760,6 +760,70 @@ fn transcript_scroll_into_block_middle_does_not_panic() {
 }
 
 #[test]
+fn manual_scroll_releases_selection_pin_and_moving_selection_repins() {
+    use crate::tui::app::ChatFocus;
+
+    // A tall selected message must be scrollable: PageUp/PageDown (scroll_up/
+    // scroll_down) release the selection pin so the viewport is no longer
+    // forced back onto the selection, while moving the selection (j/k) re-pins
+    // it and snaps the viewport back.
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    // One tall assistant message (20 lines) followed by a short one.
+    // Raw format keeps each source line on its own rendered line; Markdown
+    // would collapse soft-wrapped paragraphs.
+    app.message_format = crate::config::MessageFormat::Raw;
+    let tall_text: String = (0..20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    app.items.push(ChatItem::assistant(tall_text));
+    app.items.push(ChatItem::user("short question".to_string()));
+    app.chat_focus = ChatFocus::Transcript;
+    app.auto_scroll = false;
+    app.selection_pinned = true;
+
+    let backend = TestBackend::new(80, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+    // Initial draw: selection pinned to the last message (short question),
+    // viewport snapped to it.
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+
+    // Move selection up to the tall message; pin stays set.
+    app.select_prev_message();
+    assert!(app.selection_pinned);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    // Viewport must show the start of the tall message.
+    let view: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(view.contains("line 0"), "got:\n{view}");
+
+    // Scroll down inside the tall message: the pin is released and the
+    // viewport moves into the middle of the message instead of being snapped
+    // back to its start.
+    app.scroll_down(5);
+    assert!(!app.selection_pinned);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let view: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The viewport must NOT have been snapped back to the message start.
+    assert!(!view.contains("line 0"), "viewport snapped back:\n{view}");
+    // ...but it must still show part of the tall message.
+    assert!(view.contains("line "), "got:\n{view}");
+
+    // Moving the selection re-pins and snaps the viewport back.
+    app.select_next_message();
+    assert!(app.selection_pinned);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let view: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(view.contains("short question"), "got:\n{view}");
+}
+
+#[test]
 fn renders_assistant_message_respecting_markdown_vs_raw_format() {
     use crate::config::MessageFormat;
 

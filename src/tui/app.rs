@@ -453,6 +453,11 @@ pub struct AppState {
     /// Stable selection key: `Some(seq)` for persisted messages, `Some(-(idx+1))`
     /// for unflushed items (negative encoding avoids collision with real seqs).
     pub selected_message_key: Option<i64>,
+    /// When `true`, the transcript viewport follows the selected message and
+    /// snaps to it on every render. Manual scrolling (PageUp/PageDown) clears
+    /// this flag so a tall selected message can be scrolled through; moving
+    /// the selection (j/k/Up/Down/g/G) re-pins it.
+    pub selection_pinned: bool,
     pub needs_acp_rebuild: bool,
     pub scroll_offset: usize,
     pub max_scroll: usize,
@@ -629,6 +634,7 @@ impl AppState {
             window_start_seq: None,
             chat_focus: ChatFocus::Input,
             selected_message_key: None,
+            selection_pinned: true,
             needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
@@ -712,6 +718,7 @@ impl AppState {
             window_start_seq: None,
             chat_focus: ChatFocus::Input,
             selected_message_key: None,
+            selection_pinned: true,
             needs_acp_rebuild: false,
             scroll_offset: 0,
             max_scroll: 0,
@@ -880,10 +887,14 @@ impl AppState {
 
     pub fn scroll_up(&mut self, lines: usize) {
         self.auto_scroll = false;
+        // Manual scrolling releases the selection pin so a tall selected
+        // message can be scrolled through line by line.
+        self.selection_pinned = false;
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
     }
 
     pub fn scroll_down(&mut self, lines: usize) {
+        self.selection_pinned = false;
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.max_scroll);
         if self.scroll_offset >= self.max_scroll {
             self.auto_scroll = true;
@@ -998,6 +1009,8 @@ impl AppState {
         } else {
             self.selected_message_key = keys.last().copied();
         }
+        // The selection moved to a different message; re-pin the viewport.
+        self.selection_pinned = true;
     }
 
     pub fn enter_transcript_focus(&mut self) -> bool {
@@ -1010,6 +1023,8 @@ impl AppState {
             .filter(|k| keys.contains(k));
         self.selected_message_key = preserved.or_else(|| keys.last().copied());
         self.chat_focus = ChatFocus::Transcript;
+        // Entering transcript focus always snaps the viewport to the selection.
+        self.selection_pinned = true;
         true
     }
 
@@ -1031,6 +1046,8 @@ impl AppState {
         let next_pos = (cur_pos as isize + delta)
             .clamp(0, (keys.len() - 1) as isize) as usize;
         self.selected_message_key = Some(keys[next_pos]);
+        // Moving the selection re-pins the viewport to the selected message.
+        self.selection_pinned = true;
     }
 
     pub fn select_prev_message(&mut self) {
@@ -1043,10 +1060,12 @@ impl AppState {
 
     pub fn select_first_message(&mut self) {
         self.selected_message_key = self.selectable_message_keys().first().copied();
+        self.selection_pinned = true;
     }
 
     pub fn select_last_message(&mut self) {
         self.selected_message_key = self.selectable_message_keys().last().copied();
+        self.selection_pinned = true;
     }
 
     pub fn active_replay_turns(&self) -> Vec<ReplayTurn> {

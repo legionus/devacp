@@ -117,6 +117,7 @@ pub(crate) async fn handle_chat_key(
                         app.transcript_cache.invalidate_all();
                         app.exit_transcript_focus();
                         app.selected_message_key = None;
+                        app.selection_pinned = true;
                         app.scroll_offset = 0;
                         app.auto_scroll = true;
                         app.window_start_seq = None;
@@ -617,6 +618,8 @@ async fn handle_transcript_key(
                     app.exit_transcript_focus();
                 } else {
                     app.selected_message_key = Some(remaining[0]);
+                    // Selection moved to a different message; re-pin the viewport.
+                    app.selection_pinned = true;
                 }
             }
         }

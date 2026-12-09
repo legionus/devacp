@@ -345,6 +345,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
     app.chat_focus = ChatFocus::Input;
     app.close_pipe_prompt();
     app.selected_message_key = None;
+    app.selection_pinned = true;
     app.needs_acp_rebuild = false;
     app.scroll_offset = 0;
     app.auto_scroll = true;
