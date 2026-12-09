@@ -36,6 +36,10 @@ external_editor = "Ctrl+E"
 # Optional TUI color theme override.
 # Supported values: ANSI names ("cyan", "dark_gray", "light_blue", "reset"),
 # hex strings ("#RRGGBB" / "#RGB"), or 256-color palette indices (208 or "208").
+# Alternatively, put the same keys in a separate theme.toml file and point to it
+# with `theme_file` (relative paths resolve against this config's directory), or
+# drop a `theme.toml` next to this config / in ~/.config/devacp/ for auto-discovery.
+# theme_file = "theme.toml"
 [theme]
 divider = "dark_gray"
 prompt_gutter = "green"

@@ -148,6 +148,103 @@ prompt_gutter = "not_a_color"
 }
 
 #[test]
+fn theme_file_overrides_inline_theme_and_resolves_relative_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let theme_path = dir.path().join("theme.toml");
+    std::fs::write(
+        &theme_path,
+        r##"
+prompt_gutter = "#abcdef"
+agent_text = "red"
+"##,
+    )
+    .unwrap();
+
+    // Explicit absolute theme_file path wins over inline [theme].
+    let cfg_path = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            r##"
+theme_file = "{}"
+
+[theme]
+prompt_gutter = "#123456"
+"##,
+            theme_path.display()
+        ),
+    )
+    .unwrap();
+    let cfg = AppConfig::from_file(&cfg_path).unwrap();
+    assert_eq!(
+        cfg.theme.prompt_gutter.color(),
+        ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
+    );
+    assert_eq!(cfg.theme.agent_text.color(), ratatui::style::Color::Red);
+
+    // Relative theme_file resolves against the config file directory.
+    let cfg_path2 = dir.path().join("config2.toml");
+    std::fs::write(
+        &cfg_path2,
+        r#"
+theme_file = "theme.toml"
+"#,
+    )
+    .unwrap();
+    let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
+    assert_eq!(
+        cfg2.theme.prompt_gutter.color(),
+        ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
+    );
+
+    // Missing theme file is a hard error.
+    let cfg_path3 = dir.path().join("config3.toml");
+    std::fs::write(&cfg_path3, "theme_file = \"missing.toml\"\n").unwrap();
+    assert!(AppConfig::from_file(&cfg_path3).is_err());
+
+    // Invalid theme file TOML is a hard error.
+    let bad_theme = dir.path().join("bad_theme.toml");
+    std::fs::write(&bad_theme, "prompt_gutter = \"not_a_color\"\n").unwrap();
+    let cfg_path4 = dir.path().join("config4.toml");
+    std::fs::write(
+        &cfg_path4,
+        format!("theme_file = \"{}\"\n", bad_theme.display()),
+    )
+    .unwrap();
+    assert!(AppConfig::from_file(&cfg_path4).is_err());
+}
+
+#[test]
+fn theme_toml_auto_discovered_next_to_config_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("theme.toml"),
+        r##"
+prompt_gutter = "#654321"
+"##,
+    )
+    .unwrap();
+
+    let cfg_path = dir.path().join("config.toml");
+    std::fs::write(&cfg_path, "default_agent = \"opencode\"\n").unwrap();
+    let cfg = AppConfig::from_file(&cfg_path).unwrap();
+    assert_eq!(
+        cfg.theme.prompt_gutter.color(),
+        ratatui::style::Color::Rgb(0x65, 0x43, 0x21)
+    );
+
+    // Without a theme.toml next to the config, built-in defaults apply.
+    let dir2 = tempfile::tempdir().unwrap();
+    let cfg_path2 = dir2.path().join("config.toml");
+    std::fs::write(&cfg_path2, "default_agent = \"opencode\"\n").unwrap();
+    let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
+    assert_eq!(
+        cfg2.theme.prompt_gutter.color(),
+        ratatui::style::Color::Rgb(0xa6, 0xe3, 0xa1)
+    );
+}
+
+#[test]
 fn parses_and_validates_status_bar_in_config() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(

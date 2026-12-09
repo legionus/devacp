@@ -19,6 +19,9 @@ file, and the dedicated guides for TUI customization:
 3. `$XDG_CONFIG_HOME/devacp/config.toml` (or `~/.config/devacp/config.toml`)
 4. Built-in defaults
 
+The TUI theme can additionally be loaded from a separate `theme.toml` file
+(see [Theme & Colors](theme.md#separate-theme-file-theme_file)).
+
 ## Agent Presets
 
 Set the default preset with `default_agent = "<name>"` (defaults to `"agy"`).

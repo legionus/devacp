@@ -4,6 +4,31 @@ All TUI colors are configured under the `[theme]` table in `./devacp.toml` or
 `~/.config/devacp/config.toml` (see also [Configuration](configuration.md)).
 Partial overrides preserve default colors for all omitted keys.
 
+## Separate Theme File (`theme_file`)
+
+The theme can live in its own file instead of the main config:
+
+```toml
+# devacp.toml / config.toml
+theme_file = "theme.toml" # relative paths resolve against the config directory
+```
+
+Resolution order (first match wins):
+
+1. Explicit `theme_file` path in the config (hard error if unreadable/invalid).
+2. `theme.toml` next to the loaded config file.
+3. `$XDG_CONFIG_HOME/devacp/theme.toml` (or `~/.config/devacp/theme.toml`).
+4. Inline `[theme]` table, then built-in defaults for missing keys.
+
+The theme file uses the same flat key format as `[theme]` (no table header):
+
+```toml
+# theme.toml
+prompt_gutter = "#a6e3a1"
+agent_text = "#c1c6d6"
+bg_base = "#1e1e2e"
+```
+
 ## Supported Color Formats
 
 | Format | Examples | Notes |

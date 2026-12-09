@@ -251,6 +251,10 @@ pub struct AppConfig {
     pub keybindings: KeyBindings,
     #[serde(default)]
     pub theme: Theme,
+    /// Optional path to a separate `theme.toml` file. Relative paths are
+    /// resolved against the directory of the config file that declares it.
+    #[serde(default)]
+    pub theme_file: Option<PathBuf>,
     #[serde(default)]
     pub status_bar: StatusBarConfig,
     #[serde(default)]
@@ -324,6 +328,7 @@ impl Default for AppConfig {
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
+            theme_file: None,
             status_bar: StatusBarConfig::default(),
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
@@ -368,11 +373,54 @@ impl AppConfig {
         for (k, v) in default_agents() {
             parsed.agents.entry(k).or_insert(v);
         }
+        Self::apply_theme_file(&mut parsed, Some(path))?;
         Ok(parsed)
+    }
+
+    /// Resolve and apply the theme file: explicit `theme_file` first, then
+    /// auto-discovery next to the config file or in the XDG config directory.
+    /// Keys present in the theme file override inline `[theme]` values; keys
+    /// missing everywhere fall back to the built-in Catppuccin Muted palette.
+    fn apply_theme_file(parsed: &mut AppConfig, config_path: Option<&Path>) -> Result<()> {
+        let base_dir = config_path.and_then(Path::parent);
+
+        if let Some(theme_file) = parsed.theme_file.as_ref() {
+            let resolved = resolve_relative(theme_file, base_dir);
+            let raw = std::fs::read_to_string(&resolved).with_context(|| {
+                format!("Failed to read theme file: {}", resolved.display())
+            })?;
+            let theme: Theme = toml::from_str(&raw)
+                .with_context(|| format!("Failed to parse theme file: {}", resolved.display()))?;
+            parsed.theme = theme;
+            return Ok(());
+        }
+
+        // Auto-discovery: theme.toml next to the config file, then XDG.
+        let candidates = [
+            base_dir.map(|dir| dir.join("theme.toml")),
+            Self::xdg_theme_path(),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if !candidate.is_file() {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&candidate)
+                .with_context(|| format!("Failed to read theme file: {}", candidate.display()))?;
+            let theme: Theme = toml::from_str(&raw)
+                .with_context(|| format!("Failed to parse theme file: {}", candidate.display()))?;
+            parsed.theme = theme;
+            return Ok(());
+        }
+
+        Ok(())
     }
 
     fn xdg_config_path() -> Option<PathBuf> {
         xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "config.toml"])
+    }
+
+    fn xdg_theme_path() -> Option<PathBuf> {
+        xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "theme.toml"])
     }
 
     #[cfg(test)]
@@ -412,6 +460,14 @@ impl AppConfig {
             )
         })?;
         Ok((name.to_string(), preset))
+    }
+}
+
+/// Resolve a possibly-relative path against `base_dir` (config file directory).
+fn resolve_relative(path: &Path, base_dir: Option<&Path>) -> PathBuf {
+    match base_dir {
+        Some(dir) if !path.is_absolute() => dir.join(path),
+        _ => path.to_path_buf(),
     }
 }
 
