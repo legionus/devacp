@@ -552,41 +552,6 @@ fn sanitize_init_and_sess(
     }
 }
 
-fn build_connection_notices(
-    repo: &RepoContext,
-    agent_name: &str,
-    agent_version: &str,
-    mcp_mode: &str,
-    keybindings: &KeyBindings,
-) -> Vec<ChatItem> {
-    let repo_summary = if repo.is_git {
-        format!(
-            "Connected to {} {} | Repo: {} (branch: {}) | MCP devacp-repo: {}",
-            agent_name,
-            agent_version,
-            repo.root.display(),
-            repo.branch.as_deref().unwrap_or("HEAD"),
-            mcp_mode
-        )
-    } else {
-        format!(
-            "Connected to {} {} | Dir: {} (non-git) | MCP devacp-repo: {}",
-            agent_name,
-            agent_version,
-            repo.root.display(),
-            mcp_mode
-        )
-    };
-    let help_hint = match keybindings.help.primary_label() {
-        Some(key) => format!("Press {key} (or /help) for keybindings and commands."),
-        None => "Type /help for keybindings and commands.".to_string(),
-    };
-    vec![
-        ChatItem::SystemNotice(repo_summary),
-        ChatItem::SystemNotice(help_hint),
-    ]
-}
-
 impl AppState {
     #[cfg(test)]
     pub fn new(
@@ -600,13 +565,6 @@ impl AppState {
     ) -> Self {
         let meta = sanitize_init_and_sess(&agent_label, init, sess);
         let mcp_mode = sanitize_single_line(&mcp_mode);
-        let items = build_connection_notices(
-            &repo,
-            &meta.agent_name,
-            &meta.agent_version,
-            &mcp_mode,
-            &keybindings,
-        );
         let repo_root = repo.root.clone();
         let slash_commands =
             slash_complete::all_commands(&meta.available_modes, &meta.available_models);
@@ -627,7 +585,7 @@ impl AppState {
             session_id: sess.session_id.clone(),
             devacp_session_id: None,
             session_title: None,
-            flushed_item_count: items.len(),
+            flushed_item_count: 0,
             pending_replay_context: None,
             current_mode: meta.current_mode,
             available_modes: meta.available_modes,
@@ -646,7 +604,7 @@ impl AppState {
             show_thoughts: true,
             message_format: MessageFormat::Markdown,
             tick: 0,
-            items,
+            items: Vec::new(),
             transcript_cache: TranscriptRenderCache::new(),
             window_start_seq: None,
             chat_focus: ChatFocus::Input,
@@ -791,16 +749,6 @@ impl AppState {
         self.available_commands.clear();
         self.mcp_call_count = None;
         self.agent_status = status;
-    }
-
-    pub fn connection_notices(&self) -> Vec<ChatItem> {
-        build_connection_notices(
-            &self.repo,
-            &self.agent_name,
-            &self.agent_version,
-            &self.mcp_mode,
-            &self.keybindings,
-        )
     }
 
     pub fn open_folder_picker(&mut self) {

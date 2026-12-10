@@ -123,7 +123,7 @@ pub(crate) async fn run_pending_chat_action(
                 app.current_mode = sanitize_single_line(mode_id);
             }
 
-            app.items = app.connection_notices();
+            app.items.clear();
             app.transcript_cache.invalidate_all();
             app.pending_replay_context = replay_context;
             app.active_parent_session_id = parent_session_id.clone();
@@ -223,7 +223,6 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             populate_app_from_loaded(app, &loaded);
-            app.items.extend(app.connection_notices());
 
             let how = if resumed_natively {
                 "native agent session/load"
@@ -345,7 +344,6 @@ pub(crate) async fn run_pending_chat_action(
             } else {
                 "fresh agent context"
             };
-            app.items.extend(app.connection_notices());
             app.items.push(ChatItem::SystemNotice(format!(
                 "Switched to agent {} ({ctx_desc}).",
                 app.agent_name

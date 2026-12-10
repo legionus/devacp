@@ -470,10 +470,6 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
         custom_kb,
         Theme::default(),
     );
-    assert!(matches!(
-        &app.items[1],
-        ChatItem::SystemNotice(msg) if msg.contains("Press F2 (or /help)")
-    ));
 
     app.is_generating = true;
     let backend = TestBackend::new(120, 48);
