@@ -11,6 +11,36 @@ fn validates_control_chars() {
 }
 
 #[test]
+fn validates_safe_tokens() {
+    assert!(validate_safe_token("ghcr.io/anomalyco/opencode:2.0.0", "image").is_ok());
+    assert!(validate_safe_token("none", "network").is_ok());
+    assert!(validate_safe_token("", "image").is_err());
+    assert!(validate_safe_token("-v/etc:/etc", "image").is_err());
+    assert!(validate_safe_token("img name", "image").is_err());
+    assert!(validate_safe_token("img\nname", "image").is_err());
+}
+
+#[test]
+fn validates_env_maps() {
+    let mut ok = HashMap::new();
+    ok.insert("LOG_LEVEL".into(), "warn".into());
+    ok.insert("_PRIVATE".into(), "".into());
+    assert!(validate_env_map(&ok, "agent").is_ok());
+
+    let mut bad_key = HashMap::new();
+    bad_key.insert("1BAD".into(), "x".into());
+    assert!(validate_env_map(&bad_key, "agent").is_err());
+
+    let mut empty_key = HashMap::new();
+    empty_key.insert("".into(), "x".into());
+    assert!(validate_env_map(&empty_key, "agent").is_err());
+
+    let mut bad_val = HashMap::new();
+    bad_val.insert("FOO".into(), "a\0b".into());
+    assert!(validate_env_map(&bad_val, "agent").is_err());
+}
+
+#[test]
 fn resolves_relative_and_absolute_paths() {
     assert_eq!(
         resolve_relative_path(Path::new("theme.toml"), Some(Path::new("/etc/devacp"))),

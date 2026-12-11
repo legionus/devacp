@@ -19,23 +19,12 @@ use tokio::sync::mpsc;
 
 fn test_presets() -> HashMap<String, AgentPreset> {
     let mut map = HashMap::new();
-    map.insert(
-        "agy".into(),
-        AgentPreset {
-            command: "agy".into(),
-            args: vec!["acp".into()],
-            env: HashMap::new(),
-            message_format: Some(MessageFormat::Raw),
-        },
-    );
+    let mut agy = AgentPreset::host("agy", vec!["acp".into()]);
+    agy.message_format = Some(MessageFormat::Raw);
+    map.insert("agy".into(), agy);
     map.insert(
         "opencode".into(),
-        AgentPreset {
-            command: "opencode".into(),
-            args: vec!["acp".into()],
-            env: HashMap::new(),
-            message_format: None,
-        },
+        AgentPreset::host("opencode", vec!["acp".into()]),
     );
     map
 }
@@ -101,12 +90,8 @@ fn test_runtime_and_app(
 
 #[test]
 fn builds_sorted_catalog_including_adhoc_agent() {
-    let adhoc = AgentPreset {
-        command: "/usr/local/bin/custom-acp".into(),
-        args: vec!["--stdio".into()],
-        env: HashMap::new(),
-        message_format: Some(MessageFormat::Raw),
-    };
+    let mut adhoc = AgentPreset::host("/usr/local/bin/custom-acp", vec!["--stdio".into()]);
+    adhoc.message_format = Some(MessageFormat::Raw);
     let catalog = build_agent_catalog(test_presets(), "custom-acp", &adhoc);
     let names: Vec<&str> = catalog.keys().map(String::as_str).collect();
     assert_eq!(names, vec!["agy", "custom-acp", "opencode"]);

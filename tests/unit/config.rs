@@ -510,3 +510,76 @@ theme_file = "proj-theme.toml"
         crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x44, 0x55, 0x66))
     );
 }
+
+#[test]
+fn parses_and_validates_podman_agent_presets() {
+    let ok = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        ok.path(),
+        r#"
+[agents.opencode_box]
+runtime = "podman"
+image = "localhost/devacp-opencode:latest"
+command = "opencode"
+args = ["acp"]
+network = "bridge"
+auth_dirs = [
+    ".config/opencode",
+    { path = ".local/share/opencode", read_only = true },
+]
+env = { LOG_LEVEL = "warn" }
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(ok.path()).unwrap();
+    let preset = &cfg.agents["opencode_box"];
+    assert_eq!(preset.runtime, AgentRuntime::Podman);
+    assert_eq!(
+        preset.image.as_deref(),
+        Some("localhost/devacp-opencode:latest")
+    );
+    assert_eq!(preset.network.as_deref(), Some("bridge"));
+    assert_eq!(
+        preset.auth_dirs,
+        vec![
+            AuthDirMount {
+                path: PathBuf::from(".config/opencode"),
+                read_only: false,
+            },
+            AuthDirMount {
+                path: PathBuf::from(".local/share/opencode"),
+                read_only: true,
+            },
+        ]
+    );
+
+    let invalid_cases = [
+        // Missing image with runtime = "podman"
+        "[agents.bad]\nruntime = \"podman\"\ncommand = \"agy\"\n",
+        // Podman fields set with default host runtime
+        "[agents.bad]\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
+        "[agents.bad]\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
+        // Leading '-' injection in image / network
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"-v/etc:/etc\"\ncommand = \"agy\"\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\nnetwork = \"--privileged\"\ncommand = \"agy\"\n",
+        // Forbidden sensitive host directories and traversal
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gnupg\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh/keys\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".aws\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".config/containers\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"../foo\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"/etc/passwd\"]\n",
+        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gemini:ro,privileged\"]\n",
+    ];
+
+    for bad_toml in invalid_cases {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), bad_toml).unwrap();
+        assert!(
+            AppConfig::from_file(f.path()).is_err(),
+            "expected error for:\n{bad_toml}"
+        );
+    }
+}

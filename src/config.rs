@@ -5,13 +5,16 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
-use crate::validate::{resolve_relative_path, validate_no_control_chars};
+use crate::validate::{
+    resolve_relative_path, validate_env_map, validate_no_control_chars, validate_safe_token,
+};
 use anyhow::{Context, Result, anyhow};
-use serde::de::{self, SeqAccess, Visitor};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -40,15 +43,209 @@ impl MessageFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentRuntime {
+    #[default]
+    Host,
+    Podman,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthDirMount {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+impl AuthDirMount {
+    fn validate(&self, agent_name: &str) -> Result<()> {
+        let label = format!("auth_dirs entry in agent '{agent_name}'");
+        let raw = self
+            .path
+            .to_str()
+            .ok_or_else(|| anyhow!("{label} must be valid UTF-8"))?;
+        if raw.trim().is_empty() {
+            return Err(anyhow!("{label} cannot be empty"));
+        }
+        validate_no_control_chars(raw, &label)?;
+        if raw.contains(':') || raw.contains(',') {
+            return Err(anyhow!(
+                "{label} ('{raw}') must not contain ':' or ','"
+            ));
+        }
+        if self.path.is_absolute() {
+            return Err(anyhow!(
+                "{label} ('{raw}') must be relative to the user's home directory"
+            ));
+        }
+
+        let mut normal_comps: Vec<&str> = Vec::new();
+        for comp in self.path.components() {
+            match comp {
+                Component::Normal(seg) => {
+                    let s = seg
+                        .to_str()
+                        .ok_or_else(|| anyhow!("{label} contains non-UTF-8 component"))?;
+                    normal_comps.push(s);
+                }
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(anyhow!(
+                        "{label} ('{raw}') must stay within the home directory without '..' or root components"
+                    ));
+                }
+            }
+        }
+
+        if normal_comps.is_empty() {
+            return Err(anyhow!("{label} ('{raw}') cannot refer to '.'"));
+        }
+
+        const FORBIDDEN_TOP_DIRS: &[&str] =
+            &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
+        if FORBIDDEN_TOP_DIRS.contains(&normal_comps[0])
+            || (normal_comps.len() >= 2
+                && normal_comps[0] == ".config"
+                && normal_comps[1] == "containers")
+            || normal_comps.contains(&".git")
+        {
+            return Err(anyhow!(
+                "{label} ('{raw}') points to a forbidden sensitive host directory"
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+impl Serialize for AuthDirMount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        if !self.read_only {
+            serializer.serialize_str(&self.path.to_string_lossy())
+        } else {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("path", &self.path)?;
+            map.serialize_entry("read_only", &self.read_only)?;
+            map.end()
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AuthDirMount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct AuthDirMountVisitor;
+
+        impl<'de> Visitor<'de> for AuthDirMountVisitor {
+            type Value = AuthDirMount;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a relative path string or { path, read_only } table")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                Ok(AuthDirMount {
+                    path: PathBuf::from(v),
+                    read_only: false,
+                })
+            }
+
+            fn visit_map<M: MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                let mut path: Option<PathBuf> = None;
+                let mut read_only = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "path" => {
+                            if path.is_some() {
+                                return Err(de::Error::duplicate_field("path"));
+                            }
+                            path = Some(map.next_value()?);
+                        }
+                        "read_only" => {
+                            read_only = map.next_value()?;
+                        }
+                        other => {
+                            return Err(de::Error::unknown_field(other, &["path", "read_only"]));
+                        }
+                    }
+                }
+                let path = path.ok_or_else(|| de::Error::missing_field("path"))?;
+                Ok(AuthDirMount { path, read_only })
+            }
+        }
+
+        deserializer.deserialize_any(AuthDirMountVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentPreset {
+    #[serde(default)]
+    pub runtime: AgentRuntime,
+    #[serde(default)]
+    pub image: Option<String>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
+    pub auth_dirs: Vec<AuthDirMount>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
     pub message_format: Option<MessageFormat>,
+}
+
+impl AgentPreset {
+    pub fn host(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            runtime: AgentRuntime::Host,
+            image: None,
+            command: command.into(),
+            args,
+            env: HashMap::new(),
+            auth_dirs: Vec::new(),
+            network: None,
+            message_format: None,
+        }
+    }
+
+    pub fn validate(&self, name: &str) -> Result<()> {
+        if self.command.trim().is_empty() {
+            return Err(anyhow!("Agent '{name}' command cannot be empty"));
+        }
+        validate_no_control_chars(&self.command, &format!("command of agent '{name}'"))?;
+        for arg in &self.args {
+            validate_no_control_chars(arg, &format!("argument of agent '{name}'"))?;
+        }
+        validate_env_map(&self.env, &format!("agent '{name}'"))?;
+
+        match self.runtime {
+            AgentRuntime::Podman => {
+                let image = self.image.as_deref().ok_or_else(|| {
+                    anyhow!("Agent '{name}' with runtime = \"podman\" must specify 'image'")
+                })?;
+                validate_safe_token(image, &format!("image of agent '{name}'"))?;
+                if let Some(net) = self.network.as_deref() {
+                    validate_safe_token(net, &format!("network of agent '{name}'"))?;
+                }
+                for dir in &self.auth_dirs {
+                    dir.validate(name)?;
+                }
+            }
+            AgentRuntime::Host => {
+                if self.image.is_some() || !self.auth_dirs.is_empty() || self.network.is_some() {
+                    return Err(anyhow!(
+                        "Agent '{name}' sets podman fields ('image', 'auth_dirs', or 'network') without runtime = \"podman\""
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -271,51 +468,17 @@ fn default_agent_name() -> String {
 
 pub fn default_agents() -> HashMap<String, AgentPreset> {
     let mut map = HashMap::new();
-    map.insert(
-        "agy".to_string(),
-        AgentPreset {
-            command: "agy".to_string(),
-            args: vec!["acp".to_string()],
-            env: HashMap::new(),
-            message_format: None,
-        },
-    );
+    map.insert("agy".to_string(), AgentPreset::host("agy", vec!["acp".to_string()]));
     map.insert(
         "gemini".to_string(),
-        AgentPreset {
-            command: "gemini".to_string(),
-            args: vec!["--acp".to_string()],
-            env: HashMap::new(),
-            message_format: None,
-        },
+        AgentPreset::host("gemini", vec!["--acp".to_string()]),
     );
     map.insert(
         "opencode".to_string(),
-        AgentPreset {
-            command: "opencode".to_string(),
-            args: vec!["acp".to_string()],
-            env: HashMap::new(),
-            message_format: None,
-        },
+        AgentPreset::host("opencode", vec!["acp".to_string()]),
     );
-    map.insert(
-        "claude".to_string(),
-        AgentPreset {
-            command: "claude-acp".to_string(),
-            args: vec![],
-            env: HashMap::new(),
-            message_format: None,
-        },
-    );
-    map.insert(
-        "codex".to_string(),
-        AgentPreset {
-            command: "codex-acp".to_string(),
-            args: vec![],
-            env: HashMap::new(),
-            message_format: None,
-        },
-    );
+    map.insert("claude".to_string(), AgentPreset::host("claude-acp", vec![]));
+    map.insert("codex".to_string(), AgentPreset::host("codex-acp", vec![]));
     map
 }
 
@@ -412,6 +575,9 @@ impl AppConfig {
         for (k, v) in default_agents() {
             parsed.agents.entry(k).or_insert(v);
         }
+        for (name, preset) in &parsed.agents {
+            preset.validate(name)?;
+        }
         Self::apply_theme_file(&mut parsed, paths)?;
         Ok(parsed)
     }
@@ -482,12 +648,7 @@ impl AppConfig {
                 .ok_or_else(|| anyhow!("--agent-cmd cannot be empty"))?;
             return Ok((
                 command.clone(),
-                AgentPreset {
-                    command: command.clone(),
-                    args: args.to_vec(),
-                    env: HashMap::new(),
-                    message_format: None,
-                },
+                AgentPreset::host(command.clone(), args.to_vec()),
             ));
         }
 

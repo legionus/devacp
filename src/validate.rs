@@ -1,14 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Shared validation helpers for configuration values and paths.
+//! Shared validation helpers for configuration values, tokens, and paths.
 
 use anyhow::{Result, anyhow};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Reject any string containing ASCII or Unicode control characters (including NUL).
 pub fn validate_no_control_chars(value: &str, label: &str) -> Result<()> {
     if value.chars().any(char::is_control) {
         return Err(anyhow!("{label} contains disallowed control characters"));
+    }
+    Ok(())
+}
+
+/// Validate a single CLI/protocol token (image name, network, SSH host, git rev).
+/// Rejects empty values, leading `-`, whitespace, and control characters.
+pub fn validate_safe_token(value: &str, label: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    if value.starts_with('-') {
+        return Err(anyhow!(
+            "Invalid {label} '{value}': leading '-' is not allowed"
+        ));
+    }
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(anyhow!(
+            "Invalid {label} '{value}': whitespace and control characters are not allowed"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate environment variable names (`[A-Za-z_][A-Za-z0-9_]*`) and values.
+pub fn validate_env_map(env: &HashMap<String, String>, label: &str) -> Result<()> {
+    for (k, v) in env {
+        let mut bytes = k.bytes();
+        let valid_first = bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+        let valid_rest = bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !valid_first || !valid_rest {
+            return Err(anyhow!(
+                "Invalid environment variable name '{k}' in {label}"
+            ));
+        }
+        validate_no_control_chars(v, &format!("environment variable '{k}' in {label}"))?;
     }
     Ok(())
 }
