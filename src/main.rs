@@ -472,18 +472,22 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     );
 
     let mcp_store_ctx = build_mcp_store_ctx(&cfg, &agent_label);
-    let booted = boot_agent_with_mcp(
-        &repo_ctx,
-        &agent_label,
-        &preset,
-        mcp_opts.enabled,
-        mcp_opts.transport,
-        &mcp_opts.bind,
-        mcp_opts.advertise_url.as_deref(),
-        mcp_store_ctx,
-        common.config.as_deref(),
-    )
-    .await?;
+    let booted = tokio::select! {
+        res = boot_agent_with_mcp(
+            &repo_ctx,
+            &agent_label,
+            &preset,
+            mcp_opts.enabled,
+            mcp_opts.transport,
+            &mcp_opts.bind,
+            mcp_opts.advertise_url.as_deref(),
+            mcp_store_ctx,
+            common.config.as_deref(),
+        ) => res?,
+        _ = wait_shutdown_signal() => {
+            return Err(anyhow!("Interrupted by signal during ACP check"));
+        }
+    };
 
     let client = booted.client;
     let init = booted.init;
@@ -531,16 +535,26 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         None => println!("Embedded MCP    : {}", attached.label),
     }
 
-    let sess = match client.session_new(&repo_ctx, attached.servers).await {
-        Ok(s) => s,
-        Err(err) => {
-            let err = report_check_error(err, &stderr_lines).await;
+    let sess = tokio::select! {
+        res = client.session_new(&repo_ctx, attached.servers) => match res {
+            Ok(s) => s,
+            Err(err) => {
+                let err = report_check_error(err, &stderr_lines).await;
+                client.shutdown().await;
+                if let Some(srv) = attached.server {
+                    srv.shutdown().await;
+                }
+                stderr_task.abort();
+                return Err(err);
+            }
+        },
+        _ = wait_shutdown_signal() => {
             client.shutdown().await;
             if let Some(srv) = attached.server {
                 srv.shutdown().await;
             }
             stderr_task.abort();
-            return Err(err);
+            return Err(anyhow!("Interrupted by signal during ACP check"));
         }
     };
     println!("Session created : {}", sanitize::sanitize_single_line(&sess.session_id));
@@ -853,4 +867,12 @@ async fn report_check_error(
         }
     }
     err
+}
+
+async fn wait_shutdown_signal() {
+    let mut sigterm = util::SigtermWatcher::new();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm.recv() => {}
+    }
 }

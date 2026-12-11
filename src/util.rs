@@ -106,6 +106,33 @@ fn unix_to_utc_parts(ts: u64) -> (i64, u32, u32, u64, u64) {
     (year, m as u32, d as u32, hour, min)
 }
 
+/// Reusable `SIGTERM` watcher that registers the OS signal handler once.
+pub struct SigtermWatcher {
+    #[cfg(unix)]
+    inner: Option<tokio::signal::unix::Signal>,
+}
+
+impl SigtermWatcher {
+    pub fn new() -> Self {
+        #[cfg(unix)]
+        let inner =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        Self {
+            #[cfg(unix)]
+            inner,
+        }
+    }
+
+    pub async fn recv(&mut self) {
+        #[cfg(unix)]
+        if let Some(sig) = self.inner.as_mut() {
+            sig.recv().await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/util.rs"]
 mod tests;

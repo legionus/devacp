@@ -341,6 +341,7 @@ async fn event_loop(
 ) -> Result<()> {
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
+    let mut sigterm = crate::util::SigtermWatcher::new();
 
     loop {
         terminal.draw(|frame| {
@@ -354,6 +355,10 @@ async fn event_loop(
         let mut pending_ext_edit: Option<ExternalEditTarget> = None;
 
         tokio::select! {
+            _ = sigterm.recv() => {
+                app.should_quit = true;
+                break;
+            }
             _ = tick_interval.tick() => {
                 if app.is_generating {
                     app.tick = app.tick.wrapping_add(1);
