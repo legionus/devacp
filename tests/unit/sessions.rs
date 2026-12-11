@@ -1052,3 +1052,54 @@ fn builds_structured_handoff_context_and_respects_budget() {
     assert!(tiny.len() <= 200);
     assert!(tiny.ends_with("</agent_handoff_context>"));
 }
+
+#[test]
+fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
+    assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::ReadOnly, false, false).is_none());
+    assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::Edit, true, true).is_none());
+
+    let podman_ro = build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::ReadOnly, false, true).unwrap();
+    assert!(podman_ro.contains("<workspace_environment>"));
+    assert!(podman_ro.contains("isolated container"));
+    assert!(podman_ro.contains("devacp-repo"));
+    assert!(podman_ro.contains("repo_git_log"));
+    assert!(!podman_ro.contains("repo_refs_list"));
+    assert!(!podman_ro.contains("repo_edit"));
+    assert!(!podman_ro.contains("env_exec"));
+
+    let ssh_refs_edit_env = build_isolated_workspace_hint(AgentRuntime::Ssh, McpAccessMode::Edit, true, true).unwrap();
+    assert!(ssh_refs_edit_env.contains("remote SSH host"));
+    assert!(ssh_refs_edit_env.contains("repo_refs_list"));
+    assert!(ssh_refs_edit_env.contains("repo_edit"));
+    assert!(ssh_refs_edit_env.contains("repo_apply_patch"));
+    assert!(ssh_refs_edit_env.contains("repo_write_file"));
+    assert!(ssh_refs_edit_env.contains("env_exec"));
+
+    let podman_edit_no_env = build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::Edit, false, false).unwrap();
+    assert!(podman_edit_no_env.contains("repo_edit"));
+    assert!(!podman_edit_no_env.contains("env_exec"));
+}
+
+#[test]
+fn composes_wire_prompt_from_hint_and_replay() {
+    assert_eq!(
+        compose_wire_prompt(None, None, "hello".to_string()),
+        "hello"
+    );
+    assert_eq!(
+        compose_wire_prompt(None, Some("REPLAY".to_string()), "hello".to_string()),
+        "REPLAY\n\nhello"
+    );
+    assert_eq!(
+        compose_wire_prompt(Some("HINT".to_string()), None, "hello".to_string()),
+        "HINT\n\nhello"
+    );
+    assert_eq!(
+        compose_wire_prompt(
+            Some("HINT".to_string()),
+            Some("REPLAY".to_string()),
+            "hello".to_string()
+        ),
+        "HINT\n\nREPLAY\n\nhello"
+    );
+}

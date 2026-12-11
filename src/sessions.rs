@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::config::SessionsConfig;
+use crate::config::{AgentRuntime, McpAccessMode, SessionsConfig};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
@@ -3022,6 +3022,74 @@ pub fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<St
 
 pub fn prepend_replay_context(replay: &str, prompt: &str) -> String {
     format!("{replay}\n\n{prompt}")
+}
+
+/// Build a one-time workspace hint for isolated agents (`podman` or `ssh`)
+/// whose local disk inside the runtime does not contain the repository source
+/// tree or git history, directing them to use the attached `devacp-repo` MCP
+/// tools on the first prompt of a session.
+pub fn build_isolated_workspace_hint(
+    runtime: AgentRuntime,
+    access: McpAccessMode,
+    has_refs: bool,
+    has_env: bool,
+) -> Option<String> {
+    let runtime_desc = match runtime {
+        AgentRuntime::Host => return None,
+        AgentRuntime::Podman => "an isolated container",
+        AgentRuntime::Ssh => "a remote SSH host",
+    };
+
+    let mut extras = Vec::new();
+    if has_refs {
+        extras.push(
+            "Use repo_refs_list and pass repo=\"<name>\" to inspect attached reference trees."
+                .to_string(),
+        );
+    }
+    if access == McpAccessMode::Edit {
+        let mut write_tools = String::from(
+            "Use repo_edit, repo_apply_patch, and repo_write_file for repository edits",
+        );
+        if has_env {
+            write_tools
+                .push_str(", and env_exec for build/test commands in the configured environment");
+        }
+        write_tools.push('.');
+        extras.push(write_tools);
+    }
+    let extra_line = if extras.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", extras.join(" "))
+    };
+
+    Some(format!(
+        "<workspace_environment>\n\
+You are running inside {runtime_desc} where the repository source tree and git history are NOT present on local disk.\n\
+Do NOT use local shell/filesystem tools (bash, ls, git, find, cat) to browse or query the repository.\n\
+Inspect code and git history via the attached `devacp-repo` MCP server tools: \
+repo_overview, repo_tree, repo_search, repo_symbols, repo_read_context, \
+repo_git_status, repo_git_log, repo_git_show, repo_git_diff.{extra_line}\n\
+</workspace_environment>"
+    ))
+}
+
+/// Compose the outgoing ACP prompt from optional one-time isolated workspace
+/// instructions, optional session replay context, and the user's message.
+pub fn compose_wire_prompt(
+    workspace_hint: Option<String>,
+    replay_context: Option<String>,
+    user_prompt: String,
+) -> String {
+    let with_replay = match replay_context {
+        Some(replay) => prepend_replay_context(&replay, &user_prompt),
+        None => user_prompt,
+    };
+    match workspace_hint {
+        Some(hint) => format!("{hint}\n\n{with_replay}"),
+        None => with_replay,
+    }
 }
 
 /// Parameters for building a structured agent-to-agent handoff brief.

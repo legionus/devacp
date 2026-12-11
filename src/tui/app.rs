@@ -443,6 +443,7 @@ pub struct AppState {
     pub session_title: Option<String>,
     pub flushed_item_count: usize,
     pub pending_replay_context: Option<String>,
+    pub pending_workspace_hint: Option<String>,
     pub current_mode: String,
     pub available_modes: Vec<ModeInfo>,
     pub current_model: String,
@@ -608,6 +609,7 @@ impl AppState {
             session_title: None,
             flushed_item_count: 0,
             pending_replay_context: None,
+            pending_workspace_hint: None,
             current_mode: meta.current_mode,
             available_modes: meta.available_modes,
             current_model: meta.current_model,
@@ -707,6 +709,7 @@ impl AppState {
             session_title: None,
             flushed_item_count: 0,
             pending_replay_context: None,
+            pending_workspace_hint: None,
             current_mode: String::new(),
             available_modes: Vec::new(),
             current_model: String::new(),
@@ -788,6 +791,7 @@ impl AppState {
         self.session_id.clear();
         self.available_commands.clear();
         self.mcp_call_count = None;
+        self.pending_workspace_hint = None;
         self.agent_status = status;
     }
 

@@ -3,7 +3,7 @@
 use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
-use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
+use crate::config::{AgentPreset, AgentRuntime, ClipboardCommand, McpTransportMode, MessageFormat};
 use crate::env::{EnvConfig, EnvSession};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -24,6 +24,7 @@ use tokio::sync::{Mutex, mpsc};
 pub(crate) struct RepoRuntime {
     pub(crate) repo: RepoContext,
     pub(crate) agent_label: String,
+    pub(crate) runtime_kind: AgentRuntime,
     pub(crate) client: Arc<AcpClient>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AcpEvent>,
     pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
@@ -196,6 +197,21 @@ impl RuntimeManager {
             RuntimeState::Ready(rt) => Some(Arc::clone(&rt.client)),
             _ => None,
         }
+    }
+
+    pub(crate) fn isolated_workspace_hint(&self) -> Option<String> {
+        let RuntimeState::Ready(rt) = &self.state else {
+            return None;
+        };
+        if rt.mcp_label == "off" {
+            return None;
+        }
+        crate::sessions::build_isolated_workspace_hint(
+            rt.runtime_kind,
+            self.mcp_opts.access,
+            !self.refs.is_empty(),
+            self.env_cfg.is_some(),
+        )
     }
 
     pub(crate) async fn finish_active_turn_checkpoint(&self) {
@@ -502,6 +518,7 @@ pub(crate) async fn boot_repo_runtime(
     Ok(RepoRuntime {
         repo,
         agent_label,
+        runtime_kind: preset.runtime,
         client: booted.client,
         event_rx: booted.event_rx,
         mcp_approval_rx,
@@ -555,6 +572,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
         Some(loaded.title.clone())
     };
     app.pending_replay_context = None;
+    app.pending_workspace_hint = None;
     app.chat_focus = ChatFocus::Input;
     app.close_pipe_prompt();
     app.selected_message_key = None;

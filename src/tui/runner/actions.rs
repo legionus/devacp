@@ -83,6 +83,7 @@ pub(crate) async fn run_pending_chat_action(
     }
     *logger = None;
 
+    let workspace_hint = runtime_mgr.isolated_workspace_hint();
     let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
         return;
     };
@@ -126,6 +127,7 @@ pub(crate) async fn run_pending_chat_action(
             app.items.clear();
             app.transcript_cache.invalidate_all();
             app.pending_replay_context = replay_context;
+            app.pending_workspace_hint = workspace_hint;
             app.active_parent_session_id = parent_session_id.clone();
             app.session_title = if title.is_empty() {
                 None
@@ -225,8 +227,10 @@ pub(crate) async fn run_pending_chat_action(
             populate_app_from_loaded(app, &loaded);
 
             let how = if resumed_natively {
+                app.pending_workspace_hint = None;
                 "native agent session/load"
             } else {
+                app.pending_workspace_hint = workspace_hint;
                 app.pending_replay_context =
                     build_replay_context(&loaded.replay_turns, sess_cfg.max_replay_bytes);
                 if app.pending_replay_context.is_some() {
@@ -319,6 +323,7 @@ pub(crate) async fn run_pending_chat_action(
                 }
                 None => build_replay_context(&active_turns, sess_cfg.max_replay_bytes),
             };
+            app.pending_workspace_hint = workspace_hint;
             app.needs_acp_rebuild = false;
 
             if sess_cfg.enabled {
@@ -595,6 +600,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
     store: &SessionStore,
     sess_cfg: &SessionsConfig,
 ) -> Result<()> {
+    let workspace_hint = runtime_mgr.isolated_workspace_hint();
     let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
         return Err(anyhow::anyhow!("ACP runtime is not ready"));
     };
@@ -660,6 +666,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
 
     app.pending_replay_context =
         build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
+    app.pending_workspace_hint = workspace_hint;
     app.needs_acp_rebuild = false;
     app.items.push(ChatItem::SystemNotice(
         "Rebuilt agent context from active messages.".to_string(),
