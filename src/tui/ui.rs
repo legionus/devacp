@@ -26,14 +26,18 @@ use std::path::Path;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn render(frame: &mut Frame, app: &mut AppState) {
+    // The custom render pipeline reads the cursor position out-of-band after
+    // rendering (Frame::cursor_position is not publicly readable), so reset
+    // the field here and let the render pass fill it.
+    app.cursor_pos = None;
     let area = frame.area();
     match app.view {
         AppView::Index => render_index(frame, area, app),
         AppView::Chat => render_chat(frame, area, app),
     }
 
-    if let Some(modal) = &app.modal {
-        render_modal(frame, area, app, modal);
+    if app.modal.is_some() {
+        render_modal(frame, area, app);
     }
 }
 
@@ -78,7 +82,10 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
             chunks[1],
         );
     }
-    render_input(frame, chunks[2], app);
+    if let Some(pos) = render_input(frame, chunks[2], app) {
+        frame.set_cursor_position((pos.0, pos.1));
+        app.cursor_pos = Some(pos);
+    }
     if app.chat_focus == ChatFocus::Transcript
         && let Some(ref buf) = app.pipe_prompt
     {
@@ -92,6 +99,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
             &app.theme,
         ) {
             frame.set_cursor_position((cx, cy));
+            app.cursor_pos = Some((cx, cy));
         }
     } else {
         render_status_bar(frame, chunks[3], app);
@@ -636,7 +644,7 @@ fn highlight_selected_message(
     }
 }
 
-fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
+fn render_input(frame: &mut Frame, area: Rect, app: &AppState) -> Option<(u16, u16)> {
     // The whole input zone sits on its own background color, separating it
     // from the transcript without a divider row.
     frame.render_widget(
@@ -690,7 +698,9 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) {
         let cursor_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
         let cursor_y =
             text_area.y + (cy.saturating_sub(scroll_y) as u16).min(text_area.height.saturating_sub(1));
-        frame.set_cursor_position((cursor_x, cursor_y));
+        Some((cursor_x, cursor_y))
+    } else {
+        None
     }
 }
 
@@ -802,8 +812,9 @@ fn render_status_sections(
     }
 }
 
-fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveModal) {
+fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
+    let Some(modal) = &app.modal else { return };
     match modal {
         ActiveModal::Permission { req, selected, .. } => {
             let popup = centered_rect(72, 55, area);
@@ -1034,7 +1045,10 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &AppState, modal: &ActiveMod
             );
         }
         ActiveModal::MemoryEditor(ed) => {
-            render_memory_editor(frame, area, app, ed);
+            if let Some(pos) = render_memory_editor(frame, area, app, ed) {
+                frame.set_cursor_position((pos.0, pos.1));
+                app.cursor_pos = Some(pos);
+            }
         }
         ActiveModal::Help => {
             // Full-screen help: a floating panel would blend into the
@@ -1203,7 +1217,7 @@ fn render_memory_editor(
     area: Rect,
     app: &AppState,
     ed: &MemoryEditorState,
-) {
+) -> Option<(u16, u16)> {
     let theme = &app.theme;
     let popup = centered_rect(80, 82, area);
 
@@ -1223,7 +1237,7 @@ fn render_memory_editor(
     );
     let inner = render_panel(frame, popup, theme, &title, theme.modal_model.color());
     if inner.width < 12 || inner.height < 6 {
-        return;
+        return None;
     }
 
     let mut constraints = vec![
@@ -1318,9 +1332,7 @@ fn render_memory_editor(
         );
     }
 
-    if let Some((cx, cy)) = cursor_pos {
-        frame.set_cursor_position((cx, cy));
-    }
+    cursor_pos
 }
 
 fn render_editor_field_row(
@@ -1628,7 +1640,7 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
             v_chunks[1],
         );
         if app.index.tag_editing {
-            render_bottom_prompt(
+            if let Some(pos) = render_bottom_prompt(
                 frame,
                 v_chunks[2],
                 &app.theme,
@@ -1636,14 +1648,17 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 "Tags: ",
                 &app.index.tag_draft,
                 true,
-            );
+            ) {
+                frame.set_cursor_position((pos.0, pos.1));
+                app.cursor_pos = Some(pos);
+            }
         } else {
             let body = if app.index.limit_editing {
                 &app.index.limit_draft
             } else {
                 &app.index.limit_query
             };
-            render_bottom_prompt(
+            if let Some(pos) = render_bottom_prompt(
                 frame,
                 v_chunks[2],
                 &app.theme,
@@ -1651,7 +1666,10 @@ fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 "Limit: ",
                 body,
                 app.index.limit_editing,
-            );
+            ) {
+                frame.set_cursor_position((pos.0, pos.1));
+                app.cursor_pos = Some(pos);
+            }
         }
         // Divider row above the status bar.
         frame.render_widget(
@@ -2045,7 +2063,7 @@ fn render_bottom_prompt(
     prompt: &str,
     body: &str,
     editing: bool,
-) {
+) -> Option<(u16, u16)> {
     let line = Line::from(vec![
         Span::styled(
             prompt,
@@ -2058,7 +2076,9 @@ fn render_bottom_prompt(
     if editing && modal_none && area.width > 0 {
         let offset = prompt.chars().count() + body.chars().count();
         let cx = area.x + (offset as u16).min(area.width.saturating_sub(1));
-        frame.set_cursor_position((cx, area.y));
+        Some((cx, area.y))
+    } else {
+        None
     }
 }
 

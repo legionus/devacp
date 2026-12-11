@@ -13,7 +13,6 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     supports_keyboard_enhancement,
 };
-use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +52,7 @@ pub(crate) fn restore_terminal() -> Result<()> {
 }
 
 pub(crate) async fn run_external_edit_target(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
     target: ExternalEditTarget,
     mem_cfg: &MemoryConfig,

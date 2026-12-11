@@ -1233,3 +1233,139 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         .join("\n");
     assert_ne!(chat_help_top, chat_help_scrolled);
 }
+
+/// Diagnostic test: scroll through a transcript with wide Unicode emoji headings
+/// (⚠️ U+26A0+FE0F, 🏗️ U+1F3D7+FE0F) and verify geometry stability.
+///
+/// This reproduces the user-reported bug where scrolling breaks when messages
+/// contain wide emoji. The test checks:
+/// 1. total_lines and max_scroll remain stable across frames (no drift).
+/// 2. The visible window (Pass B) contains expected content at each scroll offset.
+/// 3. No panics or inverted ranges occur during scrolling.
+/// 4. Per-char width sum vs grapheme width for emoji lines (documents the mismatch).
+#[test]
+fn scroll_with_wide_emoji_headings_keeps_geometry_stable() {
+    use crate::tui::app::ChatFocus;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.chat_focus = ChatFocus::Transcript;
+    app.auto_scroll = false;
+
+    // Content mimicking buggy-message.md: markdown with emoji headings.
+    let text = r##"Отлично! Я провёл анализ кода проекта **devacp**. Вот основные выводы:
+
+## 📋 Обзор проекта
+
+**devacp** — это TUI-клиент на Rust для работы с ACP (Agent Client Protocol) агентами.
+
+### Ключевые характеристики:
+- **Язык**: Rust (edition 2024)
+- **Безопасность**: `#![forbid(unsafe_code)]` на уровне crate
+
+---
+
+## 🏗️ Архитектура
+
+### Основные модули:
+
+1. **`src/main.rs`** — точка входа, CLI интерфейс (clap)
+2. **`src/acp/`** — клиент ACP протокола
+3. **`src/tui/`** — TUI интерфейс (ratatui)
+
+---
+
+## ⚠️ Предупреждение
+
+Некоторые функции могут быть опасны при неправильном использовании.
+"##;
+    app.items.push(ChatItem::assistant(text.to_string()));
+
+    let backend = TestBackend::new(80, 60);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Draw once at the bottom to cache all blocks and compute total_lines.
+    app.auto_scroll = true;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let initial_max_scroll = app.max_scroll;
+
+    // Verify per-char vs grapheme width mismatch for emoji lines.
+    // ⚠️ = U+26A0 + U+FE0F: per-char sum = 1 (U+26A0=1, U+FE0F=0), grapheme = 2.
+    // 🏗️ = U+1F3D7 + U+FE0F: per-char sum = 1, grapheme = 2.
+    let warning_line = "## ⚠️ Предупреждение";
+    let per_char_width: usize = warning_line
+        .chars()
+        .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum();
+    let grapheme_width = unicode_width::UnicodeWidthStr::width(warning_line);
+    assert_eq!(per_char_width, 19, "per-char width for warning line");
+    assert_eq!(grapheme_width, 20, "grapheme width for warning line");
+    assert!(
+        per_char_width < grapheme_width,
+        "per-char undercounts VS16 emoji by 1"
+    );
+
+    let arch_line = "## 🏗️ Архитектура";
+    let per_char_arch: usize = arch_line
+        .chars()
+        .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum();
+    let grapheme_arch = unicode_width::UnicodeWidthStr::width(arch_line);
+    assert_eq!(per_char_arch, 16, "per-char width for architecture line");
+    assert_eq!(grapheme_arch, 17, "grapheme width for architecture line");
+
+    // Scroll through various offsets and verify stability.
+    app.auto_scroll = false;
+    let prev_max_scroll = initial_max_scroll;
+    for offset in [0, 5, 10, 20, 30, initial_max_scroll] {
+        app.scroll_offset = offset.min(initial_max_scroll);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+
+        // max_scroll must remain stable (no drift from wrapping mismatches).
+        assert_eq!(
+            app.max_scroll, prev_max_scroll,
+            "max_scroll drifted at offset {offset}: {} -> {}",
+            prev_max_scroll, app.max_scroll
+        );
+
+        // Verify the visible window contains expected content.
+        let buf = terminal.backend().buffer();
+        let transcript_height = 60u16.saturating_sub(4); // approximate: status + input + divider
+        let mut found_content = false;
+        for y in 0..transcript_height {
+            let row = row_text(buf, y);
+            if !row.trim().is_empty() {
+                found_content = true;
+                break;
+            }
+        }
+        assert!(
+            found_content,
+            "no visible content at scroll offset {offset}"
+        );
+    }
+
+    // Scroll back to top and verify we see the beginning.
+    app.scroll_offset = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let first_row = row_text(buf, 0);
+    assert!(
+        first_row.contains("Отлично") || first_row.contains("анализ"),
+        "top of transcript should show intro text, got: {first_row}"
+    );
+
+    // Scroll to bottom and verify we see the warning.
+    app.scroll_offset = initial_max_scroll;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let mut found_warning = false;
+    for y in 0..60 {
+        let row = row_text(buf, y);
+        if row.contains("Предупреждение") || row.contains("⚠️") {
+            found_warning = true;
+            break;
+        }
+    }
+    assert!(found_warning, "bottom of transcript should show warning section");
+}

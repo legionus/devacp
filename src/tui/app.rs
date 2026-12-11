@@ -487,6 +487,11 @@ pub struct AppState {
     pub slash_matcher: SlashMatcher,
     /// Live state of the slash-command autocomplete popup (`None` when closed).
     pub slash_popup: Option<SlashCompleteState>,
+    /// Cursor position requested by the last render pass (absolute screen
+    /// coordinates), or `None` to hide the cursor. The custom render pipeline
+    /// applies it after drawing because `Frame::cursor_position` is not
+    /// publicly readable; the field is reset at the start of every render.
+    pub cursor_pos: Option<(u16, u16)>,
     msg_sanitizer: TerminalSanitizer,
     thought_sanitizer: TerminalSanitizer,
 }
@@ -626,6 +631,7 @@ impl AppState {
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_commands),
             slash_popup: None,
+            cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }
@@ -713,6 +719,7 @@ impl AppState {
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
             slash_popup: None,
+            cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
         }

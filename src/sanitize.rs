@@ -133,7 +133,15 @@ fn is_stripped_control_or_bidi(ch: char) -> bool {
     }
     matches!(
         ch,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        // Zero-width / format characters that terminals may render as garbage
+        // or invisible glyphs while ratatui counts them as width-1 cells.
+        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'
+        // BiDi control / embedding / override / isolate characters.
+        | '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        // Line/paragraph separators: not Cc controls, but terminals may
+        // interpret them as newlines or render them as invisible, causing
+        // visual misalignment that looks like scrollbar-column corruption.
+        | '\u{2028}' | '\u{2029}'
     )
 }
 

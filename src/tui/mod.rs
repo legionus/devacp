@@ -2,10 +2,12 @@
 
 pub mod app;
 pub mod clipboard;
+pub mod diff;
 pub mod editor;
 pub mod index;
 pub mod markdown;
 pub mod pipe;
+pub mod render_pipeline;
 pub mod runner;
 pub mod slash_complete;
 pub mod syntax;

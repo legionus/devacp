@@ -297,11 +297,12 @@ pub async fn run_tui(
 
     enter_tui_terminal()?;
     let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend)?;
-    terminal.clear()?;
+    let terminal = Terminal::new(backend)?;
+    let mut fixed_terminal = crate::tui::render_pipeline::FixedDiffTerminal::new(terminal);
+    fixed_terminal.clear()?;
 
     let res = event_loop(
-        &mut terminal,
+        &mut fixed_terminal,
         &mut initial_app,
         &mut runtime_mgr,
         &mut boot_rx,
@@ -327,7 +328,7 @@ pub async fn run_tui(
 
 #[allow(clippy::too_many_arguments)]
 async fn event_loop(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
@@ -342,7 +343,10 @@ async fn event_loop(
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
 
     loop {
-        terminal.draw(|frame| crate::tui::ui::render(frame, app))?;
+        terminal.draw(|frame| {
+            crate::tui::ui::render(frame, app);
+            app.cursor_pos.map(|(x, y)| ratatui::layout::Position::new(x, y))
+        })?;
         if app.should_quit {
             break;
         }
