@@ -294,6 +294,9 @@ pub enum KeyAction {
     ToggleThoughts,
     SessionsIndex,
     ExternalEditor,
+    ViewDiff,
+    RollbackCheckpoint,
+    EditBrief,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,6 +331,12 @@ pub struct KeyBindings {
     pub sessions_index: KeyBindingList,
     #[serde(default = "default_external_editor")]
     pub external_editor: KeyBindingList,
+    #[serde(default = "default_view_diff")]
+    pub view_diff: KeyBindingList,
+    #[serde(default = "default_rollback_checkpoint")]
+    pub rollback_checkpoint: KeyBindingList,
+    #[serde(default = "default_edit_brief")]
+    pub edit_brief: KeyBindingList,
 }
 
 fn combo(code: KeyCode, modifiers: KeyModifiers) -> KeyCombo {
@@ -398,6 +407,18 @@ fn default_external_editor() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('e'), KeyModifiers::CONTROL)])
 }
 
+fn default_view_diff() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('d'), KeyModifiers::CONTROL)])
+}
+
+fn default_rollback_checkpoint() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('z'), KeyModifiers::CONTROL)])
+}
+
+fn default_edit_brief() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('n'), KeyModifiers::CONTROL)])
+}
+
 impl Default for KeyBindings {
     fn default() -> Self {
         Self {
@@ -416,12 +437,15 @@ impl Default for KeyBindings {
             toggle_thoughts: default_toggle_thoughts(),
             sessions_index: default_sessions_index(),
             external_editor: default_external_editor(),
+            view_diff: default_view_diff(),
+            rollback_checkpoint: default_rollback_checkpoint(),
+            edit_brief: default_edit_brief(),
         }
     }
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 15] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 18] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -438,6 +462,13 @@ impl KeyBindings {
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
             ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
             ("external_editor", KeyAction::ExternalEditor, &self.external_editor),
+            ("view_diff", KeyAction::ViewDiff, &self.view_diff),
+            (
+                "rollback_checkpoint",
+                KeyAction::RollbackCheckpoint,
+                &self.rollback_checkpoint,
+            ),
+            ("edit_brief", KeyAction::EditBrief, &self.edit_brief),
         ]
     }
 

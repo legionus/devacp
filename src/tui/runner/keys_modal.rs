@@ -10,7 +10,7 @@ use crate::tui::index::IndexMode;
 use crate::tui::runner::actions::{apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
 use crate::tui::runner::runtime::RuntimeManager;
-use crate::tui::runner::terminal::ExternalEditTarget;
+use crate::tui::runner::terminal::TerminalExternalAction;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -25,7 +25,7 @@ pub(crate) async fn handle_modal_key(
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
-) -> Option<ExternalEditTarget> {
+) -> Option<TerminalExternalAction> {
     let mut modal = app.modal.take()?;
     let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
 
@@ -233,7 +233,7 @@ pub(crate) async fn handle_modal_key(
             }
             if app.keybindings.external_editor.matches(key) {
                 app.modal = Some(modal);
-                return Some(ExternalEditTarget::MemoryEditorContent);
+                return Some(TerminalExternalAction::EditMemoryEditorContent);
             }
             if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 match save_memory_from_editor(ed, store, mem_cfg) {

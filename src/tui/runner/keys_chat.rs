@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::checkpoint::RollbackError;
 use crate::config::{ClipboardCommand, SessionsConfig};
 use crate::keybindings::KeyAction;
 use crate::sanitize::sanitize_single_line;
@@ -12,10 +13,75 @@ use crate::tui::runner::actions::{
 };
 use crate::tui::runner::events::{flush_unlogged_items, switch_agent_preset};
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager};
-use crate::tui::runner::terminal::ExternalEditTarget;
+use crate::tui::runner::terminal::TerminalExternalAction;
 use crate::tui::{clipboard, pipe};
 use crate::util::truncate_chars;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+async fn perform_rollback_checkpoint(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    force: bool,
+) {
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before rolling back checkpoints.".to_string(),
+        ));
+        return;
+    }
+    match runtime_mgr.rollback_latest_checkpoint(force).await {
+        Ok(report) => {
+            runtime_mgr.sync_cockpit_status(app).await;
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Rolled back checkpoint #{}: {} restored, {} removed.",
+                report.checkpoint_id,
+                report.restored_files.len(),
+                report.removed_files.len()
+            )));
+        }
+        Err(RollbackError::Empty) => {
+            app.items.push(ChatItem::SystemNotice(
+                "No agent checkpoints available to roll back.".to_string(),
+            ));
+        }
+        Err(RollbackError::ExternalEditsDetected(paths)) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "External edits detected after last agent turn ({}). Run `/rollback force` to overwrite.",
+                paths.join(", ")
+            )));
+        }
+        Err(RollbackError::Other(e)) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Checkpoint rollback failed: {e}"
+            )));
+        }
+    }
+}
+
+fn guard_external_action(
+    app: &mut AppState,
+    action: TerminalExternalAction,
+) -> Option<TerminalExternalAction> {
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return None;
+    }
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before running external tool.".to_string(),
+        ));
+        return None;
+    }
+    Some(action)
+}
 
 /// Handle a key press while the chat input is focused.
 #[allow(clippy::too_many_arguments)]
@@ -27,7 +93,7 @@ pub(crate) async fn handle_chat_key(
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
-) -> Option<ExternalEditTarget> {
+) -> Option<TerminalExternalAction> {
     if app.chat_focus == ChatFocus::Transcript {
         return handle_transcript_key(
             app,
@@ -55,21 +121,16 @@ pub(crate) async fn handle_chat_key(
                 app.modal = Some(ActiveModal::Help);
             }
             KeyAction::ExternalEditor => {
-                if app.read_only {
-                    app.items.push(ChatItem::SystemNotice(
-                        "Session is read-only (repository directory missing on disk)."
-                            .to_string(),
-                    ));
-                    return None;
-                }
-                if app.is_generating {
-                    app.items.push(ChatItem::SystemNotice(
-                        "Wait for generation to finish or cancel before opening external editor."
-                            .to_string(),
-                    ));
-                    return None;
-                }
-                return Some(ExternalEditTarget::ChatInput);
+                return guard_external_action(app, TerminalExternalAction::EditChatInput);
+            }
+            KeyAction::ViewDiff => {
+                return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+            }
+            KeyAction::RollbackCheckpoint => {
+                perform_rollback_checkpoint(app, runtime_mgr, false).await;
+            }
+            KeyAction::EditBrief => {
+                return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
             }
             KeyAction::SessionsIndex => {
                 switch_to_index(app, store, logger, IndexMode::Sessions);
@@ -250,6 +311,15 @@ pub(crate) async fn handle_chat_key(
                     }
                     LocalCommandOutcome::Quit => {
                         app.should_quit = true;
+                    }
+                    LocalCommandOutcome::ViewDiff => {
+                        return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+                    }
+                    LocalCommandOutcome::RollbackCheckpoint { force } => {
+                        perform_rollback_checkpoint(app, runtime_mgr, force).await;
+                    }
+                    LocalCommandOutcome::EditBrief => {
+                        return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
                     }
                     LocalCommandOutcome::SetMode(mode_id) => {
                         if let Some(client) = runtime_mgr.ready_client()
@@ -473,7 +543,7 @@ async fn handle_transcript_key(
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
-) -> Option<ExternalEditTarget> {
+) -> Option<TerminalExternalAction> {
     if app.pipe_prompt.is_some() {
         handle_pipe_prompt_key(app, runtime_mgr, key);
         return None;
@@ -519,6 +589,16 @@ async fn handle_transcript_key(
             KeyAction::Cancel => {
                 app.exit_transcript_focus();
                 return None;
+            }
+            KeyAction::ViewDiff => {
+                return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+            }
+            KeyAction::RollbackCheckpoint => {
+                perform_rollback_checkpoint(app, runtime_mgr, false).await;
+                return None;
+            }
+            KeyAction::EditBrief => {
+                return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
             }
             KeyAction::HistoryPrev
             | KeyAction::HistoryNext

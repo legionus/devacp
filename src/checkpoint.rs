@@ -21,13 +21,40 @@ pub struct Checkpoint {
     pub label: String,
 }
 
-// Wired into TUI rollback action in Stage 4.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackReport {
     pub checkpoint_id: u64,
     pub restored_files: Vec<String>,
     pub removed_files: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum RollbackError {
+    Empty,
+    ExternalEditsDetected(Vec<String>),
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for RollbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("No checkpoints available to roll back"),
+            Self::ExternalEditsDetected(paths) => write!(
+                f,
+                "Working tree was modified externally after the last agent turn ({}); pass force=true to overwrite",
+                paths.join(", ")
+            ),
+            Self::Other(err) => std::fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for RollbackError {}
+
+impl From<anyhow::Error> for RollbackError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(err)
+    }
 }
 
 pub struct CheckpointManager {
@@ -88,7 +115,6 @@ impl CheckpointManager {
     }
 
     /// Return paths modified externally since `finish_turn()` was called.
-    #[allow(dead_code)]
     pub fn detect_external_edits(&self) -> Result<Vec<String>> {
         let Some(post_tree) = self.post_turn_tree.as_deref() else {
             return Ok(Vec::new());
@@ -110,21 +136,17 @@ impl CheckpointManager {
     }
 
     /// Restore the working tree to the latest checkpoint without altering HEAD or `.git/index`.
-    #[allow(dead_code)]
-    pub fn rollback_latest(&mut self, force: bool) -> Result<RollbackReport> {
+    pub fn rollback_latest(&mut self, force: bool) -> std::result::Result<RollbackReport, RollbackError> {
         let target = self
             .entries
             .back()
             .cloned()
-            .ok_or_else(|| anyhow!("No checkpoints available to roll back"))?;
+            .ok_or(RollbackError::Empty)?;
 
         if !force {
             let external = self.detect_external_edits()?;
             if !external.is_empty() {
-                return Err(anyhow!(
-                    "Working tree was modified externally after the last agent turn ({}); pass force=true to overwrite",
-                    external.join(", ")
-                ));
+                return Err(RollbackError::ExternalEditsDetected(external));
             }
         }
 
@@ -157,7 +179,9 @@ impl CheckpointManager {
                 if status.starts_with(b"A") {
                     let candidate = self.repo.root.join(&path_str);
                     if self.repo.is_git_internal_path(&candidate) {
-                        return Err(anyhow!("Refusing to remove .git internal path '{path_str}'"));
+                        return Err(RollbackError::Other(anyhow!(
+                            "Refusing to remove .git internal path '{path_str}'"
+                        )));
                     }
                     let is_symlink = std::fs::symlink_metadata(&candidate)
                         .is_ok_and(|m| m.file_type().is_symlink());
@@ -175,7 +199,7 @@ impl CheckpointManager {
                                     .ok_or_else(|| anyhow!("Invalid path '{path_str}'"))?,
                             )
                         } else {
-                            return Err(anyhow!("Invalid path '{path_str}'"));
+                            return Err(RollbackError::Other(anyhow!("Invalid path '{path_str}'")));
                         }
                     } else {
                         self.repo.resolve_safe_path(&path_str)?

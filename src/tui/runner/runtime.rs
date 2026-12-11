@@ -2,7 +2,7 @@
 
 use crate::acp::client::{AcpClient, AcpEvent, boot_agent_with_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
-use crate::checkpoint::CheckpointManager;
+use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
 use crate::env::{EnvConfig, EnvSession};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
@@ -174,6 +174,40 @@ impl RuntimeManager {
     pub(crate) async fn finish_active_turn_checkpoint(&self) {
         if let RuntimeState::Ready(rt) = &self.state {
             rt.checkpoints.lock().await.finish_turn();
+        }
+    }
+
+    pub(crate) async fn rollback_latest_checkpoint(
+        &self,
+        force: bool,
+    ) -> std::result::Result<RollbackReport, RollbackError> {
+        let RuntimeState::Ready(rt) = &self.state else {
+            return Err(RollbackError::Empty);
+        };
+        let mut guard = rt.checkpoints.lock().await;
+        guard.rollback_latest(force)
+    }
+
+    /// Synchronize cockpit status bar counters from the active runtime without
+    /// spawning subprocesses in the hot draw path.
+    pub(crate) async fn sync_cockpit_status(&self, app: &mut AppState) {
+        app.git_status_summary = app
+            .repo
+            .query_worktree_status()
+            .and_then(|s| s.format_compact());
+        app.mcp_access = self.mcp_opts.access;
+        app.refs_count = self.refs.len();
+        app.env_name = self.env_cfg.as_ref().map(|(n, _)| n.clone());
+
+        if let RuntimeState::Ready(rt) = &self.state {
+            app.checkpoint_count = rt.checkpoints.lock().await.list().len();
+            app.env_running = match rt.env_session.as_ref() {
+                Some(sess) => sess.lock().await.is_running(),
+                None => false,
+            };
+        } else {
+            app.checkpoint_count = 0;
+            app.env_running = false;
         }
     }
 

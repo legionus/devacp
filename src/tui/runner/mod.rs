@@ -37,7 +37,7 @@ use crate::tui::runner::runtime::{
     recv_runtime_event,
 };
 use crate::tui::runner::terminal::{
-    ExternalEditTarget, enter_tui_terminal, restore_terminal, run_external_edit_target,
+    TerminalExternalAction, enter_tui_terminal, restore_terminal, run_external_action,
 };
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind, MouseEventKind};
@@ -308,6 +308,7 @@ pub async fn run_tui(
         boot_tx,
         pipe_tx,
     );
+    runtime_mgr.sync_cockpit_status(&mut initial_app).await;
     let mut logger: Option<SessionLogger> = None;
 
     match &resolved_start {
@@ -419,7 +420,7 @@ async fn event_loop(
             break;
         }
 
-        let mut pending_ext_edit: Option<ExternalEditTarget> = None;
+        let mut pending_ext_action: Option<TerminalExternalAction> = None;
 
         tokio::select! {
             _ = sigterm.recv() => {
@@ -465,6 +466,7 @@ async fn event_loop(
                         events::handle_acp_event(app, ev, logger);
                         if turn_finished {
                             runtime_mgr.finish_active_turn_checkpoint().await;
+                            runtime_mgr.sync_cockpit_status(app).await;
                         }
                     }
                     RuntimeChannelEvent::Acp(None) => {
@@ -488,7 +490,7 @@ async fn event_loop(
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
                         if key.kind != KeyEventKind::Release {
-                            pending_ext_edit = handle_key_event(
+                            pending_ext_action = handle_key_event(
                                 app,
                                 runtime_mgr,
                                 key,
@@ -528,9 +530,10 @@ async fn event_loop(
             }
         }
 
-        if let Some(target) = pending_ext_edit {
+        if let Some(action) = pending_ext_action {
             drop(term_events);
-            run_external_edit_target(terminal, app, target, mem_cfg).await?;
+            run_external_action(terminal, app, action, store, mem_cfg).await?;
+            runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
         }
 
@@ -553,7 +556,7 @@ async fn handle_key_event(
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
-) -> Option<ExternalEditTarget> {
+) -> Option<TerminalExternalAction> {
     // The slash popup consumes Esc to close itself before the generic
     // quit/cancel binding fires (Esc is also the default Cancel key).
     if app.slash_popup.is_some() && app.keybindings.cancel.matches(key) {

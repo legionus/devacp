@@ -297,6 +297,15 @@ pub enum McpAccessMode {
     Edit,
 }
 
+impl McpAccessMode {
+    pub fn as_short_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "ro",
+            Self::Edit => "edit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpConfig {
     #[serde(default = "default_true")]

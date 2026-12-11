@@ -4,6 +4,24 @@ use anyhow::{Context, Result, anyhow};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GitWorktreeStatus {
+    pub modified: usize,
+    pub deleted: usize,
+}
+
+impl GitWorktreeStatus {
+    /// Format non-zero counts compactly (`+M/-D`, `+M`, or `-D`).
+    pub fn format_compact(self) -> Option<String> {
+        match (self.modified, self.deleted) {
+            (0, 0) => None,
+            (m, 0) => Some(format!("+{m}")),
+            (0, d) => Some(format!("-{d}")),
+            (m, d) => Some(format!("+{m}/-{d}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RepoContext {
     pub root: PathBuf,
@@ -216,6 +234,29 @@ impl RepoContext {
             ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Count modified/untracked and deleted working-tree entries via `git status --porcelain=v1`.
+    pub fn query_worktree_status(&self) -> Option<GitWorktreeStatus> {
+        let raw = self.run_git(&["status", "--porcelain=v1"]).ok()?;
+        let mut status = GitWorktreeStatus::default();
+        for line in raw.lines() {
+            let bytes = line.as_bytes();
+            if bytes.len() < 2 {
+                continue;
+            }
+            let x = bytes[0];
+            let y = bytes[1];
+            if x == b'!' || y == b'!' {
+                continue;
+            }
+            if x == b'D' || y == b'D' {
+                status.deleted += 1;
+            } else if x != b' ' || y != b' ' {
+                status.modified += 1;
+            }
+        }
+        Some(status)
     }
 }
 

@@ -115,3 +115,23 @@ fn rejects_symlink_escaping_root_for_existing_and_missing_targets() {
     assert!(ctx.resolve_safe_path("escape_link/secret.txt").is_err());
     assert!(ctx.resolve_safe_path("escape_link/nonexistent.txt").is_err());
 }
+
+#[test]
+fn queries_worktree_status() {
+    let dir = init_temp_git_repo();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    assert_eq!(ctx.query_worktree_status(), Some(GitWorktreeStatus::default()));
+
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn modified() {}\n").unwrap();
+    std::fs::write(dir.path().join("extra.txt"), "new file\n").unwrap();
+    let status = ctx.query_worktree_status().unwrap();
+    assert_eq!(status.modified, 2);
+    assert_eq!(status.deleted, 0);
+    assert_eq!(status.format_compact().as_deref(), Some("+2"));
+
+    std::fs::remove_file(dir.path().join("src/lib.rs")).unwrap();
+    let status2 = ctx.query_worktree_status().unwrap();
+    assert_eq!(status2.modified, 1);
+    assert_eq!(status2.deleted, 1);
+    assert_eq!(status2.format_compact().as_deref(), Some("+1/-1"));
+}

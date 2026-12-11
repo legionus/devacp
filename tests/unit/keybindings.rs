@@ -140,6 +140,18 @@ fn matches_key_events_accurately() {
         KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
         Some(KeyAction::AgentPicker)
     );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+        Some(KeyAction::ViewDiff)
+    );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)),
+        Some(KeyAction::RollbackCheckpoint)
+    );
+    assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+        Some(KeyAction::EditBrief)
+    );
     assert_eq!(custom.toggle_thoughts.display_joined(), "(unbound)");
 }
 

@@ -126,3 +126,20 @@ sys.exit(2)
     let tracked_fail = std::fs::read_to_string(&marker).unwrap();
     assert!(!Path::new(tracked_fail.trim()).exists());
 }
+
+#[test]
+fn resolves_pager_precedence_and_fallback() {
+    assert_eq!(
+        resolve_pager_command(Some("delta --paging=always"), Some("less")).unwrap(),
+        ("delta".to_string(), vec!["--paging=always".to_string()])
+    );
+    assert_eq!(
+        resolve_pager_command(Some("  "), Some("less -FRX")).unwrap(),
+        ("less".to_string(), vec!["-FRX".to_string()])
+    );
+    assert_eq!(
+        resolve_pager_command(None, Some("")).unwrap(),
+        ("less".to_string(), vec!["-R".to_string()])
+    );
+    assert!(resolve_pager_command(Some("less\n"), None).is_err());
+}

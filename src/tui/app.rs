@@ -4,7 +4,7 @@ use crate::acp::protocol::{
     AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest,
     SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
 };
-use crate::config::MessageFormat;
+use crate::config::{McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
@@ -413,6 +413,9 @@ pub enum LocalCommandOutcome {
     ModifyTags(String),
     CopyLast { code_only: bool },
     ForkSession,
+    ViewDiff,
+    RollbackCheckpoint { force: bool },
+    EditBrief,
     Quit,
 }
 
@@ -444,6 +447,12 @@ pub struct AppState {
     pub usage_size: u64,
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
+    pub mcp_access: McpAccessMode,
+    pub git_status_summary: Option<String>,
+    pub env_name: Option<String>,
+    pub env_running: bool,
+    pub refs_count: usize,
+    pub checkpoint_count: usize,
     pub keybindings: KeyBindings,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
@@ -573,6 +582,7 @@ impl AppState {
         let repo_root = repo.root.clone();
         let slash_commands =
             slash_complete::all_commands(&meta.available_modes, &meta.available_models);
+        let git_status_summary = repo.query_worktree_status().and_then(|s| s.format_compact());
 
         Self {
             view: AppView::Chat,
@@ -602,6 +612,12 @@ impl AppState {
             usage_size: 0,
             mcp_mode,
             mcp_call_count: None,
+            mcp_access: McpAccessMode::ReadOnly,
+            git_status_summary,
+            env_name: None,
+            env_running: false,
+            refs_count: 0,
+            checkpoint_count: 0,
             keybindings,
             theme,
             status_bar: StatusBarConfig::default(),
@@ -661,6 +677,9 @@ impl AppState {
                 head_short: None,
             });
         let clean_agent = sanitize_single_line(&agent_label);
+        let git_status_summary = fallback_repo
+            .query_worktree_status()
+            .and_then(|s| s.format_compact());
 
         Self {
             view: AppView::Index,
@@ -690,6 +709,12 @@ impl AppState {
             usage_size: 0,
             mcp_mode: sanitize_single_line(&mcp_mode),
             mcp_call_count: None,
+            mcp_access: McpAccessMode::ReadOnly,
+            git_status_summary,
+            env_name: None,
+            env_running: false,
+            refs_count: 0,
+            checkpoint_count: 0,
             keybindings,
             theme,
             status_bar,
@@ -1261,6 +1286,19 @@ impl AppState {
                 };
                 self.items.push(ChatItem::SystemNotice(info));
                 LocalCommandOutcome::Handled
+            }
+            "/diff" => LocalCommandOutcome::ViewDiff,
+            "/brief" => LocalCommandOutcome::EditBrief,
+            "/rollback" => {
+                let force = rest.eq_ignore_ascii_case("force") || rest == "--force";
+                if !rest.is_empty() && !force {
+                    self.items.push(ChatItem::SystemNotice(
+                        "Usage: /rollback [force]".to_string(),
+                    ));
+                    LocalCommandOutcome::Handled
+                } else {
+                    LocalCommandOutcome::RollbackCheckpoint { force }
+                }
             }
             "/mode" => {
                 if rest.is_empty() {

@@ -15,8 +15,14 @@ fn sample_ctx() -> StatusBarContext<'static> {
         repo_name: "ya-agent",
         is_git: true,
         git_branch: Some("master"),
+        git_status: Some("+2/-1"),
+        env_name: Some("rust"),
+        env_running: true,
+        refs_count: 1,
         mcp_mode: "http",
         mcp_calls: Some(2),
+        mcp_access: "edit",
+        checkpoint_count: 3,
         usage_used: 9_300,
         usage_size: 1_000_000,
         session_title: Some("Review"),
@@ -35,7 +41,7 @@ fn parses_default_format_and_renders_sections() {
     let right: String = sections[1].iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         left,
-        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master) | MCP:devacp-repo(http:2) | ctx:9.3k/1.0M (0.9%)"
+        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master +2/-1) | MCP:devacp-repo(http:2) [edit] | env:rust (up) | refs:1 | cp:3 | ctx:9.3k/1.0M (0.9%)"
     );
     assert_eq!(right, " F1:help");
 
@@ -43,6 +49,16 @@ fn parses_default_format_and_renders_sections() {
     let decoded: StatusBarConfig = toml::from_str(&serialized).unwrap();
     assert_eq!(decoded.chat_format, fmt);
     assert_eq!(decoded.index_format, IndexStatusBarFormat::default());
+
+    let cockpit_fmt = ChatStatusBarFormat::parse(
+        "#{git_status}|#{env_name}:#{env_state}|#{refs_count}|#{access}|#{checkpoints}",
+    )
+    .unwrap();
+    let rendered_cockpit: String = cockpit_fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(rendered_cockpit, "+2/-1|rust:up|1|edit|cp:3");
 }
 
 #[test]

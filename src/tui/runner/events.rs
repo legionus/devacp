@@ -183,6 +183,7 @@ pub(crate) async fn handle_runtime_boot_msg(
             runtime_mgr.state = RuntimeState::Ready(Box::new(rt));
             app.agent_status = "ready".to_string();
             app.index.status_flash = None;
+            runtime_mgr.sync_cockpit_status(app).await;
             if let Some(action) = runtime_mgr.pending_action.take() {
                 crate::tui::runner::actions::run_pending_chat_action(
                     action,

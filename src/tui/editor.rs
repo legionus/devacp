@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::config::parse_command_words;
+use crate::repo::RepoContext;
 use crate::util::random_hex;
 use anyhow::{Context, Result, anyhow};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const MAX_CHAT_EDITOR_BYTES: usize = 256 * 1024;
 
@@ -114,6 +117,111 @@ pub fn edit_in_external_editor_with_cmd(
         .strip_suffix('\n')
         .unwrap_or(&normalized)
         .to_string())
+}
+
+/// Resolve pager command and arguments from `$GIT_PAGER`, `$PAGER`, or `"less -R"`.
+pub fn resolve_pager_command(
+    git_pager: Option<&str>,
+    pager: Option<&str>,
+) -> Result<(String, Vec<String>)> {
+    let raw = [git_pager, pager]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("less -R");
+
+    parse_command_words(raw, "Pager command")
+}
+
+/// Stream the repository's `git diff` into `$GIT_PAGER` / `$PAGER` without shell invocation.
+///
+/// Returns `Ok(false)` when there is no tracked diff to display.
+pub fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
+    if !repo.is_git {
+        return Err(anyhow!(
+            "Directory '{}' is not a git repository",
+            repo.root.display()
+        ));
+    }
+
+    let has_head = repo.run_git(&["rev-parse", "--verify", "HEAD"]).is_ok();
+    let mut check_cmd = Command::new("git");
+    check_cmd
+        .arg("-C")
+        .arg(&repo.root)
+        .args(["diff", "--no-ext-diff", "--no-textconv", "--quiet"]);
+    if has_head {
+        check_cmd.arg("HEAD");
+    }
+    let check_status = check_cmd
+        .status()
+        .context("Failed to check git diff status")?;
+    match check_status.code() {
+        Some(0) => return Ok(false),
+        Some(1) => {}
+        _ => {
+            return Err(anyhow!(
+                "git diff --quiet failed with status {}",
+                check_status
+            ));
+        }
+    }
+
+    let git_pager = std::env::var("GIT_PAGER").ok();
+    let pager = std::env::var("PAGER").ok();
+    let (program, args) = resolve_pager_command(git_pager.as_deref(), pager.as_deref())?;
+    if program.trim().is_empty()
+        || program.chars().any(char::is_control)
+        || args.iter().any(|arg| arg.chars().any(char::is_control))
+    {
+        return Err(anyhow!("Pager command contains disallowed characters"));
+    }
+
+    let mut diff_cmd = Command::new("git");
+    diff_cmd.arg("-C").arg(&repo.root).args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--color=always",
+    ]);
+    if has_head {
+        diff_cmd.arg("HEAD");
+    }
+    diff_cmd.stdout(Stdio::piped());
+
+    let mut git_child = diff_cmd.spawn().context("Failed to start git diff")?;
+    let git_stdout = git_child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("git diff stdout pipe unavailable"))?;
+
+    let mut pager_child = Command::new(&program)
+        .args(&args)
+        .stdin(Stdio::from(git_stdout))
+        .spawn()
+        .with_context(|| format!("Failed to launch pager '{program}'"))?;
+
+    let pager_status = pager_child.wait().context("Failed waiting on pager")?;
+    let git_status = git_child.wait().context("Failed waiting on git diff")?;
+
+    if !pager_status.success() {
+        return Err(anyhow!("Pager '{program}' exited with status {pager_status}"));
+    }
+    let sigpipe_ok = {
+        #[cfg(unix)]
+        {
+            git_status.signal() == Some(13)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !git_status.success() && !sigpipe_ok {
+        return Err(anyhow!("git diff exited with status {git_status}"));
+    }
+
+    Ok(true)
 }
 
 #[cfg(test)]

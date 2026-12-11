@@ -269,7 +269,6 @@ impl EnvSession {
         self.config.driver
     }
 
-    #[cfg(test)]
     pub fn is_running(&self) -> bool {
         !matches!(self.state, EnvState::Idle)
     }

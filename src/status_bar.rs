@@ -8,7 +8,7 @@ use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
-    " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}";
+    " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?env, | #{env},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}";
 pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
     " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
@@ -32,9 +32,17 @@ pub enum StatusVar {
     Repo,
     Branch,
     GitBranch,
+    GitStatus,
+    Env,
+    EnvName,
+    EnvState,
+    Refs,
+    RefsCount,
     Mcp,
     McpMode,
     McpCalls,
+    Access,
+    Checkpoints,
     Ctx,
     CtxUsed,
     CtxSize,
@@ -59,9 +67,17 @@ impl StatusVar {
             "repo" => Ok(Self::Repo),
             "branch" => Ok(Self::Branch),
             "git_branch" => Ok(Self::GitBranch),
+            "git_status" => Ok(Self::GitStatus),
+            "env" => Ok(Self::Env),
+            "env_name" => Ok(Self::EnvName),
+            "env_state" => Ok(Self::EnvState),
+            "refs" => Ok(Self::Refs),
+            "refs_count" => Ok(Self::RefsCount),
             "mcp" => Ok(Self::Mcp),
             "mcp_mode" => Ok(Self::McpMode),
             "mcp_calls" => Ok(Self::McpCalls),
+            "access" => Ok(Self::Access),
+            "checkpoints" => Ok(Self::Checkpoints),
             "ctx" => Ok(Self::Ctx),
             "ctx_used" => Ok(Self::CtxUsed),
             "ctx_size" => Ok(Self::CtxSize),
@@ -236,8 +252,14 @@ pub struct StatusBarContext<'a> {
     pub repo_name: &'a str,
     pub is_git: bool,
     pub git_branch: Option<&'a str>,
+    pub git_status: Option<&'a str>,
+    pub env_name: Option<&'a str>,
+    pub env_running: bool,
+    pub refs_count: usize,
     pub mcp_mode: &'a str,
     pub mcp_calls: Option<u64>,
+    pub mcp_access: &'a str,
+    pub checkpoint_count: usize,
     pub usage_used: u64,
     pub usage_size: u64,
     pub session_title: Option<&'a str>,
@@ -625,6 +647,54 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             };
             (label, fg_style(theme.status_repo.color()))
         }
+        StatusVar::GitStatus => (
+            ctx.git_status.unwrap_or("").to_string(),
+            fg_style(theme.status_mode.color()),
+        ),
+        StatusVar::Env => {
+            let label = match ctx.env_name {
+                Some(name) if !name.is_empty() => {
+                    let state = if ctx.env_running { "up" } else { "idle" };
+                    format!("env:{name} ({state})")
+                }
+                _ => String::new(),
+            };
+            let style = if ctx.env_running {
+                fg_style(theme.status_idle.color()).add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.status_ctx.color())
+            };
+            (label, style)
+        }
+        StatusVar::EnvName => (
+            ctx.env_name.unwrap_or("").to_string(),
+            fg_style(theme.status_ctx.color()),
+        ),
+        StatusVar::EnvState => {
+            let label = match ctx.env_name {
+                Some(name) if !name.is_empty() => {
+                    if ctx.env_running { "up" } else { "idle" }.to_string()
+                }
+                _ => String::new(),
+            };
+            (label, fg_style(theme.status_ctx.color()))
+        }
+        StatusVar::Refs => {
+            let label = if ctx.refs_count > 0 {
+                format!("refs:{}", ctx.refs_count)
+            } else {
+                String::new()
+            };
+            (label, fg_style(theme.status_mcp.color()))
+        }
+        StatusVar::RefsCount => {
+            let label = if ctx.refs_count > 0 {
+                ctx.refs_count.to_string()
+            } else {
+                String::new()
+            };
+            (label, fg_style(theme.status_mcp.color()))
+        }
         StatusVar::Mcp => {
             let label = if ctx.mcp_mode == "off" {
                 "MCP:off".to_string()
@@ -655,6 +725,22 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 fg_style(theme.status_mcp.color())
             };
             (label, style)
+        }
+        StatusVar::Access => {
+            let style = if ctx.mcp_access == "edit" {
+                fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.status_mcp.color())
+            };
+            (ctx.mcp_access.to_string(), style)
+        }
+        StatusVar::Checkpoints => {
+            let label = if ctx.checkpoint_count > 0 {
+                format!("cp:{}", ctx.checkpoint_count)
+            } else {
+                String::new()
+            };
+            (label, fg_style(theme.status_mode.color()))
         }
         StatusVar::Ctx => {
             if ctx.usage_size > 0 {
