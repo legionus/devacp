@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::config::MemoryConfig;
+use crate::checkpoint::CheckpointManager;
+use crate::config::{McpAccessMode, MemoryConfig};
+use crate::mcp::edit::{
+    RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
+    prepare_apply_patch, prepare_edit, prepare_write_file,
+};
+use crate::mcp::gate::{DenyAllGate, McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
 use crate::mcp::symbols::{
     SymbolInfo, extract_file_symbols, find_symbol_in_file, is_supported_symbol_file,
 };
@@ -368,16 +374,34 @@ pub struct McpStoreContext {
     pub agent_label: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct McpToolContext {
     pub store: Option<McpStoreContext>,
     pub refs: Arc<RefRepoRegistry>,
+    pub access_mode: McpAccessMode,
+    pub permission_gate: Arc<dyn McpPermissionGate>,
+    pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
+}
+
+impl Default for McpToolContext {
+    fn default() -> Self {
+        Self {
+            store: None,
+            refs: Arc::new(RefRepoRegistry::default()),
+            access_mode: McpAccessMode::ReadOnly,
+            permission_gate: Arc::new(DenyAllGate),
+            checkpoints: None,
+        }
+    }
 }
 
 pub struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
     store_ctx: Option<McpStoreContext>,
+    access_mode: McpAccessMode,
+    permission_gate: Arc<dyn McpPermissionGate>,
+    checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     call_count: Arc<AtomicU64>,
 }
 
@@ -393,7 +417,7 @@ impl ToolRegistry {
             Arc::new(repo),
             McpToolContext {
                 store: store_ctx,
-                refs: Arc::new(RefRepoRegistry::default()),
+                ..Default::default()
             },
         )
     }
@@ -403,6 +427,9 @@ impl ToolRegistry {
             repo,
             refs: ctx.refs,
             store_ctx: ctx.store,
+            access_mode: ctx.access_mode,
+            permission_gate: ctx.permission_gate,
+            checkpoints: ctx.checkpoints,
             call_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -558,7 +585,90 @@ impl ToolRegistry {
             }
         }
 
+        if self.access_mode == McpAccessMode::Edit {
+            list.push(ToolDescriptor {
+                name: "repo_write_file",
+                description: "Create or overwrite a file strictly inside the primary repository (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoWriteFileArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_edit",
+                description: "Replace an exact text snippet inside a primary repository file (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoEditArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_apply_patch",
+                description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoApplyPatchArgs>(),
+            });
+        }
+
         list
+    }
+
+    /// Execute a tool asynchronously, gating mutating operations behind user approval.
+    pub async fn call_tool_async(
+        self: &Arc<Self>,
+        name: &str,
+        args: Value,
+    ) -> Result<String, ToolError> {
+        if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
+            if self.access_mode != McpAccessMode::Edit {
+                return Err(ToolError::UnknownTool(name.to_string()));
+            }
+            self.call_count.fetch_add(1, Ordering::Relaxed);
+            let normalized = if args.is_null() { json!({}) } else { args };
+            let reg = Arc::clone(self);
+            let tool_name = name.to_string();
+            let prepared = tokio::task::spawn_blocking(move || match tool_name.as_str() {
+                "repo_write_file" => {
+                    let parsed: RepoWriteFileArgs = parse_args(normalized)?;
+                    prepare_write_file(&reg.repo, parsed)
+                }
+                "repo_edit" => {
+                    let parsed: RepoEditArgs = parse_args(normalized)?;
+                    prepare_edit(&reg.repo, parsed)
+                }
+                "repo_apply_patch" => {
+                    let parsed: RepoApplyPatchArgs = parse_args(normalized)?;
+                    prepare_apply_patch(&reg.repo, parsed)
+                }
+                _ => unreachable!(),
+            })
+            .await
+            .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
+
+            let decision = self
+                .permission_gate
+                .request_approval(McpApprovalRequest {
+                    tool_name: name.to_string(),
+                    title: prepared.approval_title.clone(),
+                    preview: prepared.diff_preview.clone(),
+                })
+                .await;
+
+            match decision {
+                McpApprovalDecision::Approved => {
+                    return apply_prepared_write(
+                        &self.repo,
+                        prepared,
+                        self.checkpoints.as_ref(),
+                    )
+                    .await;
+                }
+                McpApprovalDecision::Denied(reason) => {
+                    return Err(ToolError::Execution(format!(
+                        "User denied {name}: {reason}"
+                    )));
+                }
+            }
+        }
+
+        let reg = Arc::clone(self);
+        let name_owned = name.to_string();
+        tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, args))
+            .await
+            .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
     }
 
     pub fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {

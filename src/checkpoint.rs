@@ -157,15 +157,36 @@ impl CheckpointManager {
                 idx += 2;
 
                 if status.starts_with(b"A") {
-                    let abs = self.repo.resolve_safe_path(&path_str)?;
-                    if self.repo.is_git_internal_path(&abs) {
+                    let candidate = self.repo.root.join(&path_str);
+                    if self.repo.is_git_internal_path(&candidate) {
                         return Err(anyhow!("Refusing to remove .git internal path '{path_str}'"));
                     }
-                    if abs.is_file() || abs.is_symlink() {
-                        std::fs::remove_file(&abs).with_context(|| {
-                            format!("Failed to remove added file '{}'", abs.display())
+                    let is_symlink = std::fs::symlink_metadata(&candidate)
+                        .is_ok_and(|m| m.file_type().is_symlink());
+                    let remove_target = if is_symlink {
+                        // Do not follow an added symlink; verify its parent stays inside repo.root.
+                        if let Some(parent) = candidate.parent() {
+                            let rel_parent = parent
+                                .strip_prefix(&self.repo.root)
+                                .unwrap_or(Path::new(""))
+                                .to_string_lossy();
+                            let safe_parent = self.repo.resolve_safe_path(&rel_parent)?;
+                            safe_parent.join(
+                                candidate
+                                    .file_name()
+                                    .ok_or_else(|| anyhow!("Invalid path '{path_str}'"))?,
+                            )
+                        } else {
+                            return Err(anyhow!("Invalid path '{path_str}'"));
+                        }
+                    } else {
+                        self.repo.resolve_safe_path(&path_str)?
+                    };
+                    if remove_target.is_file() || is_symlink {
+                        std::fs::remove_file(&remove_target).with_context(|| {
+                            format!("Failed to remove added file '{}'", remove_target.display())
                         })?;
-                        prune_empty_parents(&self.repo.root, abs.parent());
+                        prune_empty_parents(&self.repo.root, remove_target.parent());
                         removed_files.push(path_str);
                     }
                 } else {

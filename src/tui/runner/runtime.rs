@@ -224,6 +224,8 @@ impl RuntimeManager {
         let tool_ctx = McpToolContext {
             store: self.store_ctx.clone(),
             refs: Arc::clone(&self.refs),
+            access_mode: self.mcp_opts.access,
+            ..Default::default()
         };
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();

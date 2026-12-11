@@ -6,7 +6,9 @@ use super::runtime::{
     RuntimeBootMsg, RuntimeManager, resolve_saved_session_agent, SavedAgentResolution,
 };
 use super::TuiMcpOptions;
-use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
+use crate::config::{
+    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
+};
 use crate::keybindings::KeyBindings;
 use crate::mcp::tools::McpStoreContext;
 use crate::sessions::{SessionLogger, SessionStore};
@@ -78,6 +80,7 @@ fn test_runtime_and_app(
         TuiMcpOptions {
             enabled: false,
             transport: McpTransportMode::Auto,
+            access: McpAccessMode::ReadOnly,
             bind: "127.0.0.1:0".into(),
             advertise_url: None,
         },

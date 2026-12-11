@@ -456,6 +456,7 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
                 agent_label: "opencode".into(),
             }),
             refs,
+            ..Default::default()
         },
     );
 

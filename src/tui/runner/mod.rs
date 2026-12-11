@@ -8,7 +8,9 @@ pub(crate) mod keys_modal;
 pub(crate) mod runtime;
 pub(crate) mod terminal;
 
-use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
+use crate::config::{
+    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
+};
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -44,6 +46,7 @@ use tokio::sync::mpsc;
 pub struct TuiMcpOptions {
     pub enabled: bool,
     pub transport: McpTransportMode,
+    pub access: McpAccessMode,
     pub bind: String,
     pub advertise_url: Option<String>,
 }

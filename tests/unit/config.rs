@@ -696,6 +696,15 @@ cache_dirs = [{ host = ".ccache", container = "/ccache" }]
 }
 
 #[test]
+fn parses_http_mcp_transport_and_edit_access_mode() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), "[mcp]\ntransport = \"http\"\naccess = \"edit\"\n").unwrap();
+    let cfg = AppConfig::from_file(f.path()).unwrap();
+    assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
+    assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
+}
+
+#[test]
 fn parses_and_validates_ssh_and_podman_agent_presets() {
     let f = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(

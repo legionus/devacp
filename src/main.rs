@@ -21,7 +21,7 @@ mod util;
 mod validate;
 
 use crate::acp::client::{AcpEvent, boot_agent_with_mcp};
-use crate::config::{AppConfig, McpConfig, McpTransportMode};
+use crate::config::{AppConfig, McpAccessMode, McpConfig, McpTransportMode};
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
 use crate::repo::RepoContext;
@@ -80,6 +80,10 @@ struct CommonAgentArgs {
     #[arg(long, value_enum, value_name = "MODE")]
     mcp_transport: Option<McpTransportMode>,
 
+    /// Access mode for the embedded devacp-repo MCP server (readonly or edit)
+    #[arg(long, value_enum, value_name = "ACCESS")]
+    mcp_access: Option<McpAccessMode>,
+
     /// Bind address for the embedded HTTP MCP server (default: 127.0.0.1:0)
     #[arg(long, value_name = "ADDR")]
     mcp_bind: Option<String>,
@@ -102,6 +106,7 @@ impl CommonAgentArgs {
         TuiMcpOptions {
             enabled: cfg.enabled && !self.no_mcp,
             transport: self.mcp_transport.unwrap_or(cfg.transport),
+            access: self.mcp_access.unwrap_or(cfg.access),
             bind: self.mcp_bind.clone().unwrap_or_else(|| cfg.bind.clone()),
             advertise_url: self
                 .mcp_advertise_url
@@ -154,6 +159,10 @@ enum Commands {
         /// Attach read-only reference repository (repeatable, format: NAME=PATH)
         #[arg(long = "ref", value_name = "NAME=PATH")]
         refs: Vec<String>,
+
+        /// Access mode for the embedded devacp-repo MCP server (readonly or edit)
+        #[arg(long, value_enum, value_name = "ACCESS")]
+        mcp_access: Option<McpAccessMode>,
     },
     /// Verify repository discovery, ACP agent handshake, and embedded MCP attachment
     Check {
@@ -299,6 +308,7 @@ async fn main() -> Result<()> {
             agent,
             log_file,
             refs,
+            mcp_access,
         }) => {
             init_logging(log_file.as_deref(), true)?;
             let cfg = AppConfig::load_for_repo(config.as_deref(), repo.as_deref())?;
@@ -310,6 +320,8 @@ async fn main() -> Result<()> {
             let tool_ctx = McpToolContext {
                 store: store_ctx,
                 refs: ref_registry,
+                access_mode: mcp_access.unwrap_or(cfg.mcp.access),
+                ..Default::default()
             };
             mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await
         }
@@ -481,6 +493,8 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     let tool_ctx = McpToolContext {
         store: mcp_store_ctx,
         refs: Arc::new(ref_registry),
+        access_mode: mcp_opts.access,
+        ..Default::default()
     };
     let booted = tokio::select! {
         res = boot_agent_with_mcp(

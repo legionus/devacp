@@ -201,12 +201,10 @@ async fn handle_request(
                 });
             }
 
-            let reg = Arc::clone(&registry);
-            let name_for_task = tool_name.clone();
-            let res = tokio::task::spawn_blocking(move || reg.call_tool(&name_for_task, args)).await;
+            let res = registry.call_tool_async(&tool_name, args).await;
 
             match res {
-                Ok(Ok(text)) => json!({
+                Ok(text) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
@@ -214,7 +212,7 @@ async fn handle_request(
                         "isError": false
                     }
                 }),
-                Ok(Err(ToolError::UnknownTool(n))) => json!({
+                Err(ToolError::UnknownTool(n)) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "error": {
@@ -222,7 +220,7 @@ async fn handle_request(
                         "message": format!("Unknown tool: {n}")
                     }
                 }),
-                Ok(Err(ToolError::InvalidArgs(msg))) => json!({
+                Err(ToolError::InvalidArgs(msg)) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
@@ -230,20 +228,12 @@ async fn handle_request(
                         "isError": true
                     }
                 }),
-                Ok(Err(ToolError::Execution(msg))) => json!({
+                Err(ToolError::Execution(msg)) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {
                         "content": [{ "type": "text", "text": msg }],
                         "isError": true
-                    }
-                }),
-                Err(join_err) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {
-                        "code": -32603,
-                        "message": format!("Tool execution panicked: {join_err}")
                     }
                 }),
             }

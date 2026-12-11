@@ -9,7 +9,7 @@ use crate::acp::protocol::{
     SessionNewResult, SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams,
     SessionSetModeParams, SessionUpdate,
 };
-use crate::config::{AgentPreset, AgentRuntime, McpTransportMode};
+use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::McpToolContext;
@@ -779,6 +779,7 @@ pub async fn attach_embedded_mcp(
             config_path,
             agent_label,
             &tool_ctx.refs,
+            tool_ctx.access_mode,
         )?)],
         server: None,
         label: "stdio".to_string(),
@@ -792,6 +793,7 @@ pub fn build_embedded_mcp_descriptor(
     config_path: Option<&std::path::Path>,
     agent_label: Option<&str>,
     refs: &RefRepoRegistry,
+    access_mode: McpAccessMode,
 ) -> Result<McpServerStdio> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
     let mut args = vec![
@@ -808,6 +810,10 @@ pub fn build_embedded_mcp_descriptor(
     {
         args.push("--agent".to_string());
         args.push(agent.to_string());
+    }
+    if access_mode == McpAccessMode::Edit {
+        args.push("--mcp-access".to_string());
+        args.push("edit".to_string());
     }
     for (_, entry) in refs.iter() {
         args.push("--ref".to_string());

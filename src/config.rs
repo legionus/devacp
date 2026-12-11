@@ -288,12 +288,23 @@ pub enum McpTransportMode {
     Stdio,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum McpAccessMode {
+    #[default]
+    #[value(name = "readonly")]
+    ReadOnly,
+    Edit,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub transport: McpTransportMode,
+    #[serde(default)]
+    pub access: McpAccessMode,
     #[serde(default = "default_mcp_bind")]
     pub bind: String,
     #[serde(default)]
@@ -383,6 +394,7 @@ impl Default for McpConfig {
         Self {
             enabled: true,
             transport: McpTransportMode::Auto,
+            access: McpAccessMode::ReadOnly,
             bind: default_mcp_bind(),
             advertise_url: None,
             max_search_matches: default_max_search_matches(),
