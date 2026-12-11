@@ -8,16 +8,23 @@ pub(crate) mod keys_modal;
 pub(crate) mod runtime;
 pub(crate) mod terminal;
 
+use crate::acp::client::AcpEvent;
+use crate::acp::protocol::{
+    PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall,
+};
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
 };
+use crate::env::EnvConfig;
+use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest};
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::tui::app::{AppState, ChatItem};
+use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::index::AppView;
 use crate::tui::runner::actions::agent_options_from_presets;
 
@@ -26,7 +33,8 @@ use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
 use crate::tui::runner::keys_index::handle_index_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
 use crate::tui::runner::runtime::{
-    PipeDoneMsg, RuntimeBootMsg, RuntimeManager, RuntimeState, recv_acp_event,
+    PipeDoneMsg, RuntimeBootMsg, RuntimeChannelEvent, RuntimeManager, RuntimeState,
+    recv_runtime_event,
 };
 use crate::tui::runner::terminal::{
     ExternalEditTarget, enter_tui_terminal, restore_terminal, run_external_edit_target,
@@ -41,7 +49,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 pub struct TuiMcpOptions {
     pub enabled: bool,
@@ -84,6 +92,7 @@ pub struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
     pub refs: Arc<RefRepoRegistry>,
+    pub env: Option<(String, Arc<EnvConfig>)>,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
@@ -244,6 +253,7 @@ pub async fn run_tui(
         mcp_opts,
         mcp_store_ctx,
         Arc::clone(&sess_opts.refs),
+        sess_opts.env,
         sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,
@@ -391,10 +401,23 @@ async fn event_loop(
                     app.items.push(ChatItem::SystemNotice(msg.summary));
                 }
             }
-            maybe_ev = recv_acp_event(&mut runtime_mgr.state) => {
-                match maybe_ev {
-                    Some(ev) => events::handle_acp_event(app, ev, logger),
-                    None => {
+            runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {
+                match runtime_ev {
+                    RuntimeChannelEvent::McpApproval((mcp_req, mcp_reply)) => {
+                        app.modal = Some(build_mcp_permission_modal(
+                            &app.session_id,
+                            mcp_req,
+                            mcp_reply,
+                        ));
+                    }
+                    RuntimeChannelEvent::Acp(Some(ev)) => {
+                        let turn_finished = matches!(ev, AcpEvent::PromptFinished(_));
+                        events::handle_acp_event(app, ev, logger);
+                        if turn_finished {
+                            runtime_mgr.finish_active_turn_checkpoint().await;
+                        }
+                    }
+                    RuntimeChannelEvent::Acp(None) => {
                         app.is_generating = false;
                         events::flush_unlogged_items(app, logger);
                         app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
@@ -547,6 +570,55 @@ async fn handle_key_event(
             )
             .await
         }
+    }
+}
+
+fn build_mcp_permission_modal(
+    session_id: &str,
+    mcp_req: McpApprovalRequest,
+    mcp_reply: oneshot::Sender<McpApprovalDecision>,
+) -> ActiveModal {
+    let (ui_reply_tx, ui_reply_rx) = oneshot::channel::<PermissionOutcome>();
+    tokio::spawn(async move {
+        let decision = match ui_reply_rx.await {
+            Ok(PermissionOutcome::Selected(id)) if id == "allow" => McpApprovalDecision::Approved,
+            Ok(PermissionOutcome::Selected(_)) => {
+                McpApprovalDecision::Denied("Rejected by user".to_string())
+            }
+            _ => McpApprovalDecision::Denied("Cancelled by user".to_string()),
+        };
+        let _ = mcp_reply.send(decision);
+    });
+
+    let req = PermissionRequest {
+        rpc_id: serde_json::Value::Null,
+        session_id: session_id.to_string(),
+        tool_call: PermissionToolCall {
+            tool_call_id: String::new(),
+            title: Some(sanitize_single_line(&mcp_req.title)),
+            kind: Some(sanitize_single_line(&format!("mcp:{}", mcp_req.tool_name))),
+            raw_input: Some(serde_json::Value::String(sanitize_terminal_text(
+                &mcp_req.preview,
+            ))),
+        },
+        options: vec![
+            PermissionOption {
+                option_id: "allow".to_string(),
+                name: "Allow once".to_string(),
+                kind: Some("allow_once".to_string()),
+            },
+            PermissionOption {
+                option_id: "deny".to_string(),
+                name: "Reject".to_string(),
+                kind: Some("reject_once".to_string()),
+            },
+        ],
+    };
+
+    ActiveModal::Permission {
+        req,
+        reply: Some(ui_reply_tx),
+        selected: 0,
     }
 }
 

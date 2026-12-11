@@ -358,7 +358,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
-    let _resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
+    let resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
@@ -406,6 +406,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         config: cfg.sessions,
         memory: cfg.memory,
         refs: ref_registry,
+        env: resolved_env,
         start,
         initial_mode: args.mode,
         cwd_repo,

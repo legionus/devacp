@@ -15,7 +15,6 @@ const CONTAINER_WORKDIR: &str = "/work";
 const CONTAINER_BUILD_DIR: &str = "/build";
 
 /// Build `podman run -d ...` arguments for starting a clean build/test container.
-#[allow(dead_code)]
 pub(crate) fn build_start_args(
     container_name: &str,
     cfg: &EnvConfig,
@@ -93,7 +92,6 @@ pub(crate) fn build_start_args(
 }
 
 /// Build `podman exec ...` arguments for running a command inside the container.
-#[allow(dead_code)]
 pub(crate) fn build_exec_args(
     container_name: &str,
     cfg: &EnvConfig,
@@ -119,7 +117,6 @@ pub(crate) fn build_exec_args(
     args
 }
 
-#[allow(dead_code)]
 fn join_posix_rel(base: &str, rel: Option<&Path>) -> String {
     let mut out = base.trim_end_matches('/').to_string();
     if let Some(rel_path) = rel {
@@ -137,7 +134,6 @@ fn join_posix_rel(base: &str, rel: Option<&Path>) -> String {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) async fn start_container(
     container_name: &str,
     cfg: &EnvConfig,
@@ -161,7 +157,6 @@ pub(crate) async fn start_container(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub(crate) async fn exec(
     container_name: &str,
     cfg: &EnvConfig,

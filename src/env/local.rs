@@ -8,7 +8,6 @@ use anyhow::Result;
 use std::path::Path;
 use tokio::process::Command;
 
-#[allow(dead_code)]
 pub(crate) async fn exec(
     cfg: &EnvConfig,
     repo: &RepoContext,

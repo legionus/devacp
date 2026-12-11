@@ -2,7 +2,10 @@
 
 use crate::acp::client::{AcpClient, AcpEvent, boot_agent_with_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
+use crate::checkpoint::CheckpointManager;
 use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
+use crate::env::{EnvConfig, EnvSession};
+use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::RefRepoRegistry;
@@ -16,18 +19,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 
 pub(crate) struct RepoRuntime {
     pub(crate) repo: RepoContext,
     pub(crate) agent_label: String,
     pub(crate) client: Arc<AcpClient>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AcpEvent>,
+    pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
     pub(crate) init: InitializeResult,
     pub(crate) attached_servers: Vec<McpServerConfig>,
     pub(crate) mcp_label: String,
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
+    pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
+    pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
 }
 
 impl RepoRuntime {
@@ -35,6 +41,9 @@ impl RepoRuntime {
         self.client.shutdown().await;
         if let Some(srv) = self.mcp_server {
             srv.shutdown().await;
+        }
+        if let Some(env_sess) = self.env_session {
+            env_sess.lock().await.shutdown().await;
         }
     }
 }
@@ -76,6 +85,7 @@ pub(crate) struct RuntimeManager {
     mcp_opts: TuiMcpOptions,
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
+    pub(crate) env_cfg: Option<(String, Arc<EnvConfig>)>,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -93,6 +103,7 @@ impl RuntimeManager {
         mcp_opts: TuiMcpOptions,
         store_ctx: Option<McpStoreContext>,
         refs: Arc<RefRepoRegistry>,
+        env_cfg: Option<(String, Arc<EnvConfig>)>,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -108,6 +119,7 @@ impl RuntimeManager {
             mcp_opts,
             store_ctx,
             refs,
+            env_cfg,
             config_path,
             boot_tx,
             pipe_tx,
@@ -156,6 +168,12 @@ impl RuntimeManager {
         match &self.state {
             RuntimeState::Ready(rt) => Some(Arc::clone(&rt.client)),
             _ => None,
+        }
+    }
+
+    pub(crate) async fn finish_active_turn_checkpoint(&self) {
+        if let RuntimeState::Ready(rt) = &self.state {
+            rt.checkpoints.lock().await.finish_turn();
         }
     }
 
@@ -227,6 +245,7 @@ impl RuntimeManager {
             access_mode: self.mcp_opts.access,
             ..Default::default()
         };
+        let env_cfg = self.env_cfg.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
 
@@ -240,6 +259,7 @@ impl RuntimeManager {
                 &bind,
                 advertise_url.as_deref(),
                 tool_ctx,
+                env_cfg,
                 config_path.as_deref(),
             )
             .await;
@@ -252,9 +272,27 @@ impl RuntimeManager {
     }
 }
 
-pub(crate) async fn recv_acp_event(state: &mut RuntimeState) -> Option<AcpEvent> {
+pub(crate) enum RuntimeChannelEvent {
+    Acp(Option<AcpEvent>),
+    McpApproval(McpApprovalEnvelope),
+}
+
+pub(crate) async fn recv_runtime_event(
+    state: &mut RuntimeState,
+    allow_mcp_approval: bool,
+) -> RuntimeChannelEvent {
     match state {
-        RuntimeState::Ready(rt) => rt.event_rx.recv().await,
+        RuntimeState::Ready(rt) => {
+            tokio::select! {
+                ev = rt.event_rx.recv() => RuntimeChannelEvent::Acp(ev),
+                maybe_req = rt.mcp_approval_rx.recv(), if allow_mcp_approval => {
+                    match maybe_req {
+                        Some(env) => RuntimeChannelEvent::McpApproval(env),
+                        None => std::future::pending().await,
+                    }
+                }
+            }
+        }
         _ => std::future::pending().await,
     }
 }
@@ -268,10 +306,25 @@ pub(crate) async fn boot_repo_runtime(
     mcp_transport: McpTransportMode,
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
-    tool_ctx: McpToolContext,
+    mut tool_ctx: McpToolContext,
+    env_cfg: Option<(String, Arc<EnvConfig>)>,
     config_path: Option<&std::path::Path>,
 ) -> std::result::Result<RepoRuntime, String> {
     let repo_arc = Arc::new(repo.clone());
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+    let env_session = env_cfg.map(|(env_name, cfg)| {
+        Arc::new(Mutex::new(EnvSession::new(
+            env_name,
+            cfg,
+            Arc::clone(&repo_arc),
+            Arc::clone(&tool_ctx.refs),
+        )))
+    });
+    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx));
+    tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
+    tool_ctx.env_session = env_session.clone();
+
     let booted = boot_agent_with_mcp(
         repo_arc,
         &agent_label,
@@ -291,11 +344,14 @@ pub(crate) async fn boot_repo_runtime(
         agent_label,
         client: booted.client,
         event_rx: booted.event_rx,
+        mcp_approval_rx,
         init: booted.init,
         attached_servers: booted.attached.servers,
         mcp_label: booted.attached.label,
         mcp_server: booted.attached.server,
         mcp_call_count: booted.attached.call_count,
+        checkpoints,
+        env_session,
     })
 }
 

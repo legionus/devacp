@@ -210,8 +210,6 @@ fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-// Wired into MCP `env_exec` and TUI status lifecycle in Stage 3/4.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct ExecRequest<'a> {
     pub argv: &'a [String],
@@ -220,8 +218,6 @@ pub struct ExecRequest<'a> {
     pub max_output_bytes: usize,
 }
 
-// Wired into MCP `env_exec` in Stage 3.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutput {
     pub exit_code: Option<i32>,
@@ -231,7 +227,6 @@ pub struct ExecOutput {
     pub truncated: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EnvState {
     Idle,
@@ -242,8 +237,6 @@ enum EnvState {
     Ready,
 }
 
-// Wired into MCP `env_exec` and TUI session lifecycle in Stage 3/4.
-#[allow(dead_code)]
 pub struct EnvSession {
     name: String,
     config: Arc<EnvConfig>,
@@ -252,7 +245,6 @@ pub struct EnvSession {
     state: EnvState,
 }
 
-#[allow(dead_code)]
 impl EnvSession {
     pub fn new(
         name: String,
@@ -273,6 +265,11 @@ impl EnvSession {
         &self.name
     }
 
+    pub fn driver_kind(&self) -> EnvDriverKind {
+        self.config.driver
+    }
+
+    #[cfg(test)]
     pub fn is_running(&self) -> bool {
         !matches!(self.state, EnvState::Idle)
     }
@@ -360,7 +357,6 @@ impl EnvSession {
     }
 }
 
-#[allow(dead_code)]
 fn validate_rel_cwd(repo: &RepoContext, cwd: &Path) -> Result<PathBuf> {
     let raw = cwd
         .to_str()
@@ -386,7 +382,6 @@ fn validate_rel_cwd(repo: &RepoContext, cwd: &Path) -> Result<PathBuf> {
 
 /// Spawn `cmd` with null stdin and bounded concurrent stdout/stderr capture,
 /// enforcing `timeout` and killing the child on timeout or drop.
-#[allow(dead_code)]
 pub(crate) async fn run_command_bounded(
     cmd: &mut Command,
     timeout: Duration,

@@ -6,8 +6,6 @@ use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::{mpsc, oneshot};
 
-// Fields read by TUI approval modal adapter in Commit 4.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct McpApprovalRequest {
     pub tool_name: String,
@@ -15,7 +13,6 @@ pub struct McpApprovalRequest {
     pub preview: String,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpApprovalDecision {
     Approved,
@@ -47,16 +44,12 @@ impl McpPermissionGate for DenyAllGate {
 }
 
 /// Channel-backed permission gate forwarding approval prompts to the TUI event loop.
-// Wired into RepoRuntime and TUI permission modal in Commit 4.
-#[allow(dead_code)]
 pub type McpApprovalEnvelope = (McpApprovalRequest, oneshot::Sender<McpApprovalDecision>);
 
-#[allow(dead_code)]
 pub struct ChannelPermissionGate {
     tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
 }
 
-#[allow(dead_code)]
 impl ChannelPermissionGate {
     pub fn new(tx: mpsc::UnboundedSender<McpApprovalEnvelope>) -> Self {
         Self { tx }

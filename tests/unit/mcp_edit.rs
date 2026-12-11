@@ -246,3 +246,128 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
     assert!(!repo.root.join("sub/created.rs").exists());
     assert!(!repo.root.join("added.txt").exists());
 }
+
+#[tokio::test]
+async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
+    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+    use crate::refs::RefRepoRegistry;
+    use std::collections::HashMap;
+
+    let (_dir, repo) = init_git_dir();
+    let sub = repo.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    let env_cfg = Arc::new(EnvConfig {
+        driver: EnvDriverKind::Local,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let refs = Arc::new(RefRepoRegistry::default());
+
+    // Hidden when ReadOnly or when no EnvSession is configured
+    let ro_with_env = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::ReadOnly,
+            env_session: Some(Arc::new(Mutex::new(EnvSession::new(
+                "local".into(),
+                Arc::clone(&env_cfg),
+                Arc::clone(&repo),
+                Arc::clone(&refs),
+            )))),
+            ..Default::default()
+        },
+    ));
+    assert!(!ro_with_env.descriptors().iter().any(|d| d.name == "env_exec"));
+
+    let edit_no_env = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            ..Default::default()
+        },
+    ));
+    assert!(!edit_no_env.descriptors().iter().any(|d| d.name == "env_exec"));
+
+    // DenyAllGate rejects env_exec without starting the EnvSession
+    let deny_env_sess = Arc::new(Mutex::new(EnvSession::new(
+        "local".into(),
+        Arc::clone(&env_cfg),
+        Arc::clone(&repo),
+        Arc::clone(&refs),
+    )));
+    let deny_reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(DenyAllGate),
+            env_session: Some(Arc::clone(&deny_env_sess)),
+            ..Default::default()
+        },
+    ));
+    assert!(deny_reg.descriptors().iter().any(|d| d.name == "env_exec"));
+    let denied = deny_reg
+        .call_tool_async("env_exec", json!({ "argv": ["true"] }))
+        .await
+        .unwrap_err();
+    assert!(denied.to_string().contains("User denied env_exec"));
+    assert!(!deny_env_sess.lock().await.is_running());
+
+    // Approved env_exec executes in relative cwd, strips ANSI escapes, and enforces bounds
+    let env_sess = Arc::new(Mutex::new(EnvSession::new(
+        "local".into(),
+        env_cfg,
+        Arc::clone(&repo),
+        refs,
+    )));
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            env_session: Some(Arc::clone(&env_sess)),
+            ..Default::default()
+        },
+    ));
+
+    let res = reg
+        .call_tool_async(
+            "env_exec",
+            json!({
+                "argv": ["/bin/sh", "-c", "pwd; printf '\\033[31mred-err\\033[0m\\n' >&2"],
+                "cwd": "sub"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(res.contains("env=local (local) | exit_code=0"));
+    assert!(res.contains("sub"));
+    assert!(res.contains("red-err"));
+    assert!(!res.contains('\x1b'));
+
+    // Rejects empty argv, traversal, and .git cwd
+    assert!(
+        reg.call_tool_async("env_exec", json!({ "argv": [] }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async("env_exec", json!({ "argv": ["true"], "cwd": "../outside" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async("env_exec", json!({ "argv": ["true"], "cwd": ".git" }))
+            .await
+            .is_err()
+    );
+
+    env_sess.lock().await.shutdown().await;
+}

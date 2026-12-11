@@ -11,11 +11,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[allow(dead_code)]
 pub const MAX_CHECKPOINTS: usize = 32;
 
-// Wired into MCP edit tools and TUI turn lifecycle in Commits 3 & 4.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub id: u64,
@@ -24,6 +21,7 @@ pub struct Checkpoint {
     pub label: String,
 }
 
+// Wired into TUI rollback action in Stage 4.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackReport {
@@ -32,7 +30,6 @@ pub struct RollbackReport {
     pub removed_files: Vec<String>,
 }
 
-#[allow(dead_code)]
 pub struct CheckpointManager {
     repo: Arc<RepoContext>,
     entries: VecDeque<Checkpoint>,
@@ -41,7 +38,6 @@ pub struct CheckpointManager {
     post_turn_tree: Option<String>,
 }
 
-#[allow(dead_code)]
 impl CheckpointManager {
     pub fn new(repo: Arc<RepoContext>) -> Self {
         Self {
@@ -92,6 +88,7 @@ impl CheckpointManager {
     }
 
     /// Return paths modified externally since `finish_turn()` was called.
+    #[allow(dead_code)]
     pub fn detect_external_edits(&self) -> Result<Vec<String>> {
         let Some(post_tree) = self.post_turn_tree.as_deref() else {
             return Ok(Vec::new());
@@ -113,6 +110,7 @@ impl CheckpointManager {
     }
 
     /// Restore the working tree to the latest checkpoint without altering HEAD or `.git/index`.
+    #[allow(dead_code)]
     pub fn rollback_latest(&mut self, force: bool) -> Result<RollbackReport> {
         let target = self
             .entries
@@ -215,6 +213,7 @@ impl CheckpointManager {
         })
     }
 
+    #[allow(dead_code)]
     pub fn list(&self) -> &VecDeque<Checkpoint> {
         &self.entries
     }
@@ -250,7 +249,6 @@ impl Drop for TempIndexDir {
     }
 }
 
-#[allow(dead_code)]
 fn snapshot_working_tree(repo: &RepoContext) -> Result<String> {
     if !repo.is_git {
         return Err(anyhow!(
@@ -287,7 +285,6 @@ fn snapshot_working_tree(repo: &RepoContext) -> Result<String> {
     Ok(tree_oid)
 }
 
-#[allow(dead_code)]
 fn run_git_raw(root: &Path, args: &[&str], git_index_file: Option<&Path>) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(args);

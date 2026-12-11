@@ -87,6 +87,7 @@ fn test_runtime_and_app(
         store_ctx,
         Arc::new(RefRepoRegistry::default()),
         None,
+        None,
         boot_tx,
         pipe_tx,
     );

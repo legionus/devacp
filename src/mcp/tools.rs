@@ -2,6 +2,7 @@
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
+use crate::env::{EnvSession, ExecRequest};
 use crate::mcp::edit::{
     RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
     prepare_apply_patch, prepare_edit, prepare_write_file,
@@ -12,9 +13,10 @@ use crate::mcp::symbols::{
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::sanitize::sanitize_single_line;
+use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole, SessionStore};
 use crate::util::format_unix_datetime;
+use crate::validate::validate_no_control_chars;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
@@ -30,6 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ENV_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ToolDescriptor {
@@ -366,6 +369,22 @@ pub struct RepoMemoryDeleteArgs {
     pub key: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EnvExecArgs {
+    /// Command and arguments to execute inside the configured build/test environment (never via a host shell).
+    pub argv: Vec<String>,
+    /// Optional working directory relative to the repository root.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Execution timeout in seconds (default: 120, max: 600).
+    #[serde(default = "default_env_exec_timeout")]
+    pub timeout_sec: u64,
+}
+
+fn default_env_exec_timeout() -> u64 {
+    120
+}
+
 #[derive(Clone)]
 pub struct McpStoreContext {
     pub store: SessionStore,
@@ -381,6 +400,7 @@ pub struct McpToolContext {
     pub access_mode: McpAccessMode,
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
+    pub env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
 }
 
 impl Default for McpToolContext {
@@ -391,6 +411,7 @@ impl Default for McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
+            env_session: None,
         }
     }
 }
@@ -402,6 +423,7 @@ pub struct ToolRegistry {
     access_mode: McpAccessMode,
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
+    env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
     call_count: Arc<AtomicU64>,
 }
 
@@ -430,6 +452,7 @@ impl ToolRegistry {
             access_mode: ctx.access_mode,
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
+            env_session: ctx.env_session,
             call_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -601,6 +624,13 @@ impl ToolRegistry {
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
             });
+            if self.env_session.is_some() {
+                list.push(ToolDescriptor {
+                    name: "env_exec",
+                    description: "Execute a build or test command inside the configured reproducible environment (requires user approval; bounded output and timeout).",
+                    input_schema: schema_json::<EnvExecArgs>(),
+                });
+            }
         }
 
         list
@@ -612,6 +642,108 @@ impl ToolRegistry {
         name: &str,
         args: Value,
     ) -> Result<String, ToolError> {
+        if name == "env_exec" {
+            if self.access_mode != McpAccessMode::Edit || self.env_session.is_none() {
+                return Err(ToolError::UnknownTool(name.to_string()));
+            }
+            self.call_count.fetch_add(1, Ordering::Relaxed);
+            let normalized = if args.is_null() { json!({}) } else { args };
+            let parsed: EnvExecArgs = parse_args(normalized)?;
+            if parsed.argv.is_empty() || parsed.argv[0].trim().is_empty() {
+                return Err(ToolError::InvalidArgs("argv cannot be empty".into()));
+            }
+            for arg in &parsed.argv {
+                validate_no_control_chars(arg, "env_exec argv")
+                    .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            }
+            let rel_cwd = match parsed.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => {
+                    if Path::new(raw).is_absolute() {
+                        return Err(ToolError::InvalidArgs(
+                            "env_exec cwd must be relative to the repository root".into(),
+                        ));
+                    }
+                    let abs = resolve_public_repo_path(&self.repo, raw)?;
+                    let rel = abs
+                        .strip_prefix(&self.repo.root)
+                        .unwrap_or(Path::new(""))
+                        .to_path_buf();
+                    Some(rel)
+                }
+                None => None,
+            };
+
+            let env_arc = self.env_session.as_ref().unwrap();
+            let (env_name, driver_str) = {
+                let guard = env_arc.lock().await;
+                (guard.name().to_string(), guard.driver_kind().as_str())
+            };
+            let timeout_sec = parsed.timeout_sec.clamp(1, 600);
+            let cwd_display = rel_cwd
+                .as_ref()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".".to_string());
+            let preview = format!(
+                "env: {env_name} ({driver_str})\ncwd: {cwd_display}\nargv: {:?}\ntimeout: {timeout_sec}s",
+                parsed.argv
+            );
+
+            let decision = self
+                .permission_gate
+                .request_approval(McpApprovalRequest {
+                    tool_name: "env_exec".to_string(),
+                    title: format!(
+                        "Run in env '{env_name}' ({driver_str}): {}",
+                        parsed.argv.join(" ")
+                    ),
+                    preview,
+                })
+                .await;
+
+            match decision {
+                McpApprovalDecision::Approved => {
+                    let out = env_arc
+                        .lock()
+                        .await
+                        .exec(ExecRequest {
+                            argv: &parsed.argv,
+                            rel_cwd: rel_cwd.as_deref(),
+                            timeout: std::time::Duration::from_secs(timeout_sec),
+                            max_output_bytes: MAX_ENV_EXEC_OUTPUT_BYTES,
+                        })
+                        .await
+                        .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+                    let clean_stdout = sanitize_terminal_text(&out.stdout);
+                    let clean_stderr = sanitize_terminal_text(&out.stderr);
+                    let mut resp = String::new();
+                    writeln!(
+                        resp,
+                        "env={env_name} ({driver_str}) | exit_code={} | timed_out={} | truncated={}",
+                        out.exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        out.timed_out,
+                        out.truncated
+                    )
+                    .unwrap();
+                    if !clean_stdout.trim().is_empty() {
+                        writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
+                    }
+                    if !clean_stderr.trim().is_empty() {
+                        writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
+                    }
+                    return Ok(resp);
+                }
+                McpApprovalDecision::Denied(reason) => {
+                    return Err(ToolError::Execution(format!(
+                        "User denied env_exec: {reason}"
+                    )));
+                }
+            }
+        }
+
         if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
             if self.access_mode != McpAccessMode::Edit {
                 return Err(ToolError::UnknownTool(name.to_string()));

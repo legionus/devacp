@@ -24,7 +24,6 @@ pub(crate) fn posix_shell_quote(arg: &str) -> String {
 
 /// Build `ssh -o BatchMode=yes -- <host> <remote_cmd>` arguments without
 /// invoking a local shell on the host.
-#[allow(dead_code)]
 pub(crate) fn build_ssh_args(
     cfg: &EnvConfig,
     rel_cwd: Option<&Path>,
@@ -61,7 +60,6 @@ pub(crate) fn build_ssh_args(
     ])
 }
 
-#[allow(dead_code)]
 fn resolve_remote_dir(base: Option<&str>, rel: Option<&Path>) -> Option<String> {
     let rel_segs: Vec<String> = rel
         .map(|p| {
@@ -89,7 +87,6 @@ fn resolve_remote_dir(base: Option<&str>, rel: Option<&Path>) -> Option<String> 
     }
 }
 
-#[allow(dead_code)]
 pub(crate) async fn exec(
     cfg: &EnvConfig,
     rel_cwd: Option<&Path>,
