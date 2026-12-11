@@ -376,21 +376,20 @@ pub(crate) async fn switch_agent_preset(
         .map(|l| l.pending_tags().to_vec())
         .unwrap_or_default();
     let repo = app.repo.clone();
+    let prev_agent = runtime_mgr.agent_label.clone();
 
-    runtime_mgr
-        .close_active_session_and_shutdown(app, logger, sess_cfg.delete_agent_session_on_exit)
-        .await;
     crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
     app.items.push(ChatItem::SystemNotice(format!(
-        "Switching ACP agent to '{target}'..."
+        "Switching ACP agent from '{prev_agent}' to '{target}' (preserving MCP/env)..."
     )));
     app.flushed_item_count = app.items.len();
 
     runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
         was_persisted,
         deferred_tags,
+        handoff_from_agent: Some(prev_agent),
     });
     runtime_mgr
-        .ensure_repo_connected(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
+        .switch_agent_preserving_infra(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
         .await;
 }

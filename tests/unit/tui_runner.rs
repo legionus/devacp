@@ -66,12 +66,12 @@ fn test_runtime_and_app(
 
     let (boot_tx, boot_rx) = mpsc::unbounded_channel();
     let (pipe_tx, _pipe_rx) = mpsc::unbounded_channel();
-    let store_ctx = Some(McpStoreContext {
-        store: store.clone(),
-        sessions_enabled: true,
-        memory: MemoryConfig::default(),
-        agent_label: "opencode".into(),
-    });
+    let store_ctx = Some(McpStoreContext::with_agent_label(
+        store.clone(),
+        true,
+        MemoryConfig::default(),
+        "opencode",
+    ));
     let runtime_mgr = RuntimeManager::new(
         "opencode".into(),
         active_preset,
@@ -158,7 +158,11 @@ fn apply_agent_selection_updates_app_runtime_and_message_format() {
     assert_eq!(app.usage_used, 0);
     assert_eq!(app.usage_size, 0);
     assert_eq!(
-        runtime_mgr.store_ctx.as_ref().map(|c| c.agent_label.as_str()),
+        runtime_mgr
+            .store_ctx
+            .as_ref()
+            .map(McpStoreContext::current_agent_label)
+            .as_deref(),
         Some("agy")
     );
 
@@ -318,4 +322,66 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
             ..
         } if id == "abc"
     ));
+}
+
+#[test]
+fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
+    use super::runtime::PreservedRepoInfra;
+    use crate::checkpoint::CheckpointManager;
+    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(store_dir.path().join("sessions.db")).unwrap();
+    let ctx = McpStoreContext::with_agent_label(
+        store,
+        true,
+        MemoryConfig::default(),
+        "agy",
+    );
+    assert_eq!(ctx.current_agent_label(), "agy");
+    ctx.set_agent_label("opencode");
+    assert_eq!(ctx.current_agent_label(), "opencode");
+
+    let repo = Arc::new(RepoContext {
+        root: store_dir.path().to_path_buf(),
+        is_git: false,
+        branch: None,
+        head_short: None,
+    });
+    let env_cfg = Arc::new(EnvConfig {
+        driver: EnvDriverKind::Local,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: vec![],
+        network: None,
+        host: None,
+        workdir: None,
+        env: Default::default(),
+    });
+    let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(
+        Arc::clone(&repo),
+    )));
+    let env_session = Some(Arc::new(tokio::sync::Mutex::new(EnvSession::new(
+        "host".into(),
+        env_cfg,
+        repo,
+        Arc::new(RefRepoRegistry::default()),
+    ))));
+    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+
+    let preserved = PreservedRepoInfra {
+        mcp_server: None,
+        mcp_approval_rx,
+        approval_tx,
+        checkpoints: Arc::clone(&checkpoints),
+        env_session: env_session.clone(),
+    };
+    assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
+    assert!(Arc::ptr_eq(
+        preserved.env_session.as_ref().unwrap(),
+        env_session.as_ref().unwrap()
+    ));
+    drop(preserved);
 }

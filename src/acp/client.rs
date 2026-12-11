@@ -12,7 +12,7 @@ use crate::acp::protocol::{
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
-use crate::mcp::tools::McpToolContext;
+use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use anyhow::{Context, Result, anyhow};
@@ -538,7 +538,6 @@ fn podman_http_bind_and_advertise<'a>(
     (bind, adv)
 }
 
-#[allow(dead_code)]
 fn is_loopback_http_url(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("http://")
@@ -553,6 +552,42 @@ fn is_loopback_http_url(url: &str) -> bool {
         || authority.starts_with("localhost:")
         || authority == "[::1]"
         || authority.starts_with("[::1]:")
+}
+
+fn http_server_compatible_for_podman(srv: &EmbeddedHttpMcp, network: Option<&str>) -> bool {
+    if network == Some("host") {
+        !srv.url.contains("host.containers.internal")
+    } else {
+        srv.bind_addr.ip().is_unspecified() && !is_loopback_http_url(&srv.url)
+    }
+}
+
+fn http_server_compatible_for_host(
+    srv: &EmbeddedHttpMcp,
+    explicit_advertise_url: Option<&str>,
+) -> bool {
+    if explicit_advertise_url.is_some() {
+        true
+    } else {
+        !srv.url.contains("host.containers.internal")
+    }
+}
+
+fn http_server_compatible_for_ssh(
+    srv: &EmbeddedHttpMcp,
+    explicit_advertise_url: Option<&str>,
+) -> bool {
+    if explicit_advertise_url.is_some() {
+        !srv.url.contains("host.containers.internal")
+    } else {
+        !srv.url.contains("host.containers.internal") && is_loopback_http_url(&srv.url)
+    }
+}
+
+async fn shutdown_opt_server(srv: Option<EmbeddedHttpMcp>) {
+    if let Some(s) = srv {
+        s.shutdown().await;
+    }
 }
 
 async fn spawn_and_initialize_spec(
@@ -580,44 +615,95 @@ pub async fn boot_agent_with_mcp(
     tool_ctx: McpToolContext,
     config_path: Option<&std::path::Path>,
 ) -> Result<BootedAgent> {
+    boot_agent_reusing_mcp(
+        repo,
+        agent_label,
+        preset,
+        mcp_enabled,
+        mcp_transport,
+        mcp_bind,
+        mcp_advertise_url,
+        tool_ctx,
+        config_path,
+        None,
+    )
+    .await
+}
+
+/// Boot an ACP agent and reuse a compatible already-running embedded HTTP MCP
+/// server (when switching agents on the same repository) instead of tearing
+/// down and re-binding its listener.
+#[allow(clippy::too_many_arguments)]
+pub async fn boot_agent_reusing_mcp(
+    repo: Arc<RepoContext>,
+    agent_label: &str,
+    preset: &AgentPreset,
+    mcp_enabled: bool,
+    mcp_transport: McpTransportMode,
+    mcp_bind: &str,
+    mcp_advertise_url: Option<&str>,
+    tool_ctx: McpToolContext,
+    config_path: Option<&std::path::Path>,
+    existing_server: Option<EmbeddedHttpMcp>,
+) -> Result<BootedAgent> {
     if mcp_enabled {
         match preset.runtime {
             AgentRuntime::Podman => {
                 if matches!(mcp_transport, McpTransportMode::Stdio) {
+                    shutdown_opt_server(existing_server).await;
                     return Err(anyhow!(
                         "Stdio MCP transport is not supported for Podman agents; use auto or http"
                     ));
                 }
                 if preset.network.as_deref() == Some("none") {
+                    shutdown_opt_server(existing_server).await;
                     return Err(anyhow!(
                         "HTTP MCP transport cannot be used with Podman --network=none; configure a network or pass --no-mcp"
                     ));
                 }
-                let spec = build_agent_launch_spec(agent_label, preset, &repo.root, None)?;
-                let (client, event_rx, init) = spawn_and_initialize_spec(&spec).await?;
+                let spec = match build_agent_launch_spec(agent_label, preset, &repo.root, None) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        shutdown_opt_server(existing_server).await;
+                        return Err(err);
+                    }
+                };
+                let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
+                    Ok(v) => v,
+                    Err(err) => {
+                        shutdown_opt_server(existing_server).await;
+                        return Err(err);
+                    }
+                };
                 if matches!(mcp_transport, McpTransportMode::Auto) && !init.supports_http_mcp() {
                     client.shutdown().await;
+                    shutdown_opt_server(existing_server).await;
                     return Err(anyhow!(
                         "Podman agent '{agent_label}' does not advertise HTTP MCP support (mcpCapabilities.http); pass --no-mcp or run it on the host"
                     ));
                 }
-                let (eff_bind, eff_adv) = podman_http_bind_and_advertise(
-                    preset.network.as_deref(),
-                    mcp_bind,
-                    mcp_advertise_url,
-                );
-                let srv = match EmbeddedHttpMcp::start_with_context(
-                    repo,
-                    eff_bind,
-                    eff_adv,
-                    tool_ctx,
-                )
-                .await
-                {
-                    Ok(s) => s,
-                    Err(err) => {
-                        client.shutdown().await;
-                        return Err(err);
+                let srv = match existing_server {
+                    Some(srv)
+                        if http_server_compatible_for_podman(&srv, preset.network.as_deref()) =>
+                    {
+                        srv
+                    }
+                    old => {
+                        shutdown_opt_server(old).await;
+                        let (eff_bind, eff_adv) = podman_http_bind_and_advertise(
+                            preset.network.as_deref(),
+                            mcp_bind,
+                            mcp_advertise_url,
+                        );
+                        match EmbeddedHttpMcp::start_with_context(repo, eff_bind, eff_adv, tool_ctx)
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(err) => {
+                                client.shutdown().await;
+                                return Err(err);
+                            }
+                        }
                     }
                 };
                 return Ok(BootedAgent {
@@ -629,17 +715,24 @@ pub async fn boot_agent_with_mcp(
             }
             AgentRuntime::Ssh => {
                 if matches!(mcp_transport, McpTransportMode::Stdio) {
+                    shutdown_opt_server(existing_server).await;
                     return Err(anyhow!(
                         "Stdio MCP transport is not supported for SSH agents; use auto or http"
                     ));
                 }
-                let srv = EmbeddedHttpMcp::start_with_context(
-                    Arc::clone(&repo),
-                    mcp_bind,
-                    mcp_advertise_url,
-                    tool_ctx,
-                )
-                .await?;
+                let srv = match existing_server {
+                    Some(srv) if http_server_compatible_for_ssh(&srv, mcp_advertise_url) => srv,
+                    old => {
+                        shutdown_opt_server(old).await;
+                        EmbeddedHttpMcp::start_with_context(
+                            Arc::clone(&repo),
+                            mcp_bind,
+                            mcp_advertise_url,
+                            tool_ctx,
+                        )
+                        .await?
+                    }
+                };
                 let forward_port = if mcp_advertise_url.is_none() {
                     Some(srv.bind_addr.port())
                 } else {
@@ -682,9 +775,21 @@ pub async fn boot_agent_with_mcp(
         }
     }
 
-    let spec = build_agent_launch_spec(agent_label, preset, &repo.root, None)?;
-    let (client, event_rx, init) = spawn_and_initialize_spec(&spec).await?;
-    let attached = match attach_embedded_mcp(
+    let spec = match build_agent_launch_spec(agent_label, preset, &repo.root, None) {
+        Ok(s) => s,
+        Err(err) => {
+            shutdown_opt_server(existing_server).await;
+            return Err(err);
+        }
+    };
+    let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
+        Ok(v) => v,
+        Err(err) => {
+            shutdown_opt_server(existing_server).await;
+            return Err(err);
+        }
+    };
+    let attached = match reuse_or_attach_mcp(
         repo,
         &init,
         mcp_enabled,
@@ -693,6 +798,7 @@ pub async fn boot_agent_with_mcp(
         mcp_advertise_url,
         tool_ctx,
         config_path,
+        existing_server,
     )
     .await
     {
@@ -721,7 +827,6 @@ pub struct AttachedMcp {
 
 fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
     let url = srv.url.clone();
-    let call_count = Some(srv.call_count_handle());
     let descriptor = McpServerConfig::Http(McpServerHttp {
         transport_type: "http".to_string(),
         name: "devacp-repo".to_string(),
@@ -731,6 +836,7 @@ fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
             value: format!("Bearer {}", srv.bearer_token()),
         }],
     });
+    let call_count = Some(srv.call_count_handle());
     AttachedMcp {
         servers: vec![descriptor],
         server: Some(srv),
@@ -740,6 +846,7 @@ fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn attach_embedded_mcp(
     repo: Arc<RepoContext>,
@@ -751,7 +858,34 @@ pub async fn attach_embedded_mcp(
     tool_ctx: McpToolContext,
     config_path: Option<&std::path::Path>,
 ) -> Result<AttachedMcp> {
+    reuse_or_attach_mcp(
+        repo,
+        init,
+        enabled,
+        mode,
+        bind,
+        advertise_url,
+        tool_ctx,
+        config_path,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reuse_or_attach_mcp(
+    repo: Arc<RepoContext>,
+    init: &InitializeResult,
+    enabled: bool,
+    mode: McpTransportMode,
+    bind: &str,
+    advertise_url: Option<&str>,
+    tool_ctx: McpToolContext,
+    config_path: Option<&std::path::Path>,
+    existing_server: Option<EmbeddedHttpMcp>,
+) -> Result<AttachedMcp> {
     if !enabled {
+        shutdown_opt_server(existing_server).await;
         return Ok(AttachedMcp {
             servers: Vec::new(),
             server: None,
@@ -768,16 +902,26 @@ pub async fn attach_embedded_mcp(
     };
 
     if use_http {
-        let srv = EmbeddedHttpMcp::start_with_context(repo, bind, advertise_url, tool_ctx).await?;
+        let srv = match existing_server {
+            Some(srv) if http_server_compatible_for_host(&srv, advertise_url) => srv,
+            old => {
+                shutdown_opt_server(old).await;
+                EmbeddedHttpMcp::start_with_context(repo, bind, advertise_url, tool_ctx).await?
+            }
+        };
         return Ok(attached_from_http(srv));
     }
 
-    let agent_label = tool_ctx.store.as_ref().map(|c| c.agent_label.as_str());
+    shutdown_opt_server(existing_server).await;
+    let agent_label = tool_ctx
+        .store
+        .as_ref()
+        .map(McpStoreContext::current_agent_label);
     Ok(AttachedMcp {
         servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(
             &repo,
             config_path,
-            agent_label,
+            agent_label.as_deref(),
             &tool_ctx.refs,
             tool_ctx.access_mode,
         )?)],

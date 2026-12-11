@@ -969,3 +969,86 @@ fn load_session_window_pages_recent_items_below_boundary() {
     let empty = store.load_session_window("4000-win", Some(first_seq), 100).unwrap();
     assert!(empty.is_empty());
 }
+
+#[test]
+fn builds_structured_handoff_context_and_respects_budget() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/repo-handoff");
+
+    // Empty inputs yield None
+    let empty = HandoffContextParams {
+        from_agent: "agy",
+        to_agent: "opencode",
+        repo_name: "repo-handoff",
+        git_branch: Some("main"),
+        task_brief: None,
+        key_memories: &[],
+        git_diff_stat: None,
+        recent_turns: &[],
+    };
+    assert!(build_handoff_context(&empty, 4096).is_none());
+
+    let brief = store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "repo-handoff".into(),
+            key: "task-brief".into(),
+            title: "Task Brief".into(),
+            content: "Implement UDS MCP bridge for Podman agents.".into(),
+            source: MemorySource::User,
+            agent: "user".into(),
+            tags: vec!["brief".into()],
+            max_memories_per_repo: 32,
+            max_memory_bytes: 8192,
+        })
+        .unwrap();
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "repo-handoff".into(),
+            key: "build-quirks".into(),
+            title: "Build Quirks".into(),
+            content: "Run cargo check --offline inside container.".into(),
+            source: MemorySource::Agent,
+            agent: "agy".into(),
+            tags: vec!["build".into()],
+            max_memories_per_repo: 32,
+            max_memory_bytes: 8192,
+        })
+        .unwrap();
+    let summaries = store.list_memories(Some(repo), "").unwrap();
+    let turns = vec![
+        ReplayTurn {
+            role: ReplayRole::User,
+            text: "Please inspect src/mcp/uds.rs".into(),
+        },
+        ReplayTurn {
+            role: ReplayRole::Assistant,
+            text: "Updated UDS listener permissions to 0600.".into(),
+        },
+    ];
+
+    let params = HandoffContextParams {
+        from_agent: "agy",
+        to_agent: "opencode",
+        repo_name: "repo-handoff",
+        git_branch: Some("feature/uds"),
+        task_brief: Some(&brief),
+        key_memories: &summaries,
+        git_diff_stat: Some(" src/mcp/uds.rs | 12 +++++++-----"),
+        recent_turns: &turns,
+    };
+    let handoff = build_handoff_context(&params, 4096).unwrap();
+    assert!(handoff.contains("from=\"agy\" to=\"opencode\""));
+    assert!(handoff.contains("Implement UDS MCP bridge for Podman agents."));
+    assert!(handoff.contains("`build-quirks` (Build Quirks)"));
+    assert!(!handoff.contains("- `task-brief`"));
+    assert!(handoff.contains("src/mcp/uds.rs | 12"));
+    assert!(handoff.contains("Updated UDS listener permissions to 0600."));
+    assert!(handoff.len() <= 4096);
+
+    // Budget enforcement truncates cleanly without panicking.
+    let tiny = build_handoff_context(&params, 200).unwrap();
+    assert!(tiny.len() <= 200);
+    assert!(tiny.ends_with("</agent_handoff_context>"));
+}

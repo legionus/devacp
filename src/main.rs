@@ -687,12 +687,12 @@ fn build_mcp_store_ctx(cfg: &AppConfig, agent_label: &str) -> Option<McpStoreCon
         return None;
     }
     let store = SessionStore::from_config(&cfg.sessions).ok()?;
-    Some(McpStoreContext {
+    Some(McpStoreContext::with_agent_label(
         store,
-        sessions_enabled: cfg.sessions.enabled,
-        memory: cfg.memory.clone(),
-        agent_label: agent_label.to_string(),
-    })
+        cfg.sessions.enabled,
+        cfg.memory.clone(),
+        agent_label,
+    ))
 }
 
 fn run_memory_cli(action: MemoryCommands) -> Result<()> {

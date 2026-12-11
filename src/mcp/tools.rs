@@ -390,7 +390,36 @@ pub struct McpStoreContext {
     pub store: SessionStore,
     pub sessions_enabled: bool,
     pub memory: MemoryConfig,
-    pub agent_label: String,
+    pub agent_label: Arc<std::sync::RwLock<String>>,
+}
+
+impl McpStoreContext {
+    pub fn with_agent_label(
+        store: SessionStore,
+        sessions_enabled: bool,
+        memory: MemoryConfig,
+        agent_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            store,
+            sessions_enabled,
+            memory,
+            agent_label: Arc::new(std::sync::RwLock::new(agent_label.into())),
+        }
+    }
+
+    pub fn current_agent_label(&self) -> String {
+        self.agent_label
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_agent_label(&self, label: &str) {
+        if let Ok(mut g) = self.agent_label.write() {
+            *g = label.to_string();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1817,7 +1846,7 @@ impl ToolRegistry {
                 title: args.title.unwrap_or_default(),
                 content: args.content,
                 source: MemorySource::Agent,
-                agent: ctx.agent_label.clone(),
+                agent: ctx.current_agent_label(),
                 tags: args.tags,
                 max_memories_per_repo: ctx.memory.max_memories_per_repo,
                 max_memory_bytes: ctx.memory.max_memory_bytes,

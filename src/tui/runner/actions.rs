@@ -5,8 +5,8 @@ use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
-    CreateSessionParams, ForkSessionParams, SessionLogger, SessionRecord, SessionStore,
-    build_replay_context, generate_session_id, unix_now,
+    CreateSessionParams, ForkSessionParams, HandoffContextParams, SessionLogger, SessionRecord,
+    SessionStore, build_handoff_context, build_replay_context, generate_session_id, unix_now,
 };
 use crate::tui::app::{AgentOption, AppState, ChatItem};
 use crate::tui::runner::PendingChatAction;
@@ -264,6 +264,7 @@ pub(crate) async fn run_pending_chat_action(
         PendingChatAction::ContinueCurrentSession {
             was_persisted,
             deferred_tags,
+            handoff_from_agent,
         } => {
             let sess = match rt
                 .client
@@ -296,8 +297,28 @@ pub(crate) async fn run_pending_chat_action(
                 app.current_mode = sanitize_single_line(mode_id);
             }
 
-            app.pending_replay_context =
-                build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
+            let active_turns = app.active_replay_turns();
+            app.pending_replay_context = match handoff_from_agent {
+                Some(ref from_agent) => {
+                    let task_brief = store.get_memory(&rt.repo.root, "task-brief").ok().flatten();
+                    let key_memories = store
+                        .list_memories(Some(&rt.repo.root), "")
+                        .unwrap_or_default();
+                    let diff_stat = rt.repo.git_diff_stat();
+                    let params = HandoffContextParams {
+                        from_agent,
+                        to_agent: &app.agent_label,
+                        repo_name: &rt.repo.repo_name(),
+                        git_branch: rt.repo.branch.as_deref(),
+                        task_brief: task_brief.as_ref(),
+                        key_memories: &key_memories,
+                        git_diff_stat: diff_stat.as_deref(),
+                        recent_turns: &active_turns,
+                    };
+                    build_handoff_context(&params, sess_cfg.max_replay_bytes)
+                }
+                None => build_replay_context(&active_turns, sess_cfg.max_replay_bytes),
+            };
             app.needs_acp_rebuild = false;
 
             if sess_cfg.enabled {
@@ -339,10 +360,13 @@ pub(crate) async fn run_pending_chat_action(
                 }
             }
 
-            let ctx_desc = if app.pending_replay_context.is_some() {
-                "context replay on next prompt"
-            } else {
-                "fresh agent context"
+            let ctx_desc = match (
+                app.pending_replay_context.is_some(),
+                handoff_from_agent.as_deref(),
+            ) {
+                (true, Some(from)) => format!("structured handoff from {from} on next prompt"),
+                (true, None) => "context replay on next prompt".to_string(),
+                (false, _) => "fresh agent context".to_string(),
             };
             app.items.push(ChatItem::SystemNotice(format!(
                 "Switched to agent {} ({ctx_desc}).",

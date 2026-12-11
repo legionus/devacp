@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::{AcpClient, AcpEvent, boot_agent_with_mcp};
+use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
@@ -32,6 +32,15 @@ pub(crate) struct RepoRuntime {
     pub(crate) mcp_label: String,
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
+    pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
+    pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
+    pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
+}
+
+pub(crate) struct PreservedRepoInfra {
+    pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
+    pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
+    pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
 }
@@ -134,8 +143,8 @@ impl RuntimeManager {
     pub(crate) fn set_active_agent(&mut self, label: String, preset: AgentPreset) {
         self.agent_label = label.clone();
         self.preset = preset;
-        if let Some(ctx) = self.store_ctx.as_mut() {
-            ctx.agent_label = label;
+        if let Some(ctx) = self.store_ctx.as_ref() {
+            ctx.set_agent_label(&label);
         }
     }
 
@@ -243,6 +252,81 @@ impl RuntimeManager {
         app.detach_agent_runtime("idle".to_string());
     }
 
+    /// Close the active agent session and shut down only the ACP agent process/container
+    /// when switching agents on the same repository, returning preserved infra
+    /// (`EmbeddedHttpMcp`, approval channel, `CheckpointManager`, `EnvSession`).
+    pub(crate) async fn take_preserved_infra_closing_agent(
+        &mut self,
+        repo_root: &PathBuf,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) -> Option<PreservedRepoInfra> {
+        let same_ready_repo = matches!(
+            &self.state,
+            RuntimeState::Ready(rt) if &rt.repo.root == repo_root
+        );
+        if !same_ready_repo {
+            return None;
+        }
+
+        crate::tui::runner::events::flush_unlogged_items(app, logger);
+        app.is_generating = false;
+
+        let RuntimeState::Ready(rt) = std::mem::replace(&mut self.state, RuntimeState::Idle) else {
+            return None;
+        };
+
+        if !app.session_id.is_empty() {
+            let agent_deleted = if delete_agent_session_on_exit && rt.init.supports_session_delete()
+            {
+                rt.client
+                    .session_delete(app.session_id.clone())
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            if let Some(log) = logger.as_mut() {
+                let _ = log.mark_end(agent_deleted);
+            }
+        }
+        *logger = None;
+        rt.client.shutdown().await;
+        app.detach_agent_runtime("switching...".to_string());
+
+        Some(PreservedRepoInfra {
+            mcp_server: rt.mcp_server,
+            mcp_approval_rx: rt.mcp_approval_rx,
+            approval_tx: rt.approval_tx,
+            checkpoints: rt.checkpoints,
+            env_session: rt.env_session,
+        })
+    }
+
+    pub(crate) async fn switch_agent_preserving_infra(
+        &mut self,
+        repo: RepoContext,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        if let Some(preserved) = self
+            .take_preserved_infra_closing_agent(
+                &repo.root,
+                app,
+                logger,
+                delete_agent_session_on_exit,
+            )
+            .await
+        {
+            self.spawn_repo_boot(repo, app, Some(preserved));
+        } else {
+            self.ensure_repo_connected(repo, app, logger, delete_agent_session_on_exit)
+                .await;
+        }
+    }
+
     pub(crate) async fn ensure_repo_connected(
         &mut self,
         repo: RepoContext,
@@ -257,6 +341,15 @@ impl RuntimeManager {
         self.close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
             .await;
 
+        self.spawn_repo_boot(repo, app, None);
+    }
+
+    fn spawn_repo_boot(
+        &mut self,
+        repo: RepoContext,
+        app: &mut AppState,
+        preserved: Option<PreservedRepoInfra>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         let repo_root = repo.root.clone();
@@ -295,6 +388,7 @@ impl RuntimeManager {
                 tool_ctx,
                 env_cfg,
                 config_path.as_deref(),
+                preserved,
             )
             .await;
             let _ = tx.send(RuntimeBootMsg {
@@ -343,23 +437,36 @@ pub(crate) async fn boot_repo_runtime(
     mut tool_ctx: McpToolContext,
     env_cfg: Option<(String, Arc<EnvConfig>)>,
     config_path: Option<&std::path::Path>,
+    preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, String> {
     let repo_arc = Arc::new(repo.clone());
-    let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-    let env_session = env_cfg.map(|(env_name, cfg)| {
-        Arc::new(Mutex::new(EnvSession::new(
-            env_name,
-            cfg,
-            Arc::clone(&repo_arc),
-            Arc::clone(&tool_ctx.refs),
-        )))
-    });
-    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-    tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx));
+    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session) = match preserved {
+        Some(p) => (
+            p.mcp_server,
+            p.mcp_approval_rx,
+            p.approval_tx,
+            p.checkpoints,
+            p.env_session,
+        ),
+        None => {
+            let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+            let env_session = env_cfg.map(|(env_name, cfg)| {
+                Arc::new(Mutex::new(EnvSession::new(
+                    env_name,
+                    cfg,
+                    Arc::clone(&repo_arc),
+                    Arc::clone(&tool_ctx.refs),
+                )))
+            });
+            let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+            (None, mcp_approval_rx, approval_tx, checkpoints, env_session)
+        }
+    };
+    tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx.clone()));
     tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
     tool_ctx.env_session = env_session.clone();
 
-    let booted = boot_agent_with_mcp(
+    let booted = boot_agent_reusing_mcp(
         repo_arc,
         &agent_label,
         preset,
@@ -369,6 +476,7 @@ pub(crate) async fn boot_repo_runtime(
         mcp_advertise_url,
         tool_ctx,
         config_path,
+        existing_mcp,
     )
     .await
     .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
@@ -386,6 +494,7 @@ pub(crate) async fn boot_repo_runtime(
         mcp_call_count: booted.attached.call_count,
         checkpoints,
         env_session,
+        approval_tx,
     })
 }
 

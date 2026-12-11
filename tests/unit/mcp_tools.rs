@@ -254,15 +254,15 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
 
     let reg = ToolRegistry::with_context(
         repo,
-        Some(McpStoreContext {
+        Some(McpStoreContext::with_agent_label(
             store,
-            sessions_enabled: true,
-            memory: crate::config::MemoryConfig {
+            true,
+            crate::config::MemoryConfig {
                 enabled: false,
                 ..Default::default()
             },
-            agent_label: "test".into(),
-        }),
+            "test",
+        )),
     );
     assert_eq!(reg.descriptors().len(), 12);
 
@@ -303,12 +303,12 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     // Writable for repo_a
     let reg_a = ToolRegistry::with_context(
         repo_a.clone(),
-        Some(McpStoreContext {
-            store: store.clone(),
-            sessions_enabled: true,
-            memory: MemoryConfig::default(),
-            agent_label: "opencode".into(),
-        }),
+        Some(McpStoreContext::with_agent_label(
+            store.clone(),
+            true,
+            MemoryConfig::default(),
+            "opencode",
+        )),
     );
     assert_eq!(reg_a.descriptors().len(), 16);
 
@@ -340,12 +340,12 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     // Isolated repo_b cannot see or delete repo_a's notes
     let reg_b = ToolRegistry::with_context(
         repo_b,
-        Some(McpStoreContext {
-            store: store.clone(),
-            sessions_enabled: true,
-            memory: MemoryConfig::default(),
-            agent_label: "opencode".into(),
-        }),
+        Some(McpStoreContext::with_agent_label(
+            store.clone(),
+            true,
+            MemoryConfig::default(),
+            "opencode",
+        )),
     );
     let miss = reg_b
         .call_tool("repo_memory_search", json!({ "query": "FTS5" }))
@@ -359,16 +359,16 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     // Read-only memory policy hides and rejects save/delete
     let reg_ro = ToolRegistry::with_context(
         repo_a,
-        Some(McpStoreContext {
+        Some(McpStoreContext::with_agent_label(
             store,
-            sessions_enabled: true,
-            memory: MemoryConfig {
+            true,
+            MemoryConfig {
                 enabled: true,
                 allow_agent_write: false,
                 ..Default::default()
             },
-            agent_label: "opencode".into(),
-        }),
+            "opencode",
+        )),
     );
     assert_eq!(reg_ro.descriptors().len(), 14);
     assert!(matches!(
@@ -449,12 +449,12 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     let reg = ToolRegistry::with_tool_context(
         Arc::clone(&primary_repo),
         McpToolContext {
-            store: Some(McpStoreContext {
-                store: store.clone(),
-                sessions_enabled: true,
-                memory: MemoryConfig::default(),
-                agent_label: "opencode".into(),
-            }),
+            store: Some(McpStoreContext::with_agent_label(
+                store.clone(),
+                true,
+                MemoryConfig::default(),
+                "opencode",
+            )),
             refs,
             ..Default::default()
         },

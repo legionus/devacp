@@ -3024,6 +3024,134 @@ pub fn prepend_replay_context(replay: &str, prompt: &str) -> String {
     format!("{replay}\n\n{prompt}")
 }
 
+/// Parameters for building a structured agent-to-agent handoff brief.
+pub struct HandoffContextParams<'a> {
+    pub from_agent: &'a str,
+    pub to_agent: &'a str,
+    pub repo_name: &'a str,
+    pub git_branch: Option<&'a str>,
+    pub task_brief: Option<&'a MemoryEntry>,
+    pub key_memories: &'a [MemorySummary],
+    pub git_diff_stat: Option<&'a str>,
+    pub recent_turns: &'a [ReplayTurn],
+}
+
+/// Build a compact structured handoff brief for agent switching without dumping
+/// the entire raw conversation transcript.
+pub fn build_handoff_context(p: &HandoffContextParams<'_>, max_bytes: usize) -> Option<String> {
+    if max_bytes == 0 {
+        return None;
+    }
+
+    let other_notes: Vec<&MemorySummary> = p
+        .key_memories
+        .iter()
+        .filter(|m| m.key != "task-brief")
+        .take(5)
+        .collect();
+    let has_brief = p
+        .task_brief
+        .is_some_and(|b| !b.content.trim().is_empty());
+    let has_diff = p.git_diff_stat.is_some_and(|d| !d.trim().is_empty());
+    if !has_brief && other_notes.is_empty() && !has_diff && p.recent_turns.is_empty() {
+        return None;
+    }
+
+    let branch = p
+        .git_branch
+        .map(sanitize_single_line)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "-".to_string());
+    let header = format!(
+        "<agent_handoff_context from=\"{}\" to=\"{}\" repo=\"{}\" branch=\"{}\">\n",
+        sanitize_single_line(p.from_agent),
+        sanitize_single_line(p.to_agent),
+        sanitize_single_line(p.repo_name),
+        branch,
+    );
+    const FOOTER: &str = "</agent_handoff_context>";
+    let budget = max_bytes.saturating_sub(header.len() + FOOTER.len());
+    if budget == 0 {
+        return None;
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(brief) = p.task_brief {
+        let trimmed = brief.content.trim();
+        if !trimmed.is_empty() {
+            let cap = (budget / 2).max(256);
+            let body = if trimmed.len() > cap {
+                format!("{}...", truncate_utf8_bytes(trimmed, cap.saturating_sub(3)))
+            } else {
+                trimmed.to_string()
+            };
+            sections.push(format!("## Task Brief\n{body}\n\n"));
+        }
+    }
+
+    if !other_notes.is_empty() {
+        let mut s = String::from("## Key Repository Notes\n");
+        for note in &other_notes {
+            let title = if note.title.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", sanitize_single_line(&note.title))
+            };
+            let snip = sanitize_single_line(&note.snippet);
+            s.push_str(&format!("- `{}`{title}: {snip}\n", note.key));
+        }
+        s.push('\n');
+        sections.push(s);
+    }
+
+    if let Some(diff_stat) = p.git_diff_stat
+        && !diff_stat.trim().is_empty()
+    {
+        sections.push(format!(
+            "## Working Tree (git diff --stat)\n{}\n\n",
+            diff_stat.trim()
+        ));
+    }
+
+    if !p.recent_turns.is_empty() {
+        let mut s = String::from("## Recent Steps\n");
+        let start = p.recent_turns.len().saturating_sub(6);
+        for turn in &p.recent_turns[start..] {
+            let role = match turn.role {
+                ReplayRole::User => "User",
+                ReplayRole::Assistant => "Assistant",
+            };
+            let summary = truncate_chars(&sanitize_single_line(&turn.text), 240);
+            s.push_str(&format!("- **{role}**: {summary}\n"));
+        }
+        s.push('\n');
+        sections.push(s);
+    }
+
+    let mut body = String::new();
+    for sec in sections {
+        let remaining = budget.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        if sec.len() <= remaining {
+            body.push_str(&sec);
+        } else {
+            let slice = truncate_utf8_bytes(&sec, remaining);
+            if !slice.is_empty() {
+                body.push_str(slice);
+            }
+            break;
+        }
+    }
+
+    if body.trim().is_empty() {
+        return None;
+    }
+
+    Some(format!("{header}{body}{FOOTER}"))
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/sessions.rs"]
 mod tests;

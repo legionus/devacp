@@ -117,10 +117,11 @@ fn rejects_symlink_escaping_root_for_existing_and_missing_targets() {
 }
 
 #[test]
-fn queries_worktree_status() {
+fn queries_worktree_status_and_diff_stat() {
     let dir = init_temp_git_repo();
     let ctx = RepoContext::discover(Some(dir.path())).unwrap();
     assert_eq!(ctx.query_worktree_status(), Some(GitWorktreeStatus::default()));
+    assert!(ctx.git_diff_stat().is_none());
 
     std::fs::write(dir.path().join("src/lib.rs"), "pub fn modified() {}\n").unwrap();
     std::fs::write(dir.path().join("extra.txt"), "new file\n").unwrap();
@@ -128,6 +129,9 @@ fn queries_worktree_status() {
     assert_eq!(status.modified, 2);
     assert_eq!(status.deleted, 0);
     assert_eq!(status.format_compact().as_deref(), Some("+2"));
+
+    let diff_stat = ctx.git_diff_stat().unwrap();
+    assert!(diff_stat.contains("src/lib.rs"));
 
     std::fs::remove_file(dir.path().join("src/lib.rs")).unwrap();
     let status2 = ctx.query_worktree_status().unwrap();

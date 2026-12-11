@@ -258,6 +258,26 @@ impl RepoContext {
         }
         Some(status)
     }
+
+    /// Return `git diff --stat` against `HEAD` (or unstaged diff if `HEAD` does not exist yet).
+    pub fn git_diff_stat(&self) -> Option<String> {
+        if !self.is_git {
+            return None;
+        }
+        let has_head = self.run_git(&["rev-parse", "--verify", "HEAD"]).is_ok();
+        let out = if has_head {
+            self.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"])
+        } else {
+            self.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat"])
+        }
+        .ok()?;
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
 }
 
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {

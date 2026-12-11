@@ -165,6 +165,7 @@ pub(crate) enum PendingChatAction {
     ContinueCurrentSession {
         was_persisted: bool,
         deferred_tags: Vec<String>,
+        handoff_from_agent: Option<String>,
     },
 }
 
@@ -285,12 +286,12 @@ pub async fn run_tui(
     initial_app.index.refresh(&store)?;
 
     let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
-        Some(McpStoreContext {
-            store: store.clone(),
-            sessions_enabled: sess_opts.config.enabled,
-            memory: sess_opts.memory.clone(),
-            agent_label: initial_app.agent_label.clone(),
-        })
+        Some(McpStoreContext::with_agent_label(
+            store.clone(),
+            sess_opts.config.enabled,
+            sess_opts.memory.clone(),
+            initial_app.agent_label.clone(),
+        ))
     } else {
         None
     };
