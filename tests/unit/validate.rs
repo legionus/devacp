@@ -21,6 +21,18 @@ fn validates_safe_tokens() {
 }
 
 #[test]
+fn validates_identifiers() {
+    assert!(validate_identifier("linux-next_6.12", "ref").is_ok());
+    assert!(validate_identifier(&"a".repeat(64), "ref").is_ok());
+    assert!(validate_identifier(&"a".repeat(65), "ref").is_err());
+    assert!(validate_identifier("", "ref").is_err());
+    assert!(validate_identifier("-flag", "ref").is_err());
+    assert!(validate_identifier(".hidden", "ref").is_err());
+    assert!(validate_identifier("foo/bar", "ref").is_err());
+    assert!(validate_identifier("foo:bar", "ref").is_err());
+}
+
+#[test]
 fn validates_env_maps() {
     let mut ok = HashMap::new();
     ok.insert("LOG_LEVEL".into(), "warn".into());

@@ -583,3 +583,57 @@ env = { LOG_LEVEL = "warn" }
         );
     }
 }
+
+#[test]
+fn parses_and_resolves_layered_reference_repos() {
+    let global_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+
+    let global_cfg = global_dir.path().join("config.toml");
+    std::fs::write(
+        &global_cfg,
+        r#"
+[refs.linux]
+path = "trees/linux"
+description = "Linux kernel source"
+mount_in_env = true
+"#,
+    )
+    .unwrap();
+
+    let project_cfg = project_dir.path().join(".devacp.toml");
+    std::fs::write(
+        &project_cfg,
+        r#"
+[refs.xkbcommon]
+path = "../xkbcommon"
+description = "libxkbcommon"
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_layers(&[&global_cfg, &project_cfg]).unwrap();
+    assert_eq!(
+        cfg.refs["linux"].path,
+        global_dir.path().join("trees/linux")
+    );
+    assert!(cfg.refs["linux"].mount_in_env);
+    assert_eq!(
+        cfg.refs["xkbcommon"].path,
+        project_dir.path().join("../xkbcommon")
+    );
+    assert!(!cfg.refs["xkbcommon"].mount_in_env);
+
+    for bad_name in ["primary", "main", "-bad", "foo/bar"] {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            f.path(),
+            format!("[refs.\"{bad_name}\"]\npath = \"/tmp\"\n"),
+        )
+        .unwrap();
+        assert!(
+            AppConfig::from_file(f.path()).is_err(),
+            "expected error for ref name {bad_name:?}"
+        );
+    }
+}

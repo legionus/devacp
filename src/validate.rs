@@ -6,6 +6,8 @@ use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+const MAX_IDENTIFIER_BYTES: usize = 64;
+
 /// Reject any string containing ASCII or Unicode control characters (including NUL).
 pub fn validate_no_control_chars(value: &str, label: &str) -> Result<()> {
     if value.chars().any(char::is_control) {
@@ -28,6 +30,33 @@ pub fn validate_safe_token(value: &str, label: &str) -> Result<()> {
     if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(anyhow!(
             "Invalid {label} '{value}': whitespace and control characters are not allowed"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a configuration identifier (`[refs.<name>]`, `[envs.<name>]`, etc.).
+/// Allows up to 64 ASCII `[a-zA-Z0-9._-]` bytes and forbids leading `-` or `.`.
+pub fn validate_identifier(name: &str, label: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    if name.len() > MAX_IDENTIFIER_BYTES {
+        return Err(anyhow!(
+            "{label} '{name}' exceeds maximum length of {MAX_IDENTIFIER_BYTES} bytes"
+        ));
+    }
+    if name.starts_with('-') || name.starts_with('.') {
+        return Err(anyhow!(
+            "Invalid {label} '{name}': must not start with '-' or '.'"
+        ));
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(anyhow!(
+            "Invalid {label} '{name}': only ASCII [a-zA-Z0-9._-] characters are allowed"
         ));
     }
     Ok(())

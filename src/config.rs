@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::keybindings::KeyBindings;
+use crate::refs::{RefRepoConfig, validate_ref_name};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::toml_merge::merge_toml_tables;
@@ -12,7 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -460,6 +461,8 @@ pub struct AppConfig {
     pub memory: MemoryConfig,
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
+    #[serde(default)]
+    pub refs: BTreeMap<String, RefRepoConfig>,
 }
 
 fn default_agent_name() -> String {
@@ -496,6 +499,7 @@ impl Default for AppConfig {
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
             agents: default_agents(),
+            refs: BTreeMap::new(),
         }
     }
 }
@@ -577,6 +581,9 @@ impl AppConfig {
         }
         for (name, preset) in &parsed.agents {
             preset.validate(name)?;
+        }
+        for name in parsed.refs.keys() {
+            validate_ref_name(name)?;
         }
         Self::apply_theme_file(&mut parsed, paths)?;
         Ok(parsed)
@@ -666,14 +673,26 @@ impl AppConfig {
     }
 }
 
+fn resolve_table_path_field(table: &mut toml::Table, field: &str, base_dir: Option<&Path>) {
+    if let Some(toml::Value::String(raw)) = table.get_mut(field)
+        && !raw.trim().is_empty()
+    {
+        let resolved = resolve_relative_path(Path::new(raw.as_str()), base_dir);
+        *raw = resolved.to_string_lossy().into_owned();
+    }
+}
+
 /// Resolve layer-local relative paths in a parsed TOML config table before merging
 /// it with other layers.
 fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
-    if let Some(toml::Value::String(theme_file)) = table.get_mut("theme_file")
-        && !theme_file.trim().is_empty()
-    {
-        let resolved = resolve_relative_path(Path::new(theme_file.as_str()), base_dir);
-        *theme_file = resolved.to_string_lossy().into_owned();
+    resolve_table_path_field(table, "theme_file", base_dir);
+
+    if let Some(toml::Value::Table(refs_tbl)) = table.get_mut("refs") {
+        for (_, entry) in refs_tbl.iter_mut() {
+            if let toml::Value::Table(ref_tbl) = entry {
+                resolve_table_path_field(ref_tbl, "path", base_dir);
+            }
+        }
     }
 }
 

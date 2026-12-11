@@ -7,6 +7,7 @@ mod config;
 mod io_util;
 mod keybindings;
 mod mcp;
+mod refs;
 mod repo;
 mod sanitize;
 mod sessions;
@@ -20,6 +21,7 @@ mod validate;
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
 use crate::mcp::tools::McpStoreContext;
+use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
 use crate::repo::RepoContext;
 use crate::sessions::{
     MemorySaveParams, MemorySource, MemorySummary, SessionSort, SessionStore, build_threaded_rows,
@@ -83,6 +85,10 @@ struct CommonAgentArgs {
     /// Advertised MCP URL template (supports {port}, e.g. http://host.containers.internal:{port}/mcp)
     #[arg(long, value_name = "URL")]
     mcp_advertise_url: Option<String>,
+
+    /// Attach read-only reference repository (repeatable, format: NAME=PATH)
+    #[arg(long = "ref", value_name = "NAME=PATH")]
+    refs: Vec<String>,
 }
 
 impl CommonAgentArgs {
@@ -138,6 +144,10 @@ enum Commands {
         /// Optional diagnostic log file (never logs to stdout)
         #[arg(long, value_name = "PATH")]
         log_file: Option<PathBuf>,
+
+        /// Attach read-only reference repository (repeatable, format: NAME=PATH)
+        #[arg(long = "ref", value_name = "NAME=PATH")]
+        refs: Vec<String>,
     },
     /// Verify repository discovery, ACP agent handshake, and embedded MCP attachment
     Check {
@@ -282,9 +292,12 @@ async fn main() -> Result<()> {
             config,
             agent,
             log_file,
+            refs,
         }) => {
             init_logging(log_file.as_deref(), true)?;
             let cfg = AppConfig::load_for_repo(config.as_deref(), repo.as_deref())?;
+            let cli_refs = parse_cli_refs(&refs)?;
+            let _ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
             let store_ctx =
                 build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
@@ -321,6 +334,8 @@ async fn main() -> Result<()> {
 async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
     let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
+    let cli_refs = parse_cli_refs(&args.common.refs)?;
+    let _ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
@@ -408,6 +423,8 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
 
 async fn run_check(common: CommonAgentArgs) -> Result<()> {
     let cfg = AppConfig::load_for_repo(common.config.as_deref(), common.repo.as_deref())?;
+    let cli_refs = parse_cli_refs(&common.refs)?;
+    let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
     let repo_ctx = RepoContext::discover(common.repo.as_deref())?;
@@ -420,6 +437,23 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         repo_ctx.branch.as_deref().unwrap_or("-"),
         repo_ctx.head_short.as_deref().unwrap_or("-")
     );
+    if !ref_registry.is_empty() {
+        for (_, entry) in ref_registry.iter() {
+            let desc_suffix = entry
+                .description
+                .as_deref()
+                .map(|d| format!(" — {d}"))
+                .unwrap_or_default();
+            println!(
+                "Reference repo  : {} -> {} (ro={}, mount_in_env={}){}",
+                entry.name,
+                entry.context().root.display(),
+                entry.is_read_only(),
+                entry.mount_in_env,
+                desc_suffix
+            );
+        }
+    }
     println!(
         "Agent preset    : {} ({} {})",
         agent_label,
@@ -751,6 +785,10 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn parse_cli_refs(raw: &[String]) -> Result<Vec<(String, PathBuf)>> {
+    raw.iter().map(|s| parse_ref_cli_arg(s)).collect()
 }
 
 fn resolve_optional_repo(
