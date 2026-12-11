@@ -289,3 +289,322 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
         srv.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_checkpoint() {
+    use crate::checkpoint::{CheckpointManager, RollbackError};
+    use crate::config::McpAccessMode;
+    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
+    use crate::refs::RefRepoConfig;
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, HashMap};
+    use std::process::Command;
+    use tokio::sync::{Mutex, mpsc};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let init_repo = |name: &str, rel_file: &str, body: &str| {
+        let root = tmp.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        let full = root.join(rel_file);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, body).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "init"]);
+        root
+    };
+
+    let primary_dir = init_repo("primary", "src/lib.rs", "pub fn val() -> i32 { 1 }\n");
+    let ref_dir = init_repo("linux-ref", "include/uapi.h", "#define MAGIC_VAL 42\n");
+
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "TOP_SECRET_CRED\n").unwrap();
+    std::os::unix::fs::symlink(&outside, ref_dir.join("escape_link")).unwrap();
+
+    let primary = Arc::new(RepoContext::discover(Some(&primary_dir)).unwrap());
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "linux".to_string(),
+        RefRepoConfig {
+            path: ref_dir,
+            description: Some("Linux reference".into()),
+            mount_in_env: false,
+        },
+    );
+    let refs = Arc::new(crate::refs::RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&primary))));
+    let env_cfg = Arc::new(EnvConfig {
+        driver: EnvDriverKind::Local,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: vec![],
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let env_session = Arc::new(Mutex::new(EnvSession::new(
+        "local-test".into(),
+        env_cfg,
+        Arc::clone(&primary),
+        Arc::clone(&refs),
+    )));
+
+    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let recorded_approvals: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let approvals_clone = Arc::clone(&recorded_approvals);
+    let gate_task = tokio::spawn(async move {
+        while let Some((req, reply)) = approval_rx.recv().await {
+            approvals_clone
+                .lock()
+                .unwrap()
+                .push(format!("{}:{}", req.tool_name, req.title));
+            let _ = reply.send(McpApprovalDecision::Approved);
+        }
+    });
+
+    let srv = EmbeddedHttpMcp::start_with_context(
+        Arc::clone(&primary),
+        "127.0.0.1:0",
+        None,
+        McpToolContext {
+            refs,
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            checkpoints: Some(Arc::clone(&checkpoints)),
+            env_session: Some(Arc::clone(&env_session)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let host = format!("127.0.0.1:{}", srv.bind_addr.port());
+    let auth = format!("Bearer {}", srv.bearer_token());
+
+    async fn call_http_rpc(
+        addr: SocketAddr,
+        host: &str,
+        auth: &str,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let body = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+        .unwrap();
+        let (status, resp_body) = send_http(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Host", host),
+                ("Authorization", auth),
+                ("Content-Type", "application/json"),
+            ],
+            &body,
+        )
+        .await;
+        assert_eq!(status, 200, "RPC id={id} HTTP status {status}: {resp_body}");
+        serde_json::from_str(&resp_body).unwrap()
+    }
+
+    let r1 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-03-26"}),
+    )
+    .await;
+    assert_eq!(r1["result"]["serverInfo"]["name"], "devacp-repo");
+
+    let r2 = call_http_rpc(srv.bind_addr, &host, &auth, 2, "tools/list", json!({})).await;
+    let tool_names: Vec<&str> = r2["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in ["repo_refs_list", "repo_edit", "repo_apply_patch", "env_exec"] {
+        assert!(tool_names.contains(&expected), "missing {expected}");
+    }
+
+    let r3 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        3,
+        "tools/call",
+        json!({"name": "repo_refs_list", "arguments": {}}),
+    )
+    .await;
+    assert_eq!(r3["result"]["isError"], false);
+    assert!(
+        r3["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("linux")
+    );
+
+    // Read from primary and reference repos
+    let r4 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        4,
+        "tools/call",
+        json!({
+            "name": "repo_read_context",
+            "arguments": {"repo": "linux", "path": "include/uapi.h", "start_line": 1, "end_line": 5}
+        }),
+    )
+    .await;
+    assert_eq!(r4["result"]["isError"], false);
+    assert!(
+        r4["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("MAGIC_VAL")
+    );
+
+    // Security: block .git/config and symlink escape on ref repo, and .git/config edits on primary
+    let r5 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        5,
+        "tools/call",
+        json!({
+            "name": "repo_read_context",
+            "arguments": {"repo": "linux", "path": ".git/config"}
+        }),
+    )
+    .await;
+    assert_eq!(r5["result"]["isError"], true);
+
+    let r6 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        6,
+        "tools/call",
+        json!({
+            "name": "repo_read_context",
+            "arguments": {"repo": "linux", "path": "escape_link/secret.txt"}
+        }),
+    )
+    .await;
+    assert_eq!(r6["result"]["isError"], true);
+    assert!(
+        !r6["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("TOP_SECRET_CRED")
+    );
+
+    let r7 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        7,
+        "tools/call",
+        json!({
+            "name": "repo_edit",
+            "arguments": {"path": ".git/config", "old_text": "x", "new_text": "y"}
+        }),
+    )
+    .await;
+    assert_eq!(r7["result"]["isError"], true);
+
+    // Approved repo_edit creates checkpoint and mutates primary file
+    let r8 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        8,
+        "tools/call",
+        json!({
+            "name": "repo_edit",
+            "arguments": {
+                "path": "src/lib.rs",
+                "old_text": "pub fn val() -> i32 { 1 }",
+                "new_text": "pub fn val() -> i32 { 42 }"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(r8["result"]["isError"], false);
+    assert_eq!(checkpoints.lock().await.list().len(), 1);
+    assert!(
+        std::fs::read_to_string(primary.root.join("src/lib.rs"))
+            .unwrap()
+            .contains("42")
+    );
+
+    // Approved env_exec observes the edited working tree inside EnvSession
+    let r9 = call_http_rpc(
+        srv.bind_addr,
+        &host,
+        &auth,
+        9,
+        "tools/call",
+        json!({
+            "name": "env_exec",
+            "arguments": {"argv": ["cat", "src/lib.rs"], "timeout_sec": 5}
+        }),
+    )
+    .await;
+    assert_eq!(r9["result"]["isError"], false);
+    assert!(
+        r9["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn val() -> i32 { 42 }")
+    );
+
+    {
+        let approvals = recorded_approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 2);
+        assert!(approvals[0].starts_with("repo_edit:"));
+        assert!(approvals[1].starts_with("env_exec:"));
+    }
+
+    // Seal turn, simulate external edit, verify conflict rejection then forced rollback
+    checkpoints.lock().await.finish_turn();
+    std::fs::write(primary.root.join("src/lib.rs"), "// user edited in vim\n").unwrap();
+    assert!(matches!(
+        checkpoints.lock().await.rollback_latest(false),
+        Err(RollbackError::ExternalEditsDetected(_))
+    ));
+    let report = checkpoints.lock().await.rollback_latest(true).unwrap();
+    assert!(report.restored_files.contains(&"src/lib.rs".to_string()));
+    assert_eq!(
+        std::fs::read_to_string(primary.root.join("src/lib.rs")).unwrap(),
+        "pub fn val() -> i32 { 1 }\n"
+    );
+
+    env_session.lock().await.shutdown().await;
+    srv.shutdown().await;
+    gate_task.abort();
+}
