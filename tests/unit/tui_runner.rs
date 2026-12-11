@@ -14,7 +14,9 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{AppState, ChatItem};
 use crate::tui::index::AppView;
+use crate::refs::RefRepoRegistry;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 fn test_presets() -> HashMap<String, AgentPreset> {
@@ -80,6 +82,7 @@ fn test_runtime_and_app(
             advertise_url: None,
         },
         store_ctx,
+        Arc::new(RefRepoRegistry::default()),
         None,
         boot_tx,
         pipe_tx,

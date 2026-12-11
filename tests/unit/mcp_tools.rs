@@ -388,3 +388,139 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
         .unwrap();
     assert!(deleted.contains("Deleted memory note 'arch/build'"));
 }
+
+#[test]
+fn reference_repositories_are_exposed_read_only_and_isolated() {
+    use crate::refs::{RefRepoConfig, RefRepoRegistry};
+    use std::collections::BTreeMap;
+
+    let primary_dir = tempfile::tempdir().unwrap();
+    std::fs::write(primary_dir.path().join("app.rs"), "pub fn app_main() {}\n").unwrap();
+
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ref_dir.path().join("kernel_ref.c"),
+        "int sys_openat(int dfd) { return dfd; }\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(ref_dir.path().join(".git")).unwrap();
+    std::fs::write(ref_dir.path().join(".git/config"), "[core]\ntoken = secret\n").unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("host_secret"), "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outside.path().join("host_secret"),
+        ref_dir.path().join("escape"),
+    )
+    .unwrap();
+
+    let primary_repo = Arc::new(RepoContext::discover(Some(primary_dir.path())).unwrap());
+
+    // Without refs, repo_refs_list is hidden and rejected.
+    let no_refs_reg = ToolRegistry::with_tool_context(
+        Arc::clone(&primary_repo),
+        McpToolContext::default(),
+    );
+    assert!(
+        !no_refs_reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "repo_refs_list")
+    );
+    assert!(matches!(
+        no_refs_reg.call_tool("repo_refs_list", json!({})),
+        Err(ToolError::UnknownTool(_))
+    ));
+
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "linux".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: Some("Linux kernel reference".into()),
+            mount_in_env: true,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+    let reg = ToolRegistry::with_tool_context(
+        Arc::clone(&primary_repo),
+        McpToolContext {
+            store: Some(McpStoreContext {
+                store: store.clone(),
+                sessions_enabled: true,
+                memory: MemoryConfig::default(),
+                agent_label: "opencode".into(),
+            }),
+            refs,
+        },
+    );
+
+    assert!(reg.descriptors().iter().any(|d| d.name == "repo_refs_list"));
+    let listed = reg.call_tool("repo_refs_list", json!({})).unwrap();
+    assert!(listed.contains("linux [ro=true"));
+    assert!(listed.contains("/refs/linux"));
+    assert!(listed.contains("Linux kernel reference"));
+
+    let ref_overview = reg
+        .call_tool("repo_overview", json!({ "repo": "linux" }))
+        .unwrap();
+    assert!(ref_overview.contains("kernel_ref.c"));
+    assert!(!ref_overview.contains("app.rs"));
+
+    let ref_search = reg
+        .call_tool("repo_search", json!({ "repo": "linux", "query": "sys_openat" }))
+        .unwrap();
+    assert!(ref_search.contains("kernel_ref.c"));
+
+    let ref_syms = reg
+        .call_tool("repo_symbols", json!({ "repo": "linux", "path": "kernel_ref.c" }))
+        .unwrap();
+    assert!(ref_syms.contains("sys_openat"));
+
+    let ref_ctx = reg
+        .call_tool(
+            "repo_read_context",
+            json!({ "repo": "linux", "path": "kernel_ref.c", "symbol": "sys_openat" }),
+        )
+        .unwrap();
+    assert!(ref_ctx.contains("return dfd"));
+
+    // Unknown reference repository returns InvalidArgs.
+    assert!(matches!(
+        reg.call_tool("repo_overview", json!({ "repo": "missing" })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+
+    // .git/ internals and symlink escapes remain blocked in reference repositories.
+    assert!(
+        reg.call_tool(
+            "repo_read_context",
+            json!({ "repo": "linux", "path": ".git/config" })
+        )
+        .is_err()
+    );
+    #[cfg(unix)]
+    assert!(
+        reg.call_tool(
+            "repo_read_context",
+            json!({ "repo": "linux", "path": "escape" })
+        )
+        .is_err()
+    );
+
+    // Memory tools remain scoped strictly to primary repository.
+    let saved = reg
+        .call_tool(
+            "repo_memory_save",
+            json!({ "key": "note", "content": "primary only" }),
+        )
+        .unwrap();
+    assert!(saved.contains("note"));
+    assert!(store.get_memory(&primary_repo.root, "note").unwrap().is_some());
+    let ref_canon = std::fs::canonicalize(ref_dir.path()).unwrap();
+    assert!(store.get_memory(&ref_canon, "note").unwrap().is_none());
+}

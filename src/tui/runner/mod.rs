@@ -10,6 +10,7 @@ pub(crate) mod terminal;
 
 use crate::config::{AgentPreset, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig};
 use crate::mcp::tools::McpStoreContext;
+use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
@@ -36,6 +37,7 @@ use ratatui::backend::CrosstermBackend;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -78,6 +80,7 @@ pub enum TuiStartMode {
 pub struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
+    pub refs: Arc<RefRepoRegistry>,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
@@ -237,6 +240,7 @@ pub async fn run_tui(
         ui_cfg.clipboard_command,
         mcp_opts,
         mcp_store_ctx,
+        Arc::clone(&sess_opts.refs),
         sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,

@@ -12,7 +12,8 @@ use crate::acp::protocol::{
 use crate::config::{AgentPreset, AgentRuntime, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::http::EmbeddedHttpMcp;
-use crate::mcp::tools::McpStoreContext;
+use crate::mcp::tools::McpToolContext;
+use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
@@ -569,14 +570,14 @@ async fn spawn_and_initialize_spec(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn boot_agent_with_mcp(
-    repo: &RepoContext,
+    repo: Arc<RepoContext>,
     agent_label: &str,
     preset: &AgentPreset,
     mcp_enabled: bool,
     mcp_transport: McpTransportMode,
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
-    store_ctx: Option<McpStoreContext>,
+    tool_ctx: McpToolContext,
     config_path: Option<&std::path::Path>,
 ) -> Result<BootedAgent> {
     if mcp_enabled {
@@ -606,10 +607,10 @@ pub async fn boot_agent_with_mcp(
                     mcp_advertise_url,
                 );
                 let srv = match EmbeddedHttpMcp::start_with_context(
-                    repo.clone(),
+                    repo,
                     eff_bind,
                     eff_adv,
-                    store_ctx,
+                    tool_ctx,
                 )
                 .await
                 {
@@ -633,10 +634,10 @@ pub async fn boot_agent_with_mcp(
                     ));
                 }
                 let srv = EmbeddedHttpMcp::start_with_context(
-                    repo.clone(),
+                    Arc::clone(&repo),
                     mcp_bind,
                     mcp_advertise_url,
-                    store_ctx,
+                    tool_ctx,
                 )
                 .await?;
                 let forward_port = if mcp_advertise_url.is_none() {
@@ -690,7 +691,7 @@ pub async fn boot_agent_with_mcp(
         mcp_transport,
         mcp_bind,
         mcp_advertise_url,
-        store_ctx,
+        tool_ctx,
         config_path,
     )
     .await
@@ -741,13 +742,13 @@ fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn attach_embedded_mcp(
-    repo: &RepoContext,
+    repo: Arc<RepoContext>,
     init: &InitializeResult,
     enabled: bool,
     mode: McpTransportMode,
     bind: &str,
     advertise_url: Option<&str>,
-    store_ctx: Option<McpStoreContext>,
+    tool_ctx: McpToolContext,
     config_path: Option<&std::path::Path>,
 ) -> Result<AttachedMcp> {
     if !enabled {
@@ -767,17 +768,17 @@ pub async fn attach_embedded_mcp(
     };
 
     if use_http {
-        let srv = EmbeddedHttpMcp::start_with_context(repo.clone(), bind, advertise_url, store_ctx)
-            .await?;
+        let srv = EmbeddedHttpMcp::start_with_context(repo, bind, advertise_url, tool_ctx).await?;
         return Ok(attached_from_http(srv));
     }
 
-    let agent_label = store_ctx.as_ref().map(|c| c.agent_label.as_str());
+    let agent_label = tool_ctx.store.as_ref().map(|c| c.agent_label.as_str());
     Ok(AttachedMcp {
         servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(
-            repo,
+            &repo,
             config_path,
             agent_label,
+            &tool_ctx.refs,
         )?)],
         server: None,
         label: "stdio".to_string(),
@@ -790,6 +791,7 @@ pub fn build_embedded_mcp_descriptor(
     repo: &RepoContext,
     config_path: Option<&std::path::Path>,
     agent_label: Option<&str>,
+    refs: &RefRepoRegistry,
 ) -> Result<McpServerStdio> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
     let mut args = vec![
@@ -806,6 +808,10 @@ pub fn build_embedded_mcp_descriptor(
     {
         args.push("--agent".to_string());
         args.push(agent.to_string());
+    }
+    for (_, entry) in refs.iter() {
+        args.push("--ref".to_string());
+        args.push(format!("{}={}", entry.name, entry.context().root.display()));
     }
     Ok(McpServerStdio {
         name: "devacp-repo".to_string(),

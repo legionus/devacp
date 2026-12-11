@@ -130,7 +130,6 @@ impl RefRepoRegistry {
         Ok(Self { entries })
     }
 
-    #[cfg(test)]
     pub fn get(&self, name: &str) -> Option<&RefRepoEntry> {
         self.entries.get(name)
     }
@@ -139,7 +138,6 @@ impl RefRepoRegistry {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
 
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }

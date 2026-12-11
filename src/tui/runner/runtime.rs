@@ -4,7 +4,8 @@ use crate::acp::client::{AcpClient, AcpEvent, boot_agent_with_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
 use crate::mcp::http::EmbeddedHttpMcp;
-use crate::mcp::tools::McpStoreContext;
+use crate::mcp::tools::{McpStoreContext, McpToolContext};
+use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{LoadedSession, SessionLogger};
@@ -74,6 +75,7 @@ pub(crate) struct RuntimeManager {
     pub(crate) clipboard_command: Option<ClipboardCommand>,
     mcp_opts: TuiMcpOptions,
     pub(crate) store_ctx: Option<McpStoreContext>,
+    pub(crate) refs: Arc<RefRepoRegistry>,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -90,6 +92,7 @@ impl RuntimeManager {
         clipboard_command: Option<ClipboardCommand>,
         mcp_opts: TuiMcpOptions,
         store_ctx: Option<McpStoreContext>,
+        refs: Arc<RefRepoRegistry>,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -104,6 +107,7 @@ impl RuntimeManager {
             clipboard_command,
             mcp_opts,
             store_ctx,
+            refs,
             config_path,
             boot_tx,
             pipe_tx,
@@ -217,7 +221,10 @@ impl RuntimeManager {
         let transport = self.mcp_opts.transport;
         let bind = self.mcp_opts.bind.clone();
         let advertise_url = self.mcp_opts.advertise_url.clone();
-        let store_ctx = self.store_ctx.clone();
+        let tool_ctx = McpToolContext {
+            store: self.store_ctx.clone(),
+            refs: Arc::clone(&self.refs),
+        };
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
 
@@ -230,7 +237,7 @@ impl RuntimeManager {
                 transport,
                 &bind,
                 advertise_url.as_deref(),
-                store_ctx,
+                tool_ctx,
                 config_path.as_deref(),
             )
             .await;
@@ -259,18 +266,19 @@ pub(crate) async fn boot_repo_runtime(
     mcp_transport: McpTransportMode,
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
-    store_ctx: Option<McpStoreContext>,
+    tool_ctx: McpToolContext,
     config_path: Option<&std::path::Path>,
 ) -> std::result::Result<RepoRuntime, String> {
+    let repo_arc = Arc::new(repo.clone());
     let booted = boot_agent_with_mcp(
-        &repo,
+        repo_arc,
         &agent_label,
         preset,
         mcp_enabled,
         mcp_transport,
         mcp_bind,
         mcp_advertise_url,
-        store_ctx,
+        tool_ctx,
         config_path,
     )
     .await

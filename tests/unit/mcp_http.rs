@@ -213,20 +213,22 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
     use crate::acp::protocol::SessionUpdate;
     use crate::config::{AgentPreset, McpTransportMode};
+    use crate::mcp::tools::McpToolContext;
+    use std::sync::Arc;
 
-    let repo = RepoContext::discover(Some(std::path::Path::new("/srv/ya-agent"))).unwrap();
+    let repo = Arc::new(RepoContext::discover(Some(std::path::Path::new("/srv/ya-agent"))).unwrap());
     let preset = AgentPreset::host("opencode", vec!["acp".to_string()]);
 
     let (client, mut rx) = AcpClient::spawn(&preset, &repo.root).unwrap();
     let init = client.initialize().await.unwrap();
     let attached = attach_embedded_mcp(
-        &repo,
+        Arc::clone(&repo),
         &init,
         true,
         McpTransportMode::Auto,
         "127.0.0.1:0",
         None,
-        None,
+        McpToolContext::default(),
         None,
     )
     .await

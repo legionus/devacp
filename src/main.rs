@@ -21,7 +21,7 @@ mod validate;
 
 use crate::acp::client::{AcpEvent, boot_agent_with_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
-use crate::mcp::tools::McpStoreContext;
+use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
 use crate::repo::RepoContext;
 use crate::sessions::{
@@ -302,11 +302,15 @@ async fn main() -> Result<()> {
             init_logging(log_file.as_deref(), true)?;
             let cfg = AppConfig::load_for_repo(config.as_deref(), repo.as_deref())?;
             let cli_refs = parse_cli_refs(&refs)?;
-            let _ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
-            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
+            let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
             let store_ctx =
                 build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
-            mcp::protocol::run_mcp_stdio(repo_ctx, store_ctx).await
+            let tool_ctx = McpToolContext {
+                store: store_ctx,
+                refs: ref_registry,
+            };
+            mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await
         }
         Some(Commands::Check { common }) => {
             init_logging(None, false)?;
@@ -340,7 +344,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
     let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
-    let _ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
+    let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
     let _resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
@@ -388,6 +392,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let sess_opts = TuiSessionOptions {
         config: cfg.sessions,
         memory: cfg.memory,
+        refs: ref_registry,
         start,
         initial_mode: args.mode,
         cwd_repo,
@@ -434,7 +439,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     let resolved_env = cfg.resolve_env(common.env.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
-    let repo_ctx = RepoContext::discover(common.repo.as_deref())?;
+    let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
     let mcp_opts = common.resolve_mcp_options(&cfg.mcp);
 
     println!("Repository root : {}", repo_ctx.root.display());
@@ -472,16 +477,20 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     );
 
     let mcp_store_ctx = build_mcp_store_ctx(&cfg, &agent_label);
+    let tool_ctx = McpToolContext {
+        store: mcp_store_ctx,
+        refs: Arc::new(ref_registry),
+    };
     let booted = tokio::select! {
         res = boot_agent_with_mcp(
-            &repo_ctx,
+            Arc::clone(&repo_ctx),
             &agent_label,
             &preset,
             mcp_opts.enabled,
             mcp_opts.transport,
             &mcp_opts.bind,
             mcp_opts.advertise_url.as_deref(),
-            mcp_store_ctx,
+            tool_ctx,
             common.config.as_deref(),
         ) => res?,
         _ = wait_shutdown_signal() => {
