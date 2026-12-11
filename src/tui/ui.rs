@@ -1059,6 +1059,43 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 app.cursor_pos = Some(pos);
             }
         }
+        ActiveModal::ErrorDialog {
+            title,
+            summary,
+            details,
+            scroll,
+        } => {
+            let popup = centered_rect(82, 75, area);
+            let err_color = theme.tool_failed.color();
+            let panel_title = format!(
+                " {} (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
+                sanitize_single_line(title)
+            );
+            let inner = render_panel(frame, popup, theme, &panel_title, err_color);
+            if inner.width == 0 || inner.height == 0 {
+                return;
+            }
+            let wrap_w = inner.width as usize;
+            let mut view_lines: Vec<Line<'static>> = Vec::new();
+            let summary_style = fg_style(err_color).add_modifier(Modifier::BOLD);
+            for line in wrap_plain_lines(summary, wrap_w) {
+                view_lines.push(Line::from(Span::styled(line, summary_style)));
+            }
+            view_lines.push(Line::from(Span::styled(
+                "─".repeat(inner.width as usize),
+                fg_style(theme.divider.color()),
+            )));
+            let detail_style = fg_style(theme.tool_output.color());
+            for line in wrap_plain_lines(details, wrap_w) {
+                view_lines.push(Line::from(Span::styled(line, detail_style)));
+            }
+            let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
+            let clamped = (*scroll).min(max_scroll);
+            frame.render_widget(
+                Paragraph::new(view_lines).scroll((clamped as u16, 0)),
+                inner,
+            );
+        }
         ActiveModal::Help => {
             // Full-screen help: a floating panel would blend into the
             // bg_panel-colored index sidebar, so cover the whole screen.

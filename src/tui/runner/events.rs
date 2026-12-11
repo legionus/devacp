@@ -168,16 +168,27 @@ pub(crate) async fn handle_runtime_boot_msg(
     }
 
     match msg.result {
-        Err(err_msg) => {
+        Err(boot_err) => {
             runtime_mgr.state = RuntimeState::Error {
                 repo_root: msg.repo_root,
-                message: err_msg.clone(),
+                message: boot_err.summary.clone(),
             };
             runtime_mgr.pending_action = None;
-            app.agent_status = format!("error: {}", truncate_chars(&err_msg, 36));
-            app.index.status_flash = Some(format!("Agent startup failed: {err_msg}"));
-            app.items
-                .push(ChatItem::SystemNotice(format!("Failed to start ACP agent: {err_msg}")));
+            app.agent_status = format!("error: {}", truncate_chars(&boot_err.summary, 36));
+            app.index.status_flash = Some(format!(
+                "Agent startup failed: {}",
+                truncate_chars(&boot_err.summary, 72)
+            ));
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to start ACP agent: {}",
+                boot_err.summary
+            )));
+            app.modal = Some(ActiveModal::ErrorDialog {
+                title: "Agent Startup Failed".to_string(),
+                summary: boot_err.summary,
+                details: boot_err.details,
+                scroll: 0,
+            });
         }
         Ok(rt) => {
             runtime_mgr.state = RuntimeState::Ready(Box::new(rt));

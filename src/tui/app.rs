@@ -196,6 +196,12 @@ pub enum ActiveModal {
         scroll: usize,
     },
     MemoryEditor(MemoryEditorState),
+    ErrorDialog {
+        title: String,
+        summary: String,
+        details: String,
+        scroll: usize,
+    },
     Help,
 }
 

@@ -391,3 +391,16 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     ));
     drop(preserved);
 }
+
+#[test]
+fn runtime_boot_error_splits_summary_and_strips_ansi_details() {
+    use super::runtime::RuntimeBootError;
+
+    let raw = anyhow::anyhow!(
+        "\x1b[31minitialize failed\x1b[0m: connection closed\n\nAgent stderr:\n\x1b[33mline one\x1b[0m\nline two"
+    );
+    let parsed = RuntimeBootError::from_error(raw);
+    assert_eq!(parsed.summary, "initialize failed: connection closed");
+    assert!(!parsed.details.contains('\x1b'));
+    assert!(parsed.details.contains("Agent stderr:\nline one\nline two"));
+}

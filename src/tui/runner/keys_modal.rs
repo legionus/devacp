@@ -349,6 +349,21 @@ pub(crate) async fn handle_modal_key(
             }
             app.modal = Some(modal);
         }
+        ActiveModal::ErrorDialog { scroll, .. } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+                KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => *scroll = usize::MAX,
+                _ => {}
+            }
+            app.modal = Some(modal);
+        }
     }
     None
 }

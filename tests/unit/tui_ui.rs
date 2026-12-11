@@ -1369,3 +1369,40 @@ fn scroll_with_wide_emoji_headings_keeps_geometry_stable() {
     }
     assert!(found_warning, "bottom of transcript should show warning section");
 }
+
+#[test]
+fn renders_scrollable_error_dialog_with_summary_and_multiline_details() {
+    let (_tmp, mut app) = make_test_app();
+    let details = (1..=30)
+        .map(|i| format!("stderr line {i}: detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.modal = Some(ActiveModal::ErrorDialog {
+        title: "Agent Startup Failed".into(),
+        summary: "initialize failed: ACP agent closed connection".into(),
+        details,
+        scroll: 0,
+    });
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let top_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(top_text.contains("Agent Startup Failed"));
+    assert!(top_text.contains("initialize failed: ACP agent closed connection"));
+    assert!(top_text.contains("stderr line 1: detail"));
+
+    // End scroll sentinel clamps cleanly to the bottom lines without panicking.
+    if let Some(ActiveModal::ErrorDialog { scroll, .. }) = app.modal.as_mut() {
+        *scroll = usize::MAX;
+    }
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let bot_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(bot_text.contains("stderr line 30: detail"));
+}

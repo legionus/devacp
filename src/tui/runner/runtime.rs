@@ -10,7 +10,7 @@ use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::sanitize::sanitize_single_line;
+use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger};
 use crate::tui::app::{AppState, ChatFocus};
 use crate::tui::runner::PendingChatAction;
@@ -72,10 +72,28 @@ pub(crate) enum RuntimeState {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuntimeBootError {
+    pub(crate) summary: String,
+    pub(crate) details: String,
+}
+
+impl RuntimeBootError {
+    pub(crate) fn from_error(err: anyhow::Error) -> Self {
+        let details = sanitize_terminal_text(&format!("{err:#}"));
+        let summary = details
+            .lines()
+            .map(sanitize_single_line)
+            .find(|l| !l.is_empty())
+            .unwrap_or_else(|| "Agent failed to start".to_string());
+        Self { summary, details }
+    }
+}
+
 pub(crate) struct RuntimeBootMsg {
     pub(crate) generation: u64,
     pub(crate) repo_root: PathBuf,
-    pub(crate) result: std::result::Result<RepoRuntime, String>,
+    pub(crate) result: std::result::Result<RepoRuntime, RuntimeBootError>,
 }
 
 pub(crate) struct PipeDoneMsg {
@@ -438,7 +456,7 @@ pub(crate) async fn boot_repo_runtime(
     env_cfg: Option<(String, Arc<EnvConfig>)>,
     config_path: Option<&std::path::Path>,
     preserved: Option<PreservedRepoInfra>,
-) -> std::result::Result<RepoRuntime, String> {
+) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
     let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session) = match preserved {
         Some(p) => (
@@ -479,7 +497,7 @@ pub(crate) async fn boot_repo_runtime(
         existing_mcp,
     )
     .await
-    .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
+    .map_err(RuntimeBootError::from_error)?;
 
     Ok(RepoRuntime {
         repo,

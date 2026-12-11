@@ -19,7 +19,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -593,12 +593,13 @@ async fn shutdown_opt_server(srv: Option<EmbeddedHttpMcp>) {
 async fn spawn_and_initialize_spec(
     spec: &AgentLaunchSpec,
 ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<AcpEvent>, InitializeResult)> {
-    let (client, event_rx) = AcpClient::spawn_spec(spec)?;
+    let (client, mut event_rx) = AcpClient::spawn_spec(spec)?;
     match client.initialize().await {
         Ok(init) => Ok((client, event_rx, init)),
         Err(err) => {
+            let stderr_tail = drain_recent_stderr(&mut event_rx);
             client.shutdown().await;
-            Err(err)
+            Err(append_stderr_context(err, &stderr_tail))
         }
     }
 }
@@ -817,6 +818,31 @@ pub async fn boot_agent_reusing_mcp(
     })
 }
 
+const MAX_STDERR_CONTEXT_LINES: usize = 40;
+
+fn drain_recent_stderr(rx: &mut mpsc::UnboundedReceiver<AcpEvent>) -> Vec<String> {
+    let mut lines = VecDeque::with_capacity(MAX_STDERR_CONTEXT_LINES);
+    while let Ok(ev) = rx.try_recv() {
+        if let AcpEvent::StderrLine(line) = ev {
+            let clean = crate::sanitize::sanitize_single_line(&line);
+            if !clean.is_empty() {
+                if lines.len() >= MAX_STDERR_CONTEXT_LINES {
+                    lines.pop_front();
+                }
+                lines.push_back(clean);
+            }
+        }
+    }
+    lines.into_iter().collect()
+}
+
+fn append_stderr_context(err: anyhow::Error, stderr_lines: &[String]) -> anyhow::Error {
+    if stderr_lines.is_empty() {
+        err
+    } else {
+        anyhow!("{err:#}\n\nAgent stderr:\n{}", stderr_lines.join("\n"))
+    }
+}
 pub struct AttachedMcp {
     pub servers: Vec<McpServerConfig>,
     pub server: Option<EmbeddedHttpMcp>,
