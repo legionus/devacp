@@ -11,5 +11,6 @@ pub mod render_pipeline;
 pub mod runner;
 pub mod slash_complete;
 pub mod syntax;
+pub mod text_width;
 pub mod transcript_cache;
 pub mod ui;

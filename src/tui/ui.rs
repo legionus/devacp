@@ -12,6 +12,9 @@ use crate::tui::app::{
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::markdown::render_markdown_lines;
+pub(super) use crate::tui::text_width::{
+    count_wrapped_lines, cursor_xy, display_width, wrap_plain_lines,
+};
 use crate::tui::transcript_cache::CachedBlock;
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
@@ -707,7 +710,7 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) -> Option<(u16, u
 fn spans_width(spans: &[Span<'_>]) -> u16 {
     let total: usize = spans
         .iter()
-        .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+        .map(|s| display_width(s.content.as_ref()))
         .sum();
     u16::try_from(total).unwrap_or(u16::MAX)
 }
@@ -1521,72 +1524,6 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(v[1])[1]
-}
-
-fn count_wrapped_lines(text: &str, width: usize) -> usize {
-    let w = width.max(1);
-    let mut lines = 1usize;
-    let mut x = 0usize;
-    for ch in text.chars() {
-        if ch == '\n' {
-            lines += 1;
-            x = 0;
-            continue;
-        }
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-        if x + cw > w {
-            lines += 1;
-            x = 0;
-        }
-        x += cw;
-    }
-    lines
-}
-
-fn cursor_xy(text: &str, cursor_chars: usize, width: usize) -> (usize, usize) {
-    let w = width.max(1);
-    let mut x = 0usize;
-    let mut y = 0usize;
-    for ch in text.chars().take(cursor_chars) {
-        if ch == '\n' {
-            x = 0;
-            y += 1;
-            continue;
-        }
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-        if x + cw > w {
-            x = 0;
-            y += 1;
-        }
-        x += cw;
-    }
-    (x, y)
-}
-
-pub(super) fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
-    let w = width.max(10);
-    let mut result = Vec::new();
-    for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            result.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        let mut cur_w = 0usize;
-        for ch in raw_line.chars() {
-            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-            if cur_w + cw > w && !current.is_empty() {
-                result.push(std::mem::take(&mut current));
-                cur_w = 0;
-            }
-            current.push(ch);
-            cur_w += cw;
-        }
-        if !current.is_empty() {
-            result.push(current);
-        }
-    }
-    result
 }
 
 fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {

@@ -143,3 +143,34 @@ fn hello() {}
     );
     assert!(extract_last_code_block("no code block here").is_none());
 }
+
+#[test]
+fn wraps_vs16_emoji_headings_paragraphs_and_code_at_grapheme_width() {
+    let max_w = 24usize;
+    let md = "\
+## 🏗️ Архитектура 🏗️ системы ⚠️⚠️
+
+- ⚠️ Предупреждение⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️ длинное
+
+⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️
+
+```text
+⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️
+```";
+
+    let out = render_to_strings(md, max_w);
+    // Every output line starts with 2-column gutter (`"  "`), so total width <= max_w + 2.
+    for line in &out {
+        assert!(
+            UnicodeWidthStr::width(line.as_str()) <= max_w + 2,
+            "wrapped line exceeded budget ({max_w}+2): {} -> {line:?}",
+            UnicodeWidthStr::width(line.as_str())
+        );
+        // VS16 variation selector U+FE0F must never be orphaned at the start of content.
+        let content = line.strip_prefix("  ").unwrap_or(line);
+        assert!(
+            !content.starts_with('\u{fe0f}'),
+            "orphaned VS16 variation selector in {line:?}"
+        );
+    }
+}

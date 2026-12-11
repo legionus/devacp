@@ -41,6 +41,7 @@ tree-sitter-javascript = "0.25"
 tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
+unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]

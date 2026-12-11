@@ -3,13 +3,15 @@
 use crate::status_bar::fg_style;
 use crate::theme::Theme;
 use crate::tui::syntax::{highlight_code_block, style_for_token};
-use crate::tui::ui::{gutter_line, wrap_plain_lines};
+use crate::tui::text_width::{display_width, grapheme_width, is_whitespace_grapheme, wrap_plain_lines};
+use crate::tui::ui::gutter_line;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// Render GFM Markdown `text` into left-guttered terminal `Line`s wrapped to `width`.
 pub fn render_markdown_lines(text: &str, width: usize, theme: &Theme, out: &mut Vec<Line<'static>>) {
@@ -637,7 +639,7 @@ impl<'a> MdRenderer<'a> {
 fn spans_display_width(spans: &[Span<'_>]) -> usize {
     spans
         .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .map(|s| display_width(s.content.as_ref()))
         .sum()
 }
 
@@ -676,8 +678,8 @@ fn tokenize_for_wrap(spans: &[Span<'static>]) -> Vec<WrapToken> {
     for span in spans {
         let mut piece = String::new();
         let mut piece_w = 0usize;
-        for ch in span.content.chars() {
-            if ch.is_whitespace() {
+        for g in span.content.graphemes(true) {
+            if is_whitespace_grapheme(g) {
                 if !piece.is_empty() {
                     cur_word.push((std::mem::take(&mut piece), span.style));
                     cur_word_w += piece_w;
@@ -688,8 +690,8 @@ fn tokenize_for_wrap(spans: &[Span<'static>]) -> Vec<WrapToken> {
                     tokens.push(WrapToken::Space);
                 }
             } else {
-                piece.push(ch);
-                piece_w += UnicodeWidthChar::width(ch).unwrap_or(0);
+                piece.push_str(g);
+                piece_w += grapheme_width(g);
             }
         }
         if !piece.is_empty() {
@@ -753,17 +755,17 @@ fn wrap_styled_spans(
                         cur_w = 0;
                     }
                     for (txt, st) in pieces {
-                        for ch in txt.chars() {
-                            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-                            if cur_w + cw > max_w && cur_w > 0 {
+                        for g in txt.graphemes(true) {
+                            let gw = grapheme_width(g);
+                            if cur_w + gw > max_w && cur_w > 0 {
                                 lines.push(Vec::new());
                                 cur_w = 0;
                             }
                             append_merged_span(
                                 lines.last_mut().expect("non-empty"),
-                                Span::styled(ch.to_string(), st),
+                                Span::styled(g.to_string(), st),
                             );
-                            cur_w += cw;
+                            cur_w += gw;
                         }
                     }
                 }
@@ -784,8 +786,8 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
     let mut cur_w = 0usize;
 
     for (text, style) in segments {
-        for ch in text.chars() {
-            if ch == '\t' {
+        for g in text.graphemes(true) {
+            if g == "\t" {
                 for _ in 0..4 {
                     if cur_w + 1 > max_w && cur_w > 0 {
                         lines.push(Vec::new());
@@ -799,16 +801,16 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
                 }
                 continue;
             }
-            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if cur_w + cw > max_w && cur_w > 0 {
+            let gw = grapheme_width(g);
+            if cur_w + gw > max_w && cur_w > 0 {
                 lines.push(Vec::new());
                 cur_w = 0;
             }
             append_merged_span(
                 lines.last_mut().expect("non-empty"),
-                Span::styled(ch.to_string(), *style),
+                Span::styled(g.to_string(), *style),
             );
-            cur_w += cw;
+            cur_w += gw;
         }
     }
 
