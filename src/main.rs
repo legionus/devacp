@@ -12,8 +12,10 @@ mod sanitize;
 mod sessions;
 mod status_bar;
 mod theme;
+mod toml_merge;
 mod tui;
 mod util;
+mod validate;
 
 use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
@@ -282,7 +284,7 @@ async fn main() -> Result<()> {
             log_file,
         }) => {
             init_logging(log_file.as_deref(), true)?;
-            let cfg = AppConfig::load(config.as_deref())?;
+            let cfg = AppConfig::load_for_repo(config.as_deref(), repo.as_deref())?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
             let store_ctx =
                 build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
@@ -318,7 +320,7 @@ async fn main() -> Result<()> {
 
 async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
-    let cfg = AppConfig::load(args.common.config.as_deref())?;
+    let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
@@ -405,7 +407,7 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
 }
 
 async fn run_check(common: CommonAgentArgs) -> Result<()> {
-    let cfg = AppConfig::load(common.config.as_deref())?;
+    let cfg = AppConfig::load_for_repo(common.config.as_deref(), common.repo.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
     let repo_ctx = RepoContext::discover(common.repo.as_deref())?;

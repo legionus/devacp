@@ -3,7 +3,9 @@
 use crate::keybindings::KeyBindings;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
+use crate::validate::{resolve_relative_path, validate_no_control_chars};
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -177,10 +179,8 @@ impl ClipboardCommand {
         if parts.is_empty() {
             return Err(anyhow!("Clipboard command cannot be empty"));
         }
-        if parts.iter().any(|p| p.chars().any(char::is_control)) {
-            return Err(anyhow!(
-                "Clipboard command contains disallowed control characters"
-            ));
+        for part in &parts {
+            validate_no_control_chars(part, "Clipboard command")?;
         }
         let program = parts.remove(0);
         if program.trim().is_empty() {
@@ -338,54 +338,92 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Load configuration from explicit path, `./devacp.toml`, or XDG config directory.
-    /// Falls back to built-in defaults if no config file exists.
+    /// Load configuration from explicit path, or layer global XDG config with
+    /// project `.devacp.toml` / `devacp.toml` in CWD.
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
+        Self::load_for_repo(explicit_path, None)
+    }
+
+    /// Load configuration from explicit path, or layer global XDG config with
+    /// project `.devacp.toml` and `devacp.toml` in `repo_dir` (or CWD if `None`).
+    pub fn load_for_repo(explicit_path: Option<&Path>, repo_dir: Option<&Path>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::from_file(path);
         }
 
-        let local_path = PathBuf::from("devacp.toml");
-        if local_path.is_file() {
-            return Self::from_file(&local_path);
-        }
-
+        let mut layers: Vec<PathBuf> = Vec::new();
         if let Some(xdg_path) = Self::xdg_config_path()
             && xdg_path.is_file()
         {
-            return Self::from_file(&xdg_path);
+            layers.push(xdg_path);
         }
 
-        Ok(Self::default())
+        let project_dir = match repo_dir {
+            Some(p) if p.is_file() => p.parent().unwrap_or(p),
+            Some(p) => p,
+            None => Path::new("."),
+        };
+        for name in [".devacp.toml", "devacp.toml"] {
+            let candidate = project_dir.join(name);
+            if candidate.is_file() {
+                layers.push(candidate);
+            }
+        }
+
+        let layer_refs: Vec<&Path> = layers.iter().map(PathBuf::as_path).collect();
+        Self::load_with_layers(&layer_refs)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
-        let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-        let mut parsed: AppConfig = toml::from_str(&raw)
-            .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+        Self::load_with_layers(&[path])
+    }
+
+    /// Load and merge configuration files in ascending precedence order.
+    pub fn load_with_layers(paths: &[&Path]) -> Result<Self> {
+        if paths.is_empty() {
+            return Ok(Self::default());
+        }
+
+        let mut merged = toml::Table::new();
+        for path in paths {
+            let mut table = {
+                let raw = std::fs::read_to_string(path)
+                    .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+                toml::from_str::<toml::Table>(&raw)
+                    .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?
+            };
+            resolve_layer_paths(&mut table, path.parent());
+            merge_toml_tables(&mut merged, table);
+        }
+
+        let mut parsed: AppConfig = toml::Value::Table(merged)
+            .try_into()
+            .with_context(|| {
+                let last = paths.last().map(|p| p.display().to_string()).unwrap_or_default();
+                format!("Failed to decode merged TOML config ({last})")
+            })?;
+        let display_path = paths.last().map(|p| p.display().to_string()).unwrap_or_default();
         parsed
             .keybindings
             .validate()
-            .with_context(|| format!("Invalid keybindings in config: {}", path.display()))?;
+            .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
 
         // Merge missing built-in presets so partial configs still have standard agents available.
         for (k, v) in default_agents() {
             parsed.agents.entry(k).or_insert(v);
         }
-        Self::apply_theme_file(&mut parsed, Some(path))?;
+        Self::apply_theme_file(&mut parsed, paths)?;
         Ok(parsed)
     }
 
     /// Resolve and apply the theme file: explicit `theme_file` first, then
-    /// auto-discovery next to the config file or in the XDG config directory.
-    /// Keys present in the theme file override inline `[theme]` values; keys
-    /// missing everywhere fall back to the built-in Catppuccin Muted palette.
-    fn apply_theme_file(parsed: &mut AppConfig, config_path: Option<&Path>) -> Result<()> {
-        let base_dir = config_path.and_then(Path::parent);
+    /// auto-discovery next to the config layers (highest precedence first) or
+    /// in the XDG config directory.
+    fn apply_theme_file(parsed: &mut AppConfig, config_paths: &[&Path]) -> Result<()> {
+        let last_base_dir = config_paths.last().and_then(|p| p.parent());
 
         if let Some(theme_file) = parsed.theme_file.as_ref() {
-            let resolved = resolve_relative(theme_file, base_dir);
+            let resolved = resolve_relative_path(theme_file, last_base_dir);
             let raw = std::fs::read_to_string(&resolved).with_context(|| {
                 format!("Failed to read theme file: {}", resolved.display())
             })?;
@@ -395,12 +433,16 @@ impl AppConfig {
             return Ok(());
         }
 
-        // Auto-discovery: theme.toml next to the config file, then XDG.
-        let candidates = [
-            base_dir.map(|dir| dir.join("theme.toml")),
-            Self::xdg_theme_path(),
-        ];
-        for candidate in candidates.into_iter().flatten() {
+        // Auto-discovery: theme.toml next to config layers (highest precedence first), then XDG.
+        let mut candidates: Vec<PathBuf> = config_paths
+            .iter()
+            .rev()
+            .filter_map(|p| p.parent().map(|dir| dir.join("theme.toml")))
+            .collect();
+        if let Some(xdg) = Self::xdg_theme_path() {
+            candidates.push(xdg);
+        }
+        for candidate in candidates {
             if !candidate.is_file() {
                 continue;
             }
@@ -463,11 +505,14 @@ impl AppConfig {
     }
 }
 
-/// Resolve a possibly-relative path against `base_dir` (config file directory).
-fn resolve_relative(path: &Path, base_dir: Option<&Path>) -> PathBuf {
-    match base_dir {
-        Some(dir) if !path.is_absolute() => dir.join(path),
-        _ => path.to_path_buf(),
+/// Resolve layer-local relative paths in a parsed TOML config table before merging
+/// it with other layers.
+fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
+    if let Some(toml::Value::String(theme_file)) = table.get_mut("theme_file")
+        && !theme_file.trim().is_empty()
+    {
+        let resolved = resolve_relative_path(Path::new(theme_file.as_str()), base_dir);
+        *theme_file = resolved.to_string_lossy().into_owned();
     }
 }
 
@@ -543,18 +588,15 @@ pub fn split_shell_words(input: &str) -> Result<Vec<String>> {
 
 /// Parse a command string into `(program, args)` while rejecting control characters and empty input.
 pub fn parse_command_words(raw: &str, label: &str) -> Result<(String, Vec<String>)> {
-    if raw.chars().any(char::is_control) {
-        return Err(anyhow!("{label} contains disallowed control characters"));
-    }
+    validate_no_control_chars(raw, label)?;
     let mut words = split_shell_words(raw.trim())?;
     if words.is_empty() || words[0].is_empty() {
         return Err(anyhow!("{label} is empty"));
     }
     let program = words.remove(0);
-    if program.chars().any(char::is_control)
-        || words.iter().any(|arg| arg.chars().any(char::is_control))
-    {
-        return Err(anyhow!("{label} contains disallowed control characters"));
+    validate_no_control_chars(&program, label)?;
+    for arg in &words {
+        validate_no_control_chars(arg, label)?;
     }
     Ok((program, words))
 }

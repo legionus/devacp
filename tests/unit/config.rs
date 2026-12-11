@@ -427,3 +427,86 @@ fn parses_clipboard_command_as_string_or_array_and_rejects_invalid() {
         );
     }
 }
+
+#[test]
+fn layers_global_and_project_configs_with_relative_theme_files() {
+    let global_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+
+    let global_theme = global_dir.path().join("global-theme.toml");
+    std::fs::write(&global_theme, "prompt_gutter = \"#112233\"\n").unwrap();
+
+    let global_cfg = global_dir.path().join("config.toml");
+    std::fs::write(
+        &global_cfg,
+        r#"
+default_agent = "agy"
+theme_file = "global-theme.toml"
+
+[mcp]
+max_search_matches = 25
+max_tree_entries = 150
+
+[keybindings]
+help = "F2"
+
+[agents.global_custom]
+command = "global-agent"
+args = ["--acp"]
+"#,
+    )
+    .unwrap();
+
+    let dot_devacp = project_dir.path().join(".devacp.toml");
+    std::fs::write(
+        &dot_devacp,
+        r#"
+default_agent = "opencode"
+
+[mcp]
+max_search_matches = 40
+"#,
+    )
+    .unwrap();
+
+    let devacp_toml = project_dir.path().join("devacp.toml");
+    std::fs::write(
+        &devacp_toml,
+        r#"
+[mcp]
+max_search_matches = 12
+"#,
+    )
+    .unwrap();
+
+    // Global theme_file remains resolved against global_dir even when project layers merge on top.
+    let merged = AppConfig::load_with_layers(&[&global_cfg, &dot_devacp, &devacp_toml]).unwrap();
+    assert_eq!(merged.default_agent, "opencode");
+    assert_eq!(merged.mcp.max_search_matches, 12);
+    assert_eq!(merged.mcp.max_tree_entries, 150);
+    assert_eq!(merged.keybindings.help.display_joined(), "F2");
+    assert!(merged.agents.contains_key("global_custom"));
+    assert!(merged.agents.contains_key("agy"));
+    assert_eq!(
+        merged.theme.prompt_gutter,
+        crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x11, 0x22, 0x33))
+    );
+
+    // Project theme_file overrides global theme_file and resolves relative to project_dir.
+    let project_theme = project_dir.path().join("proj-theme.toml");
+    std::fs::write(&project_theme, "prompt_gutter = \"#445566\"\n").unwrap();
+    std::fs::write(
+        &devacp_toml,
+        r#"
+theme_file = "proj-theme.toml"
+"#,
+    )
+    .unwrap();
+
+    let merged_proj_theme =
+        AppConfig::load_with_layers(&[&global_cfg, &dot_devacp, &devacp_toml]).unwrap();
+    assert_eq!(
+        merged_proj_theme.theme.prompt_gutter,
+        crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x44, 0x55, 0x66))
+    );
+}
