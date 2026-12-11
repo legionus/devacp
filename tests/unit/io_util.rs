@@ -38,3 +38,20 @@ fn sync_bounded_line_reads_normal_and_drains_oversized() {
     );
     assert_eq!(read_bounded_line_sync(&mut reader, 10).unwrap(), None);
 }
+
+#[tokio::test]
+async fn bounded_stream_caps_bytes_and_flags_truncation() {
+    let exact = b"1234567890";
+    let (bytes, truncated) = read_bounded_stream(&mut &exact[..], 10).await.unwrap();
+    assert_eq!(bytes, b"1234567890");
+    assert!(!truncated);
+
+    let big = vec![b'x'; 20_000];
+    let (bytes, truncated) = read_bounded_stream(&mut &big[..], 100).await.unwrap();
+    assert_eq!(bytes.len(), 100);
+    assert!(truncated);
+
+    let (bytes_zero, truncated_zero) = read_bounded_stream(&mut &exact[..], 0).await.unwrap();
+    assert!(bytes_zero.is_empty());
+    assert!(truncated_zero);
+}

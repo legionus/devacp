@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use std::fmt;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt};
 
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -119,6 +119,32 @@ pub fn read_bounded_line_sync<R: std::io::BufRead>(
             buf.extend_from_slice(available);
         }
         reader.consume(avail_len);
+    }
+}
+
+/// Read an entire `AsyncRead` stream into memory, keeping at most `max_bytes`
+/// and draining any remaining bytes without buffering them. Returns `(bytes, truncated)`.
+pub async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok((out, truncated));
+        }
+        let remaining = max_bytes.saturating_sub(out.len());
+        let take = n.min(remaining);
+        if take > 0 {
+            out.extend_from_slice(&chunk[..take]);
+        }
+        if take < n {
+            truncated = true;
+        }
     }
 }
 

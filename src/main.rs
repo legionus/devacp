@@ -4,6 +4,7 @@
 
 mod acp;
 mod config;
+mod env;
 mod io_util;
 mod keybindings;
 mod mcp;
@@ -89,6 +90,10 @@ struct CommonAgentArgs {
     /// Attach read-only reference repository (repeatable, format: NAME=PATH)
     #[arg(long = "ref", value_name = "NAME=PATH")]
     refs: Vec<String>,
+
+    /// Reproducible build/test environment preset name from [envs.*]
+    #[arg(long = "env", value_name = "NAME")]
+    env: Option<String>,
 }
 
 impl CommonAgentArgs {
@@ -336,6 +341,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let _ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
+    let _resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
@@ -425,6 +431,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     let cfg = AppConfig::load_for_repo(common.config.as_deref(), common.repo.as_deref())?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
+    let resolved_env = cfg.resolve_env(common.env.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
     let repo_ctx = RepoContext::discover(common.repo.as_deref())?;
@@ -453,6 +460,9 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
                 desc_suffix
             );
         }
+    }
+    if let Some((env_name, env_cfg)) = &resolved_env {
+        println!("Environment     : {} ({})", env_name, env_cfg.driver.as_str());
     }
     println!(
         "Agent preset    : {} ({} {})",

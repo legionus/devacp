@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::refs::RefRepoConfig;
+use std::collections::BTreeMap;
+
+fn base_podman_env() -> EnvConfig {
+    EnvConfig {
+        driver: EnvDriverKind::Podman,
+        image: Some("localhost/linux-dev:clang-19".into()),
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    }
+}
+
+#[test]
+fn validates_env_configs_per_driver() {
+    assert!(base_podman_env().validate("linux-clang").is_ok());
+
+    let attach_podman = EnvConfig {
+        driver: EnvDriverKind::Podman,
+        image: None,
+        container: Some("devacp-linux-box".into()),
+        ..base_podman_env()
+    };
+    assert!(attach_podman.validate("attach").is_ok());
+
+    let ssh_ok = EnvConfig {
+        driver: EnvDriverKind::Ssh,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: Some("kernel-devbox".into()),
+        workdir: Some("/src/linux".into()),
+        env: HashMap::new(),
+    };
+    assert!(ssh_ok.validate("qemu-vm").is_ok());
+
+    let local_ok = EnvConfig {
+        driver: EnvDriverKind::Local,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    };
+    assert!(local_ok.validate("host").is_ok());
+
+    // Invalid Podman combinations
+    let missing_img_and_container = EnvConfig {
+        image: None,
+        container: None,
+        ..base_podman_env()
+    };
+    assert!(missing_img_and_container.validate("bad").is_err());
+
+    let both_img_and_container = EnvConfig {
+        image: Some("img:1".into()),
+        container: Some("cont1".into()),
+        ..base_podman_env()
+    };
+    assert!(both_img_and_container.validate("bad").is_err());
+
+    let podman_bad_image = EnvConfig {
+        image: Some("-v/etc:/etc".into()),
+        ..base_podman_env()
+    };
+    assert!(podman_bad_image.validate("bad").is_err());
+
+    let podman_bad_cache = EnvConfig {
+        cache_dirs: vec![EnvCacheMount {
+            host: PathBuf::from("/tmp/ccache"),
+            container: PathBuf::from("relative/cache"),
+            read_only: false,
+        }],
+        ..base_podman_env()
+    };
+    assert!(podman_bad_cache.validate("bad").is_err());
+
+    let podman_colon_host = EnvConfig {
+        build_dir: Some(PathBuf::from("/tmp/out:rw")),
+        ..base_podman_env()
+    };
+    assert!(podman_colon_host.validate("bad").is_err());
+
+    // Invalid SSH combinations
+    let ssh_missing_host = EnvConfig {
+        host: None,
+        ..ssh_ok.clone()
+    };
+    assert!(ssh_missing_host.validate("bad").is_err());
+
+    let ssh_flag_host = EnvConfig {
+        host: Some("-oProxyCommand=evil".into()),
+        ..ssh_ok.clone()
+    };
+    assert!(ssh_flag_host.validate("bad").is_err());
+
+    let ssh_with_podman_field = EnvConfig {
+        image: Some("img".into()),
+        ..ssh_ok
+    };
+    assert!(ssh_with_podman_field.validate("bad").is_err());
+
+    // Invalid Local combination
+    let local_with_network = EnvConfig {
+        network: Some("none".into()),
+        ..local_ok
+    };
+    assert!(local_with_network.validate("bad").is_err());
+}
+
+#[test]
+fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
+    let repo_dir = tempfile::tempdir().unwrap();
+    let build_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let ref_mounted = tempfile::tempdir().unwrap();
+    let ref_mcp_only = tempfile::tempdir().unwrap();
+
+    let repo = RepoContext::discover(Some(repo_dir.path())).unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "linux".into(),
+        RefRepoConfig {
+            path: ref_mounted.path().to_path_buf(),
+            description: None,
+            mount_in_env: true,
+        },
+    );
+    ref_cfgs.insert(
+        "xkbcommon".into(),
+        RefRepoConfig {
+            path: ref_mcp_only.path().to_path_buf(),
+            description: None,
+            mount_in_env: false,
+        },
+    );
+    let refs = RefRepoRegistry::build(&ref_cfgs, &[]).unwrap();
+
+    let mut cfg = base_podman_env();
+    cfg.mount = EnvMountMode::Ro;
+    cfg.build_dir = Some(build_dir.path().to_path_buf());
+    cfg.cache_dirs.push(EnvCacheMount {
+        host: cache_dir.path().to_path_buf(),
+        container: PathBuf::from("/ccache"),
+        read_only: false,
+    });
+    cfg.env.insert("LLVM".into(), "1".into());
+
+    let start_args = podman::build_start_args("devacp-env-test", &cfg, &repo, &refs).unwrap();
+    assert!(start_args.windows(2).any(|w| w == ["--network", "none"]));
+    assert!(
+        start_args
+            .iter()
+            .any(|a| a == &format!("{}:/work:ro", repo.root.display()))
+    );
+    assert!(
+        start_args
+            .iter()
+            .any(|a| a == &format!("{}:/build:rw", build_dir.path().display()))
+    );
+    assert!(
+        start_args
+            .iter()
+            .any(|a| a == &format!("{}:/ccache:rw", cache_dir.path().display()))
+    );
+    let ref_linux_root = std::fs::canonicalize(ref_mounted.path()).unwrap();
+    let ref_xkb_root = std::fs::canonicalize(ref_mcp_only.path()).unwrap();
+    assert!(
+        start_args
+            .iter()
+            .any(|a| a == &format!("{}:/refs/linux:ro", ref_linux_root.display()))
+    );
+    assert!(
+        !start_args
+            .iter()
+            .any(|a| a.contains(&ref_xkb_root.display().to_string()))
+    );
+    assert!(start_args.windows(2).any(|w| w == ["-e", "LLVM=1"]));
+    assert!(!start_args.iter().any(|a| a.contains(".ssh") || a.contains(".gnupg")));
+
+    let exec_args = podman::build_exec_args(
+        "devacp-env-test",
+        &cfg,
+        Some(Path::new("tools/testing")),
+        &["make".into(), "-j4".into()],
+    );
+    assert_eq!(
+        exec_args,
+        vec![
+            "exec",
+            "-w",
+            "/work/tools/testing",
+            "-e",
+            "LLVM=1",
+            "devacp-env-test",
+            "make",
+            "-j4",
+        ]
+    );
+}
+
+#[test]
+fn ssh_args_quote_shell_metacharacters_safely() {
+    assert_eq!(ssh::posix_shell_quote("a'b"), "'a'\\''b'");
+    assert_eq!(ssh::posix_shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
+
+    let mut env = HashMap::new();
+    env.insert("ARCH".into(), "arm64".into());
+    let cfg = EnvConfig {
+        driver: EnvDriverKind::Ssh,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: Some("devbox".into()),
+        workdir: Some("/src/my linux".into()),
+        env,
+    };
+
+    let args = ssh::build_ssh_args(
+        &cfg,
+        Some(Path::new("sub/dir")),
+        &["make".into(), "O=/tmp/a'b;id".into()],
+    )
+    .unwrap();
+    assert_eq!(&args[..4], &["-o", "BatchMode=yes", "--", "devbox"]);
+    assert_eq!(
+        args[4],
+        "export ARCH='arm64' && cd -- '/src/my linux/sub/dir' && exec 'make' 'O=/tmp/a'\\''b;id'"
+    );
+}
+
+#[tokio::test]
+async fn local_env_session_executes_bounds_output_enforces_timeout_and_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+
+    let repo = Arc::new(RepoContext::discover(Some(dir.path())).unwrap());
+    let refs = Arc::new(RefRepoRegistry::default());
+    let mut env_map = HashMap::new();
+    env_map.insert("DEVACP_ENV_TEST".into(), "ok123".into());
+    let cfg = Arc::new(EnvConfig {
+        driver: EnvDriverKind::Local,
+        image: None,
+        container: None,
+        mount: EnvMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: env_map,
+    });
+
+    let mut session = EnvSession::new("local".into(), cfg, repo, refs);
+    assert!(!session.is_running());
+
+    // Normal execution in relative subdir with injected env var.
+    let argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "pwd; printf '%s' \"$DEVACP_ENV_TEST\"".into(),
+    ];
+    let out = session
+        .exec(ExecRequest {
+            argv: &argv,
+            rel_cwd: Some(Path::new("sub")),
+            timeout: Duration::from_secs(5),
+            max_output_bytes: 4096,
+        })
+        .await
+        .unwrap();
+    assert!(session.is_running());
+    assert_eq!(out.exit_code, Some(0));
+    assert!(!out.timed_out);
+    assert!(!out.truncated);
+    assert!(out.stdout.contains(&sub.file_name().unwrap().to_string_lossy().into_owned()));
+    assert!(out.stdout.ends_with("ok123"));
+
+    // Non-zero exit code is captured cleanly.
+    let fail_argv = vec!["/bin/sh".into(), "-c".into(), "echo err >&2; exit 7".into()];
+    let fail_out = session
+        .exec(ExecRequest {
+            argv: &fail_argv,
+            rel_cwd: None,
+            timeout: Duration::from_secs(5),
+            max_output_bytes: 4096,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fail_out.exit_code, Some(7));
+    assert_eq!(fail_out.stderr.trim(), "err");
+
+    // Rejects traversal and .git/ working directories.
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &["true".into()],
+                rel_cwd: Some(Path::new("../outside")),
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 4096,
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &["true".into()],
+                rel_cwd: Some(Path::new(".git")),
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 4096,
+            })
+            .await
+            .is_err()
+    );
+
+    // Output truncation caps buffered bytes.
+    let flood_argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "head -c 20000 /dev/zero | tr '\\0' 'A'".into(),
+    ];
+    let flood_out = session
+        .exec(ExecRequest {
+            argv: &flood_argv,
+            rel_cwd: None,
+            timeout: Duration::from_secs(5),
+            max_output_bytes: 128,
+        })
+        .await
+        .unwrap();
+    assert_eq!(flood_out.exit_code, Some(0));
+    assert!(flood_out.truncated);
+    assert_eq!(flood_out.stdout.len(), 128);
+
+    // Timeout terminates the command and flags timed_out.
+    let sleep_argv = vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()];
+    let timeout_out = session
+        .exec(ExecRequest {
+            argv: &sleep_argv,
+            rel_cwd: None,
+            timeout: Duration::from_millis(80),
+            max_output_bytes: 1024,
+        })
+        .await
+        .unwrap();
+    assert!(timeout_out.timed_out);
+    assert_eq!(timeout_out.exit_code, None);
+
+    session.shutdown().await;
+    assert!(!session.is_running());
+}

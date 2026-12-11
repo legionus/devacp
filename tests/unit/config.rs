@@ -637,3 +637,60 @@ description = "libxkbcommon"
         );
     }
 }
+
+#[test]
+fn parses_and_resolves_layered_environments() {
+    let global_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+
+    let global_cfg = global_dir.path().join("config.toml");
+    std::fs::write(
+        &global_cfg,
+        r#"
+[envs.host]
+driver = "local"
+
+[envs.vm]
+driver = "ssh"
+host = "kernel-devbox"
+workdir = "/src/linux"
+"#,
+    )
+    .unwrap();
+
+    let project_cfg = project_dir.path().join(".devacp.toml");
+    std::fs::write(
+        &project_cfg,
+        r#"
+default_env = "linux-clang"
+
+[envs.linux-clang]
+driver = "podman"
+image = "localhost/linux-dev:clang-19"
+mount = "rw"
+build_dir = "build-clang"
+network = "none"
+cache_dirs = [{ host = ".ccache", container = "/ccache" }]
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_layers(&[&global_cfg, &project_cfg]).unwrap();
+    let (resolved_name, resolved_env) = cfg.resolve_env(None).unwrap().unwrap();
+    assert_eq!(resolved_name, "linux-clang");
+    assert_eq!(
+        resolved_env.build_dir.as_deref(),
+        Some(project_dir.path().join("build-clang").as_path())
+    );
+    assert_eq!(
+        resolved_env.cache_dirs[0].host,
+        project_dir.path().join(".ccache")
+    );
+    assert!(cfg.resolve_env(Some("vm")).unwrap().is_some());
+    assert!(cfg.resolve_env(Some("missing")).is_err());
+
+    // Unknown default_env fails config load cleanly.
+    let bad_default = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad_default.path(), "default_env = \"nonexistent\"\n").unwrap();
+    assert!(AppConfig::from_file(bad_default.path()).is_err());
+}

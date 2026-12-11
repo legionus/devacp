@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::env::EnvConfig;
 use crate::keybindings::KeyBindings;
 use crate::refs::{RefRepoConfig, validate_ref_name};
 use crate::status_bar::StatusBarConfig;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -462,6 +464,10 @@ pub struct AppConfig {
     #[serde(default = "default_agents")]
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
+    pub default_env: Option<String>,
+    #[serde(default)]
+    pub envs: BTreeMap<String, EnvConfig>,
+    #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
 }
 
@@ -499,6 +505,8 @@ impl Default for AppConfig {
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
             agents: default_agents(),
+            default_env: None,
+            envs: BTreeMap::new(),
             refs: BTreeMap::new(),
         }
     }
@@ -581,6 +589,16 @@ impl AppConfig {
         }
         for (name, preset) in &parsed.agents {
             preset.validate(name)?;
+        }
+        for (name, env_cfg) in &parsed.envs {
+            env_cfg.validate(name)?;
+        }
+        if let Some(default_env) = parsed.default_env.as_deref()
+            && !parsed.envs.contains_key(default_env)
+        {
+            return Err(anyhow!(
+                "default_env '{default_env}' does not match any [envs.<name>] entry"
+            ));
         }
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
@@ -671,6 +689,25 @@ impl AppConfig {
         })?;
         Ok((name.to_string(), preset))
     }
+
+    pub fn resolve_env(&self, cli_env: Option<&str>) -> Result<Option<(String, Arc<EnvConfig>)>> {
+        let Some(name) = cli_env.or(self.default_env.as_deref()) else {
+            return Ok(None);
+        };
+        let cfg = self.envs.get(name).cloned().ok_or_else(|| {
+            let mut available: Vec<&str> = self.envs.keys().map(String::as_str).collect();
+            available.sort_unstable();
+            if available.is_empty() {
+                anyhow!("Unknown environment '{name}'. No [envs.*] are configured")
+            } else {
+                anyhow!(
+                    "Unknown environment '{name}'. Available: {}",
+                    available.join(", ")
+                )
+            }
+        })?;
+        Ok(Some((name.to_string(), Arc::new(cfg))))
+    }
 }
 
 fn resolve_table_path_field(table: &mut toml::Table, field: &str, base_dir: Option<&Path>) {
@@ -691,6 +728,21 @@ fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
         for (_, entry) in refs_tbl.iter_mut() {
             if let toml::Value::Table(ref_tbl) = entry {
                 resolve_table_path_field(ref_tbl, "path", base_dir);
+            }
+        }
+    }
+
+    if let Some(toml::Value::Table(envs_tbl)) = table.get_mut("envs") {
+        for (_, entry) in envs_tbl.iter_mut() {
+            if let toml::Value::Table(env_tbl) = entry {
+                resolve_table_path_field(env_tbl, "build_dir", base_dir);
+                if let Some(toml::Value::Array(caches)) = env_tbl.get_mut("cache_dirs") {
+                    for cache in caches.iter_mut() {
+                        if let toml::Value::Table(cache_tbl) = cache {
+                            resolve_table_path_field(cache_tbl, "host", base_dir);
+                        }
+                    }
+                }
             }
         }
     }
