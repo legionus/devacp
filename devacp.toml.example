@@ -1,7 +1,10 @@
 # devacp configuration example
-# Copy to ./devacp.toml or ~/.config/devacp/config.toml
+# Copy to ~/.config/devacp/config.toml (global defaults) and/or
+# <repo>/.devacp.toml or <repo>/devacp.toml (layered project overrides).
 
 default_agent = "agy"
+# Optional default build/test environment preset from [envs.*]:
+# default_env = "linux-clang"
 message_format = "markdown" # "markdown" or "raw"
 # Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
 # clipboard_command = "wl-copy"
@@ -9,6 +12,7 @@ message_format = "markdown" # "markdown" or "raw"
 [mcp]
 enabled = true
 transport = "auto" # "auto", "http", or "stdio"
+access = "readonly" # "readonly" or "edit" (enables gated writes, checkpoints, and env_exec)
 bind = "127.0.0.1:0"
 # advertise_url = "http://host.containers.internal:{port}/mcp"
 max_search_matches = 50
@@ -32,6 +36,9 @@ agent_picker = "Ctrl+G"
 toggle_thoughts = "Ctrl+T"
 sessions_index = "Ctrl+B"
 external_editor = "Ctrl+E"
+view_diff = "Ctrl+D"
+rollback_checkpoint = "Ctrl+Z"
+edit_brief = "Ctrl+N"
 
 # Optional TUI color theme. The built-in default is the Catppuccin Muted
 # palette; override colors either inline via a [theme] table below, or (the
@@ -43,14 +50,15 @@ external_editor = "Ctrl+E"
 
 # Optional tmux-style status bar formats (chat and index).
 # Chat variables: #{status}, #{spinner}, #{busy}, #{agent}, #{agent_version}, #{model},
-#   #{mode}, #{repo}, #{branch}, #{git_branch}, #{mcp}, #{mcp_mode}, #{mcp_calls},
-#   #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
+#   #{mode}, #{repo}, #{branch}, #{git_branch}, #{git_status}, #{env}, #{env_name},
+#   #{env_state}, #{refs}, #{refs_count}, #{mcp}, #{mcp_mode}, #{mcp_calls}, #{access},
+#   #{checkpoints}, #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
 #   #{cancel_key}, #{session}, #{thoughts}
 # Index variables: #{mode}, #{folder}, #{messages}, #{sort}, #{del}, #{limit},
 #   #{agent}, #{agent_status}, #{help}, #{help_key}
 # Conditionals: #{?var,then,else} or #{?!var,then,else}; right-align separator: %=
 [status_bar]
-chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?env, | #{env},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
 index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 
 # Client-side session logging and agent session cleanup.
@@ -89,3 +97,43 @@ args = []
 [agents.codex]
 command = "codex-acp"
 args = []
+
+# Example Podman-isolated agent (no repo bind-mount; only auth_dirs + Streamable HTTP MCP):
+# [agents.opencode_podman]
+# runtime = "podman"
+# image = "ghcr.io/anomalyco/opencode:latest"
+# command = "opencode" # optional when the image already sets ENTRYPOINT
+# args = ["acp"]
+# auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
+
+# Example SSH remote agent with automatic `ssh -R` loopback HTTP forwarding:
+# [agents.opencode_ssh]
+# runtime = "ssh"
+# host = "devbox"
+# command = "opencode"
+# args = ["acp"]
+
+# Example reproducible build/test environments ([envs.*]):
+# [envs.linux-clang]
+# driver = "podman"
+# image = "localhost/linux-dev:clang-19"
+# mount = "rw" # "rw" or "ro"
+# network = "none"
+# build_dir = "/srv/builds/linux-clang" # isolated automatically per git worktree
+# cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
+# env = { LLVM = "1", ARCH = "x86_64" }
+
+# [envs.host]
+# driver = "local"
+# build_dir = "/tmp/devacp-build"
+
+# [envs.qemu-vm]
+# driver = "ssh"
+# host = "kernel-vm"
+# workdir = "/src/linux"
+
+# Example read-only reference repositories ([refs.*]):
+# [refs.linux]
+# path = "/usr/src/linux"
+# description = "Mainline kernel tree for UAPI/syscall lookup"
+# mount_in_env = false

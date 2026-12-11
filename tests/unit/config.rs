@@ -757,3 +757,16 @@ args = ["acp"]
         );
     }
 }
+
+#[test]
+fn example_config_parses_and_validates() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), include_str!("../../devacp.toml.example")).unwrap();
+    let cfg = AppConfig::from_file(f.path()).unwrap();
+    assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.keybindings, KeyBindings::default());
+    assert_eq!(cfg.status_bar, StatusBarConfig::default());
+    assert!(cfg.agents.contains_key("opencode"));
+    assert!(cfg.agents.contains_key("agy"));
+    cfg.keybindings.validate().unwrap();
+}

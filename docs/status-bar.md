@@ -9,7 +9,7 @@ Default configuration:
 
 ```toml
 [status_bar]
-chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}) | #{mcp}#{?ctx, | #{ctx},}%= #{help}"
+chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?env, | #{env},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
 index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 ```
 
@@ -32,9 +32,17 @@ characters) are rejected at config load time.
 | `#{repo}` | Workspace/repository directory name | `status_repo` |
 | `#{branch}` | `git:<branch>` in git repositories, `dir` otherwise | `status_repo` |
 | `#{git_branch}` | Raw git branch name (empty in non-git directories) | `status_repo` |
+| `#{git_status}` | Compact working-tree change counter (`+M`, `-D`, or `+M/-D`; empty when clean) | `status_mode` |
+| `#{env}` | Active environment status (`env:<name> (up)` or `env:<name> (idle)`), empty when none | `status_idle` / `status_ctx` |
+| `#{env_name}` | Configured `[envs.*]` preset name (empty when none) | `status_ctx` |
+| `#{env_state}` | `"up"` or `"idle"` when an environment is configured, empty otherwise | `status_ctx` |
+| `#{refs}` | Reference repo summary (`refs:<N>`) when attached, empty when `0` | `status_mcp` |
+| `#{refs_count}` | Number of attached reference repos (`1`, `2`, ...), empty when `0` | `status_mcp` |
 | `#{mcp}` | `MCP:devacp-repo(http:N)`, `MCP:devacp-repo(stdio)`, or `MCP:off` | `status_mcp` |
 | `#{mcp_mode}` | `http`, `stdio`, or `off` | `status_mcp` |
-| `#{mcp_calls}` | HTTP MCP tool call count (`0`, `1`, ...), empty in `stdio`/`off` | `status_mcp` |
+| `#{mcp_calls}` | Embedded HTTP MCP tool call count (`0`, `1`, ...), empty in `stdio`/`off` | `status_mcp` |
+| `#{access}` | MCP access mode (`ro` or `edit`) | `status_mcp` / `status_busy` |
+| `#{checkpoints}` | Checkpoint count (`cp:<N>`) when non-zero, empty when `0` | `status_mode` |
 | `#{ctx}` | `ctx:<used>/<size> (<pct>%)` when context usage is known, empty otherwise | `status_ctx` |
 | `#{ctx_used}` | Compact used token count (e.g. `9.3k`), empty if unknown | `status_ctx` |
 | `#{ctx_size}` | Compact context window size (e.g. `1.0M`), empty if unknown | `status_ctx` |

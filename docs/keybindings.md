@@ -31,10 +31,13 @@ same normalized key combination.
 | `history_next` | `"Down"` | Next prompt in input history |
 | `mode_picker` | `"Ctrl+M"` | Open ACP mode selector popup |
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
-| `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup |
+| `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup (seamless handoff) |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
 | `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and mutt-style Sessions Index |
 | `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
+| `view_diff` | `"Ctrl+D"` | View working-tree `git diff` in `$GIT_PAGER` / `$PAGER` (`less -R`) |
+| `rollback_checkpoint` | `"Ctrl+Z"` | Revert working tree to last agent checkpoint (blocks on external edits unless forced) |
+| `edit_brief` | `"Ctrl+N"` | Edit persistent `task-brief` note in `$VISUAL` / `$EDITOR` |
 
 ### `Shift+Enter` and Terminal Compatibility
 
@@ -120,6 +123,7 @@ focus the conversation transcript and select individual user/assistant messages:
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/agent [name]`, `/mode [id]`,
   `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/copy [code]`,
-  `/repo`, `/title <text>`, `/tag [+|-tag ...]`, `/fork`, `/sessions`,
-  `/memory`, `/clear`, `/quit` (`/exit`). Any other `/command` (such as `/plan`
-  or `/compact`) is forwarded to the ACP agent.
+  `/repo`, `/diff`, `/rollback [force]`, `/brief`, `/title <text>`,
+  `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`, `/clear`, `/quit`
+  (`/exit`). Any other `/command` (such as `/plan` or `/compact`) is forwarded
+  to the ACP agent.

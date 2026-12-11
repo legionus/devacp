@@ -1,36 +1,46 @@
 # devacp
 
-A security-focused **Ratatui TUI client** for **Agent Client Protocol (ACP)**
-coding agents with an embedded, git-aware, read-only **Model Context Protocol
-(MCP)** server (`devacp-repo`) for repository navigation and context search.
+A security-focused **Ratatui TUI cockpit** for **Agent Client Protocol (ACP)**
+coding agents, combining isolated agent runtimes, an embedded git-aware **Model
+Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
 
 ## Features
 
-- **Universal ACP v1 client:** Works with `agy acp`, `opencode acp`, `gemini --acp`, `claude-acp`, `codex-acp`, or any custom `--agent-cmd`, without touching agent OAuth tokens.
-- **Terminal-first mutt-style TUI:** Starts in a repository-grouped Sessions Index with threaded branches (`parent_session_id`), FTS5 body filtering, lazy per-repo agent lifecycle, borderless chat transcripts, colored 1-column left status gutters, and configurable `[keybindings]`, `[theme]`, and tmux-style `[status_bar]`.
-- **Embedded `devacp-repo` MCP (`http` & `stdio`):** Serves read-only AST/ripgrep/git tools directly over Streamable HTTP MCP (enabling `podman` and `ssh -R` setups) or falls back cleanly to `stdio`.
-- **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, stateful terminal escape/BiDi sanitization, bounded I/O, and `#![forbid(unsafe_code)]`.
+- **Topology-2 isolation:** Run host tools (`vim`, `git diff`, GPG/SSH keys) on the host while ACP agents (`agy`, `opencode`, `gemini`, `claude-acp`, `codex-acp`) run locally or inside project-agnostic Podman containers / SSH hosts connected over Streamable HTTP MCP (or `devacp mcp-serve` stdio on the host) without mounting your source tree.
+- **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); switch to the mutt-style **Sessions & Memories Index** anytime via `Ctrl+B` or `--index`.
+- **Reproducible build environments (`[envs.*]`):** Route optional `env_exec` build/test commands into separate `podman` (`--network=none`), `ssh`, or `local` environments, with automatic per-`git worktree` `build_dir` isolation and `devacp ws new/list`.
+- **Read-only reference repositories (`[refs.*]` / `--ref`):** Expose secondary source trees (e.g. Linux kernel headers alongside `strace`) strictly read-only through `repo_refs_list` and the `repo` selector across MCP search/navigation tools.
+- **Controlled edits & git checkpoints:** Default `readonly` MCP mode allows inspection only; `--mcp-access edit` unlocks approval-gated `repo_write_file`, `repo_edit`, `repo_apply_patch`, and `env_exec` with automatic `git write-tree` working-tree checkpoints and conflict-aware rollback (`Ctrl+Z` / `/rollback`).
+- **Seamless agent handoff:** Switch agents mid-task (`Ctrl+G` / `/agent`) with a compact structured handoff brief while keeping the running `[envs.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server alive.
+- **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, stateful terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
 
 ## Quick Start
 
 ```bash
 # Build
-cargo build --release
+cargo build --release --locked
 
-# Verify ACP handshake and embedded MCP attachment
-./target/release/devacp check --agent opencode --repo .
+# Verify ACP handshake, MCP attachment, refs, and optional build environment
+./target/release/devacp check --agent opencode --repo . --ref linux=/usr/src/linux
 
-# Launch TUI in the mutt-style Sessions Index (or filtered to --repo)
+# Open the repo-first TUI cockpit (inside a git repo)
 ./target/release/devacp
-./target/release/devacp --repo /path/to/repo
+./target/release/devacp --repo /path/to/repo --env linux-clang --mcp-access edit
 
-# Jump directly into a new chat session
+# Open the mutt-style Sessions & Memories Index explicitly (or toggle via Ctrl+B)
+./target/release/devacp --index
+
+# Start a fresh chat session or resume a specific session ID
 ./target/release/devacp new --agent opencode --repo /path/to/repo
-./target/release/devacp new --agent-cmd "gemini --acp" --repo /path/to/repo
+./target/release/devacp --resume
 
-# Non-interactive CLI session & memory listing
+# Manage linked git worktrees for parallel patchsets
+./target/release/devacp ws new feat/fix-1
+./target/release/devacp ws list
+
+# Non-interactive CLI session & memory inspection
 ./target/release/devacp sessions --query "~b io_uring"
-./target/release/devacp memory set build-quirks --title "Build notes" --content "Uses bundled SQLite." --tag build
+./target/release/devacp memory set task-brief --title "Task Brief" --content "Track syscall decoding." --tag brief
 ./target/release/devacp memory list
 ```
 
@@ -38,10 +48,10 @@ cargo build --release
 
 | Guide | Contents |
 |---|---|
-| [Configuration & CLI](docs/configuration.md) | Config discovery order, agent presets, `[mcp]`, CLI flags, `podman`/`ssh`, MCP tools |
-| [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, supported modifiers/keys, `Shift+Enter`, slash commands |
-| [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all 36 customizable color keys |
-| [Status Bar Format](docs/status-bar.md) | `[status_bar]` tmux-style `chat_format` and `index_format`, variables, conditionals, `%=` alignment |
+| [Configuration & CLI](docs/configuration.md) | Layered config merging, `[agents.*]`, `[envs.*]`, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
+| [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, `$PAGER` diff / checkpoint rollback / Task Brief editor, slash commands |
+| [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all customizable color keys |
+| [Status Bar Format](docs/status-bar.md) | `[status_bar]` cockpit variables (`git_status`, `env`, `refs`, `access`, `checkpoints`), conditionals, `%=` alignment |
 | [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
 | [devacp.toml.example](devacp.toml.example) | Full annotated example configuration file |
 
