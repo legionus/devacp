@@ -281,12 +281,16 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
         is_git: true,
         branch: Some("main".into()),
         head_short: Some("deadbeef".into()),
+        is_worktree: false,
+        common_root: None,
     };
     let non_git_dir = RepoContext {
         root: std::path::PathBuf::from("/tmp/plain"),
         is_git: false,
         branch: None,
         head_short: None,
+        is_worktree: false,
+        common_root: None,
     };
 
     // Inside git repo with no flags -> RepoFirst
@@ -347,6 +351,8 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         is_git: false,
         branch: None,
         head_short: None,
+        is_worktree: false,
+        common_root: None,
     });
     let env_cfg = Arc::new(EnvConfig {
         driver: EnvDriverKind::Local,

@@ -2,9 +2,11 @@
 
 //! Local host build and test environment driver.
 
-use crate::env::{EnvConfig, ExecOutput, ExecRequest, run_command_bounded};
+use crate::env::{
+    EnvConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded,
+};
 use crate::repo::RepoContext;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::Path;
 use tokio::process::Command;
 
@@ -21,6 +23,17 @@ pub(crate) async fn exec(
 
     let mut cmd = Command::new(&req.argv[0]);
     cmd.args(&req.argv[1..]).current_dir(cwd);
+    if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
+        if repo.is_worktree {
+            std::fs::create_dir_all(&build_dir).with_context(|| {
+                format!(
+                    "Failed to create worktree build_dir '{}'",
+                    build_dir.display()
+                )
+            })?;
+        }
+        cmd.env("DEVACP_BUILD_DIR", &build_dir);
+    }
     for (k, v) in &cfg.env {
         cmd.env(k, v);
     }

@@ -139,3 +139,40 @@ fn queries_worktree_status_and_diff_stat() {
     assert_eq!(status2.deleted, 1);
     assert_eq!(status2.format_compact().as_deref(), Some("+1/-1"));
 }
+
+#[test]
+fn detects_linked_worktree_and_protects_dotgit_file() {
+    let dir = init_temp_git_repo();
+    let wt_dir = tempfile::tempdir().unwrap();
+    let wt_path = wt_dir.path().join("linked-patchset");
+
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["worktree", "add", "-b", "feat/wt", "--"])
+            .arg(&wt_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let main_ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    assert!(!main_ctx.is_worktree);
+    assert!(main_ctx.common_root.is_none());
+
+    let wt_ctx = RepoContext::discover(Some(&wt_path)).unwrap();
+    assert!(wt_ctx.is_git);
+    assert!(wt_ctx.is_worktree);
+    assert_eq!(wt_ctx.branch.as_deref(), Some("feat/wt"));
+    assert_eq!(wt_ctx.common_root.as_deref(), Some(main_ctx.root.as_path()));
+
+    // Linked worktrees use a `.git` file rather than a directory; it must remain protected.
+    let dotgit = wt_ctx.resolve_safe_path(".git").unwrap();
+    assert!(wt_ctx.is_git_internal_path(&dotgit));
+
+    // worktree_slug is deterministic and disambiguates identical basenames.
+    assert_eq!(wt_ctx.worktree_slug(), wt_ctx.worktree_slug());
+    assert!(wt_ctx.worktree_slug().starts_with("linked-patchset-"));
+    assert_ne!(main_ctx.worktree_slug(), wt_ctx.worktree_slug());
+}

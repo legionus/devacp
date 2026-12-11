@@ -675,6 +675,8 @@ impl AppState {
                 is_git: false,
                 branch: None,
                 head_short: None,
+                is_worktree: false,
+                common_root: None,
             });
         let clean_agent = sanitize_single_line(&agent_label);
         let git_status_summary = fallback_repo

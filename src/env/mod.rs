@@ -210,6 +210,19 @@ fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Compute the effective host `build_dir` for `repo`, isolating linked git
+/// worktrees under `<build_dir>/<worktree_slug>` so parallel patchsets do not
+/// share or overwrite build artifacts.
+pub fn resolve_effective_build_dir(cfg: &EnvConfig, repo: &RepoContext) -> Option<PathBuf> {
+    cfg.build_dir.as_ref().map(|base| {
+        if repo.is_worktree {
+            base.join(repo.worktree_slug())
+        } else {
+            base.clone()
+        }
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ExecRequest<'a> {
     pub argv: &'a [String],

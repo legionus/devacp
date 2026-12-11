@@ -28,6 +28,8 @@ pub struct RepoContext {
     pub is_git: bool,
     pub branch: Option<String>,
     pub head_short: Option<String>,
+    pub is_worktree: bool,
+    pub common_root: Option<PathBuf>,
 }
 
 impl RepoContext {
@@ -55,11 +57,14 @@ impl RepoContext {
 
         if let Some(git_root) = git_toplevel(&canonical_start) {
             let root = std::fs::canonicalize(&git_root).unwrap_or(git_root);
+            let (is_worktree, common_root) = detect_worktree(&root);
             let mut ctx = Self {
                 root,
                 is_git: true,
                 branch: None,
                 head_short: None,
+                is_worktree,
+                common_root,
             };
             ctx.refresh_git_meta();
             return Ok(ctx);
@@ -70,6 +75,8 @@ impl RepoContext {
             is_git: false,
             branch: None,
             head_short: None,
+            is_worktree: false,
+            common_root: None,
         })
     }
 
@@ -210,6 +217,21 @@ impl RepoContext {
             .unwrap_or_else(|| self.root.to_string_lossy().into_owned())
     }
 
+    /// Return a filesystem-safe, collision-resistant identifier for this worktree.
+    pub fn worktree_slug(&self) -> String {
+        const FNV_OFFSET: u32 = 0x811c_9dc5;
+        const FNV_PRIME: u32 = 0x0100_0193;
+        let mut hash = FNV_OFFSET;
+        for &b in self.root.to_string_lossy().as_bytes() {
+            hash ^= u32::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        format!(
+            "{}-{hash:08x}",
+            crate::validate::sanitize_container_label(&self.repo_name())
+        )
+    }
+
     /// Execute `git -C <root> <args...>` and return stdout on success.
     pub fn run_git(&self, args: &[&str]) -> Result<String> {
         if !self.is_git {
@@ -277,6 +299,42 @@ impl RepoContext {
         } else {
             Some(trimmed.to_string())
         }
+    }
+}
+
+fn detect_worktree(root: &Path) -> (bool, Option<PathBuf>) {
+    let out = match Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--git-dir", "--git-common-dir"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return (false, None),
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let (Some(git_dir_raw), Some(common_dir_raw)) = (lines.next(), lines.next()) else {
+        return (false, None);
+    };
+
+    let resolve = |raw: &str| {
+        let p = Path::new(raw);
+        let joined = if p.is_relative() {
+            root.join(p)
+        } else {
+            p.to_path_buf()
+        };
+        std::fs::canonicalize(&joined).unwrap_or(joined)
+    };
+
+    let canon_git = resolve(git_dir_raw);
+    let canon_common = resolve(common_dir_raw);
+    if canon_git == canon_common {
+        (false, None)
+    } else {
+        let common_root = canon_common.parent().map(Path::to_path_buf);
+        (true, common_root)
     }
 }
 

@@ -2,11 +2,11 @@
 
 //! Podman container build and test environment driver.
 
-use crate::env::{EnvConfig, ExecOutput, ExecRequest, run_command_bounded};
+use crate::env::{EnvConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::validate::validate_host_bind_path;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::path::{Component, Path};
 use std::time::Duration;
 use tokio::process::Command;
@@ -48,8 +48,8 @@ pub(crate) fn build_start_args(
         ),
     ];
 
-    if let Some(build_dir) = cfg.build_dir.as_ref() {
-        validate_host_bind_path(build_dir, "environment build_dir")?;
+    if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
+        validate_host_bind_path(&build_dir, "environment build_dir")?;
         args.push("-v".to_string());
         args.push(format!("{}:{CONTAINER_BUILD_DIR}:rw", build_dir.display()));
     }
@@ -140,6 +140,16 @@ pub(crate) async fn start_container(
     repo: &RepoContext,
     refs: &RefRepoRegistry,
 ) -> Result<()> {
+    if repo.is_worktree
+        && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
+    {
+        std::fs::create_dir_all(&build_dir).with_context(|| {
+            format!(
+                "Failed to create worktree build_dir '{}'",
+                build_dir.display()
+            )
+        })?;
+    }
     let args = build_start_args(container_name, cfg, repo, refs)?;
     let mut cmd = Command::new("podman");
     cmd.args(&args);

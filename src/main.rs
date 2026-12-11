@@ -19,6 +19,7 @@ mod toml_merge;
 mod tui;
 mod util;
 mod validate;
+mod worktree;
 
 use crate::acp::client::{AcpEvent, boot_agent_with_mcp};
 use crate::config::{AppConfig, McpAccessMode, McpConfig, McpTransportMode};
@@ -198,6 +199,38 @@ enum Commands {
         #[command(subcommand)]
         action: MemoryCommands,
     },
+    /// Manage linked git worktrees for parallel patchsets
+    Ws {
+        #[command(subcommand)]
+        action: WsCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WsCommands {
+    /// List linked git worktrees for the current (or --repo) repository
+    List {
+        /// Repository or worktree path (defaults to CWD)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+    /// Create a new linked git worktree on a new branch
+    New {
+        /// Branch name for the new worktree
+        name: String,
+
+        /// Starting commit, tag, or branch (defaults to current HEAD)
+        #[arg(long, value_name = "REF")]
+        base: Option<String>,
+
+        /// Explicit destination directory path (defaults to sibling `<repo>-<name>`)
+        #[arg(long, value_name = "PATH")]
+        path: Option<PathBuf>,
+
+        /// Source repository or worktree path (defaults to CWD)
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -350,6 +383,10 @@ async fn main() -> Result<()> {
         Some(Commands::Memory { action }) => {
             init_logging(None, false)?;
             run_memory_cli(action)
+        }
+        Some(Commands::Ws { action }) => {
+            init_logging(None, false)?;
+            run_ws_cli(action)
         }
         None => launch_tui(cli.tui, false).await,
     }
@@ -814,6 +851,55 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             } else {
                 println!("Memory '{key}' not found for {}.", repo_ctx.root.display());
             }
+            Ok(())
+        }
+    }
+}
+
+fn run_ws_cli(action: WsCommands) -> Result<()> {
+    match action {
+        WsCommands::List { repo } => {
+            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            let entries = worktree::list_worktrees(&repo_ctx)?;
+            if entries.is_empty() {
+                println!("No worktrees found for {}.", repo_ctx.root.display());
+                return Ok(());
+            }
+            for e in entries {
+                let canon_entry = std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone());
+                let mark = if canon_entry == repo_ctx.root {
+                    "*"
+                } else {
+                    " "
+                };
+                let state = if e.is_bare {
+                    "(bare)".to_string()
+                } else if let Some(ref b) = e.branch {
+                    format!("[{b}]")
+                } else if e.is_detached {
+                    "(detached HEAD)".to_string()
+                } else {
+                    String::new()
+                };
+                let head_short = e
+                    .head
+                    .as_deref()
+                    .map(|h| h.chars().take(12).collect::<String>())
+                    .unwrap_or_else(|| "-".to_string());
+                println!("{mark} {}  {head_short}  {state}", e.path.display());
+            }
+            Ok(())
+        }
+        WsCommands::New {
+            name,
+            base,
+            path,
+            repo,
+        } => {
+            let repo_ctx = RepoContext::discover(repo.as_deref())?;
+            let created =
+                worktree::create_worktree(&repo_ctx, &name, base.as_deref(), path.as_deref())?;
+            println!("Created worktree on branch '{name}' at {}", created.display());
             Ok(())
         }
     }

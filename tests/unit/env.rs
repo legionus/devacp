@@ -370,3 +370,65 @@ async fn local_env_session_executes_bounds_output_enforces_timeout_and_cwd() {
     session.shutdown().await;
     assert!(!session.is_running());
 }
+
+#[test]
+fn isolates_effective_build_dir_per_linked_git_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init"]);
+    run(&["config", "user.email", "t@example.com"]);
+    run(&["config", "user.name", "Test"]);
+    std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_path = wt_parent.path().join("kernel-fix");
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["worktree", "add", "-b", "fix/build", "--"])
+            .arg(&wt_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let main_repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
+    let build_root = wt_parent.path().join("build-out");
+    let cfg = EnvConfig {
+        build_dir: Some(build_root.clone()),
+        ..base_podman_env()
+    };
+
+    assert_eq!(
+        resolve_effective_build_dir(&cfg, &main_repo).as_deref(),
+        Some(build_root.as_path())
+    );
+    let expected_wt_build = build_root.join(wt_repo.worktree_slug());
+    assert_eq!(
+        resolve_effective_build_dir(&cfg, &wt_repo).as_deref(),
+        Some(expected_wt_build.as_path())
+    );
+
+    let podman_args = podman::build_start_args(
+        "devacp-env-wt-test",
+        &cfg,
+        &wt_repo,
+        &RefRepoRegistry::default(),
+    )
+    .unwrap();
+    assert!(podman_args.contains(&format!("{}:/build:rw", expected_wt_build.display())));
+}
