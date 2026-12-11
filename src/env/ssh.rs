@@ -8,7 +8,6 @@ use std::path::{Component, Path};
 use tokio::process::Command;
 
 /// Quote a single argument safely for POSIX `/bin/sh`.
-#[allow(dead_code)]
 pub(crate) fn posix_shell_quote(arg: &str) -> String {
     let mut out = String::with_capacity(arg.len() + 2);
     out.push('\'');

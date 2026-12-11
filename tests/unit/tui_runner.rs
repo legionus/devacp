@@ -123,7 +123,7 @@ fn resolves_saved_session_agent_cases() {
     );
     assert_eq!(
         resolve_saved_session_agent(Some("agy"), "opencode", &catalog),
-        SavedAgentResolution::SwitchTo("agy".into(), catalog["agy"].clone())
+        SavedAgentResolution::SwitchTo("agy".into(), Box::new(catalog["agy"].clone()))
     );
     assert_eq!(
         resolve_saved_session_agent(Some("deleted\x1b[31m-agent"), "opencode", &catalog),

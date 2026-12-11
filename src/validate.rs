@@ -88,6 +88,35 @@ pub fn resolve_relative_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Validate a host path intended for Podman `-v` / `--tmpfs` arguments.
+/// Rejects non-UTF-8 paths, empty strings, control characters, `:` and `,`.
+pub fn validate_host_bind_path(path: &Path, label: &str) -> Result<()> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| anyhow!("{label} must be valid UTF-8"))?;
+    if raw.trim().is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    validate_no_control_chars(raw, label)?;
+    if raw.contains(':') || raw.contains(',') {
+        return Err(anyhow!("{label} ('{raw}') must not contain ':' or ','"));
+    }
+    Ok(())
+}
+
+/// Sanitize an identifier for safe use inside container names.
+pub fn sanitize_container_label(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/validate.rs"]
 mod tests;

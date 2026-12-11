@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
+use crate::acp::client::{AcpClient, AcpEvent, boot_agent_with_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::config::{AgentPreset, ClipboardCommand, McpTransportMode, MessageFormat};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -25,14 +25,14 @@ pub(crate) struct RepoRuntime {
     pub(crate) init: InitializeResult,
     pub(crate) attached_servers: Vec<McpServerConfig>,
     pub(crate) mcp_label: String,
-    pub(crate) http_server: Option<EmbeddedHttpMcp>,
+    pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
 }
 
 impl RepoRuntime {
     pub(crate) async fn shutdown(self) {
         self.client.shutdown().await;
-        if let Some(srv) = self.http_server {
+        if let Some(srv) = self.mcp_server {
             srv.shutdown().await;
         }
     }
@@ -262,18 +262,10 @@ pub(crate) async fn boot_repo_runtime(
     store_ctx: Option<McpStoreContext>,
     config_path: Option<&std::path::Path>,
 ) -> std::result::Result<RepoRuntime, String> {
-    let (client, event_rx) = AcpClient::spawn(preset, &repo.root)
-        .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
-    let init = match client.initialize().await {
-        Ok(v) => v,
-        Err(e) => {
-            client.shutdown().await;
-            return Err(sanitize_single_line(&format!("{e:#}")));
-        }
-    };
-    let attached = match attach_embedded_mcp(
+    let booted = boot_agent_with_mcp(
         &repo,
-        &init,
+        &agent_label,
+        preset,
         mcp_enabled,
         mcp_transport,
         mcp_bind,
@@ -282,24 +274,18 @@ pub(crate) async fn boot_repo_runtime(
         config_path,
     )
     .await
-    {
-        Ok(v) => v,
-        Err(e) => {
-            client.shutdown().await;
-            return Err(sanitize_single_line(&format!("{e:#}")));
-        }
-    };
+    .map_err(|e| sanitize_single_line(&format!("{e:#}")))?;
 
     Ok(RepoRuntime {
         repo,
         agent_label,
-        client,
-        event_rx,
-        init,
-        attached_servers: attached.servers,
-        mcp_label: attached.label,
-        http_server: attached.http_server,
-        mcp_call_count: attached.call_count,
+        client: booted.client,
+        event_rx: booted.event_rx,
+        init: booted.init,
+        attached_servers: booted.attached.servers,
+        mcp_label: booted.attached.label,
+        mcp_server: booted.attached.server,
+        mcp_call_count: booted.attached.call_count,
     })
 }
 
@@ -307,7 +293,7 @@ pub(crate) async fn boot_repo_runtime(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SavedAgentResolution {
     KeepCurrent,
-    SwitchTo(String, AgentPreset),
+    SwitchTo(String, Box<AgentPreset>),
     MissingPreset(String),
 }
 
@@ -323,7 +309,7 @@ pub(crate) fn resolve_saved_session_agent(
         return SavedAgentResolution::KeepCurrent;
     }
     if let Some(preset) = presets.get(raw) {
-        SavedAgentResolution::SwitchTo(raw.to_string(), preset.clone())
+        SavedAgentResolution::SwitchTo(raw.to_string(), Box::new(preset.clone()))
     } else {
         SavedAgentResolution::MissingPreset(sanitize_single_line(raw))
     }

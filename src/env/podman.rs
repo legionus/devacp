@@ -2,11 +2,10 @@
 
 //! Podman container build and test environment driver.
 
-use crate::env::{
-    EnvConfig, ExecOutput, ExecRequest, run_command_bounded, validate_host_bind_path,
-};
+use crate::env::{EnvConfig, ExecOutput, ExecRequest, run_command_bounded};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::validate::validate_host_bind_path;
 use anyhow::{Result, anyhow};
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -175,7 +174,6 @@ pub(crate) async fn exec(
     run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
 }
 
-#[allow(dead_code)]
 pub(crate) async fn stop_container(container_name: &str) {
     let mut cmd = Command::new("podman");
     cmd.args(["rm", "-f", container_name]);

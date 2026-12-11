@@ -694,3 +694,57 @@ cache_dirs = [{ host = ".ccache", container = "/ccache" }]
     std::fs::write(bad_default.path(), "default_env = \"nonexistent\"\n").unwrap();
     assert!(AppConfig::from_file(bad_default.path()).is_err());
 }
+
+#[test]
+fn parses_and_validates_ssh_and_podman_agent_presets() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        f.path(),
+        r#"
+[agents.remote_opencode]
+runtime = "ssh"
+host = "build-box.internal"
+command = "opencode"
+args = ["acp"]
+
+[agents.podman_default_entrypoint]
+runtime = "podman"
+image = "ghcr.io/anomalyco/opencode:latest"
+args = ["acp"]
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(f.path()).unwrap();
+    assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
+    assert_eq!(
+        cfg.agents["remote_opencode"].host.as_deref(),
+        Some("build-box.internal")
+    );
+    assert_eq!(
+        cfg.agents["podman_default_entrypoint"].runtime,
+        AgentRuntime::Podman
+    );
+    assert!(cfg.agents["podman_default_entrypoint"].command.is_empty());
+
+    for invalid in [
+        // Missing host on ssh runtime
+        "[agents.bad]\nruntime = \"ssh\"\ncommand = \"opencode\"\n",
+        // Empty command on host or ssh runtime
+        "[agents.bad]\ncommand = \"\"\n",
+        "[agents.bad]\nruntime = \"ssh\"\nhost = \"box\"\ncommand = \"\"\n",
+        // Podman fields on ssh runtime
+        "[agents.bad]\nruntime = \"ssh\"\nhost = \"box\"\nimage = \"img:1\"\ncommand = \"opencode\"\n",
+        // Host runtime with ssh host
+        "[agents.bad]\nhost = \"box\"\ncommand = \"opencode\"\n",
+        // Invalid host token on ssh
+        "[agents.bad]\nruntime = \"ssh\"\nhost = \"-oProxyCommand=evil\"\ncommand = \"opencode\"\n",
+    ] {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), invalid).unwrap();
+        assert!(
+            AppConfig::from_file(tmp.path()).is_err(),
+            "Expected invalid config to fail:\n{invalid}"
+        );
+    }
+}

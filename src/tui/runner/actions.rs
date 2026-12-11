@@ -435,7 +435,7 @@ pub(crate) async fn open_existing_session(
                         sess_cfg.delete_agent_session_on_exit,
                     )
                     .await;
-                apply_agent_selection(&saved_name, new_preset, app, runtime_mgr);
+                apply_agent_selection(&saved_name, *new_preset, app, runtime_mgr);
             }
             SavedAgentResolution::MissingPreset(missing) => {
                 missing_agent_notice = Some(format!(

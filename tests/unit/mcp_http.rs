@@ -232,7 +232,7 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     .await
     .unwrap();
     assert_eq!(attached.label, "http");
-    assert!(attached.http_server.is_some());
+    assert!(attached.server.is_some());
 
     let sess = client.session_new(&repo, attached.servers).await.unwrap();
     client.prompt_async(
@@ -283,7 +283,7 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     assert!(reply.contains("Cargo.toml"), "Reply: {reply}");
 
     client.shutdown().await;
-    if let Some(srv) = attached.http_server {
+    if let Some(srv) = attached.server {
         srv.shutdown().await;
     }
 }

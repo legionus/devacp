@@ -19,7 +19,7 @@ mod tui;
 mod util;
 mod validate;
 
-use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
+use crate::acp::client::{AcpEvent, boot_agent_with_mcp};
 use crate::config::{AppConfig, McpConfig, McpTransportMode};
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
@@ -471,7 +471,25 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         preset.args.join(" ")
     );
 
-    let (client, mut rx) = AcpClient::spawn(&preset, &repo_ctx.root)?;
+    let mcp_store_ctx = build_mcp_store_ctx(&cfg, &agent_label);
+    let booted = boot_agent_with_mcp(
+        &repo_ctx,
+        &agent_label,
+        &preset,
+        mcp_opts.enabled,
+        mcp_opts.transport,
+        &mcp_opts.bind,
+        mcp_opts.advertise_url.as_deref(),
+        mcp_store_ctx,
+        common.config.as_deref(),
+    )
+    .await?;
+
+    let client = booted.client;
+    let init = booted.init;
+    let attached = booted.attached;
+    let mut rx = booted.event_rx;
+
     let stderr_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let stderr_collector = Arc::clone(&stderr_lines);
     let stderr_task = tokio::spawn(async move {
@@ -489,15 +507,6 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         }
     });
 
-    let init = match client.initialize().await {
-        Ok(v) => v,
-        Err(err) => {
-            let err = report_check_error(err, &stderr_lines).await;
-            client.shutdown().await;
-            stderr_task.abort();
-            return Err(err);
-        }
-    };
     let agent_name = sanitize::sanitize_single_line(
         init.agent_info
             .as_ref()
@@ -517,19 +526,6 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         init.protocol_version
     );
 
-    let mcp_store_ctx = build_mcp_store_ctx(&cfg, &agent_label);
-
-    let attached = attach_embedded_mcp(
-        &repo_ctx,
-        &init,
-        mcp_opts.enabled,
-        mcp_opts.transport,
-        &mcp_opts.bind,
-        mcp_opts.advertise_url.as_deref(),
-        mcp_store_ctx,
-        common.config.as_deref(),
-    )
-    .await?;
     match &attached.endpoint_url {
         Some(url) => println!("Embedded MCP    : {} ({})", attached.label, url),
         None => println!("Embedded MCP    : {}", attached.label),
@@ -540,7 +536,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         Err(err) => {
             let err = report_check_error(err, &stderr_lines).await;
             client.shutdown().await;
-            if let Some(srv) = attached.http_server {
+            if let Some(srv) = attached.server {
                 srv.shutdown().await;
             }
             stderr_task.abort();
@@ -582,7 +578,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     }
 
     client.shutdown().await;
-    if let Some(srv) = attached.http_server {
+    if let Some(srv) = attached.server {
         srv.shutdown().await;
     }
     stderr_task.abort();

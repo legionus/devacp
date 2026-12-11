@@ -11,7 +11,8 @@ use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::util::random_hex;
 use crate::validate::{
-    validate_env_map, validate_identifier, validate_no_control_chars, validate_safe_token,
+    sanitize_container_label, validate_env_map, validate_host_bind_path, validate_identifier,
+    validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -182,20 +183,6 @@ impl EnvConfig {
         }
         Ok(())
     }
-}
-
-pub(crate) fn validate_host_bind_path(path: &Path, label: &str) -> Result<()> {
-    let raw = path
-        .to_str()
-        .ok_or_else(|| anyhow!("{label} must be valid UTF-8"))?;
-    if raw.trim().is_empty() {
-        return Err(anyhow!("{label} cannot be empty"));
-    }
-    validate_no_control_chars(raw, label)?;
-    if raw.contains(':') || raw.contains(',') {
-        return Err(anyhow!("{label} ('{raw}') must not contain ':' or ','"));
-    }
-    Ok(())
 }
 
 fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
@@ -371,13 +358,6 @@ impl EnvSession {
         }
         Ok(())
     }
-}
-
-#[allow(dead_code)]
-fn sanitize_container_label(raw: &str) -> String {
-    raw.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
-        .collect()
 }
 
 #[allow(dead_code)]

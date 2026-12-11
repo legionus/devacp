@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::config::{AgentRuntime, AuthDirMount};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[test]
+fn host_launcher_passes_command_args_env_and_cwd() {
+    let mut env = HashMap::new();
+    env.insert("FOO".into(), "bar".into());
+    let mut preset = AgentPreset::host("agy", vec!["acp".into(), "--verbose".into()]);
+    preset.env = env;
+
+    let spec =
+        build_agent_launch_spec("agy", &preset, Path::new("/work/repo"), None).unwrap();
+    assert_eq!(spec.program, "agy");
+    assert_eq!(spec.args, vec!["acp", "--verbose"]);
+    assert_eq!(spec.env.get("FOO").map(String::as_str), Some("bar"));
+    assert_eq!(spec.cwd, Path::new("/work/repo"));
+    assert!(spec.podman_container_name.is_none());
+}
+
+#[test]
+fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
+    let preset = AgentPreset {
+        runtime: AgentRuntime::Podman,
+        image: Some("ghcr.io/example/opencode:latest".into()),
+        host: None,
+        command: "opencode".into(),
+        args: vec!["acp".into()],
+        env: HashMap::from([("OPENAI_API_KEY".into(), "sk-test".into())]),
+        auth_dirs: vec![
+            AuthDirMount {
+                path: PathBuf::from(".local/share/opencode"),
+                read_only: false,
+            },
+            AuthDirMount {
+                path: PathBuf::from(".config/opencode"),
+                read_only: true,
+            },
+        ],
+        network: Some("bridge".into()),
+        message_format: None,
+    };
+
+    let spec = build_podman_launch_spec(
+        "opencode_podman",
+        &preset,
+        Path::new("/srv/linux"),
+        Some(Path::new("/home/alice")),
+    )
+    .unwrap();
+
+    assert_eq!(spec.program, "podman");
+    let container_name = spec.podman_container_name.clone().unwrap();
+    assert!(container_name.starts_with("devacp-agent-opencode-podman-"));
+    assert!(spec.args.windows(2).any(|w| w == ["--name", &container_name]));
+    assert!(spec.args.windows(2).any(|w| {
+        w[0] == "--tmpfs" && w[1] == "/srv/linux:rw,noexec,nosuid,size=16m,mode=1777"
+    }));
+    assert!(spec.args.windows(2).any(|w| w == ["--network", "bridge"]));
+    assert!(spec.args.windows(2).any(|w| w == ["-e", "HOME=/home/alice"]));
+    assert!(spec.args.windows(2).any(|w| {
+        w == [
+            "-v",
+            "/home/alice/.local/share/opencode:/home/alice/.local/share/opencode:rw",
+        ]
+    }));
+    assert!(spec.args.windows(2).any(|w| {
+        w == [
+            "-v",
+            "/home/alice/.config/opencode:/home/alice/.config/opencode:ro",
+        ]
+    }));
+    assert!(spec.args.windows(2).any(|w| w == ["-e", "OPENAI_API_KEY=sk-test"]));
+    // Must not bind-mount the actual repo source directory or any UDS socket.
+    assert!(!spec.args.iter().any(|a| a.starts_with("/srv/linux:") && !a.contains("noexec")));
+    assert!(!spec.args.iter().any(|a| a.contains("mcp.sock")));
+
+    // Non-empty command clears image ENTRYPOINT before `<image> <command> <args...>`.
+    let tail = &spec.args[spec.args.len() - 5..];
+    assert_eq!(
+        tail,
+        [
+            "--entrypoint",
+            "",
+            "ghcr.io/example/opencode:latest",
+            "opencode",
+            "acp",
+        ]
+    );
+}
+
+#[test]
+fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
+    let preset = AgentPreset {
+        runtime: AgentRuntime::Podman,
+        image: Some("ghcr.io/anomalyco/opencode:latest".into()),
+        host: None,
+        command: String::new(),
+        args: vec!["acp".into()],
+        env: HashMap::new(),
+        auth_dirs: Vec::new(),
+        network: None,
+        message_format: None,
+    };
+
+    let spec =
+        build_podman_launch_spec("opencode_podman", &preset, Path::new("/srv/linux"), None)
+            .unwrap();
+    assert!(!spec.args.iter().any(|a| a == "--entrypoint"));
+    let tail = &spec.args[spec.args.len() - 2..];
+    assert_eq!(tail, ["ghcr.io/anomalyco/opencode:latest", "acp"]);
+}
+
+#[test]
+fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
+    let preset = AgentPreset {
+        runtime: AgentRuntime::Ssh,
+        image: None,
+        host: Some("dev-box.internal".into()),
+        command: "opencode".into(),
+        args: vec!["acp".into(), "--flag".into(), "it's ok".into()],
+        env: HashMap::from([("TOKEN".into(), "a b'c".into())]),
+        auth_dirs: Vec::new(),
+        network: None,
+        message_format: None,
+    };
+
+    let spec = build_ssh_launch_spec(&preset, Path::new("/srv/repo"), Some(41234)).unwrap();
+    assert_eq!(spec.program, "ssh");
+    assert!(spec.args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]));
+    assert!(spec.args.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]));
+    assert!(
+        spec.args
+            .windows(2)
+            .any(|w| w == ["-R", "127.0.0.1:41234:127.0.0.1:41234"])
+    );
+    let remote = spec.args.last().unwrap();
+    assert!(remote.contains("export TOKEN='a b'\\''c'"));
+    assert!(remote.contains("exec 'opencode' 'acp' '--flag' 'it'\\''s ok'"));
+
+    // Without forward port (e.g. explicit --mcp-advertise-url or --no-mcp), no -R is passed.
+    let no_fwd = build_ssh_launch_spec(&preset, Path::new("/srv/repo"), None).unwrap();
+    assert!(!no_fwd.args.iter().any(|a| a == "-R"));
+}

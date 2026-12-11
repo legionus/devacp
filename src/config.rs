@@ -52,6 +52,7 @@ pub enum AgentRuntime {
     #[default]
     Host,
     Podman,
+    Ssh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +190,9 @@ pub struct AgentPreset {
     pub runtime: AgentRuntime,
     #[serde(default)]
     pub image: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -207,6 +211,7 @@ impl AgentPreset {
         Self {
             runtime: AgentRuntime::Host,
             image: None,
+            host: None,
             command: command.into(),
             args,
             env: HashMap::new(),
@@ -217,9 +222,6 @@ impl AgentPreset {
     }
 
     pub fn validate(&self, name: &str) -> Result<()> {
-        if self.command.trim().is_empty() {
-            return Err(anyhow!("Agent '{name}' command cannot be empty"));
-        }
         validate_no_control_chars(&self.command, &format!("command of agent '{name}'"))?;
         for arg in &self.args {
             validate_no_control_chars(arg, &format!("argument of agent '{name}'"))?;
@@ -228,6 +230,11 @@ impl AgentPreset {
 
         match self.runtime {
             AgentRuntime::Podman => {
+                if self.host.is_some() {
+                    return Err(anyhow!(
+                        "Agent '{name}' with runtime = \"podman\" cannot set SSH 'host'"
+                    ));
+                }
                 let image = self.image.as_deref().ok_or_else(|| {
                     anyhow!("Agent '{name}' with runtime = \"podman\" must specify 'image'")
                 })?;
@@ -239,10 +246,31 @@ impl AgentPreset {
                     dir.validate(name)?;
                 }
             }
-            AgentRuntime::Host => {
+            AgentRuntime::Ssh => {
+                if self.command.trim().is_empty() {
+                    return Err(anyhow!("Agent '{name}' command cannot be empty"));
+                }
                 if self.image.is_some() || !self.auth_dirs.is_empty() || self.network.is_some() {
                     return Err(anyhow!(
-                        "Agent '{name}' sets podman fields ('image', 'auth_dirs', or 'network') without runtime = \"podman\""
+                        "Agent '{name}' with runtime = \"ssh\" cannot set podman fields"
+                    ));
+                }
+                let host = self.host.as_deref().ok_or_else(|| {
+                    anyhow!("Agent '{name}' with runtime = \"ssh\" must specify 'host'")
+                })?;
+                validate_safe_token(host, &format!("host of agent '{name}'"))?;
+            }
+            AgentRuntime::Host => {
+                if self.command.trim().is_empty() {
+                    return Err(anyhow!("Agent '{name}' command cannot be empty"));
+                }
+                if self.image.is_some()
+                    || !self.auth_dirs.is_empty()
+                    || self.network.is_some()
+                    || self.host.is_some()
+                {
+                    return Err(anyhow!(
+                        "Agent '{name}' sets podman/ssh fields without runtime = \"podman\" or \"ssh\""
                     ));
                 }
             }

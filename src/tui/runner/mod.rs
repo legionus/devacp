@@ -172,7 +172,7 @@ pub async fn run_tui(
                 ) {
                     runtime::SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
                         agent_label = saved_name;
-                        preset = new_preset;
+                        preset = *new_preset;
                     }
                     runtime::SavedAgentResolution::MissingPreset(missing) => {
                         missing_agent_notice = Some(format!(
