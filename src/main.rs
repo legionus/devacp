@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod acp;
+mod checkpoint;
 mod config;
 mod env;
 mod io_util;
