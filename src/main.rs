@@ -28,9 +28,7 @@ use crate::repo::RepoContext;
 use crate::sessions::{
     MemorySaveParams, MemorySource, MemorySummary, SessionSort, SessionStore, build_threaded_rows,
 };
-use crate::tui::runner::{
-    ResumeTarget, TuiMcpOptions, TuiSessionOptions, TuiStartMode, TuiUiConfig,
-};
+use crate::tui::runner::{TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
 use crate::util::{format_unix_datetime, truncate_chars};
 use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
@@ -128,6 +126,10 @@ struct TuiArgs {
     /// Resume a previous devacp session (latest for repo if ID omitted)
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "ID")]
     resume: Option<String>,
+
+    /// Start in the mutt-style Sessions Index instead of opening the current repository directly
+    #[arg(long)]
+    index: bool,
 
     /// Write diagnostic logs to a file instead of stderr
     #[arg(long, value_name = "PATH")]
@@ -378,29 +380,14 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         agents,
     };
 
-    let start = if force_new {
-        let repo = match explicit_repo {
-            Some(r) => r,
-            None => RepoContext::discover(None)?,
-        };
-        TuiStartMode::NewSession { repo }
-    } else if let Some(ref raw_resume) = args.resume {
-        let target = if raw_resume.trim().is_empty() {
-            ResumeTarget::Latest
-        } else {
-            ResumeTarget::Id(raw_resume.clone())
-        };
-        TuiStartMode::ResumeSession {
-            repo: explicit_repo,
-            target,
-            explicit_agent_override: args.common.agent.is_some()
-                || args.common.agent_cmd.is_some(),
-        }
-    } else {
-        TuiStartMode::Index {
-            initial_repo: explicit_repo,
-        }
-    };
+    let start = tui::runner::resolve_tui_start_mode(
+        force_new,
+        args.index,
+        args.resume.as_deref(),
+        explicit_repo,
+        cwd_repo.as_ref(),
+        args.common.agent.is_some() || args.common.agent_cmd.is_some(),
+    )?;
 
     let sess_opts = TuiSessionOptions {
         config: cfg.sessions,

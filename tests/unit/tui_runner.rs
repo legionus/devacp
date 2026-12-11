@@ -5,7 +5,8 @@ use super::events::switch_agent_preset;
 use super::runtime::{
     RuntimeBootMsg, RuntimeManager, resolve_saved_session_agent, SavedAgentResolution,
 };
-use super::TuiMcpOptions;
+use super::{ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode};
+use crate::repo::RepoContext;
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
 };
@@ -266,5 +267,55 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
     assert!(matches!(
         app.items.last(),
         Some(ChatItem::SystemNotice(msg)) if msg.contains("read-only")
+    ));
+}
+
+#[test]
+fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
+    let git_repo = RepoContext {
+        root: std::path::PathBuf::from("/tmp/project"),
+        is_git: true,
+        branch: Some("main".into()),
+        head_short: Some("deadbeef".into()),
+    };
+    let non_git_dir = RepoContext {
+        root: std::path::PathBuf::from("/tmp/plain"),
+        is_git: false,
+        branch: None,
+        head_short: None,
+    };
+
+    // Inside git repo with no flags -> RepoFirst
+    assert!(matches!(
+        resolve_tui_start_mode(false, false, None, None, Some(&git_repo), false).unwrap(),
+        TuiStartMode::RepoFirst { repo, .. } if repo.root == git_repo.root
+    ));
+
+    // Outside git repo with no flags -> Index
+    assert!(matches!(
+        resolve_tui_start_mode(false, false, None, None, Some(&non_git_dir), false).unwrap(),
+        TuiStartMode::Index { initial_repo: None }
+    ));
+
+    // --index inside git repo -> Index with initial_repo if explicit or None
+    assert!(matches!(
+        resolve_tui_start_mode(false, true, None, Some(git_repo.clone()), Some(&git_repo), false).unwrap(),
+        TuiStartMode::Index { initial_repo: Some(r) } if r.root == git_repo.root
+    ));
+
+    // `devacp new` -> NewSession
+    assert!(matches!(
+        resolve_tui_start_mode(true, false, None, None, Some(&git_repo), false).unwrap(),
+        TuiStartMode::NewSession { repo } if repo.root == git_repo.root
+    ));
+
+    // `--resume` -> ResumeSession
+    assert!(matches!(
+        resolve_tui_start_mode(false, false, Some("abc"), None, Some(&git_repo), true).unwrap(),
+        TuiStartMode::ResumeSession {
+            target: ResumeTarget::Id(id),
+            explicit_agent_override: true,
+            ..
+        } if id == "abc"
     ));
 }

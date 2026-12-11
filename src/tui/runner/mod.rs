@@ -68,7 +68,7 @@ pub struct TuiUiConfig {
     pub agents: BTreeMap<String, AgentPreset>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeTarget {
     Latest,
     Id(String),
@@ -78,6 +78,10 @@ pub enum TuiStartMode {
     Index {
         initial_repo: Option<RepoContext>,
     },
+    RepoFirst {
+        repo: RepoContext,
+        explicit_agent_override: bool,
+    },
     NewSession {
         repo: RepoContext,
     },
@@ -86,6 +90,56 @@ pub enum TuiStartMode {
         target: ResumeTarget,
         explicit_agent_override: bool,
     },
+}
+
+/// Resolve the initial TUI entry mode from CLI flags and repository context.
+pub fn resolve_tui_start_mode(
+    force_new: bool,
+    force_index: bool,
+    resume: Option<&str>,
+    explicit_repo: Option<RepoContext>,
+    cwd_repo: Option<&RepoContext>,
+    explicit_agent_override: bool,
+) -> Result<TuiStartMode> {
+    if force_new {
+        let repo = match explicit_repo.or_else(|| cwd_repo.cloned()) {
+            Some(r) => r,
+            None => RepoContext::discover(None)?,
+        };
+        return Ok(TuiStartMode::NewSession { repo });
+    }
+    if let Some(raw_resume) = resume {
+        let target = if raw_resume.trim().is_empty() {
+            ResumeTarget::Latest
+        } else {
+            ResumeTarget::Id(raw_resume.to_string())
+        };
+        return Ok(TuiStartMode::ResumeSession {
+            repo: explicit_repo,
+            target,
+            explicit_agent_override,
+        });
+    }
+    if force_index {
+        return Ok(TuiStartMode::Index {
+            initial_repo: explicit_repo,
+        });
+    }
+    if let Some(repo) = explicit_repo {
+        return Ok(TuiStartMode::RepoFirst {
+            repo,
+            explicit_agent_override,
+        });
+    }
+    if let Some(repo) = cwd_repo
+        && repo.is_git
+    {
+        return Ok(TuiStartMode::RepoFirst {
+            repo: repo.clone(),
+            explicit_agent_override,
+        });
+    }
+    Ok(TuiStartMode::Index { initial_repo: None })
 }
 
 pub struct TuiSessionOptions {
@@ -137,31 +191,26 @@ pub async fn run_tui(
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
     let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
 
-    let mut resumed_loaded: Option<(LoadedSession, Option<RepoContext>)> = None;
-    let mut initial_app = match &sess_opts.start {
-        TuiStartMode::Index { initial_repo } => AppState::new_standalone(
-            initial_repo.clone(),
-            sess_opts.cwd_repo.clone(),
-            agent_label.clone(),
-            mcp_label_hint(&mcp_opts),
-            ui_cfg.keybindings,
-            ui_cfg.theme,
-            ui_cfg.status_bar,
-        ),
-        TuiStartMode::NewSession { repo } => {
-            let mut app = AppState::new_standalone(
-                Some(repo.clone()),
-                sess_opts.cwd_repo.clone(),
-                agent_label.clone(),
-                mcp_label_hint(&mcp_opts),
-                ui_cfg.keybindings,
-                ui_cfg.theme,
-                ui_cfg.status_bar,
-            );
-            app.view = AppView::Chat;
-            app.items
-                .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
-            app
+    let resolved_start = match &sess_opts.start {
+        TuiStartMode::Index { initial_repo } => ResolvedStartKind::Index {
+            initial_repo: initial_repo.clone(),
+        },
+        TuiStartMode::NewSession { repo } => ResolvedStartKind::New { repo: repo.clone() },
+        TuiStartMode::RepoFirst {
+            repo,
+            explicit_agent_override,
+        } => {
+            if sess_opts.config.enabled
+                && let Ok(id) = store.resolve_session(Some(repo.root.as_path()), None)
+            {
+                ResolvedStartKind::Resume {
+                    session_id: id,
+                    fallback_repo: Some(repo.clone()),
+                    explicit_agent_override: *explicit_agent_override,
+                }
+            } else {
+                ResolvedStartKind::New { repo: repo.clone() }
+            }
         }
         TuiStartMode::ResumeSession {
             repo,
@@ -174,55 +223,56 @@ pub async fn run_tui(
                 ResumeTarget::Id(id) => Some(id.as_str()),
             };
             let id = store.resolve_session(repo_path, q)?;
-            let loaded = store.load_session(&id)?;
-            let target_repo_ctx =
-                RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
-            let mut missing_agent_notice: Option<String> = None;
-
-            if !explicit_agent_override && target_repo_ctx.is_some() {
-                match runtime::resolve_saved_session_agent(
-                    loaded.last_agent.as_deref(),
-                    &agent_label,
-                    &ui_cfg.agents,
-                ) {
-                    runtime::SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
-                        agent_label = saved_name;
-                        preset = *new_preset;
-                    }
-                    runtime::SavedAgentResolution::MissingPreset(missing) => {
-                        missing_agent_notice = Some(format!(
-                            "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
-                        ));
-                    }
-                    runtime::SavedAgentResolution::KeepCurrent => {}
-                }
+            ResolvedStartKind::Resume {
+                session_id: id,
+                fallback_repo: repo.clone(),
+                explicit_agent_override: *explicit_agent_override,
             }
+        }
+    };
 
+    let mut resumed_loaded: Option<(LoadedSession, Option<RepoContext>)> = None;
+    let mut initial_app = match &resolved_start {
+        ResolvedStartKind::Index { initial_repo } => AppState::new_standalone(
+            initial_repo.clone(),
+            sess_opts.cwd_repo.clone(),
+            agent_label.clone(),
+            mcp_label_hint(&mcp_opts),
+            ui_cfg.keybindings.clone(),
+            ui_cfg.theme.clone(),
+            ui_cfg.status_bar.clone(),
+        ),
+        ResolvedStartKind::New { repo } => {
             let mut app = AppState::new_standalone(
-                target_repo_ctx.clone().or_else(|| repo.clone()),
+                Some(repo.clone()),
                 sess_opts.cwd_repo.clone(),
                 agent_label.clone(),
                 mcp_label_hint(&mcp_opts),
-                ui_cfg.keybindings,
-                ui_cfg.theme,
-                ui_cfg.status_bar,
+                ui_cfg.keybindings.clone(),
+                ui_cfg.theme.clone(),
+                ui_cfg.status_bar.clone(),
             );
             app.view = AppView::Chat;
-            runtime::populate_app_from_loaded(&mut app, &loaded);
-            if let Some(notice) = missing_agent_notice {
-                app.items.push(ChatItem::SystemNotice(notice));
-            }
-            if target_repo_ctx.is_none() {
-                app.read_only = true;
-                app.agent_status = "read-only".to_string();
-                app.items.push(ChatItem::SystemNotice(format!(
-                    "Repository directory '{}' does not exist; opened session read-only.",
-                    loaded.repo_root
-                )));
-            } else {
-                app.items
-                    .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
-            }
+            app.items
+                .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+            app
+        }
+        ResolvedStartKind::Resume {
+            session_id,
+            fallback_repo,
+            explicit_agent_override,
+        } => {
+            let (app, loaded, target_repo_ctx) = prepare_resumed_app(
+                &store,
+                session_id,
+                fallback_repo.as_ref(),
+                sess_opts.cwd_repo.as_ref(),
+                *explicit_agent_override,
+                &mut agent_label,
+                &mut preset,
+                mcp_label_hint(&mcp_opts),
+                &ui_cfg,
+            )?;
             resumed_loaded = Some((loaded, target_repo_ctx));
             app
         }
@@ -260,8 +310,8 @@ pub async fn run_tui(
     );
     let mut logger: Option<SessionLogger> = None;
 
-    match &sess_opts.start {
-        TuiStartMode::Index {
+    match &resolved_start {
+        ResolvedStartKind::Index {
             initial_repo: Some(repo),
         } => {
             runtime_mgr
@@ -273,8 +323,8 @@ pub async fn run_tui(
                 )
                 .await;
         }
-        TuiStartMode::Index { initial_repo: None } => {}
-        TuiStartMode::NewSession { repo } => {
+        ResolvedStartKind::Index { initial_repo: None } => {}
+        ResolvedStartKind::New { repo } => {
             runtime_mgr.pending_action = Some(PendingChatAction::NewSession {
                 parent_session_id: None,
                 replay_context: None,
@@ -289,7 +339,7 @@ pub async fn run_tui(
                 )
                 .await;
         }
-        TuiStartMode::ResumeSession { .. } => {
+        ResolvedStartKind::Resume { .. } => {
             if let Some((loaded, Some(repo_ctx))) = resumed_loaded {
                 runtime_mgr.pending_action = Some(PendingChatAction::AttachExisting {
                     loaded: Box::new(loaded),
@@ -620,6 +670,84 @@ fn build_mcp_permission_modal(
         reply: Some(ui_reply_tx),
         selected: 0,
     }
+}
+
+enum ResolvedStartKind {
+    Index {
+        initial_repo: Option<RepoContext>,
+    },
+    New {
+        repo: RepoContext,
+    },
+    Resume {
+        session_id: String,
+        fallback_repo: Option<RepoContext>,
+        explicit_agent_override: bool,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_resumed_app(
+    store: &SessionStore,
+    session_id: &str,
+    fallback_repo: Option<&RepoContext>,
+    cwd_repo: Option<&RepoContext>,
+    explicit_agent_override: bool,
+    agent_label: &mut String,
+    preset: &mut AgentPreset,
+    mcp_label: String,
+    ui_cfg: &TuiUiConfig,
+) -> Result<(AppState, LoadedSession, Option<RepoContext>)> {
+    let loaded = store.load_session(session_id)?;
+    let target_repo_ctx =
+        RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
+    let mut missing_agent_notice: Option<String> = None;
+
+    if !explicit_agent_override && target_repo_ctx.is_some() {
+        match runtime::resolve_saved_session_agent(
+            loaded.last_agent.as_deref(),
+            agent_label,
+            &ui_cfg.agents,
+        ) {
+            runtime::SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
+                *agent_label = saved_name;
+                *preset = *new_preset;
+            }
+            runtime::SavedAgentResolution::MissingPreset(missing) => {
+                missing_agent_notice = Some(format!(
+                    "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
+                ));
+            }
+            runtime::SavedAgentResolution::KeepCurrent => {}
+        }
+    }
+
+    let mut app = AppState::new_standalone(
+        target_repo_ctx.clone().or_else(|| fallback_repo.cloned()),
+        cwd_repo.cloned(),
+        agent_label.clone(),
+        mcp_label,
+        ui_cfg.keybindings.clone(),
+        ui_cfg.theme.clone(),
+        ui_cfg.status_bar.clone(),
+    );
+    app.view = AppView::Chat;
+    runtime::populate_app_from_loaded(&mut app, &loaded);
+    if let Some(notice) = missing_agent_notice {
+        app.items.push(ChatItem::SystemNotice(notice));
+    }
+    if target_repo_ctx.is_none() {
+        app.read_only = true;
+        app.agent_status = "read-only".to_string();
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Repository directory '{}' does not exist; opened session read-only.",
+            loaded.repo_root
+        )));
+    } else {
+        app.items
+            .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+    }
+    Ok((app, loaded, target_repo_ctx))
 }
 
 #[cfg(test)]
