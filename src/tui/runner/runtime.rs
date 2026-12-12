@@ -4,8 +4,8 @@ use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{AgentPreset, AgentRuntime, ClipboardCommand, McpTransportMode, MessageFormat};
-use crate::env::jobs::EnvJobRegistry;
-use crate::env::{EnvConfig, EnvSession};
+use crate::sandbox::jobs::SandboxJobRegistry;
+use crate::sandbox::{SandboxConfig, SandboxSession};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
@@ -35,9 +35,9 @@ pub(crate) struct RepoRuntime {
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
-    pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
-    pub(crate) env_jobs: Option<Arc<EnvJobRegistry>>,
-    pub(crate) env_running: Option<Arc<AtomicBool>>,
+    pub(crate) sandbox_session: Option<Arc<Mutex<SandboxSession>>>,
+    pub(crate) sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
+    pub(crate) sandbox_running: Option<Arc<AtomicBool>>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
 }
 
@@ -46,9 +46,9 @@ pub(crate) struct PreservedRepoInfra {
     pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
-    pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
-    pub(crate) env_jobs: Option<Arc<EnvJobRegistry>>,
-    pub(crate) env_running: Option<Arc<AtomicBool>>,
+    pub(crate) sandbox_session: Option<Arc<Mutex<SandboxSession>>>,
+    pub(crate) sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
+    pub(crate) sandbox_running: Option<Arc<AtomicBool>>,
 }
 
 impl RepoRuntime {
@@ -60,11 +60,11 @@ impl RepoRuntime {
         // Abort background env jobs first: they hold the session mutex for the
         // whole build, so shutting the session down first would block until the
         // running command finishes. Aborting kills children via kill_on_drop.
-        if let Some(env_jobs) = self.env_jobs {
-            env_jobs.abort_all().await;
+        if let Some(sandbox_jobs) = self.sandbox_jobs {
+            sandbox_jobs.abort_all().await;
         }
-        if let Some(env_sess) = self.env_session {
-            env_sess.lock().await.shutdown().await;
+        if let Some(sandbox_sess) = self.sandbox_session {
+            sandbox_sess.lock().await.shutdown().await;
         }
     }
 }
@@ -124,7 +124,7 @@ pub(crate) struct RuntimeManager {
     mcp_opts: TuiMcpOptions,
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
-    pub(crate) env_cfg: Option<(String, Arc<EnvConfig>)>,
+    pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -142,7 +142,7 @@ impl RuntimeManager {
         mcp_opts: TuiMcpOptions,
         store_ctx: Option<McpStoreContext>,
         refs: Arc<RefRepoRegistry>,
-        env_cfg: Option<(String, Arc<EnvConfig>)>,
+        sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -158,7 +158,7 @@ impl RuntimeManager {
             mcp_opts,
             store_ctx,
             refs,
-            env_cfg,
+            sandbox_cfg,
             config_path,
             boot_tx,
             pipe_tx,
@@ -221,7 +221,7 @@ impl RuntimeManager {
             rt.runtime_kind,
             self.mcp_opts.access,
             !self.refs.is_empty(),
-            self.env_cfg.is_some(),
+            self.sandbox_cfg.is_some(),
         )
     }
 
@@ -251,16 +251,16 @@ impl RuntimeManager {
             .and_then(|s| s.format_compact());
         app.mcp_access = self.mcp_opts.access;
         app.refs_count = self.refs.len();
-        app.env_name = self.env_cfg.as_ref().map(|(n, _)| n.clone());
+        app.sandbox_name = self.sandbox_cfg.as_ref().map(|(n, _)| n.clone());
 
         if let RuntimeState::Ready(rt) = &self.state {
             app.checkpoint_count = rt.checkpoints.lock().await.list().len();
-            app.env_running_flag = rt.env_running.as_ref().map(Arc::clone);
-            app.env_running = app.is_env_running();
+            app.sandbox_running_flag = rt.sandbox_running.as_ref().map(Arc::clone);
+            app.sandbox_running = app.is_sandbox_running();
         } else {
             app.checkpoint_count = 0;
-            app.env_running_flag = None;
-            app.env_running = false;
+            app.sandbox_running_flag = None;
+            app.sandbox_running = false;
         }
     }
 
@@ -298,7 +298,7 @@ impl RuntimeManager {
 
     /// Close the active agent session and shut down only the ACP agent process/container
     /// when switching agents on the same repository, returning preserved infra
-    /// (`EmbeddedHttpMcp`, approval channel, `CheckpointManager`, `EnvSession`).
+    /// (`EmbeddedHttpMcp`, approval channel, `CheckpointManager`, `SandboxSession`).
     pub(crate) async fn take_preserved_infra_closing_agent(
         &mut self,
         repo_root: &PathBuf,
@@ -344,9 +344,9 @@ impl RuntimeManager {
             mcp_approval_rx: rt.mcp_approval_rx,
             approval_tx: rt.approval_tx,
             checkpoints: rt.checkpoints,
-            env_session: rt.env_session,
-            env_jobs: rt.env_jobs,
-            env_running: rt.env_running,
+            sandbox_session: rt.sandbox_session,
+            sandbox_jobs: rt.sandbox_jobs,
+            sandbox_running: rt.sandbox_running,
         })
     }
 
@@ -418,7 +418,7 @@ impl RuntimeManager {
             access_mode: self.mcp_opts.access,
             ..Default::default()
         };
-        let env_cfg = self.env_cfg.clone();
+        let sandbox_cfg = self.sandbox_cfg.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
 
@@ -432,7 +432,7 @@ impl RuntimeManager {
                 &bind,
                 advertise_url.as_deref(),
                 tool_ctx,
-                env_cfg,
+                sandbox_cfg,
                 config_path.as_deref(),
                 preserved,
             )
@@ -481,29 +481,29 @@ pub(crate) async fn boot_repo_runtime(
     mcp_bind: &str,
     mcp_advertise_url: Option<&str>,
     mut tool_ctx: McpToolContext,
-    env_cfg: Option<(String, Arc<EnvConfig>)>,
+    sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     config_path: Option<&std::path::Path>,
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
-    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session, env_jobs, env_running) =
+    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, sandbox_session, sandbox_jobs, sandbox_running) =
         match preserved {
             Some(p) => (
                 p.mcp_server,
                 p.mcp_approval_rx,
                 p.approval_tx,
                 p.checkpoints,
-                p.env_session,
-                p.env_jobs,
-                p.env_running,
+                p.sandbox_session,
+                p.sandbox_jobs,
+                p.sandbox_running,
             ),
             None => {
                 let checkpoints =
                     Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-                let (env_session, env_jobs, env_running) = match env_cfg {
-                    Some((env_name, cfg)) => {
-                        let sess = EnvSession::new(
-                            env_name,
+                let (sandbox_session, sandbox_jobs, sandbox_running) = match sandbox_cfg {
+                    Some((sandbox_name, cfg)) => {
+                        let sess = SandboxSession::new(
+                            sandbox_name,
                             cfg,
                             Arc::clone(&repo_arc),
                             Arc::clone(&tool_ctx.refs),
@@ -511,7 +511,7 @@ pub(crate) async fn boot_repo_runtime(
                         let flag = sess.running_handle();
                         (
                             Some(Arc::new(Mutex::new(sess))),
-                            Some(Arc::new(EnvJobRegistry::new())),
+                            Some(Arc::new(SandboxJobRegistry::new())),
                             Some(flag),
                         )
                     }
@@ -523,16 +523,16 @@ pub(crate) async fn boot_repo_runtime(
                     mcp_approval_rx,
                     approval_tx,
                     checkpoints,
-                    env_session,
-                    env_jobs,
-                    env_running,
+                    sandbox_session,
+                    sandbox_jobs,
+                    sandbox_running,
                 )
             }
         };
     tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx.clone()));
     tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
-    tool_ctx.env_session = env_session.clone();
-    tool_ctx.env_jobs = env_jobs.clone();
+    tool_ctx.sandbox_session = sandbox_session.clone();
+    tool_ctx.sandbox_jobs = sandbox_jobs.clone();
 
     let booted = boot_agent_reusing_mcp(
         repo_arc,
@@ -562,9 +562,9 @@ pub(crate) async fn boot_repo_runtime(
         mcp_server: booted.attached.server,
         mcp_call_count: booted.attached.call_count,
         checkpoints,
-        env_session,
-        env_jobs,
-        env_running,
+        sandbox_session,
+        sandbox_jobs,
+        sandbox_running,
         approval_tx,
     })
 }

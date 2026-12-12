@@ -52,7 +52,7 @@ fn registry_validates_paths_containment_and_limits() {
         RefRepoConfig {
             path: ref_dir.path().to_path_buf(),
             description: Some("Kernel source".into()),
-            mount_in_env: true,
+            mount_in_sandbox: true,
         },
     );
 
@@ -61,7 +61,7 @@ fn registry_validates_paths_containment_and_limits() {
     assert!(!reg.is_empty());
     let entry = reg.get("linux").unwrap();
     assert!(entry.is_read_only());
-    assert!(entry.mount_in_env);
+    assert!(entry.mount_in_sandbox);
     assert_eq!(entry.description.as_deref(), Some("Kernel source"));
     assert_eq!(
         entry.context().root,
@@ -96,7 +96,7 @@ fn registry_validates_paths_containment_and_limits() {
             RefRepoConfig {
                 path: ref_dir.path().to_path_buf(),
                 description: None,
-                mount_in_env: false,
+                mount_in_sandbox: false,
             },
         );
     }

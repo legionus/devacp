@@ -20,7 +20,7 @@ pub struct RefRepoConfig {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
-    pub mount_in_env: bool,
+    pub mount_in_sandbox: bool,
 }
 
 /// Validate a reference repository identifier and reject reserved aliases.
@@ -54,7 +54,7 @@ pub fn parse_ref_cli_arg(raw: &str) -> Result<(String, PathBuf)> {
 pub struct RefRepoEntry {
     pub name: String,
     pub description: Option<String>,
-    pub mount_in_env: bool,
+    pub mount_in_sandbox: bool,
     context: Arc<RepoContext>,
 }
 
@@ -97,7 +97,7 @@ impl RefRepoRegistry {
                 .or_insert_with(|| RefRepoConfig {
                     path: path.clone(),
                     description: None,
-                    mount_in_env: false,
+                    mount_in_sandbox: false,
                 });
         }
 
@@ -121,7 +121,7 @@ impl RefRepoRegistry {
                 RefRepoEntry {
                     name,
                     description: cfg.description,
-                    mount_in_env: cfg.mount_in_env,
+                    mount_in_sandbox: cfg.mount_in_sandbox,
                     context: Arc::new(ctx),
                 },
             );

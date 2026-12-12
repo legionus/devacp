@@ -390,7 +390,7 @@ impl AcpClient {
         drop(child);
 
         if let Some(container_name) = self.podman_container_name.as_deref() {
-            crate::env::podman::stop_container(container_name).await;
+            crate::sandbox::podman::stop_container(container_name).await;
         }
     }
 

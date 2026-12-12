@@ -15,7 +15,7 @@ use crate::acp::protocol::{
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
 };
-use crate::env::EnvConfig;
+use crate::sandbox::SandboxConfig;
 use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest};
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::RefRepoRegistry;
@@ -146,7 +146,7 @@ pub struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
     pub refs: Arc<RefRepoRegistry>,
-    pub env: Option<(String, Arc<EnvConfig>)>,
+    pub sandbox: Option<(String, Arc<SandboxConfig>)>,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
@@ -304,7 +304,7 @@ pub async fn run_tui(
         mcp_opts,
         mcp_store_ctx,
         Arc::clone(&sess_opts.refs),
-        sess_opts.env,
+        sess_opts.sandbox,
         sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,

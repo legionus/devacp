@@ -3,8 +3,8 @@
 # <repo>/.devacp.toml or <repo>/devacp.toml (layered project overrides).
 
 default_agent = "agy"
-# Optional default build/test environment preset from [envs.*]:
-# default_env = "linux-clang"
+# Optional default build/test environment preset from [sandboxes.*]:
+# default_sandbox = "linux-clang"
 message_format = "markdown" # "markdown" or "raw"
 # Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
 # clipboard_command = "wl-copy"
@@ -12,7 +12,7 @@ message_format = "markdown" # "markdown" or "raw"
 [mcp]
 enabled = true
 transport = "auto" # "auto", "http", or "stdio"
-access = "readonly" # "readonly" or "edit" (enables gated writes, checkpoints, and env_exec)
+access = "readonly" # "readonly" or "edit" (enables gated writes, checkpoints, and sandbox_exec)
 bind = "127.0.0.1:0"
 # advertise_url = "http://host.containers.internal:{port}/mcp"
 max_search_matches = 50
@@ -50,15 +50,15 @@ edit_brief = "Ctrl+N"
 
 # Optional tmux-style status bar formats (chat and index).
 # Chat variables: #{status}, #{spinner}, #{busy}, #{agent}, #{agent_version}, #{model},
-#   #{mode}, #{repo}, #{branch}, #{git_branch}, #{git_status}, #{env}, #{env_name},
-#   #{env_state}, #{refs}, #{refs_count}, #{mcp}, #{mcp_mode}, #{mcp_calls}, #{access},
+#   #{mode}, #{repo}, #{branch}, #{git_branch}, #{git_status}, #{sandbox}, #{sandbox_name},
+#   #{sandbox_state}, #{refs}, #{refs_count}, #{mcp}, #{mcp_mode}, #{mcp_calls}, #{access},
 #   #{checkpoints}, #{ctx}, #{ctx_used}, #{ctx_size}, #{ctx_pct}, #{help}, #{help_key},
 #   #{cancel_key}, #{session}, #{thoughts}
 # Index variables: #{mode}, #{folder}, #{messages}, #{sort}, #{del}, #{limit},
 #   #{agent}, #{agent_status}, #{help}, #{help_key}
 # Conditionals: #{?var,then,else} or #{?!var,then,else}; right-align separator: %=
 [status_bar]
-chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?env, | #{env},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
+chat_format = " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
 index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 
 # Client-side session logging and agent session cleanup.
@@ -89,12 +89,12 @@ max_memory_bytes = 16384
 #   args = ["acp"]
 #   auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
 
-# Example reproducible build/test environments ([envs.*]):
-# Containers start lazily on the first approved env_exec and are stopped when
-# devacp exits. Approved env_exec calls run as background jobs (poll via
-# env_job_status); owned Podman containers are watched and transparently
+# Example reproducible build/test environments ([sandboxes.*]):
+# Containers start lazily on the first approved sandbox_exec and are stopped when
+# devacp exits. Approved sandbox_exec calls run as background jobs (poll via
+# sandbox_job_status); owned Podman containers are watched and transparently
 # recreated if they die mid-session.
-# [envs.linux-clang]
+# [sandboxes.linux-clang]
 # driver = "podman"
 # image = "localhost/linux-dev:clang-19"
 # mount = "rw" # "rw" or "ro"
@@ -103,11 +103,11 @@ max_memory_bytes = 16384
 # cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
 # env = { LLVM = "1", ARCH = "x86_64" }
 
-# [envs.host]
+# [sandboxes.host]
 # driver = "local"
 # build_dir = "/tmp/devacp-build"
 
-# [envs.qemu-vm]
+# [sandboxes.qemu-vm]
 # driver = "ssh"
 # host = "kernel-vm"
 # workdir = "/src/linux"
@@ -116,4 +116,4 @@ max_memory_bytes = 16384
 # [refs.linux]
 # path = "/usr/src/linux"
 # description = "Mainline kernel tree for UAPI/syscall lookup"
-# mount_in_env = false
+# mount_in_sandbox = false

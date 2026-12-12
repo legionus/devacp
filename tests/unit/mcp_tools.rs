@@ -439,7 +439,7 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
         RefRepoConfig {
             path: ref_dir.path().to_path_buf(),
             description: Some("Linux kernel reference".into()),
-            mount_in_env: true,
+            mount_in_sandbox: true,
         },
     );
     let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());

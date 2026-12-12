@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use std::collections::HashMap;
@@ -23,12 +23,12 @@ fn init_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
     (dir, repo)
 }
 
-fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<EnvSession>> {
-    let cfg = Arc::new(EnvConfig {
-        driver: EnvDriverKind::Local,
+fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {
+    let cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -36,7 +36,7 @@ fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<EnvSession>> {
         workdir: None,
         env: HashMap::new(),
     });
-    Arc::new(Mutex::new(EnvSession::new(
+    Arc::new(Mutex::new(SandboxSession::new(
         "local".into(),
         cfg,
         Arc::clone(repo),
@@ -44,10 +44,10 @@ fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<EnvSession>> {
     )))
 }
 
-async fn wait_finished(registry: &Arc<EnvJobRegistry>, id: &str) -> JobSnapshot {
+async fn wait_finished(registry: &Arc<SandboxJobRegistry>, id: &str) -> JobSnapshot {
     for _ in 0..200 {
         let snap = registry.status(id).await.expect("job snapshot");
-        if snap.state == EnvJobState::Finished {
+        if snap.state == SandboxJobState::Finished {
             return snap;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -59,7 +59,7 @@ async fn wait_finished(registry: &Arc<EnvJobRegistry>, id: &str) -> JobSnapshot 
 async fn job_runs_in_background_and_reports_output() {
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
-    let registry = Arc::new(EnvJobRegistry::new());
+    let registry = Arc::new(SandboxJobRegistry::new());
 
     let id = registry
         .spawn(
@@ -74,11 +74,11 @@ async fn job_runs_in_background_and_reports_output() {
 
     // Immediately after spawn the job must still be reported as running.
     let snap = registry.status(&id).await.unwrap();
-    assert_eq!(snap.state, EnvJobState::Running);
+    assert_eq!(snap.state, SandboxJobState::Running);
 
     let snap = wait_finished(&registry, &id).await;
     match snap.outcome.unwrap() {
-        EnvJobOutcome::Output(out) => {
+        SandboxJobOutcome::Output(out) => {
             assert_eq!(out.exit_code, Some(0));
             assert!(!out.timed_out);
             assert!(out.stdout.contains("hello-job"));
@@ -97,7 +97,7 @@ async fn job_runs_in_background_and_reports_output() {
 async fn job_reports_spawn_errors_as_outcome() {
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
-    let registry = Arc::new(EnvJobRegistry::new());
+    let registry = Arc::new(SandboxJobRegistry::new());
 
     let id = registry
         .spawn(
@@ -111,7 +111,7 @@ async fn job_reports_spawn_errors_as_outcome() {
         .unwrap();
 
     let snap = wait_finished(&registry, &id).await;
-    assert!(matches!(snap.outcome.unwrap(), EnvJobOutcome::Error(_)));
+    assert!(matches!(snap.outcome.unwrap(), SandboxJobOutcome::Error(_)));
 
     registry.abort_all().await;
     session.lock().await.shutdown().await;
@@ -121,7 +121,7 @@ async fn job_reports_spawn_errors_as_outcome() {
 async fn running_job_limit_is_enforced() {
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
-    let registry = Arc::new(EnvJobRegistry::new());
+    let registry = Arc::new(SandboxJobRegistry::new());
 
     let mut ids = Vec::new();
     for _ in 0..MAX_RUNNING_JOBS {
@@ -159,7 +159,7 @@ async fn running_job_limit_is_enforced() {
 async fn abort_all_kills_running_jobs_and_releases_session() {
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
-    let registry = Arc::new(EnvJobRegistry::new());
+    let registry = Arc::new(SandboxJobRegistry::new());
 
     let id = registry
         .spawn(
@@ -190,7 +190,7 @@ async fn abort_all_kills_running_jobs_and_releases_session() {
 async fn finished_history_is_bounded() {
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
-    let registry = Arc::new(EnvJobRegistry::new());
+    let registry = Arc::new(SandboxJobRegistry::new());
 
     let mut ids = Vec::new();
     for i in 0..(FINISHED_JOB_HISTORY + 3) {
@@ -216,7 +216,7 @@ async fn finished_history_is_bounded() {
     assert!(registry.status(&ids[0]).await.is_none());
     assert!(registry.status(&ids[1]).await.is_none());
     let last = registry.status(ids.last().unwrap()).await.unwrap();
-    assert_eq!(last.state, EnvJobState::Finished);
+    assert_eq!(last.state, SandboxJobState::Finished);
 
     registry.abort_all().await;
     session.lock().await.shutdown().await;

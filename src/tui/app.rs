@@ -456,10 +456,10 @@ pub struct AppState {
     pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub mcp_access: McpAccessMode,
     pub git_status_summary: Option<String>,
-    pub env_name: Option<String>,
-    pub env_running: bool,
-    /// Live flag shared with the active `EnvSession` (read lock-free on draw).
-    pub env_running_flag: Option<Arc<AtomicBool>>,
+    pub sandbox_name: Option<String>,
+    pub sandbox_running: bool,
+    /// Live flag shared with the active `SandboxSession` (read lock-free on draw).
+    pub sandbox_running_flag: Option<Arc<AtomicBool>>,
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keybindings: KeyBindings,
@@ -624,9 +624,9 @@ impl AppState {
             mcp_call_count: None,
             mcp_access: McpAccessMode::ReadOnly,
             git_status_summary,
-            env_name: None,
-            env_running: false,
-            env_running_flag: None,
+            sandbox_name: None,
+            sandbox_running: false,
+            sandbox_running_flag: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -725,9 +725,9 @@ impl AppState {
             mcp_call_count: None,
             mcp_access: McpAccessMode::ReadOnly,
             git_status_summary,
-            env_name: None,
-            env_running: false,
-            env_running_flag: None,
+            sandbox_name: None,
+            sandbox_running: false,
+            sandbox_running_flag: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -796,8 +796,8 @@ impl AppState {
         self.available_commands.clear();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
-        self.env_running_flag = None;
-        self.env_running = false;
+        self.sandbox_running_flag = None;
+        self.sandbox_running = false;
         self.agent_status = status;
     }
 
@@ -807,10 +807,10 @@ impl AppState {
         });
     }
 
-    pub fn is_env_running(&self) -> bool {
-        self.env_running_flag
+    pub fn is_sandbox_running(&self) -> bool {
+        self.sandbox_running_flag
             .as_ref()
-            .map_or(self.env_running, |f| f.load(Ordering::Relaxed))
+            .map_or(self.sandbox_running, |f| f.load(Ordering::Relaxed))
     }
 
     pub fn mcp_calls(&self) -> Option<u64> {

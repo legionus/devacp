@@ -2,7 +2,7 @@
 
 //! Podman container build and test environment driver.
 
-use crate::env::{EnvConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded};
+use crate::sandbox::{SandboxConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::validate::validate_host_bind_path;
@@ -18,7 +18,7 @@ const CONTAINER_BUILD_DIR: &str = "/build";
 /// Build `podman run -d ...` arguments for starting a clean build/test container.
 pub(crate) fn build_start_args(
     container_name: &str,
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
 ) -> Result<Vec<String>> {
@@ -67,7 +67,7 @@ pub(crate) fn build_start_args(
     }
 
     for (_, entry) in refs.iter() {
-        if !entry.mount_in_env {
+        if !entry.mount_in_sandbox {
             continue;
         }
         validate_host_bind_path(&entry.context().root, &format!("ref '{}'", entry.name))?;
@@ -101,7 +101,7 @@ pub(crate) fn build_start_args(
 /// Build `podman exec ...` arguments for running a command inside the container.
 pub(crate) fn build_exec_args(
     container_name: &str,
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     rel_cwd: Option<&Path>,
     argv: &[String],
 ) -> Vec<String> {
@@ -143,7 +143,7 @@ fn join_posix_rel(base: &str, rel: Option<&Path>) -> String {
 
 pub(crate) async fn start_container(
     container_name: &str,
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
 ) -> Result<()> {
@@ -176,7 +176,7 @@ pub(crate) async fn start_container(
 
 pub(crate) async fn exec(
     container_name: &str,
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     rel_cwd: Option<&Path>,
     req: ExecRequest<'_>,
 ) -> Result<ExecOutput> {
@@ -237,5 +237,5 @@ pub(crate) fn spawn_container_waiter(container_name: &str) -> Result<tokio::proc
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/env_podman.rs"]
+#[path = "../../tests/unit/sandbox_podman.rs"]
 mod tests;

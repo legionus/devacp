@@ -97,7 +97,7 @@ fn mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc() {
         .collect();
     assert!(tools.contains(&"repo_refs_list"));
     assert!(!tools.contains(&"repo_edit"));
-    assert!(!tools.contains(&"env_exec"));
+    assert!(!tools.contains(&"sandbox_exec"));
 
     assert_eq!(responses[2]["result"]["isError"], false);
     assert!(
@@ -218,9 +218,9 @@ fn podman_opencode_http_e2e_check() {
         format!(
             r#"
 default_agent = "opencode"
-default_env = "build"
+default_sandbox = "build"
 
-[envs.build]
+[sandboxes.build]
 driver = "podman"
 image = "docker.io/library/alpine:3.20"
 network = "none"
@@ -252,7 +252,7 @@ args = ["acp"]
             "check",
             "--agent",
             "opencode",
-            "--env",
+            "--sandbox",
             "build",
             "--mcp-transport",
             "http",

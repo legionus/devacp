@@ -27,13 +27,13 @@ use tokio::process::Command;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum EnvDriverKind {
+pub enum SandboxDriverKind {
     Local,
     Podman,
     Ssh,
 }
 
-impl EnvDriverKind {
+impl SandboxDriverKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
@@ -45,13 +45,13 @@ impl EnvDriverKind {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum EnvMountMode {
+pub enum SandboxMountMode {
     #[default]
     Rw,
     Ro,
 }
 
-impl EnvMountMode {
+impl SandboxMountMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rw => "rw",
@@ -61,7 +61,7 @@ impl EnvMountMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct EnvCacheMount {
+pub struct SandboxCacheMount {
     pub host: PathBuf,
     pub container: PathBuf,
     #[serde(default)]
@@ -69,18 +69,18 @@ pub struct EnvCacheMount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct EnvConfig {
-    pub driver: EnvDriverKind,
+pub struct SandboxConfig {
+    pub driver: SandboxDriverKind,
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
     pub container: Option<String>,
     #[serde(default)]
-    pub mount: EnvMountMode,
+    pub mount: SandboxMountMode,
     #[serde(default)]
     pub build_dir: Option<PathBuf>,
     #[serde(default)]
-    pub cache_dirs: Vec<EnvCacheMount>,
+    pub cache_dirs: Vec<SandboxCacheMount>,
     #[serde(default)]
     pub network: Option<String>,
     #[serde(default)]
@@ -91,14 +91,14 @@ pub struct EnvConfig {
     pub env: HashMap<String, String>,
 }
 
-impl EnvConfig {
+impl SandboxConfig {
     /// Validate environment configuration and ensure driver-specific invariants hold.
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_identifier(name, "Environment name")?;
         validate_env_map(&self.env, &format!("environment '{name}'"))?;
 
         match self.driver {
-            EnvDriverKind::Podman => {
+            SandboxDriverKind::Podman => {
                 if self.host.is_some() || self.workdir.is_some() {
                     return Err(anyhow!(
                         "Podman environment '{name}' cannot set SSH fields ('host' or 'workdir')"
@@ -142,7 +142,7 @@ impl EnvConfig {
                     )?;
                 }
             }
-            EnvDriverKind::Ssh => {
+            SandboxDriverKind::Ssh => {
                 if self.image.is_some()
                     || self.container.is_some()
                     || self.build_dir.is_some()
@@ -169,7 +169,7 @@ impl EnvConfig {
                     )?;
                 }
             }
-            EnvDriverKind::Local => {
+            SandboxDriverKind::Local => {
                 if self.image.is_some()
                     || self.container.is_some()
                     || !self.cache_dirs.is_empty()
@@ -215,7 +215,7 @@ fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
 /// Compute the effective host `build_dir` for `repo`, isolating linked git
 /// worktrees under `<build_dir>/<worktree_slug>` so parallel patchsets do not
 /// share or overwrite build artifacts.
-pub fn resolve_effective_build_dir(cfg: &EnvConfig, repo: &RepoContext) -> Option<PathBuf> {
+pub fn resolve_effective_build_dir(cfg: &SandboxConfig, repo: &RepoContext) -> Option<PathBuf> {
     cfg.build_dir.as_ref().map(|base| {
         if repo.is_worktree {
             base.join(repo.worktree_slug())
@@ -243,7 +243,7 @@ pub struct ExecOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum EnvState {
+enum SandboxState {
     Idle,
     PodmanRunning {
         container_name: String,
@@ -256,7 +256,7 @@ enum EnvState {
 ///
 /// A detached `podman wait <name>` child exits as soon as the container stops
 /// or is removed (OOM, manual `podman rm`, podman restart, ...). The waiter
-/// task flips [`EnvSession::running`] to false immediately, so the status bar
+/// task flips [`SandboxSession::running`] to false immediately, so the status bar
 /// never claims a dead container is active, and resets the session state to
 /// `Idle` so the next `exec` transparently recreates the container.
 struct ContainerWatcher {
@@ -266,23 +266,23 @@ struct ContainerWatcher {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub struct EnvSession {
+pub struct SandboxSession {
     name: String,
-    config: Arc<EnvConfig>,
+    config: Arc<SandboxConfig>,
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
-    state: EnvState,
+    state: SandboxState,
     /// Lock-free mirror of `state != Idle` so the TUI can read it while an
-    /// `env_exec` call holds the session mutex.
+    /// `sandbox_exec` call holds the session mutex.
     running: Arc<AtomicBool>,
     /// Liveness watcher for the currently running owned container, if any.
     watcher: Option<ContainerWatcher>,
 }
 
-impl EnvSession {
+impl SandboxSession {
     pub fn new(
         name: String,
-        config: Arc<EnvConfig>,
+        config: Arc<SandboxConfig>,
         repo: Arc<RepoContext>,
         refs: Arc<RefRepoRegistry>,
     ) -> Self {
@@ -291,7 +291,7 @@ impl EnvSession {
             config,
             repo,
             refs,
-            state: EnvState::Idle,
+            state: SandboxState::Idle,
             running: Arc::new(AtomicBool::new(false)),
             watcher: None,
         }
@@ -306,13 +306,13 @@ impl EnvSession {
         &self.name
     }
 
-    pub fn driver_kind(&self) -> EnvDriverKind {
+    pub fn driver_kind(&self) -> SandboxDriverKind {
         self.config.driver
     }
 
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
-        !matches!(self.state, EnvState::Idle)
+        !matches!(self.state, SandboxState::Idle)
     }
 
     /// Execute a command inside the configured environment, lazily starting it if needed.
@@ -332,10 +332,10 @@ impl EnvSession {
         self.ensure_started().await?;
 
         match (&self.config.driver, &self.state) {
-            (EnvDriverKind::Local, _) => {
+            (SandboxDriverKind::Local, _) => {
                 local::exec(&self.config, &self.repo, rel_cwd.as_deref(), req).await
             }
-            (EnvDriverKind::Podman, EnvState::PodmanRunning { container_name, owned }) => {
+            (SandboxDriverKind::Podman, SandboxState::PodmanRunning { container_name, owned }) => {
                 // External containers are not ours to recreate: verify liveness
                 // before exec so a stopped user container yields a clear error
                 // instead of a raw podman exit 125. Owned containers are kept
@@ -374,7 +374,7 @@ impl EnvSession {
                         // the next exec.
                         return Ok(out);
                     }
-                    let EnvState::PodmanRunning { container_name, .. } = &self.state else {
+                    let SandboxState::PodmanRunning { container_name, .. } = &self.state else {
                         return Err(anyhow!(
                             "Podman environment '{}' failed to re-enter running state",
                             self.name
@@ -384,10 +384,10 @@ impl EnvSession {
                 }
                 Ok(out)
             }
-            (EnvDriverKind::Ssh, _) => {
+            (SandboxDriverKind::Ssh, _) => {
                 ssh::exec(&self.config, rel_cwd.as_deref(), req).await
             }
-            (EnvDriverKind::Podman, _) => {
+            (SandboxDriverKind::Podman, _) => {
                 Err(anyhow!("Podman environment '{}' failed to enter running state", self.name))
             }
         }
@@ -395,7 +395,7 @@ impl EnvSession {
 
     /// Stop and clean up any owned container started by this session.
     pub async fn shutdown(&mut self) {
-        let prev = std::mem::replace(&mut self.state, EnvState::Idle);
+        let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
         self.running.store(false, Ordering::Relaxed);
         if let Some(watcher) = self.watcher.take() {
             // Mark exited first so the watcher task does not race with us on
@@ -404,7 +404,7 @@ impl EnvSession {
             watcher.task.abort();
             let _ = watcher.task.await;
         }
-        if let EnvState::PodmanRunning {
+        if let SandboxState::PodmanRunning {
             container_name,
             owned: true,
         } = prev
@@ -416,24 +416,24 @@ impl EnvSession {
     async fn ensure_started(&mut self) -> Result<()> {
         // A dead owned container (watcher already fired) must be recreated
         // transparently instead of failing every exec with podman exit 125.
-        if let EnvState::PodmanRunning { .. } = &self.state {
+        if let SandboxState::PodmanRunning { .. } = &self.state {
             if self.watcher.as_ref().is_some_and(|w| w.exited.load(Ordering::Relaxed)) {
                 self.mark_dead();
             } else {
                 return Ok(());
             }
         }
-        if !matches!(self.state, EnvState::Idle) {
+        if !matches!(self.state, SandboxState::Idle) {
             return Ok(());
         }
 
         match self.config.driver {
-            EnvDriverKind::Local | EnvDriverKind::Ssh => {
-                self.state = EnvState::Ready;
+            SandboxDriverKind::Local | SandboxDriverKind::Ssh => {
+                self.state = SandboxState::Ready;
             }
-            EnvDriverKind::Podman => {
+            SandboxDriverKind::Podman => {
                 if let Some(existing) = self.config.container.as_ref() {
-                    self.state = EnvState::PodmanRunning {
+                    self.state = SandboxState::PodmanRunning {
                         container_name: existing.clone(),
                         owned: false,
                     };
@@ -454,7 +454,7 @@ impl EnvSession {
                         &self.refs,
                     )
                     .await?;
-                    self.state = EnvState::PodmanRunning {
+                    self.state = SandboxState::PodmanRunning {
                         container_name: container_name.clone(),
                         owned: true,
                     };
@@ -507,7 +507,7 @@ impl EnvSession {
             watcher.exited.store(true, Ordering::Relaxed);
             watcher.task.abort();
         }
-        self.state = EnvState::Idle;
+        self.state = SandboxState::Idle;
         self.running.store(false, Ordering::Relaxed);
     }
 }
@@ -592,5 +592,5 @@ pub(crate) async fn run_command_bounded(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/env.rs"]
+#[path = "../../tests/unit/sandbox.rs"]
 mod tests;

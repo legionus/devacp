@@ -20,12 +20,12 @@ The working formula is three orthogonal layers that never leak into each other:
   │  devacp (foreground TUI — lives while open; closed = everything down)   │
   │   • Single chat + embedded Markdown + permissions + git checkpoints     │
   │   • SQLite history, FTS5 search, and repo memories (src/sessions.rs)    │
-  │   • Embedded MCP server (repo + refs + gated edits + env_exec jobs)     │
+  │   • Embedded MCP server (repo + refs + gated edits + sandbox_exec jobs) │
   └──────────────────┬───────────────────────────────────┬──────────────────┘
                      │ ACP (stdio)                       │ podman exec / ssh
                      ▼                                   ▼
   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-  │ Agent container (`podman --rm`)  │   │ Build environment ([envs.*])     │
+  │ Agent container (`podman --rm`)  │   │ Build sandboxes ([sandboxes.*])                          │
   │ • One generic image per agent    │   │ • Clean toolchain                │
   │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
   │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
@@ -67,9 +67,9 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
 
 ## Build environments and background jobs
 
-`[envs.*]` presets are driven by `local`, `podman`, or `ssh` drivers
+`[sandboxes.*]` presets are driven by `local`, `podman`, or `ssh` drivers
 (`src/env/`). Podman env containers start lazily on the first approved
-`env_exec`, run with `--entrypoint ""` so images with their own `ENTRYPOINT`
+`sandbox_exec`, run with `--entrypoint ""` so images with their own `ENTRYPOINT`
 still receive `sleep infinity` as the container command, and are watched by a
 detached `podman wait` child: when the container dies (OOM, manual removal,
 podman restart), the watcher flips the shared running flag immediately — the
@@ -77,9 +77,9 @@ status bar goes idle at once — and the next exec transparently recreates the
 container. External (`container = "..."`) containers are not owned by devacp;
 their liveness is checked with a cheap `podman inspect` before each exec.
 
-Approved `env_exec` calls run as detached background jobs
+Approved `sandbox_exec` calls run as detached background jobs
 (`src/env/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
-the agent polls `env_job_status` for state, exit code, and bounded (64 KiB),
+the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
 sanitized output. This keeps long compilations from holding the environment
 session mutex and lets the TUI show live env state while a build runs.
 
@@ -88,7 +88,7 @@ session mutex and lets the TUI show live env state while a build runs.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/config.rs` | Layered TOML config discovery/merge, agent preset file discovery, `[envs.*]`, `[refs.*]`, `[mcp]` validation |
+| `src/config.rs` | Layered TOML config discovery/merge, agent preset file discovery, `[sandboxes.*]`, `[refs.*]`, `[mcp]` validation |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
 | `src/env/` | Build environment drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |

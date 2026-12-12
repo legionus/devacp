@@ -291,10 +291,10 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
 }
 
 #[tokio::test]
-async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_checkpoint() {
+async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_back_checkpoint() {
     use crate::checkpoint::{CheckpointManager, RollbackError};
     use crate::config::McpAccessMode;
-    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
     use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
     use crate::refs::RefRepoConfig;
     use serde_json::{Value, json};
@@ -341,16 +341,16 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         RefRepoConfig {
             path: ref_dir,
             description: Some("Linux reference".into()),
-            mount_in_env: false,
+            mount_in_sandbox: false,
         },
     );
     let refs = Arc::new(crate::refs::RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&primary))));
-    let env_cfg = Arc::new(EnvConfig {
-        driver: EnvDriverKind::Local,
+    let sandbox_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: vec![],
         network: None,
@@ -358,13 +358,13 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         workdir: None,
         env: HashMap::new(),
     });
-    let env_session = Arc::new(Mutex::new(EnvSession::new(
+    let sandbox_session = Arc::new(Mutex::new(SandboxSession::new(
         "local-test".into(),
-        env_cfg,
+        sandbox_cfg,
         Arc::clone(&primary),
         Arc::clone(&refs),
     )));
-    let env_jobs = Arc::new(crate::env::jobs::EnvJobRegistry::new());
+    let sandbox_jobs = Arc::new(crate::sandbox::jobs::SandboxJobRegistry::new());
 
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
     let recorded_approvals: Arc<std::sync::Mutex<Vec<String>>> =
@@ -389,8 +389,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
             checkpoints: Some(Arc::clone(&checkpoints)),
-            env_session: Some(Arc::clone(&env_session)),
-            env_jobs: Some(Arc::clone(&env_jobs)),
+            sandbox_session: Some(Arc::clone(&sandbox_session)),
+            sandbox_jobs: Some(Arc::clone(&sandbox_jobs)),
             ..Default::default()
         },
     )
@@ -452,8 +452,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         "repo_refs_list",
         "repo_edit",
         "repo_apply_patch",
-        "env_exec",
-        "env_job_status",
+        "sandbox_exec",
+        "sandbox_job_status",
     ] {
         assert!(tool_names.contains(&expected), "missing {expected}");
     }
@@ -570,8 +570,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
             .contains("42")
     );
 
-    // Approved env_exec starts a background job; polling env_job_status shows
-    // the edited working tree observed inside EnvSession.
+    // Approved sandbox_exec starts a background job; polling sandbox_job_status shows
+    // the edited working tree observed inside SandboxSession.
     let r9 = call_http_rpc(
         srv.bind_addr,
         &host,
@@ -579,7 +579,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         9,
         "tools/call",
         json!({
-            "name": "env_exec",
+            "name": "sandbox_exec",
             "arguments": {"argv": ["cat", "src/lib.rs"], "timeout_sec": 5}
         }),
     )
@@ -608,7 +608,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
             10,
             "tools/call",
             json!({
-                "name": "env_job_status",
+                "name": "sandbox_job_status",
                 "arguments": {"job_id": job_id}
             }),
         )
@@ -627,7 +627,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         let approvals = recorded_approvals.lock().unwrap();
         assert_eq!(approvals.len(), 2);
         assert!(approvals[0].starts_with("repo_edit:"));
-        assert!(approvals[1].starts_with("env_exec:"));
+        assert!(approvals[1].starts_with("sandbox_exec:"));
     }
 
     // Seal turn, simulate external edit, verify conflict rejection then forced rollback
@@ -644,8 +644,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         "pub fn val() -> i32 { 1 }\n"
     );
 
-    env_jobs.abort_all().await;
-    env_session.lock().await.shutdown().await;
+    sandbox_jobs.abort_all().await;
+    sandbox_session.lock().await.shutdown().await;
     srv.shutdown().await;
     gate_task.abort();
 }

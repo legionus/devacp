@@ -3,7 +3,7 @@
 //! Launch specification builders for host, Podman, and SSH ACP agent processes.
 
 use crate::config::{AgentPreset, AgentRuntime};
-use crate::env::ssh::posix_shell_quote;
+use crate::sandbox::ssh::posix_shell_quote;
 use crate::util::random_hex;
 use crate::validate::{sanitize_container_label, validate_host_bind_path};
 use anyhow::{Result, anyhow};

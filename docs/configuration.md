@@ -21,8 +21,8 @@ files in ascending precedence order:
 2. Global config: `$XDG_CONFIG_HOME/devacp/config.toml` (or `~/.config/devacp/config.toml`)
 3. Project config in the target `--repo` (or CWD): `.devacp.toml`, then `devacp.toml`
 
-`env`, `[envs.*]`, and `[refs.*]` tables are merged cleanly across
-layers; relative paths inside `theme_file`, `envs.*.build_dir`, `envs.*.cache_dirs`,
+`sandbox`, `[sandboxes.*]`, and `[refs.*]` tables are merged cleanly across
+layers; relative paths inside `theme_file`, `sandboxes.*.build_dir`, `sandboxes.*.cache_dirs`,
 and `refs.*.path` resolve relative to the TOML file that declared them.
 
 ## Agent Presets (standalone files)
@@ -80,18 +80,18 @@ Security guards on agent presets:
   `.config/containers`) are unconditionally rejected.
 - Switching agents at runtime via `Ctrl+G` or `/agent [name]` on the same
   repository restarts **only** the agent process/container, preserving any
-  running `[envs.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server,
+  running `[sandboxes.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).
 
-## Build & Test Environments (`[envs.*]`)
+## Build & Test Sandboxes (`[sandboxes.*]`)
 
-Separate from agents (which have auth tokens/network access), `[envs.*]` defines
+Separate from agents (which have auth tokens/network access), `[sandboxes.*]` defines
 clean build/test environments driven by `local`, `podman`, or `ssh`:
 
 ```toml
-default_env = "linux-clang"
+default_sandbox = "linux-clang"
 
-[envs.linux-clang]
+[sandboxes.linux-clang]
 driver = "podman"
 image = "localhost/linux-dev:clang-19"
 mount = "rw" # "rw" or "ro"
@@ -100,11 +100,11 @@ build_dir = "/srv/builds/linux-clang"
 cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
 env = { LLVM = "1", ARCH = "x86_64" }
 
-[envs.host]
+[sandboxes.host]
 driver = "local"
 build_dir = "/tmp/devacp-build"
 
-[envs.qemu-vm]
+[sandboxes.qemu-vm]
 driver = "ssh"
 host = "kernel-vm"
 workdir = "/src/linux"
@@ -113,14 +113,14 @@ workdir = "/src/linux"
 - When the repository is a linked `git worktree`, `devacp` automatically isolates
   `build_dir` under `<build_dir>/<worktree_slug>` so parallel patchsets never
   overwrite each other's build outputs.
-- `[envs.*]` containers start lazily on the first approved `env_exec` call and
+- `[sandboxes.*]` containers start lazily on the first approved `sandbox_exec` call and
   are stopped cleanly when `devacp` exits or receives `SIGINT`/`SIGTERM`.
-- Approved `env_exec` calls run as background jobs (at most 4 concurrent) and
-  return a `job_id` immediately; poll `env_job_status` for the exit code and
+- Approved `sandbox_exec` calls run as background jobs (at most 4 concurrent) and
+  return a `job_id` immediately; poll `sandbox_job_status` for the exit code and
   bounded output. The status bar (`#{env}`) reflects live container state
   (`active`/`idle`).
 - Owned Podman containers are watched by a detached `podman wait` child: if the
-  container dies mid-session (OOM, manual removal), the next `env_exec`
+  container dies mid-session (OOM, manual removal), the next `sandbox_exec`
   transparently recreates it. External containers (`container = "..."`) are not
   owned by `devacp` and are only liveness-checked before exec.
 
@@ -133,7 +133,7 @@ Linux kernel headers alongside `strace`, or `xkbcommon` alongside `kbd`):
 [refs.linux]
 path = "/usr/src/linux"
 description = "Mainline kernel tree for UAPI and syscall lookup"
-mount_in_env = false # optional: mount read-only at /refs/linux inside [envs.*] Podman containers
+mount_in_sandbox = false # optional: mount read-only at /refs/linux inside [sandboxes.*] Podman containers
 ```
 
 You can also pass `--ref NAME=PATH` on the CLI (`devacp`, `devacp new`,
@@ -166,10 +166,10 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `env_exec`/`env_job_status` (when `[envs.*]` is
-  selected). Every mutating or `env_exec` call requires interactive
+  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (when `[sandboxes.*]` is
+  selected). Every mutating or `sandbox_exec` call requires interactive
   confirmation in the TUI permission modal (never auto-approved in code;
-  polling `env_job_status` needs no extra approval), captures a lightweight
+  polling `sandbox_job_status` needs no extra approval), captures a lightweight
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
@@ -182,7 +182,7 @@ TUI flags (apply to `devacp` and `devacp new`):
 - `--agent <NAME>` — Agent preset name from the discovered agents directories.
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
 - `--agents-dir <PATH>` — Extra directory with agent preset TOML files (highest precedence; overrides `DEVACP_CONFIG_AGENTS_DIR`).
-- `--env <NAME>` — Environment preset name from `[envs.*]` (overrides `default_env`).
+- `--sandbox <NAME>` — Sandbox preset name from `[sandboxes.*]` (overrides `default_sandbox`).
 - `--ref <NAME=PATH>` — Attach a read-only reference repository (repeatable).
 - `--config <PATH>` — Explicit TOML config file path (disables layered auto-discovery).
 - `--mode <MODE>` — Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`).
@@ -236,5 +236,5 @@ and per-call user approval):
 | `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
-| `env_exec` | Start `argv` inside the active `[envs.*]` (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `env_job_status` for the exit code and bounded (64 KiB) sanitized output; requires `[envs.*]` configured |
-| `env_job_status` | Poll a background `env_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |
+| `sandbox_exec` | Start `argv` inside the active `[sandboxes.*]` (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires `[sandboxes.*]` configured |
+| `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |

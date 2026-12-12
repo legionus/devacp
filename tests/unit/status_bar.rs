@@ -16,8 +16,8 @@ fn sample_ctx() -> StatusBarContext<'static> {
         is_git: true,
         git_branch: Some("master"),
         git_status: Some("+2/-1"),
-        env_name: Some("rust"),
-        env_running: true,
+        sandbox_name: Some("rust"),
+        sandbox_running: true,
         refs_count: 1,
         mcp_mode: "http",
         mcp_calls: Some(2),
@@ -41,7 +41,7 @@ fn parses_default_format_and_renders_sections() {
     let right: String = sections[1].iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         left,
-        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master +2/-1) | MCP:devacp-repo(http:2) [edit] | env:rust (active) | refs:1 | cp:3 | ctx:9.3k/1.0M (0.9%)"
+        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master +2/-1) | MCP:devacp-repo(http:2) [edit] | sandbox:rust (active) | refs:1 | cp:3 | ctx:9.3k/1.0M (0.9%)"
     );
     assert_eq!(right, " F1:help");
 
@@ -51,7 +51,7 @@ fn parses_default_format_and_renders_sections() {
     assert_eq!(decoded.index_format, IndexStatusBarFormat::default());
 
     let cockpit_fmt = ChatStatusBarFormat::parse(
-        "#{git_status}|#{env_name}:#{env_state}|#{refs_count}|#{access}|#{checkpoints}",
+        "#{git_status}|#{sandbox_name}:#{sandbox_state}|#{refs_count}|#{access}|#{checkpoints}",
     )
     .unwrap();
     let rendered_cockpit: String = cockpit_fmt.render_sections(&ctx, &Theme::default())[0]

@@ -332,8 +332,8 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
 fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     use super::runtime::PreservedRepoInfra;
     use crate::checkpoint::CheckpointManager;
-    use crate::env::jobs::EnvJobRegistry;
-    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+    use crate::sandbox::jobs::SandboxJobRegistry;
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
 
     let store_dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(store_dir.path().join("sessions.db")).unwrap();
@@ -355,11 +355,11 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         is_worktree: false,
         common_root: None,
     });
-    let env_cfg = Arc::new(EnvConfig {
-        driver: EnvDriverKind::Local,
+    let sandbox_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: vec![],
         network: None,
@@ -370,9 +370,9 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(
         Arc::clone(&repo),
     )));
-    let env_session = Some(Arc::new(tokio::sync::Mutex::new(EnvSession::new(
+    let sandbox_session = Some(Arc::new(tokio::sync::Mutex::new(SandboxSession::new(
         "host".into(),
-        env_cfg,
+        sandbox_cfg,
         repo,
         Arc::new(RefRepoRegistry::default()),
     ))));
@@ -383,14 +383,14 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         mcp_approval_rx,
         approval_tx,
         checkpoints: Arc::clone(&checkpoints),
-        env_session: env_session.clone(),
-        env_jobs: Some(Arc::new(EnvJobRegistry::new())),
-        env_running: None,
+        sandbox_session: sandbox_session.clone(),
+        sandbox_jobs: Some(Arc::new(SandboxJobRegistry::new())),
+        sandbox_running: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
     assert!(Arc::ptr_eq(
-        preserved.env_session.as_ref().unwrap(),
-        env_session.as_ref().unwrap()
+        preserved.sandbox_session.as_ref().unwrap(),
+        sandbox_session.as_ref().unwrap()
     ));
     drop(preserved);
 }

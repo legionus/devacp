@@ -2,7 +2,7 @@
 
 //! Remote SSH build and test environment driver.
 
-use crate::env::{EnvConfig, ExecOutput, ExecRequest, run_command_bounded};
+use crate::sandbox::{SandboxConfig, ExecOutput, ExecRequest, run_command_bounded};
 use anyhow::{Result, anyhow};
 use std::path::{Component, Path};
 use tokio::process::Command;
@@ -25,7 +25,7 @@ pub(crate) fn posix_shell_quote(arg: &str) -> String {
 /// Build `ssh -o BatchMode=yes -- <host> <remote_cmd>` arguments without
 /// invoking a local shell on the host.
 pub(crate) fn build_ssh_args(
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     rel_cwd: Option<&Path>,
     argv: &[String],
 ) -> Result<Vec<String>> {
@@ -88,7 +88,7 @@ fn resolve_remote_dir(base: Option<&str>, rel: Option<&Path>) -> Option<String> 
 }
 
 pub(crate) async fn exec(
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     rel_cwd: Option<&Path>,
     req: ExecRequest<'_>,
 ) -> Result<ExecOutput> {

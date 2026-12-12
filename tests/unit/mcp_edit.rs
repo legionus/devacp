@@ -248,9 +248,9 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
 }
 
 #[tokio::test]
-async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
-    use crate::env::jobs::EnvJobRegistry;
-    use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
+async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
+    use crate::sandbox::jobs::SandboxJobRegistry;
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
     use crate::refs::RefRepoRegistry;
     use std::collections::HashMap;
 
@@ -258,11 +258,11 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
     let sub = repo.root.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
 
-    let env_cfg = Arc::new(EnvConfig {
-        driver: EnvDriverKind::Local,
+    let sandbox_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -272,26 +272,26 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
     });
     let refs = Arc::new(RefRepoRegistry::default());
 
-    // Hidden when ReadOnly or when no EnvSession is configured
+    // Hidden when ReadOnly or when no SandboxSession is configured
     let ro_with_env = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
-            env_session: Some(Arc::new(Mutex::new(EnvSession::new(
+            sandbox_session: Some(Arc::new(Mutex::new(SandboxSession::new(
                 "local".into(),
-                Arc::clone(&env_cfg),
+                Arc::clone(&sandbox_cfg),
                 Arc::clone(&repo),
                 Arc::clone(&refs),
             )))),
             ..Default::default()
         },
     ));
-    assert!(!ro_with_env.descriptors().iter().any(|d| d.name == "env_exec"));
+    assert!(!ro_with_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
     assert!(
         !ro_with_env
             .descriptors()
             .iter()
-            .any(|d| d.name == "env_job_status")
+            .any(|d| d.name == "sandbox_job_status")
     );
 
     let edit_no_env = Arc::new(ToolRegistry::with_tool_context(
@@ -301,18 +301,18 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
             ..Default::default()
         },
     ));
-    assert!(!edit_no_env.descriptors().iter().any(|d| d.name == "env_exec"));
+    assert!(!edit_no_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
     assert!(
         !edit_no_env
             .descriptors()
             .iter()
-            .any(|d| d.name == "env_job_status")
+            .any(|d| d.name == "sandbox_job_status")
     );
 
-    // DenyAllGate rejects env_exec without starting the EnvSession
-    let deny_env_sess = Arc::new(Mutex::new(EnvSession::new(
+    // DenyAllGate rejects sandbox_exec without starting the SandboxSession
+    let deny_sandbox_sess = Arc::new(Mutex::new(SandboxSession::new(
         "local".into(),
-        Arc::clone(&env_cfg),
+        Arc::clone(&sandbox_cfg),
         Arc::clone(&repo),
         Arc::clone(&refs),
     )));
@@ -321,44 +321,44 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(DenyAllGate),
-            env_session: Some(Arc::clone(&deny_env_sess)),
-            env_jobs: Some(Arc::new(EnvJobRegistry::new())),
+            sandbox_session: Some(Arc::clone(&deny_sandbox_sess)),
+            sandbox_jobs: Some(Arc::new(SandboxJobRegistry::new())),
             ..Default::default()
         },
     ));
-    assert!(deny_reg.descriptors().iter().any(|d| d.name == "env_exec"));
-    assert!(deny_reg.descriptors().iter().any(|d| d.name == "env_job_status"));
+    assert!(deny_reg.descriptors().iter().any(|d| d.name == "sandbox_exec"));
+    assert!(deny_reg.descriptors().iter().any(|d| d.name == "sandbox_job_status"));
     let denied = deny_reg
-        .call_tool_async("env_exec", json!({ "argv": ["true"] }))
+        .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
         .await
         .unwrap_err();
-    assert!(denied.to_string().contains("User denied env_exec"));
-    assert!(!deny_env_sess.lock().await.is_running());
+    assert!(denied.to_string().contains("User denied sandbox_exec"));
+    assert!(!deny_sandbox_sess.lock().await.is_running());
 
-    // Approved env_exec executes in relative cwd, strips ANSI escapes, and enforces bounds
-    let env_sess = Arc::new(Mutex::new(EnvSession::new(
+    // Approved sandbox_exec executes in relative cwd, strips ANSI escapes, and enforces bounds
+    let sandbox_sess = Arc::new(Mutex::new(SandboxSession::new(
         "local".into(),
-        env_cfg,
+        sandbox_cfg,
         Arc::clone(&repo),
         refs,
     )));
-    // Approved env_exec starts a background job; polling env_job_status yields
+    // Approved sandbox_exec starts a background job; polling sandbox_job_status yields
     // the sanitized, bounded output of the edited working tree.
-    let env_jobs = Arc::new(EnvJobRegistry::new());
+    let sandbox_jobs = Arc::new(SandboxJobRegistry::new());
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            env_session: Some(Arc::clone(&env_sess)),
-            env_jobs: Some(Arc::clone(&env_jobs)),
+            sandbox_session: Some(Arc::clone(&sandbox_sess)),
+            sandbox_jobs: Some(Arc::clone(&sandbox_jobs)),
             ..Default::default()
         },
     ));
 
     let res = reg
         .call_tool_async(
-            "env_exec",
+            "sandbox_exec",
             json!({
                 "argv": ["/bin/sh", "-c", "pwd; printf '\\033[31mred-err\\033[0m\\n' >&2"],
                 "cwd": "sub"
@@ -383,7 +383,7 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
     let mut status = String::new();
     for _ in 0..200 {
         status = reg
-            .call_tool_async("env_job_status", json!({ "job_id": job_id }))
+            .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
             .await
             .unwrap();
         if status.contains("status=finished") {
@@ -398,28 +398,28 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
 
     // Unknown job ids are rejected.
     assert!(
-        reg.call_tool_async("env_job_status", json!({ "job_id": "job-99999-dead" }))
+        reg.call_tool_async("sandbox_job_status", json!({ "job_id": "job-99999-dead" }))
             .await
             .is_err()
     );
 
     // Rejects empty argv, traversal, and .git cwd
     assert!(
-        reg.call_tool_async("env_exec", json!({ "argv": [] }))
+        reg.call_tool_async("sandbox_exec", json!({ "argv": [] }))
             .await
             .is_err()
     );
     assert!(
-        reg.call_tool_async("env_exec", json!({ "argv": ["true"], "cwd": "../outside" }))
+        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"], "cwd": "../outside" }))
             .await
             .is_err()
     );
     assert!(
-        reg.call_tool_async("env_exec", json!({ "argv": ["true"], "cwd": ".git" }))
+        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"], "cwd": ".git" }))
             .await
             .is_err()
     );
 
-    env_jobs.abort_all().await;
-    env_sess.lock().await.shutdown().await;
+    sandbox_jobs.abort_all().await;
+    sandbox_sess.lock().await.shutdown().await;
 }

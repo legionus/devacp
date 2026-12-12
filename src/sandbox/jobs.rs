@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Background job registry for asynchronous `env_exec` runs.
+//! Background job registry for asynchronous `sandbox_exec` runs.
 //!
-//! Long build/test commands must not hold the `EnvSession` mutex for their
+//! Long build/test commands must not hold the `SandboxSession` mutex for their
 //! whole duration, otherwise status polling would block behind them. Jobs are
 //! therefore spawned as detached tokio tasks that own a clone of the session
 //! mutex; this registry only tracks lightweight job records and join handles
-//! under its own short-lived lock so `env_job_status` polls stay responsive.
+//! under its own short-lived lock so `sandbox_job_status` polls stay responsive.
 
-use crate::env::{EnvSession, ExecOutput};
+use crate::sandbox::{SandboxSession, ExecOutput};
 use crate::util::random_hex;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -23,12 +23,12 @@ pub const MAX_RUNNING_JOBS: usize = 4;
 pub const FINISHED_JOB_HISTORY: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnvJobState {
+pub enum SandboxJobState {
     Running,
     Finished,
 }
 
-impl EnvJobState {
+impl SandboxJobState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
@@ -39,24 +39,24 @@ impl EnvJobState {
 
 /// Outcome of a finished job: either the command output or a spawn error.
 #[derive(Debug, Clone)]
-pub enum EnvJobOutcome {
+pub enum SandboxJobOutcome {
     Output(ExecOutput),
     Error(String),
 }
 
 struct JobRecord {
-    state: EnvJobState,
+    state: SandboxJobState,
     started_at: Instant,
     /// Command argv for display in status reports (already validated).
     argv: Vec<String>,
-    outcome: Option<EnvJobOutcome>,
+    outcome: Option<SandboxJobOutcome>,
     handle: tokio::task::JoinHandle<()>,
 }
 
 /// Registry of background environment jobs with bounded concurrency and a
 /// small finished-job history.
 #[derive(Default)]
-pub struct EnvJobRegistry {
+pub struct SandboxJobRegistry {
     inner: Mutex<Inner>,
 }
 
@@ -69,7 +69,7 @@ struct Inner {
     finished_order: Vec<String>,
 }
 
-impl EnvJobRegistry {
+impl SandboxJobRegistry {
     pub fn new() -> Self {
         Self::default()
     }
@@ -79,7 +79,7 @@ impl EnvJobRegistry {
     /// approval before calling this.
     pub async fn spawn(
         self: &Arc<Self>,
-        session: Arc<Mutex<EnvSession>>,
+        session: Arc<Mutex<SandboxSession>>,
         argv: Vec<String>,
         rel_cwd: Option<PathBuf>,
         timeout: Duration,
@@ -103,7 +103,7 @@ impl EnvJobRegistry {
         inner.running.insert(
             id.clone(),
             JobRecord {
-                state: EnvJobState::Running,
+                state: SandboxJobState::Running,
                 started_at: Instant::now(),
                 argv: argv_display.clone(),
                 outcome: None,
@@ -149,13 +149,13 @@ impl EnvJobRegistry {
     }
 
     /// Mark a job finished, moving it into the bounded finished history.
-    async fn complete(&self, id: String, outcome: EnvJobOutcome) {
+    async fn complete(&self, id: String, outcome: SandboxJobOutcome) {
         let mut inner = self.inner.lock().await;
         let Some(mut record) = inner.running.remove(&id) else {
             // Job was aborted during shutdown; nothing to record.
             return;
         };
-        record.state = EnvJobState::Finished;
+        record.state = SandboxJobState::Finished;
         record.outcome = Some(outcome);
 
         inner.finished.insert(id.clone(), record);
@@ -172,31 +172,31 @@ impl EnvJobRegistry {
 /// Read-only view of a job record safe to hand across task boundaries.
 #[derive(Debug, Clone)]
 pub struct JobSnapshot {
-    pub state: EnvJobState,
+    pub state: SandboxJobState,
     pub elapsed: Duration,
     pub argv: Vec<String>,
-    pub outcome: Option<EnvJobOutcome>,
+    pub outcome: Option<SandboxJobOutcome>,
 }
 
 async fn run_job(
-    session: Arc<Mutex<EnvSession>>,
+    session: Arc<Mutex<SandboxSession>>,
     argv: Vec<String>,
     rel_cwd: Option<PathBuf>,
     timeout: Duration,
     max_output_bytes: usize,
-) -> EnvJobOutcome {
-    let req = crate::env::ExecRequest {
+) -> SandboxJobOutcome {
+    let req = crate::sandbox::ExecRequest {
         argv: &argv,
         rel_cwd: rel_cwd.as_deref(),
         timeout,
         max_output_bytes,
     };
     match session.lock().await.exec(req).await {
-        Ok(out) => EnvJobOutcome::Output(out),
-        Err(e) => EnvJobOutcome::Error(format!("{e:#}")),
+        Ok(out) => SandboxJobOutcome::Output(out),
+        Err(e) => SandboxJobOutcome::Error(format!("{e:#}")),
     }
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/env_jobs.rs"]
+#[path = "../../tests/unit/sandbox_jobs.rs"]
 mod tests;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::env::EnvConfig;
+use crate::sandbox::SandboxConfig;
 use crate::keybindings::KeyBindings;
 use crate::refs::{RefRepoConfig, validate_ref_name};
 use crate::status_bar::StatusBarConfig;
@@ -526,9 +526,9 @@ pub struct AppConfig {
     #[serde(skip)]
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
-    pub default_env: Option<String>,
+    pub default_sandbox: Option<String>,
     #[serde(default)]
-    pub envs: BTreeMap<String, EnvConfig>,
+    pub sandboxes: BTreeMap<String, SandboxConfig>,
     #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
 }
@@ -601,8 +601,8 @@ impl Default for AppConfig {
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
             agents: HashMap::new(),
-            default_env: None,
-            envs: BTreeMap::new(),
+            default_sandbox: None,
+            sandboxes: BTreeMap::new(),
             refs: BTreeMap::new(),
         }
     }
@@ -701,14 +701,14 @@ impl AppConfig {
             .validate()
             .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
 
-        for (name, env_cfg) in &parsed.envs {
-            env_cfg.validate(name)?;
+        for (name, sandbox_cfg) in &parsed.sandboxes {
+            sandbox_cfg.validate(name)?;
         }
-        if let Some(default_env) = parsed.default_env.as_deref()
-            && !parsed.envs.contains_key(default_env)
+        if let Some(default_sandbox) = parsed.default_sandbox.as_deref()
+            && !parsed.sandboxes.contains_key(default_sandbox)
         {
             return Err(anyhow!(
-                "default_env '{default_env}' does not match any [envs.<name>] entry"
+                "default_sandbox '{default_sandbox}' does not match any [sandboxes.<name>] entry"
             ));
         }
         for name in parsed.refs.keys() {
@@ -807,18 +807,18 @@ impl AppConfig {
         Ok((name.to_string(), preset))
     }
 
-    pub fn resolve_env(&self, cli_env: Option<&str>) -> Result<Option<(String, Arc<EnvConfig>)>> {
-        let Some(name) = cli_env.or(self.default_env.as_deref()) else {
+    pub fn resolve_sandbox(&self, cli_sandbox: Option<&str>) -> Result<Option<(String, Arc<SandboxConfig>)>> {
+        let Some(name) = cli_sandbox.or(self.default_sandbox.as_deref()) else {
             return Ok(None);
         };
-        let cfg = self.envs.get(name).cloned().ok_or_else(|| {
-            let mut available: Vec<&str> = self.envs.keys().map(String::as_str).collect();
+        let cfg = self.sandboxes.get(name).cloned().ok_or_else(|| {
+            let mut available: Vec<&str> = self.sandboxes.keys().map(String::as_str).collect();
             available.sort_unstable();
             if available.is_empty() {
-                anyhow!("Unknown environment '{name}'. No [envs.*] are configured")
+                anyhow!("Unknown sandbox '{name}'. No [sandboxes.*] are configured")
             } else {
                 anyhow!(
-                    "Unknown environment '{name}'. Available: {}",
+                    "Unknown sandbox '{name}'. Available: {}",
                     available.join(", ")
                 )
             }
@@ -849,11 +849,11 @@ fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
         }
     }
 
-    if let Some(toml::Value::Table(envs_tbl)) = table.get_mut("envs") {
-        for (_, entry) in envs_tbl.iter_mut() {
-            if let toml::Value::Table(env_tbl) = entry {
-                resolve_table_path_field(env_tbl, "build_dir", base_dir);
-                if let Some(toml::Value::Array(caches)) = env_tbl.get_mut("cache_dirs") {
+    if let Some(toml::Value::Table(sandboxes_tbl)) = table.get_mut("sandboxes") {
+        for (_, entry) in sandboxes_tbl.iter_mut() {
+            if let toml::Value::Table(sandbox_tbl) = entry {
+                resolve_table_path_field(sandbox_tbl, "build_dir", base_dir);
+                if let Some(toml::Value::Array(caches)) = sandbox_tbl.get_mut("cache_dirs") {
                     for cache in caches.iter_mut() {
                         if let toml::Value::Table(cache_tbl) = cache {
                             resolve_table_path_field(cache_tbl, "host", base_dir);

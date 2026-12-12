@@ -4,12 +4,12 @@ use super::*;
 use crate::refs::RefRepoConfig;
 use std::collections::BTreeMap;
 
-fn base_podman_env() -> EnvConfig {
-    EnvConfig {
-        driver: EnvDriverKind::Podman,
+fn base_podman_env() -> SandboxConfig {
+    SandboxConfig {
+        driver: SandboxDriverKind::Podman,
         image: Some("localhost/linux-dev:clang-19".into()),
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -23,19 +23,19 @@ fn base_podman_env() -> EnvConfig {
 fn validates_env_configs_per_driver() {
     assert!(base_podman_env().validate("linux-clang").is_ok());
 
-    let attach_podman = EnvConfig {
-        driver: EnvDriverKind::Podman,
+    let attach_podman = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
         image: None,
         container: Some("devacp-linux-box".into()),
         ..base_podman_env()
     };
     assert!(attach_podman.validate("attach").is_ok());
 
-    let ssh_ok = EnvConfig {
-        driver: EnvDriverKind::Ssh,
+    let ssh_ok = SandboxConfig {
+        driver: SandboxDriverKind::Ssh,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -45,11 +45,11 @@ fn validates_env_configs_per_driver() {
     };
     assert!(ssh_ok.validate("qemu-vm").is_ok());
 
-    let local_ok = EnvConfig {
-        driver: EnvDriverKind::Local,
+    let local_ok = SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -60,28 +60,28 @@ fn validates_env_configs_per_driver() {
     assert!(local_ok.validate("host").is_ok());
 
     // Invalid Podman combinations
-    let missing_img_and_container = EnvConfig {
+    let missing_img_and_container = SandboxConfig {
         image: None,
         container: None,
         ..base_podman_env()
     };
     assert!(missing_img_and_container.validate("bad").is_err());
 
-    let both_img_and_container = EnvConfig {
+    let both_img_and_container = SandboxConfig {
         image: Some("img:1".into()),
         container: Some("cont1".into()),
         ..base_podman_env()
     };
     assert!(both_img_and_container.validate("bad").is_err());
 
-    let podman_bad_image = EnvConfig {
+    let podman_bad_image = SandboxConfig {
         image: Some("-v/etc:/etc".into()),
         ..base_podman_env()
     };
     assert!(podman_bad_image.validate("bad").is_err());
 
-    let podman_bad_cache = EnvConfig {
-        cache_dirs: vec![EnvCacheMount {
+    let podman_bad_cache = SandboxConfig {
+        cache_dirs: vec![SandboxCacheMount {
             host: PathBuf::from("/tmp/ccache"),
             container: PathBuf::from("relative/cache"),
             read_only: false,
@@ -90,33 +90,33 @@ fn validates_env_configs_per_driver() {
     };
     assert!(podman_bad_cache.validate("bad").is_err());
 
-    let podman_colon_host = EnvConfig {
+    let podman_colon_host = SandboxConfig {
         build_dir: Some(PathBuf::from("/tmp/out:rw")),
         ..base_podman_env()
     };
     assert!(podman_colon_host.validate("bad").is_err());
 
     // Invalid SSH combinations
-    let ssh_missing_host = EnvConfig {
+    let ssh_missing_host = SandboxConfig {
         host: None,
         ..ssh_ok.clone()
     };
     assert!(ssh_missing_host.validate("bad").is_err());
 
-    let ssh_flag_host = EnvConfig {
+    let ssh_flag_host = SandboxConfig {
         host: Some("-oProxyCommand=evil".into()),
         ..ssh_ok.clone()
     };
     assert!(ssh_flag_host.validate("bad").is_err());
 
-    let ssh_with_podman_field = EnvConfig {
+    let ssh_with_podman_field = SandboxConfig {
         image: Some("img".into()),
         ..ssh_ok
     };
     assert!(ssh_with_podman_field.validate("bad").is_err());
 
     // Invalid Local combination
-    let local_with_network = EnvConfig {
+    let local_with_network = SandboxConfig {
         network: Some("none".into()),
         ..local_ok
     };
@@ -138,7 +138,7 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
         RefRepoConfig {
             path: ref_mounted.path().to_path_buf(),
             description: None,
-            mount_in_env: true,
+            mount_in_sandbox: true,
         },
     );
     ref_cfgs.insert(
@@ -146,15 +146,15 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
         RefRepoConfig {
             path: ref_mcp_only.path().to_path_buf(),
             description: None,
-            mount_in_env: false,
+            mount_in_sandbox: false,
         },
     );
     let refs = RefRepoRegistry::build(&ref_cfgs, &[]).unwrap();
 
     let mut cfg = base_podman_env();
-    cfg.mount = EnvMountMode::Ro;
+    cfg.mount = SandboxMountMode::Ro;
     cfg.build_dir = Some(build_dir.path().to_path_buf());
-    cfg.cache_dirs.push(EnvCacheMount {
+    cfg.cache_dirs.push(SandboxCacheMount {
         host: cache_dir.path().to_path_buf(),
         container: PathBuf::from("/ccache"),
         read_only: false,
@@ -221,11 +221,11 @@ fn ssh_args_quote_shell_metacharacters_safely() {
 
     let mut env = HashMap::new();
     env.insert("ARCH".into(), "arm64".into());
-    let cfg = EnvConfig {
-        driver: EnvDriverKind::Ssh,
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Ssh,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -248,7 +248,7 @@ fn ssh_args_quote_shell_metacharacters_safely() {
 }
 
 #[tokio::test]
-async fn local_env_session_executes_bounds_output_enforces_timeout_and_cwd() {
+async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let sub = dir.path().join("sub");
     std::fs::create_dir_all(&sub).unwrap();
@@ -258,11 +258,11 @@ async fn local_env_session_executes_bounds_output_enforces_timeout_and_cwd() {
     let refs = Arc::new(RefRepoRegistry::default());
     let mut env_map = HashMap::new();
     env_map.insert("DEVACP_ENV_TEST".into(), "ok123".into());
-    let cfg = Arc::new(EnvConfig {
-        driver: EnvDriverKind::Local,
+    let cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
         image: None,
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,
@@ -271,7 +271,7 @@ async fn local_env_session_executes_bounds_output_enforces_timeout_and_cwd() {
         env: env_map,
     });
 
-    let mut session = EnvSession::new("local".into(), cfg, repo, refs);
+    let mut session = SandboxSession::new("local".into(), cfg, repo, refs);
     assert!(!session.is_running());
 
     // Normal execution in relative subdir with injected env var.
@@ -408,7 +408,7 @@ fn isolates_effective_build_dir_per_linked_git_worktree() {
     let main_repo = RepoContext::discover(Some(dir.path())).unwrap();
     let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
     let build_root = wt_parent.path().join("build-out");
-    let cfg = EnvConfig {
+    let cfg = SandboxConfig {
         build_dir: Some(build_root.clone()),
         ..base_podman_env()
     };

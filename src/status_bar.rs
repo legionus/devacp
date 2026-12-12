@@ -8,7 +8,7 @@ use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
-    " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?env, | #{env},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}";
+    " #{status} #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}";
 pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
     " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
@@ -33,9 +33,9 @@ pub enum StatusVar {
     Branch,
     GitBranch,
     GitStatus,
-    Env,
-    EnvName,
-    EnvState,
+    Sandbox,
+    SandboxName,
+    SandboxState,
     Refs,
     RefsCount,
     Mcp,
@@ -68,9 +68,9 @@ impl StatusVar {
             "branch" => Ok(Self::Branch),
             "git_branch" => Ok(Self::GitBranch),
             "git_status" => Ok(Self::GitStatus),
-            "env" => Ok(Self::Env),
-            "env_name" => Ok(Self::EnvName),
-            "env_state" => Ok(Self::EnvState),
+            "sandbox" => Ok(Self::Sandbox),
+            "sandbox_name" => Ok(Self::SandboxName),
+            "sandbox_state" => Ok(Self::SandboxState),
             "refs" => Ok(Self::Refs),
             "refs_count" => Ok(Self::RefsCount),
             "mcp" => Ok(Self::Mcp),
@@ -253,8 +253,8 @@ pub struct StatusBarContext<'a> {
     pub is_git: bool,
     pub git_branch: Option<&'a str>,
     pub git_status: Option<&'a str>,
-    pub env_name: Option<&'a str>,
-    pub env_running: bool,
+    pub sandbox_name: Option<&'a str>,
+    pub sandbox_running: bool,
     pub refs_count: usize,
     pub mcp_mode: &'a str,
     pub mcp_calls: Option<u64>,
@@ -651,29 +651,29 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             ctx.git_status.unwrap_or("").to_string(),
             fg_style(theme.status_mode.color()),
         ),
-        StatusVar::Env => {
-            let label = match ctx.env_name {
+        StatusVar::Sandbox => {
+            let label = match ctx.sandbox_name {
                 Some(name) if !name.is_empty() => {
-                    let state = if ctx.env_running { "active" } else { "idle" };
-                    format!("env:{name} ({state})")
+                    let state = if ctx.sandbox_running { "active" } else { "idle" };
+                    format!("sandbox:{name} ({state})")
                 }
                 _ => String::new(),
             };
-            let style = if ctx.env_running {
+            let style = if ctx.sandbox_running {
                 fg_style(theme.status_idle.color()).add_modifier(Modifier::BOLD)
             } else {
                 fg_style(theme.status_ctx.color())
             };
             (label, style)
         }
-        StatusVar::EnvName => (
-            ctx.env_name.unwrap_or("").to_string(),
+        StatusVar::SandboxName => (
+            ctx.sandbox_name.unwrap_or("").to_string(),
             fg_style(theme.status_ctx.color()),
         ),
-        StatusVar::EnvState => {
-            let label = match ctx.env_name {
+        StatusVar::SandboxState => {
+            let label = match ctx.sandbox_name {
                 Some(name) if !name.is_empty() => {
-                    if ctx.env_running { "active" } else { "idle" }.to_string()
+                    if ctx.sandbox_running { "active" } else { "idle" }.to_string()
                 }
                 _ => String::new(),
             };

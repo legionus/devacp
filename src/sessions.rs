@@ -3053,7 +3053,7 @@ pub fn build_isolated_workspace_hint(
         );
         if has_env {
             write_tools
-                .push_str(", and env_exec for build/test commands in the configured environment");
+                .push_str(", and sandbox_exec for build/test commands in the configured sandbox");
         }
         write_tools.push('.');
         extras.push(write_tools);

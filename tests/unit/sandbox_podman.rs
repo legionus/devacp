@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode};
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use std::collections::HashMap;
@@ -10,11 +10,11 @@ use std::collections::HashMap;
 fn start_args_keep_detached_run_and_sleep_infinity() {
     let dir = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(dir.path())).unwrap();
-    let cfg = EnvConfig {
-        driver: EnvDriverKind::Podman,
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
         image: Some("localhost/linux-dev:clang-19".into()),
         container: None,
-        mount: EnvMountMode::Rw,
+        mount: SandboxMountMode::Rw,
         build_dir: None,
         cache_dirs: Vec::new(),
         network: None,

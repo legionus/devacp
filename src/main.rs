@@ -5,7 +5,7 @@
 mod acp;
 mod checkpoint;
 mod config;
-mod env;
+mod sandbox;
 mod io_util;
 mod keybindings;
 mod mcp;
@@ -99,9 +99,9 @@ struct CommonAgentArgs {
     #[arg(long = "ref", value_name = "NAME=PATH")]
     refs: Vec<String>,
 
-    /// Reproducible build/test environment preset name from [envs.*]
-    #[arg(long = "env", value_name = "NAME")]
-    env: Option<String>,
+    /// Reproducible build/test sandbox preset name from [sandboxes.*]
+    #[arg(long = "sandbox", value_name = "NAME")]
+    sandbox: Option<String>,
 }
 
 impl CommonAgentArgs {
@@ -416,7 +416,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     )?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
-    let resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
+    let resolved_sandbox = cfg.resolve_sandbox(args.common.sandbox.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
@@ -449,7 +449,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         config: cfg.sessions,
         memory: cfg.memory,
         refs: ref_registry,
-        env: resolved_env,
+        sandbox: resolved_sandbox,
         start,
         initial_mode: args.mode,
         cwd_repo,
@@ -497,7 +497,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     )?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
-    let resolved_env = cfg.resolve_env(common.env.as_deref())?;
+    let resolved_sandbox = cfg.resolve_sandbox(common.sandbox.as_deref())?;
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
     let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
@@ -518,17 +518,17 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
                 .map(|d| format!(" — {d}"))
                 .unwrap_or_default();
             println!(
-                "Reference repo  : {} -> {} (ro={}, mount_in_env={}){}",
+                "Reference repo  : {} -> {} (ro={}, mount_in_sandbox={}){}",
                 entry.name,
                 entry.context().root.display(),
                 entry.is_read_only(),
-                entry.mount_in_env,
+                entry.mount_in_sandbox,
                 desc_suffix
             );
         }
     }
-    if let Some((env_name, env_cfg)) = &resolved_env {
-        println!("Environment     : {} ({})", env_name, env_cfg.driver.as_str());
+    if let Some((sandbox_name, sandbox_cfg)) = &resolved_sandbox {
+        println!("Sandbox         : {} ({})", sandbox_name, sandbox_cfg.driver.as_str());
     }
     println!(
         "Agent preset    : {} ({} {})",

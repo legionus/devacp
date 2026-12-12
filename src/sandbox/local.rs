@@ -2,8 +2,8 @@
 
 //! Local host build and test environment driver.
 
-use crate::env::{
-    EnvConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded,
+use crate::sandbox::{
+    SandboxConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded,
 };
 use crate::repo::RepoContext;
 use anyhow::{Context, Result};
@@ -11,7 +11,7 @@ use std::path::Path;
 use tokio::process::Command;
 
 pub(crate) async fn exec(
-    cfg: &EnvConfig,
+    cfg: &SandboxConfig,
     repo: &RepoContext,
     rel_cwd: Option<&Path>,
     req: ExecRequest<'_>,

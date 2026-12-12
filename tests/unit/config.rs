@@ -602,7 +602,7 @@ fn parses_and_resolves_layered_reference_repos() {
 [refs.linux]
 path = "trees/linux"
 description = "Linux kernel source"
-mount_in_env = true
+mount_in_sandbox = true
 "#,
     )
     .unwrap();
@@ -623,12 +623,12 @@ description = "libxkbcommon"
         cfg.refs["linux"].path,
         global_dir.path().join("trees/linux")
     );
-    assert!(cfg.refs["linux"].mount_in_env);
+    assert!(cfg.refs["linux"].mount_in_sandbox);
     assert_eq!(
         cfg.refs["xkbcommon"].path,
         project_dir.path().join("../xkbcommon")
     );
-    assert!(!cfg.refs["xkbcommon"].mount_in_env);
+    assert!(!cfg.refs["xkbcommon"].mount_in_sandbox);
 
     for bad_name in ["primary", "main", "-bad", "foo/bar"] {
         let f = tempfile::NamedTempFile::new().unwrap();
@@ -653,10 +653,10 @@ fn parses_and_resolves_layered_environments() {
     std::fs::write(
         &global_cfg,
         r#"
-[envs.host]
+[sandboxes.host]
 driver = "local"
 
-[envs.vm]
+[sandboxes.vm]
 driver = "ssh"
 host = "kernel-devbox"
 workdir = "/src/linux"
@@ -668,9 +668,9 @@ workdir = "/src/linux"
     std::fs::write(
         &project_cfg,
         r#"
-default_env = "linux-clang"
+default_sandbox = "linux-clang"
 
-[envs.linux-clang]
+[sandboxes.linux-clang]
 driver = "podman"
 image = "localhost/linux-dev:clang-19"
 mount = "rw"
@@ -682,22 +682,22 @@ cache_dirs = [{ host = ".ccache", container = "/ccache" }]
     .unwrap();
 
     let cfg = AppConfig::load_with_layers(&[&global_cfg, &project_cfg]).unwrap();
-    let (resolved_name, resolved_env) = cfg.resolve_env(None).unwrap().unwrap();
+    let (resolved_name, resolved_sandbox) = cfg.resolve_sandbox(None).unwrap().unwrap();
     assert_eq!(resolved_name, "linux-clang");
     assert_eq!(
-        resolved_env.build_dir.as_deref(),
+        resolved_sandbox.build_dir.as_deref(),
         Some(project_dir.path().join("build-clang").as_path())
     );
     assert_eq!(
-        resolved_env.cache_dirs[0].host,
+        resolved_sandbox.cache_dirs[0].host,
         project_dir.path().join(".ccache")
     );
-    assert!(cfg.resolve_env(Some("vm")).unwrap().is_some());
-    assert!(cfg.resolve_env(Some("missing")).is_err());
+    assert!(cfg.resolve_sandbox(Some("vm")).unwrap().is_some());
+    assert!(cfg.resolve_sandbox(Some("missing")).is_err());
 
-    // Unknown default_env fails config load cleanly.
+    // Unknown default_sandbox fails config load cleanly.
     let bad_default = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad_default.path(), "default_env = \"nonexistent\"\n").unwrap();
+    std::fs::write(bad_default.path(), "default_sandbox = \"nonexistent\"\n").unwrap();
     assert!(AppConfig::from_file(bad_default.path()).is_err());
 }
 

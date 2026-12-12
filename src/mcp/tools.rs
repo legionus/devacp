@@ -2,8 +2,8 @@
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
-use crate::env::jobs::{EnvJobRegistry, EnvJobState};
-use crate::env::EnvSession;
+use crate::sandbox::jobs::{SandboxJobRegistry, SandboxJobState};
+use crate::sandbox::SandboxSession;
 use crate::mcp::edit::{
     RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
     prepare_apply_patch, prepare_edit, prepare_write_file,
@@ -33,11 +33,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ENV_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
-/// Safety-net upper bound for `env_exec timeout_sec`. The default stays 120s;
+const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
+/// Safety-net upper bound for `sandbox_exec timeout_sec`. The default stays 120s;
 /// long compilations are expected to run as background jobs polled via
-/// `env_job_status`, so this cap only guards against runaway processes.
-const MAX_ENV_EXEC_TIMEOUT_SEC: u64 = 3600;
+/// `sandbox_job_status`, so this cap only guards against runaway processes.
+const MAX_SANDBOX_EXEC_TIMEOUT_SEC: u64 = 3600;
 
 #[derive(Debug, Clone)]
 pub struct ToolDescriptor {
@@ -375,24 +375,24 @@ pub struct RepoMemoryDeleteArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct EnvExecArgs {
+pub struct SandboxExecArgs {
     /// Command and arguments to execute inside the configured build/test environment (never via a host shell).
     pub argv: Vec<String>,
     /// Optional working directory relative to the repository root.
     #[serde(default)]
     pub cwd: Option<String>,
-    /// Execution timeout in seconds (default: 120, max: 3600). Safety net only; poll env_job_status for progress.
-    #[serde(default = "default_env_exec_timeout")]
+    /// Execution timeout in seconds (default: 120, max: 3600). Safety net only; poll sandbox_job_status for progress.
+    #[serde(default = "default_sandbox_exec_timeout")]
     pub timeout_sec: u64,
 }
 
-fn default_env_exec_timeout() -> u64 {
+fn default_sandbox_exec_timeout() -> u64 {
     120
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct EnvJobStatusArgs {
-    /// Job id returned by env_exec.
+pub struct SandboxJobStatusArgs {
+    /// Job id returned by sandbox_exec.
     pub job_id: String,
 }
 
@@ -440,8 +440,8 @@ pub struct McpToolContext {
     pub access_mode: McpAccessMode,
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
-    pub env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
-    pub env_jobs: Option<Arc<EnvJobRegistry>>,
+    pub sandbox_session: Option<Arc<tokio::sync::Mutex<SandboxSession>>>,
+    pub sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
 }
 
 impl Default for McpToolContext {
@@ -452,8 +452,8 @@ impl Default for McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
-            env_session: None,
-            env_jobs: None,
+            sandbox_session: None,
+            sandbox_jobs: None,
         }
     }
 }
@@ -465,8 +465,8 @@ pub struct ToolRegistry {
     access_mode: McpAccessMode,
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
-    env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
-    env_jobs: Option<Arc<EnvJobRegistry>>,
+    sandbox_session: Option<Arc<tokio::sync::Mutex<SandboxSession>>>,
+    sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
     call_count: Arc<AtomicU64>,
 }
 
@@ -495,8 +495,8 @@ impl ToolRegistry {
             access_mode: ctx.access_mode,
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
-            env_session: ctx.env_session,
-            env_jobs: ctx.env_jobs,
+            sandbox_session: ctx.sandbox_session,
+            sandbox_jobs: ctx.sandbox_jobs,
             call_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -668,16 +668,16 @@ impl ToolRegistry {
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
             });
-            if self.env_session.is_some() {
+            if self.sandbox_session.is_some() {
                 list.push(ToolDescriptor {
-                    name: "env_exec",
-                    description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll env_job_status for exit code and bounded output.",
-                    input_schema: schema_json::<EnvExecArgs>(),
+                    name: "sandbox_exec",
+                    description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output.",
+                    input_schema: schema_json::<SandboxExecArgs>(),
                 });
                 list.push(ToolDescriptor {
-                    name: "env_job_status",
-                    description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with env_exec. No additional approval is required for polling.",
-                    input_schema: schema_json::<EnvJobStatusArgs>(),
+                    name: "sandbox_job_status",
+                    description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with sandbox_exec. No additional approval is required for polling.",
+                    input_schema: schema_json::<SandboxJobStatusArgs>(),
                 });
             }
         }
@@ -691,30 +691,30 @@ impl ToolRegistry {
         name: &str,
         args: Value,
     ) -> Result<String, ToolError> {
-        if name == "env_exec" {
-            if self.access_mode != McpAccessMode::Edit || self.env_session.is_none() {
+        if name == "sandbox_exec" {
+            if self.access_mode != McpAccessMode::Edit || self.sandbox_session.is_none() {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
-            let Some(env_jobs) = self.env_jobs.as_ref() else {
+            let Some(sandbox_jobs) = self.sandbox_jobs.as_ref() else {
                 return Err(ToolError::Execution(
-                    "Background job registry is unavailable for env_exec".to_string(),
+                    "Background job registry is unavailable for sandbox_exec".to_string(),
                 ));
             };
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let normalized = if args.is_null() { json!({}) } else { args };
-            let parsed: EnvExecArgs = parse_args(normalized)?;
+            let parsed: SandboxExecArgs = parse_args(normalized)?;
             if parsed.argv.is_empty() || parsed.argv[0].trim().is_empty() {
                 return Err(ToolError::InvalidArgs("argv cannot be empty".into()));
             }
             for arg in &parsed.argv {
-                validate_no_control_chars(arg, "env_exec argv")
+                validate_no_control_chars(arg, "sandbox_exec argv")
                     .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             }
             let rel_cwd = match parsed.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => {
                     if Path::new(raw).is_absolute() {
                         return Err(ToolError::InvalidArgs(
-                            "env_exec cwd must be relative to the repository root".into(),
+                            "sandbox_exec cwd must be relative to the repository root".into(),
                         ));
                     }
                     let abs = resolve_public_repo_path(&self.repo, raw)?;
@@ -727,28 +727,28 @@ impl ToolRegistry {
                 None => None,
             };
 
-            let env_arc = self.env_session.as_ref().unwrap();
-            let (env_name, driver_str) = {
-                let guard = env_arc.lock().await;
+            let sandbox_arc = self.sandbox_session.as_ref().unwrap();
+            let (sandbox_name, driver_str) = {
+                let guard = sandbox_arc.lock().await;
                 (guard.name().to_string(), guard.driver_kind().as_str())
             };
-            let timeout_sec = parsed.timeout_sec.clamp(1, MAX_ENV_EXEC_TIMEOUT_SEC);
+            let timeout_sec = parsed.timeout_sec.clamp(1, MAX_SANDBOX_EXEC_TIMEOUT_SEC);
             let cwd_display = rel_cwd
                 .as_ref()
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| ".".to_string());
             let preview = format!(
-                "env: {env_name} ({driver_str})\ncwd: {cwd_display}\nargv: {:?}\ntimeout: {timeout_sec}s",
+                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display}\nargv: {:?}\ntimeout: {timeout_sec}s",
                 parsed.argv
             );
 
             let decision = self
                 .permission_gate
                 .request_approval(McpApprovalRequest {
-                    tool_name: "env_exec".to_string(),
+                    tool_name: "sandbox_exec".to_string(),
                     title: format!(
-                        "Run in env '{env_name}' ({driver_str}): {}",
+                        "Run in sandbox '{sandbox_name}' ({driver_str}): {}",
                         parsed.argv.join(" ")
                     ),
                     preview,
@@ -757,53 +757,53 @@ impl ToolRegistry {
 
             match decision {
                 McpApprovalDecision::Approved => {
-                    let job_id = env_jobs
+                    let job_id = sandbox_jobs
                         .spawn(
-                            Arc::clone(env_arc),
+                            Arc::clone(sandbox_arc),
                             parsed.argv.clone(),
                             rel_cwd,
                             std::time::Duration::from_secs(timeout_sec),
-                            MAX_ENV_EXEC_OUTPUT_BYTES,
+                            MAX_SANDBOX_EXEC_OUTPUT_BYTES,
                         )
                         .await
                         .map_err(|e| ToolError::Execution(e.to_string()))?;
                     let mut resp = String::new();
                     writeln!(
                         resp,
-                        "job_id={job_id} | status=running | env={env_name} ({driver_str}) | timeout={timeout_sec}s"
+                        "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
                     )
                     .unwrap();
-                    writeln!(resp, "Poll env_job_status with job_id='{job_id}' for the exit code and bounded output.").unwrap();
+                    writeln!(resp, "Poll sandbox_job_status with job_id='{job_id}' for the exit code and bounded output.").unwrap();
                     return Ok(resp);
                 }
                 McpApprovalDecision::Denied(reason) => {
                     return Err(ToolError::Execution(format!(
-                        "User denied env_exec: {reason}"
+                        "User denied sandbox_exec: {reason}"
                     )));
                 }
             }
         }
 
-        if name == "env_job_status" {
-            if self.access_mode != McpAccessMode::Edit || self.env_session.is_none() {
+        if name == "sandbox_job_status" {
+            if self.access_mode != McpAccessMode::Edit || self.sandbox_session.is_none() {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
-            let Some(env_jobs) = self.env_jobs.as_ref() else {
+            let Some(sandbox_jobs) = self.sandbox_jobs.as_ref() else {
                 return Err(ToolError::Execution(
-                    "Background job registry is unavailable for env_job_status".to_string(),
+                    "Background job registry is unavailable for sandbox_job_status".to_string(),
                 ));
             };
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let normalized = if args.is_null() { json!({}) } else { args };
-            let parsed: EnvJobStatusArgs = parse_args(normalized)?;
+            let parsed: SandboxJobStatusArgs = parse_args(normalized)?;
             let job_id = parsed.job_id.trim();
             if job_id.is_empty() {
                 return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
             }
-            validate_no_control_chars(job_id, "env_job_status job_id")
+            validate_no_control_chars(job_id, "sandbox_job_status job_id")
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
 
-            let Some(snap) = env_jobs.status(job_id).await else {
+            let Some(snap) = sandbox_jobs.status(job_id).await else {
                 return Err(ToolError::Execution(format!(
                     "Unknown or evicted job id '{job_id}'"
                 )));
@@ -812,7 +812,7 @@ impl ToolRegistry {
             let mut resp = String::new();
             writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
             match snap.state {
-                EnvJobState::Running => {
+                SandboxJobState::Running => {
                     writeln!(
                         resp,
                         "argv: {:?} | elapsed={}s (still running; poll again)",
@@ -821,8 +821,8 @@ impl ToolRegistry {
                     )
                     .unwrap();
                 }
-                EnvJobState::Finished => match snap.outcome {
-                    Some(crate::env::jobs::EnvJobOutcome::Output(out)) => {
+                SandboxJobState::Finished => match snap.outcome {
+                    Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
                         writeln!(
                             resp,
                             "argv: {:?} | elapsed={}s | exit_code={} | timed_out={} | truncated={}",
@@ -844,7 +844,7 @@ impl ToolRegistry {
                             writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
                         }
                     }
-                    Some(crate::env::jobs::EnvJobOutcome::Error(msg)) => {
+                    Some(crate::sandbox::jobs::SandboxJobOutcome::Error(msg)) => {
                         writeln!(
                             resp,
                             "argv: {:?} | elapsed={}s | error={}",
@@ -1059,7 +1059,7 @@ impl ToolRegistry {
                 entry.name,
                 entry.is_read_only(),
                 git_summary,
-                if entry.mount_in_env {
+                if entry.mount_in_sandbox {
                     format!("/refs/{}", entry.name)
                 } else {
                     "no".to_string()
