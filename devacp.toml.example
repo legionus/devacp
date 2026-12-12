@@ -77,41 +77,17 @@ allow_agent_write = true
 max_memories_per_repo = 500
 max_memory_bytes = 16384
 
-[agents.agy]
-command = "agy"
-args = ["acp"]
-# message_format = "raw"
-
-[agents.gemini]
-command = "gemini"
-args = ["--acp"]
-
-[agents.opencode]
-command = "opencode"
-args = ["acp"]
-
-[agents.claude]
-command = "claude-acp"
-args = []
-
-[agents.codex]
-command = "codex-acp"
-args = []
-
-# Example Podman-isolated agent (no repo bind-mount; only auth_dirs + Streamable HTTP MCP):
-# [agents.opencode_podman]
-# runtime = "podman"
-# image = "ghcr.io/anomalyco/opencode:latest"
-# command = "opencode" # optional when the image already sets ENTRYPOINT
-# args = ["acp"]
-# auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
-
-# Example SSH remote agent with automatic `ssh -R` loopback HTTP forwarding:
-# [agents.opencode_ssh]
-# runtime = "ssh"
-# host = "devbox"
-# command = "opencode"
-# args = ["acp"]
+# Agent presets live in standalone TOML files discovered from agents
+# directories (system /usr/share/devacp/agents, user ~/.config/devacp/agents,
+# plus --agents-dir or DEVACP_CONFIG_AGENTS_DIR). Each file defines exactly one
+# preset via its `name` field; the filename is free-form. Example:
+#
+#   name = "opencode_podman"
+#   runtime = "podman"
+#   image = "ghcr.io/anomalyco/opencode:latest"
+#   command = "opencode" # optional when the image already sets ENTRYPOINT
+#   args = ["acp"]
+#   auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
 
 # Example reproducible build/test environments ([envs.*]):
 # Containers start lazily on the first approved env_exec and are stopped when

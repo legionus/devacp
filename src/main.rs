@@ -71,6 +71,10 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
+    /// Extra directory with agent preset TOML files (highest precedence; overrides DEVACP_CONFIG_AGENTS_DIR)
+    #[arg(long, value_name = "PATH")]
+    agents_dir: Option<PathBuf>,
+
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
     no_mcp: bool,
@@ -101,6 +105,17 @@ struct CommonAgentArgs {
 }
 
 impl CommonAgentArgs {
+    /// Resolve the extra agents directory: `--agents-dir` wins over
+    /// `DEVACP_CONFIG_AGENTS_DIR`.
+    fn resolve_agents_dir(&self) -> Option<PathBuf> {
+        self.agents_dir.clone().or_else(|| {
+            std::env::var("DEVACP_CONFIG_AGENTS_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        })
+    }
+
     fn resolve_mcp_options(&self, cfg: &McpConfig) -> TuiMcpOptions {
         TuiMcpOptions {
             enabled: cfg.enabled && !self.no_mcp,
@@ -394,7 +409,11 @@ async fn main() -> Result<()> {
 
 async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
-    let cfg = AppConfig::load_for_repo(args.common.config.as_deref(), args.common.repo.as_deref())?;
+    let cfg = AppConfig::load_with_agents(
+        args.common.config.as_deref(),
+        args.common.repo.as_deref(),
+        args.common.resolve_agents_dir().as_deref(),
+    )?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
     let resolved_env = cfg.resolve_env(args.common.env.as_deref())?;
@@ -471,7 +490,11 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
 }
 
 async fn run_check(common: CommonAgentArgs) -> Result<()> {
-    let cfg = AppConfig::load_for_repo(common.config.as_deref(), common.repo.as_deref())?;
+    let cfg = AppConfig::load_with_agents(
+        common.config.as_deref(),
+        common.repo.as_deref(),
+        common.resolve_agents_dir().as_deref(),
+    )?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
     let resolved_env = cfg.resolve_env(common.env.as_deref())?;

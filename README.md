@@ -49,7 +49,7 @@ cargo build --release --locked
 | Guide | Contents |
 |---|---|
 | [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
-| [Configuration & CLI](docs/configuration.md) | Layered config merging, `[agents.*]`, `[envs.*]`, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
+| [Configuration & CLI](docs/configuration.md) | Layered config merging, agent preset files, `[envs.*]`, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
 | [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, `$PAGER` diff / checkpoint rollback / Task Brief editor, slash commands |
 | [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all customizable color keys |
 | [Status Bar Format](docs/status-bar.md) | `[status_bar]` cockpit variables (`git_status`, `env`, `refs`, `access`, `checkpoints`), conditionals, `%=` alignment |

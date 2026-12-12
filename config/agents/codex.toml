@@ -1,0 +1,3 @@
+name = "codex"
+description = "Codex ACP bridge"
+command = "codex-acp"

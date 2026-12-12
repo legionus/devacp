@@ -8,7 +8,8 @@ use crate::theme::Theme;
 use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
 use crate::validate::{
-    resolve_relative_path, validate_env_map, validate_no_control_chars, validate_safe_token,
+    resolve_relative_path, validate_env_map, validate_identifier, validate_no_control_chars,
+    validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -182,6 +183,17 @@ impl<'de> Deserialize<'de> for AuthDirMount {
 
         deserializer.deserialize_any(AuthDirMountVisitor)
     }
+}
+
+/// A single agent preset file discovered from an agents directory. The preset
+/// name comes from the `name` field inside the file; the filename is free-form.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentPresetFile {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(flatten)]
+    pub preset: AgentPreset,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -510,7 +522,8 @@ pub struct AppConfig {
     pub sessions: SessionsConfig,
     #[serde(default)]
     pub memory: MemoryConfig,
-    #[serde(default = "default_agents")]
+    /// Agent presets discovered from agents directories (not part of the main config).
+    #[serde(skip)]
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
     pub default_env: Option<String>,
@@ -524,20 +537,54 @@ fn default_agent_name() -> String {
     "agy".to_string()
 }
 
-pub fn default_agents() -> HashMap<String, AgentPreset> {
-    let mut map = HashMap::new();
-    map.insert("agy".to_string(), AgentPreset::host("agy", vec!["acp".to_string()]));
-    map.insert(
-        "gemini".to_string(),
-        AgentPreset::host("gemini", vec!["--acp".to_string()]),
-    );
-    map.insert(
-        "opencode".to_string(),
-        AgentPreset::host("opencode", vec!["acp".to_string()]),
-    );
-    map.insert("claude".to_string(), AgentPreset::host("claude-acp", vec![]));
-    map.insert("codex".to_string(), AgentPreset::host("codex-acp", vec![]));
-    map
+/// Discover agent presets from directories in ascending precedence order.
+/// Later directories replace presets with the same `name` wholesale (no field
+/// merging). Duplicate `name=` within a single directory is an error, as are
+/// unreadable or unparseable preset files.
+pub fn discover_agent_presets(dirs: &[PathBuf]) -> Result<HashMap<String, AgentPreset>> {
+    let mut catalog = HashMap::new();
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .with_context(|| format!("Failed to read agents directory: {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "toml"))
+            .collect();
+        entries.sort();
+
+        let mut seen: HashMap<String, PathBuf> = HashMap::new();
+        for path in entries {
+            let raw = std::fs::read_to_string(&path)
+                .with_context(|| format!("Failed to read agent preset file: {}", path.display()))?;
+            let file: AgentPresetFile = toml::from_str(&raw).with_context(|| {
+                format!("Failed to parse agent preset file: {}", path.display())
+            })?;
+            validate_identifier(&file.name, &format!("agent preset name in {}", path.display()))?;
+            if let Some(prev) = seen.insert(file.name.clone(), path.clone()) {
+                return Err(anyhow!(
+                    "Duplicate agent preset name '{}' in {} (also declared in {})",
+                    file.name,
+                    dir.display(),
+                    prev.display()
+                ));
+            }
+            file.preset.validate(&file.name)?;
+            catalog.insert(file.name, file.preset);
+        }
+    }
+    Ok(catalog)
+}
+
+/// Standard agents-directory search path in ascending precedence:
+/// system `/usr/share/devacp/agents`, user `~/.config/devacp/agents`.
+pub fn default_agent_preset_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/usr/share/devacp/agents")];
+    if let Some(user) = xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "agents"]) {
+        dirs.push(user);
+    }
+    dirs
 }
 
 impl Default for AppConfig {
@@ -553,7 +600,7 @@ impl Default for AppConfig {
             status_bar: StatusBarConfig::default(),
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
-            agents: default_agents(),
+            agents: HashMap::new(),
             default_env: None,
             envs: BTreeMap::new(),
             refs: BTreeMap::new(),
@@ -563,7 +610,8 @@ impl Default for AppConfig {
 
 impl AppConfig {
     /// Load configuration from explicit path, or layer global XDG config with
-    /// project `.devacp.toml` / `devacp.toml` in CWD.
+    /// project `.devacp.toml` / `devacp.toml` in CWD. Agent presets are
+    /// discovered separately via [`discover_agent_presets`].
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
         Self::load_for_repo(explicit_path, None)
     }
@@ -571,6 +619,27 @@ impl AppConfig {
     /// Load configuration from explicit path, or layer global XDG config with
     /// project `.devacp.toml` and `devacp.toml` in `repo_dir` (or CWD if `None`).
     pub fn load_for_repo(explicit_path: Option<&Path>, repo_dir: Option<&Path>) -> Result<Self> {
+        Self::load_config_layers(explicit_path, repo_dir)
+    }
+
+    /// Load the main config layers and attach discovered agent presets.
+    /// `agents_dir` (from `--agents-dir` or `DEVACP_CONFIG_AGENTS_DIR`) is
+    /// appended to the standard search path with the highest precedence.
+    pub fn load_with_agents(
+        explicit_path: Option<&Path>,
+        repo_dir: Option<&Path>,
+        agents_dir: Option<&Path>,
+    ) -> Result<Self> {
+        let mut cfg = Self::load_config_layers(explicit_path, repo_dir)?;
+        let mut dirs = default_agent_preset_dirs();
+        if let Some(dir) = agents_dir {
+            dirs.push(dir.to_path_buf());
+        }
+        cfg.agents = discover_agent_presets(&dirs)?;
+        Ok(cfg)
+    }
+
+    fn load_config_layers(explicit_path: Option<&Path>, repo_dir: Option<&Path>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::from_file(path);
         }
@@ -632,13 +701,6 @@ impl AppConfig {
             .validate()
             .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
 
-        // Merge missing built-in presets so partial configs still have standard agents available.
-        for (k, v) in default_agents() {
-            parsed.agents.entry(k).or_insert(v);
-        }
-        for (name, preset) in &parsed.agents {
-            preset.validate(name)?;
-        }
         for (name, env_cfg) in &parsed.envs {
             env_cfg.validate(name)?;
         }
@@ -730,11 +792,17 @@ impl AppConfig {
         let preset = self.agents.get(name).cloned().ok_or_else(|| {
             let mut available: Vec<&str> = self.agents.keys().map(|s| s.as_str()).collect();
             available.sort_unstable();
-            anyhow!(
-                "Unknown agent preset '{}'. Available: {}",
-                name,
-                available.join(", ")
-            )
+            if available.is_empty() {
+                anyhow!(
+                    "Unknown agent preset '{name}'. No agent presets found in the agents directories"
+                )
+            } else {
+                anyhow!(
+                    "Unknown agent preset '{}'. Available: {}",
+                    name,
+                    available.join(", ")
+                )
+            }
         })?;
         Ok((name.to_string(), preset))
     }

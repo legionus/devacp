@@ -88,7 +88,7 @@ session mutex and lets the TUI show live env state while a build runs.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/config.rs` | Layered TOML config discovery/merge, `[agents.*]`, `[envs.*]`, `[refs.*]`, `[mcp]` validation |
+| `src/config.rs` | Layered TOML config discovery/merge, agent preset file discovery, `[envs.*]`, `[refs.*]`, `[mcp]` validation |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
 | `src/env/` | Build environment drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |

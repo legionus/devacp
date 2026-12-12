@@ -1,0 +1,4 @@
+name = "agy"
+description = "Antigravity CLI over ACP"
+command = "agy"
+args = ["acp"]

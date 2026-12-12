@@ -12,10 +12,6 @@ default_agent = "agy"
 enabled = true
 max_search_matches = 50
 max_tree_entries = 200
-
-[agents.agy]
-command = "agy"
-args = ["acp"]
 "#,
     )
     .unwrap();
@@ -26,10 +22,6 @@ default_agent = "opencode"
 
 [mcp]
 max_search_matches = 25
-
-[agents.custom]
-command = "custom-acp"
-args = ["--stdio"]
 "#,
     )
     .unwrap();
@@ -41,10 +33,6 @@ args = ["--stdio"]
     assert_eq!(mcp["enabled"].as_bool(), Some(true));
     assert_eq!(mcp["max_search_matches"].as_integer(), Some(25));
     assert_eq!(mcp["max_tree_entries"].as_integer(), Some(200));
-
-    let agents = base["agents"].as_table().unwrap();
-    assert!(agents.contains_key("agy"));
-    assert!(agents.contains_key("custom"));
 }
 
 #[test]

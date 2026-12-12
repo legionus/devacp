@@ -1,0 +1,4 @@
+name = "gemini"
+description = "Gemini CLI over ACP"
+command = "gemini"
+args = ["--acp"]

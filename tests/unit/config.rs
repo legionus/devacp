@@ -4,7 +4,13 @@ use super::*;
 
 #[test]
 fn default_config_resolves_agy() {
-    let cfg = AppConfig::default();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("agy.toml"),
+        "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
+    )
+    .unwrap();
+    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -36,15 +42,18 @@ transport = "http"
 bind = "0.0.0.0:9090"
 advertise_url = "http://host.containers.internal:{port}/mcp"
 max_search_matches = 25
-
-[agents.custom]
-command = "custom-acp"
-args = ["--stdio"]
 "#,
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    let agents_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        agents_dir.path().join("custom.toml"),
+        "name = \"custom\"\ncommand = \"custom-acp\"\nargs = [\"--stdio\"]\n",
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_agents(Some(tmp.path()), None, Some(agents_dir.path())).unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
@@ -55,7 +64,6 @@ args = ["--stdio"]
     );
     assert_eq!(cfg.mcp.max_search_matches, 25);
     assert_eq!(cfg.mcp.max_tree_entries, 200);
-    assert!(cfg.agents.contains_key("agy"));
     let (_, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(preset.command, "custom-acp");
     assert_eq!(preset.args, vec!["--stdio"]);
@@ -347,19 +355,23 @@ fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
         r#"
 default_agent = "opencode"
 message_format = "raw"
-
-[agents.opencode]
-command = "opencode"
-args = ["acp"]
-message_format = "markdown"
-
-[agents.custom]
-command = "custom-acp"
 "#,
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    let agents_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        agents_dir.path().join("opencode.toml"),
+        "name = \"opencode\"\ncommand = \"opencode\"\nargs = [\"acp\"]\nmessage_format = \"markdown\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents_dir.path().join("custom.toml"),
+        "name = \"custom\"\ncommand = \"custom-acp\"\n",
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_agents(Some(tmp.path()), None, Some(agents_dir.path())).unwrap();
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
     let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
@@ -449,10 +461,6 @@ max_tree_entries = 150
 
 [keybindings]
 help = "F2"
-
-[agents.global_custom]
-command = "global-agent"
-args = ["--acp"]
 "#,
     )
     .unwrap();
@@ -485,8 +493,6 @@ max_search_matches = 12
     assert_eq!(merged.mcp.max_search_matches, 12);
     assert_eq!(merged.mcp.max_tree_entries, 150);
     assert_eq!(merged.keybindings.help.display_joined(), "F2");
-    assert!(merged.agents.contains_key("global_custom"));
-    assert!(merged.agents.contains_key("agy"));
     assert_eq!(
         merged.theme.prompt_gutter,
         crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x11, 0x22, 0x33))
@@ -513,11 +519,11 @@ theme_file = "proj-theme.toml"
 
 #[test]
 fn parses_and_validates_podman_agent_presets() {
-    let ok = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        ok.path(),
+        dir.path().join("opencode_box.toml"),
         r#"
-[agents.opencode_box]
+name = "opencode_box"
 runtime = "podman"
 image = "localhost/devacp-opencode:latest"
 command = "opencode"
@@ -532,7 +538,7 @@ env = { LOG_LEVEL = "warn" }
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(ok.path()).unwrap();
+    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(
@@ -556,29 +562,29 @@ env = { LOG_LEVEL = "warn" }
 
     let invalid_cases = [
         // Missing image with runtime = "podman"
-        "[agents.bad]\nruntime = \"podman\"\ncommand = \"agy\"\n",
+        "name = \"bad\"\nruntime = \"podman\"\ncommand = \"agy\"\n",
         // Podman fields set with default host runtime
-        "[agents.bad]\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
-        "[agents.bad]\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
+        "name = \"bad\"\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
+        "name = \"bad\"\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
         // Leading '-' injection in image / network
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"-v/etc:/etc\"\ncommand = \"agy\"\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\nnetwork = \"--privileged\"\ncommand = \"agy\"\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"-v/etc:/etc\"\ncommand = \"agy\"\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\nnetwork = \"--privileged\"\ncommand = \"agy\"\n",
         // Forbidden sensitive host directories and traversal
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gnupg\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh/keys\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".aws\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".config/containers\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"../foo\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"/etc/passwd\"]\n",
-        "[agents.bad]\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gemini:ro,privileged\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gnupg\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh/keys\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".aws\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".config/containers\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"../foo\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"/etc/passwd\"]\n",
+        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gemini:ro,privileged\"]\n",
     ];
 
     for bad_toml in invalid_cases {
-        let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), bad_toml).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
         assert!(
-            AppConfig::from_file(f.path()).is_err(),
+            AppConfig::load_with_agents(None, None, Some(d.path())).is_err(),
             "expected error for:\n{bad_toml}"
         );
     }
@@ -706,17 +712,22 @@ fn parses_http_mcp_transport_and_edit_access_mode() {
 
 #[test]
 fn parses_and_validates_ssh_and_podman_agent_presets() {
-    let f = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-        f.path(),
+        dir.path().join("remote_opencode.toml"),
         r#"
-[agents.remote_opencode]
+name = "remote_opencode"
 runtime = "ssh"
 host = "build-box.internal"
 command = "opencode"
 args = ["acp"]
-
-[agents.podman_default_entrypoint]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("podman_default_entrypoint.toml"),
+        r#"
+name = "podman_default_entrypoint"
 runtime = "podman"
 image = "ghcr.io/anomalyco/opencode:latest"
 args = ["acp"]
@@ -724,7 +735,7 @@ args = ["acp"]
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(f.path()).unwrap();
+    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
     assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
     assert_eq!(
         cfg.agents["remote_opencode"].host.as_deref(),
@@ -738,21 +749,21 @@ args = ["acp"]
 
     for invalid in [
         // Missing host on ssh runtime
-        "[agents.bad]\nruntime = \"ssh\"\ncommand = \"opencode\"\n",
+        "name = \"bad\"\nruntime = \"ssh\"\ncommand = \"opencode\"\n",
         // Empty command on host or ssh runtime
-        "[agents.bad]\ncommand = \"\"\n",
-        "[agents.bad]\nruntime = \"ssh\"\nhost = \"box\"\ncommand = \"\"\n",
+        "name = \"bad\"\ncommand = \"\"\n",
+        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"box\"\ncommand = \"\"\n",
         // Podman fields on ssh runtime
-        "[agents.bad]\nruntime = \"ssh\"\nhost = \"box\"\nimage = \"img:1\"\ncommand = \"opencode\"\n",
+        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"box\"\nimage = \"img:1\"\ncommand = \"opencode\"\n",
         // Host runtime with ssh host
-        "[agents.bad]\nhost = \"box\"\ncommand = \"opencode\"\n",
+        "name = \"bad\"\nhost = \"box\"\ncommand = \"opencode\"\n",
         // Invalid host token on ssh
-        "[agents.bad]\nruntime = \"ssh\"\nhost = \"-oProxyCommand=evil\"\ncommand = \"opencode\"\n",
+        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"-oProxyCommand=evil\"\ncommand = \"opencode\"\n",
     ] {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), invalid).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
         assert!(
-            AppConfig::from_file(tmp.path()).is_err(),
+            AppConfig::load_with_agents(None, None, Some(d.path())).is_err(),
             "Expected invalid config to fail:\n{invalid}"
         );
     }
@@ -766,7 +777,73 @@ fn example_config_parses_and_validates() {
     assert_eq!(cfg.default_agent, "agy");
     assert_eq!(cfg.keybindings, KeyBindings::default());
     assert_eq!(cfg.status_bar, StatusBarConfig::default());
-    assert!(cfg.agents.contains_key("opencode"));
-    assert!(cfg.agents.contains_key("agy"));
     cfg.keybindings.validate().unwrap();
+}
+
+#[test]
+fn discovers_presets_with_precedence_and_rejects_duplicates() {
+    let low = tempfile::tempdir().unwrap();
+    let high = tempfile::tempdir().unwrap();
+    std::fs::write(
+        low.path().join("shared.toml"),
+        "name = \"shared\"\ncommand = \"low-agent\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        low.path().join("only_low.toml"),
+        "name = \"only_low\"\ncommand = \"low-only\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        high.path().join("shared.toml"),
+        "name = \"shared\"\ncommand = \"high-agent\"\n",
+    )
+    .unwrap();
+
+    let catalog = discover_agent_presets(&[low.path().to_path_buf(), high.path().to_path_buf()])
+        .unwrap();
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog["shared"].command, "high-agent");
+    assert_eq!(catalog["only_low"].command, "low-only");
+
+    // Duplicate name within one directory is a parse error.
+    let dup = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dup.path().join("a.toml"),
+        "name = \"dup\"\ncommand = \"one\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dup.path().join("b.toml"),
+        "name = \"dup\"\ncommand = \"two\"\n",
+    )
+    .unwrap();
+    let err = discover_agent_presets(&[dup.path().to_path_buf()]).unwrap_err();
+    assert!(format!("{err:#}").contains("Duplicate agent preset name 'dup'"));
+
+    // Missing `name` field fails to parse.
+    let no_name = tempfile::tempdir().unwrap();
+    std::fs::write(no_name.path().join("x.toml"), "command = \"x\"\n").unwrap();
+    assert!(discover_agent_presets(&[no_name.path().to_path_buf()]).is_err());
+
+    // Invalid preset name is rejected.
+    let bad_name = tempfile::tempdir().unwrap();
+    std::fs::write(
+        bad_name.path().join("x.toml"),
+        "name = \"-bad\"\ncommand = \"x\"\n",
+    )
+    .unwrap();
+    assert!(discover_agent_presets(&[bad_name.path().to_path_buf()]).is_err());
+
+    // Non-TOML files are ignored.
+    let mixed = tempfile::tempdir().unwrap();
+    std::fs::write(mixed.path().join("notes.txt"), "name = \"ignored\"\n").unwrap();
+    std::fs::write(
+        mixed.path().join("ok.toml"),
+        "name = \"ok\"\ncommand = \"ok-agent\"\n",
+    )
+    .unwrap();
+    let catalog = discover_agent_presets(&[mixed.path().to_path_buf()]).unwrap();
+    assert_eq!(catalog.len(), 1);
+    assert!(catalog.contains_key("ok"));
 }

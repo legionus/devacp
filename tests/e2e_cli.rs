@@ -220,12 +220,6 @@ fn podman_opencode_http_e2e_check() {
 default_agent = "opencode"
 default_env = "build"
 
-[agents.opencode]
-runtime = "podman"
-image = "ghcr.io/anomalyco/opencode:latest"
-command = "opencode"
-args = ["acp"]
-
 [envs.build]
 driver = "podman"
 image = "docker.io/library/alpine:3.20"
@@ -239,6 +233,20 @@ path = "{}"
     )
     .unwrap();
 
+    let agents_dir = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("opencode.toml"),
+        r#"
+name = "opencode"
+runtime = "podman"
+image = "ghcr.io/anomalyco/opencode:latest"
+command = "opencode"
+args = ["acp"]
+"#,
+    )
+    .unwrap();
+
     let out = Command::new(devacp_bin())
         .args([
             "check",
@@ -248,8 +256,10 @@ path = "{}"
             "build",
             "--mcp-transport",
             "http",
-            "--config",
+            "--agents-dir",
         ])
+        .arg(&agents_dir)
+        .arg("--config")
         .arg(&cfg_path)
         .arg("--repo")
         .arg(&repo)

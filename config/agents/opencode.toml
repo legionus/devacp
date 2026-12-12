@@ -1,0 +1,4 @@
+name = "opencode"
+description = "OpenCode CLI over ACP"
+command = "opencode"
+args = ["acp"]

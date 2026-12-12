@@ -21,28 +21,36 @@ files in ascending precedence order:
 2. Global config: `$XDG_CONFIG_HOME/devacp/config.toml` (or `~/.config/devacp/config.toml`)
 3. Project config in the target `--repo` (or CWD): `.devacp.toml`, then `devacp.toml`
 
-`env`, `[agents.*]`, `[envs.*]`, and `[refs.*]` tables are merged cleanly across
+`env`, `[envs.*]`, and `[refs.*]` tables are merged cleanly across
 layers; relative paths inside `theme_file`, `envs.*.build_dir`, `envs.*.cache_dirs`,
 and `refs.*.path` resolve relative to the TOML file that declared them.
 
-## Agent Presets (`[agents.*]`)
+## Agent Presets (standalone files)
+
+Agent presets are **not** part of the main config. Each preset is a standalone
+TOML file discovered from agents directories in ascending precedence:
+
+1. System: `/usr/share/devacp/agents/`
+2. User: `$XDG_CONFIG_HOME/devacp/agents/` (or `~/.config/devacp/agents/`)
+3. Extra directory from `--agents-dir <PATH>` or `DEVACP_CONFIG_AGENTS_DIR`
+
+Each file defines exactly one preset via its `name` field (the filename is
+free-form) and an optional `description`. A preset with the same `name` in a
+higher-precedence directory replaces the lower one wholesale — there is no
+field-level merging. Duplicate `name=` within a single directory is an error.
 
 Set the default preset with `default_agent = "<name>"` (defaults to `"agy"`).
-Missing built-in presets (`agy`, `gemini`, `opencode`, `claude`, `codex`) are
-preserved even when a config file defines only custom `[agents.<name>]`
-sections.
+The built-in presets (`agy`, `gemini`, `opencode`, `claude`, `codex`) ship as
+files in `config/agents/` in the repository; when running from a dev checkout,
+point `--agents-dir` (or `DEVACP_CONFIG_AGENTS_DIR`) at that directory.
 
-Each `[agents.<name>]` supports `runtime = "host"` (default), `"podman"`, or
+Each preset file supports `runtime = "host"` (default), `"podman"`, or
 `"ssh"`:
 
 ```toml
-default_agent = "opencode"
-message_format = "markdown" # "markdown" (GFM) or "raw"
-# clipboard_command = "wl-copy" # string or arg array; auto-detects when omitted
-
 # Project-agnostic Podman agent: source tree is NOT mounted.
 # Only auth_dirs (relative to $HOME) and Bearer-authenticated HTTP MCP are exposed.
-[agents.opencode_podman]
+name = "opencode_podman"
 runtime = "podman"
 image = "ghcr.io/anomalyco/opencode:latest"
 command = "opencode" # optional if the image defines ENTRYPOINT (e.g. ["opencode"])
@@ -51,16 +59,18 @@ auth_dirs = [
   ".local/share/opencode",
   { path = ".config/opencode", read_only = true },
 ]
+```
 
+```toml
 # Remote SSH agent using automatic `ssh -R` loopback HTTP MCP forwarding:
-[agents.opencode_ssh]
+name = "opencode_ssh"
 runtime = "ssh"
 host = "devbox"
 command = "opencode"
 args = ["acp"]
 ```
 
-Security guards on `[agents.*]`:
+Security guards on agent presets:
 - Containerized (`podman`) and remote (`ssh`) agents isolate `repo.root` behind
   an empty `--tmpfs` (for Podman) and serve the repository strictly through the
   embedded Streamable HTTP MCP server (`Authorization: Bearer <token>` and
@@ -169,8 +179,9 @@ TUI flags (apply to `devacp` and `devacp new`):
 
 - `--repo <PATH>` — Target repository or workspace directory (defaults to CWD inside a git repo).
 - `--index` — Start in the Sessions & Memories Index instead of opening the current git repository directly.
-- `--agent <NAME>` — Agent preset name from `[agents.*]`.
+- `--agent <NAME>` — Agent preset name from the discovered agents directories.
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
+- `--agents-dir <PATH>` — Extra directory with agent preset TOML files (highest precedence; overrides `DEVACP_CONFIG_AGENTS_DIR`).
 - `--env <NAME>` — Environment preset name from `[envs.*]` (overrides `default_env`).
 - `--ref <NAME=PATH>` — Attach a read-only reference repository (repeatable).
 - `--config <PATH>` — Explicit TOML config file path (disables layered auto-discovery).

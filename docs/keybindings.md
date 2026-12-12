@@ -88,7 +88,7 @@ focus the conversation transcript and select individual user/assistant messages:
 - **Folders sidebar:** `Tab` switches focus between repository folders and
   the item list; `b` toggles the sidebar; `c` opens the Folder Picker modal.
 - **Agent switching:** `a` (or `agent_picker`, default `Ctrl+G`) opens the Agent
-  Picker modal to switch between configured `[agents.*]` presets without
+  Picker modal to switch between discovered agent presets without
   restarting `devacp`. Opening a saved session from the Index automatically
   switches to that session's recorded `last_agent` if the preset exists.
 - **Open / Create / Edit / Fork:** `Enter` opens the selected session (or
