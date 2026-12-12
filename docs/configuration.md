@@ -21,9 +21,10 @@ files in ascending precedence order:
 2. Global config: `$XDG_CONFIG_HOME/devacp/config.toml` (or `~/.config/devacp/config.toml`)
 3. Project config in the target `--repo` (or CWD): `.devacp.toml`, then `devacp.toml`
 
-`sandbox`, `[sandboxes.*]`, and `[refs.*]` tables are merged cleanly across
-layers; relative paths inside `theme_file`, `sandboxes.*.build_dir`, `sandboxes.*.cache_dirs`,
-and `refs.*.path` resolve relative to the TOML file that declared them.
+`sandbox` and `[refs.*]` tables are merged cleanly across layers; relative paths
+inside `theme_file` and `refs.*.path` resolve relative to the TOML file that
+declared them. Sandbox presets are standalone files (see below) and use absolute
+host paths, so no path resolution applies to them.
 
 ## Agent Presets (standalone files)
 
@@ -80,18 +81,30 @@ Security guards on agent presets:
   `.config/containers`) are unconditionally rejected.
 - Switching agents at runtime via `Ctrl+G` or `/agent [name]` on the same
   repository restarts **only** the agent process/container, preserving any
-  running `[sandboxes.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server,
+  running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).
 
-## Build & Test Sandboxes (`[sandboxes.*]`)
+## Build & Test Sandboxes (standalone files)
 
-Separate from agents (which have auth tokens/network access), `[sandboxes.*]` defines
-clean build/test environments driven by `local`, `podman`, or `ssh`:
+Separate from agents (which have auth tokens/network access), sandbox presets
+define clean build/test environments driven by `local`, `podman`, or `ssh`. Like
+agent presets, they are **not** part of the main config: each preset is a
+standalone TOML file discovered from sandboxes directories in ascending
+precedence:
+
+1. System: `/usr/share/devacp/sandboxes/`
+2. User: `$XDG_CONFIG_HOME/devacp/sandboxes/` (or `~/.config/devacp/sandboxes/`)
+3. Extra directory from `--sandboxes-dir <PATH>` or `DEVACP_CONFIG_SANDBOXES_DIR`
+
+Each file defines exactly one preset via its `name` field (the filename is
+free-form). A preset with the same `name` in a higher-precedence directory
+replaces the lower one wholesale — there is no field-level merging. Duplicate
+`name=` within a single directory is an error. Set the default preset with
+`default_sandbox = "<name>"`.
 
 ```toml
-default_sandbox = "linux-clang"
-
-[sandboxes.linux-clang]
+# Podman build sandbox:
+name = "linux-clang"
 driver = "podman"
 image = "localhost/linux-dev:clang-19"
 mount = "rw" # "rw" or "ro"
@@ -99,12 +112,18 @@ network = "none" # defaults to "none" for Podman
 build_dir = "/srv/builds/linux-clang"
 cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
 env = { LLVM = "1", ARCH = "x86_64" }
+```
 
-[sandboxes.host]
+```toml
+# Local build sandbox:
+name = "host"
 driver = "local"
 build_dir = "/tmp/devacp-build"
+```
 
-[sandboxes.qemu-vm]
+```toml
+# Remote SSH build sandbox:
+name = "qemu-vm"
 driver = "ssh"
 host = "kernel-vm"
 workdir = "/src/linux"
@@ -113,7 +132,7 @@ workdir = "/src/linux"
 - When the repository is a linked `git worktree`, `devacp` automatically isolates
   `build_dir` under `<build_dir>/<worktree_slug>` so parallel patchsets never
   overwrite each other's build outputs.
-- `[sandboxes.*]` containers start lazily on the first approved `sandbox_exec` call and
+- Sandbox containers start lazily on the first approved `sandbox_exec` call and
   are stopped cleanly when `devacp` exits or receives `SIGINT`/`SIGTERM`.
 - Approved `sandbox_exec` calls run as background jobs (at most 4 concurrent) and
   return a `job_id` immediately; poll `sandbox_job_status` for the exit code and
@@ -133,7 +152,7 @@ Linux kernel headers alongside `strace`, or `xkbcommon` alongside `kbd`):
 [refs.linux]
 path = "/usr/src/linux"
 description = "Mainline kernel tree for UAPI and syscall lookup"
-mount_in_sandbox = false # optional: mount read-only at /refs/linux inside [sandboxes.*] Podman containers
+mount_in_sandbox = false # optional: mount read-only at /refs/linux inside Podman sandboxes
 ```
 
 You can also pass `--ref NAME=PATH` on the CLI (`devacp`, `devacp new`,
@@ -166,7 +185,7 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (when `[sandboxes.*]` is
+  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (when a sandbox is
   selected). Every mutating or `sandbox_exec` call requires interactive
   confirmation in the TUI permission modal (never auto-approved in code;
   polling `sandbox_job_status` needs no extra approval), captures a lightweight
@@ -182,7 +201,8 @@ TUI flags (apply to `devacp` and `devacp new`):
 - `--agent <NAME>` — Agent preset name from the discovered agents directories.
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
 - `--agents-dir <PATH>` — Extra directory with agent preset TOML files (highest precedence; overrides `DEVACP_CONFIG_AGENTS_DIR`).
-- `--sandbox <NAME>` — Sandbox preset name from `[sandboxes.*]` (overrides `default_sandbox`).
+- `--sandbox <NAME>` — Sandbox preset name from the discovered sandboxes directories (overrides `default_sandbox`).
+- `--sandboxes-dir <PATH>` — Extra directory with sandbox preset TOML files (highest precedence; overrides `DEVACP_CONFIG_SANDBOXES_DIR`).
 - `--ref <NAME=PATH>` — Attach a read-only reference repository (repeatable).
 - `--config <PATH>` — Explicit TOML config file path (disables layered auto-discovery).
 - `--mode <MODE>` — Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`).
@@ -198,7 +218,7 @@ Subcommands:
 
 - `devacp new [TUI_ARGS]` — Start a new interactive chat session directly in the repository cockpit.
 - `devacp mcp-serve --repo <PATH> [--ref NAME=PATH...] [--mcp-access readonly|edit] [--config <PATH>] [--log-file <PATH>]` — Run standalone `stdio` JSON-RPC 2.0 MCP (`stdout` reserved strictly for JSON-RPC frames).
-- `devacp check ...` — Non-interactive ACP handshake, MCP attachment, `refs`, and `env` validation check.
+- `devacp check ...` — Non-interactive ACP handshake, MCP attachment, `refs`, and sandbox validation check.
 - `devacp ws list [--repo <PATH>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
 - `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — List threaded sessions or export JSONL to `stdout`.
 - `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.
@@ -236,5 +256,5 @@ and per-call user approval):
 | `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
-| `sandbox_exec` | Start `argv` inside the active `[sandboxes.*]` (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires `[sandboxes.*]` configured |
+| `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires a sandbox configured |
 | `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |

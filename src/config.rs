@@ -8,8 +8,7 @@ use crate::theme::Theme;
 use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
 use crate::validate::{
-    resolve_relative_path, validate_env_map, validate_identifier, validate_no_control_chars,
-    validate_safe_token,
+    resolve_relative_path, validate_env_map, validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -194,6 +193,16 @@ pub struct AgentPresetFile {
     pub description: Option<String>,
     #[serde(flatten)]
     pub preset: AgentPreset,
+}
+
+/// A single sandbox preset file discovered from a sandboxes directory. The
+/// preset name comes from the `name` field inside the file; the filename is
+/// free-form.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxPresetFile {
+    pub name: String,
+    #[serde(flatten)]
+    pub preset: SandboxConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -527,7 +536,8 @@ pub struct AppConfig {
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
     pub default_sandbox: Option<String>,
-    #[serde(default)]
+    /// Sandbox presets discovered from sandboxes directories (not part of the main config).
+    #[serde(skip)]
     pub sandboxes: BTreeMap<String, SandboxConfig>,
     #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
@@ -538,53 +548,22 @@ fn default_agent_name() -> String {
 }
 
 /// Discover agent presets from directories in ascending precedence order.
-/// Later directories replace presets with the same `name` wholesale (no field
-/// merging). Duplicate `name=` within a single directory is an error, as are
-/// unreadable or unparseable preset files.
 pub fn discover_agent_presets(dirs: &[PathBuf]) -> Result<HashMap<String, AgentPreset>> {
-    let mut catalog = HashMap::new();
-    for dir in dirs {
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .with_context(|| format!("Failed to read agents directory: {}", dir.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "toml"))
-            .collect();
-        entries.sort();
-
-        let mut seen: HashMap<String, PathBuf> = HashMap::new();
-        for path in entries {
-            let raw = std::fs::read_to_string(&path)
-                .with_context(|| format!("Failed to read agent preset file: {}", path.display()))?;
-            let file: AgentPresetFile = toml::from_str(&raw).with_context(|| {
-                format!("Failed to parse agent preset file: {}", path.display())
-            })?;
-            validate_identifier(&file.name, &format!("agent preset name in {}", path.display()))?;
-            if let Some(prev) = seen.insert(file.name.clone(), path.clone()) {
-                return Err(anyhow!(
-                    "Duplicate agent preset name '{}' in {} (also declared in {})",
-                    file.name,
-                    dir.display(),
-                    prev.display()
-                ));
-            }
-            file.preset.validate(&file.name)?;
-            catalog.insert(file.name, file.preset);
-        }
-    }
-    Ok(catalog)
+    crate::presets::discover_presets(dirs, "agent", |raw, _path| {
+        let file: AgentPresetFile = toml::from_str(raw)?;
+        file.preset.validate(&file.name)?;
+        Ok((file.name, file.preset))
+    })
 }
 
-/// Standard agents-directory search path in ascending precedence:
-/// system `/usr/share/devacp/agents`, user `~/.config/devacp/agents`.
-pub fn default_agent_preset_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("/usr/share/devacp/agents")];
-    if let Some(user) = xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "agents"]) {
-        dirs.push(user);
-    }
-    dirs
+/// Discover sandbox presets from directories in ascending precedence order.
+pub fn discover_sandbox_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, SandboxConfig>> {
+    let catalog = crate::presets::discover_presets(dirs, "sandbox", |raw, _path| {
+        let file: SandboxPresetFile = toml::from_str(raw)?;
+        file.preset.validate(&file.name)?;
+        Ok((file.name, file.preset))
+    })?;
+    Ok(catalog.into_iter().collect())
 }
 
 impl Default for AppConfig {
@@ -622,20 +601,37 @@ impl AppConfig {
         Self::load_config_layers(explicit_path, repo_dir)
     }
 
-    /// Load the main config layers and attach discovered agent presets.
-    /// `agents_dir` (from `--agents-dir` or `DEVACP_CONFIG_AGENTS_DIR`) is
-    /// appended to the standard search path with the highest precedence.
-    pub fn load_with_agents(
+    /// Load the main config layers and attach discovered agent and sandbox
+    /// presets. `agents_dir` / `sandboxes_dir` (from `--agents-dir`,
+    /// `--sandboxes-dir`, or the corresponding env vars) are appended to the
+    /// standard search paths with the highest precedence.
+    pub fn load_with_presets(
         explicit_path: Option<&Path>,
         repo_dir: Option<&Path>,
         agents_dir: Option<&Path>,
+        sandboxes_dir: Option<&Path>,
     ) -> Result<Self> {
         let mut cfg = Self::load_config_layers(explicit_path, repo_dir)?;
-        let mut dirs = default_agent_preset_dirs();
+
+        let mut agent_dirs = crate::presets::default_preset_dirs("agents");
         if let Some(dir) = agents_dir {
-            dirs.push(dir.to_path_buf());
+            agent_dirs.push(dir.to_path_buf());
         }
-        cfg.agents = discover_agent_presets(&dirs)?;
+        cfg.agents = discover_agent_presets(&agent_dirs)?;
+
+        let mut sandbox_dirs = crate::presets::default_preset_dirs("sandboxes");
+        if let Some(dir) = sandboxes_dir {
+            sandbox_dirs.push(dir.to_path_buf());
+        }
+        cfg.sandboxes = discover_sandbox_presets(&sandbox_dirs)?;
+
+        if let Some(default_sandbox) = cfg.default_sandbox.as_deref()
+            && !cfg.sandboxes.contains_key(default_sandbox)
+        {
+            return Err(anyhow!(
+                "default_sandbox '{default_sandbox}' does not match any discovered sandbox preset"
+            ));
+        }
         Ok(cfg)
     }
 
@@ -701,16 +697,6 @@ impl AppConfig {
             .validate()
             .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
 
-        for (name, sandbox_cfg) in &parsed.sandboxes {
-            sandbox_cfg.validate(name)?;
-        }
-        if let Some(default_sandbox) = parsed.default_sandbox.as_deref()
-            && !parsed.sandboxes.contains_key(default_sandbox)
-        {
-            return Err(anyhow!(
-                "default_sandbox '{default_sandbox}' does not match any [sandboxes.<name>] entry"
-            ));
-        }
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
         }
@@ -815,7 +801,7 @@ impl AppConfig {
             let mut available: Vec<&str> = self.sandboxes.keys().map(String::as_str).collect();
             available.sort_unstable();
             if available.is_empty() {
-                anyhow!("Unknown sandbox '{name}'. No [sandboxes.*] are configured")
+                anyhow!("Unknown sandbox '{name}'. No sandbox presets found in the sandboxes directories")
             } else {
                 anyhow!(
                     "Unknown sandbox '{name}'. Available: {}",
@@ -845,21 +831,6 @@ fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
         for (_, entry) in refs_tbl.iter_mut() {
             if let toml::Value::Table(ref_tbl) = entry {
                 resolve_table_path_field(ref_tbl, "path", base_dir);
-            }
-        }
-    }
-
-    if let Some(toml::Value::Table(sandboxes_tbl)) = table.get_mut("sandboxes") {
-        for (_, entry) in sandboxes_tbl.iter_mut() {
-            if let toml::Value::Table(sandbox_tbl) = entry {
-                resolve_table_path_field(sandbox_tbl, "build_dir", base_dir);
-                if let Some(toml::Value::Array(caches)) = sandbox_tbl.get_mut("cache_dirs") {
-                    for cache in caches.iter_mut() {
-                        if let toml::Value::Table(cache_tbl) = cache {
-                            resolve_table_path_field(cache_tbl, "host", base_dir);
-                        }
-                    }
-                }
             }
         }
     }

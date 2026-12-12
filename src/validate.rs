@@ -35,7 +35,7 @@ pub fn validate_safe_token(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a configuration identifier (`[refs.<name>]`, `[sandboxes.<name>]`, etc.).
+/// Validate a configuration identifier (`[refs.<name>]`, sandbox preset names, etc.).
 /// Allows up to 64 ASCII `[a-zA-Z0-9._-]` bytes and forbids leading `-` or `.`.
 pub fn validate_identifier(name: &str, label: &str) -> Result<()> {
     if name.is_empty() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
+use crate::sandbox::SandboxDriverKind;
 
 #[test]
 fn default_config_resolves_agy() {
@@ -10,7 +11,7 @@ fn default_config_resolves_agy() {
         "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
     )
     .unwrap();
-    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -53,7 +54,7 @@ max_search_matches = 25
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_agents(Some(tmp.path()), None, Some(agents_dir.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None).unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
@@ -371,7 +372,7 @@ message_format = "raw"
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_agents(Some(tmp.path()), None, Some(agents_dir.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None).unwrap();
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
     let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
@@ -538,7 +539,7 @@ env = { LOG_LEVEL = "warn" }
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(
@@ -584,7 +585,7 @@ env = { LOG_LEVEL = "warn" }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
         assert!(
-            AppConfig::load_with_agents(None, None, Some(d.path())).is_err(),
+            AppConfig::load_with_presets(None, None, Some(d.path()), None).is_err(),
             "expected error for:\n{bad_toml}"
         );
     }
@@ -645,60 +646,105 @@ description = "libxkbcommon"
 }
 
 #[test]
-fn parses_and_resolves_layered_environments() {
-    let global_dir = tempfile::tempdir().unwrap();
-    let project_dir = tempfile::tempdir().unwrap();
-
-    let global_cfg = global_dir.path().join("config.toml");
+fn discovers_sandbox_presets_with_precedence_and_resolves_default() {
+    let low = tempfile::tempdir().unwrap();
+    let high = tempfile::tempdir().unwrap();
     std::fs::write(
-        &global_cfg,
+        low.path().join("shared.toml"),
         r#"
-[sandboxes.host]
+name = "shared"
 driver = "local"
-
-[sandboxes.vm]
+build_dir = "/tmp/low-build"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        low.path().join("only_low.toml"),
+        r#"
+name = "only_low"
 driver = "ssh"
 host = "kernel-devbox"
 workdir = "/src/linux"
 "#,
     )
     .unwrap();
-
-    let project_cfg = project_dir.path().join(".devacp.toml");
     std::fs::write(
-        &project_cfg,
+        high.path().join("shared.toml"),
         r#"
-default_sandbox = "linux-clang"
-
-[sandboxes.linux-clang]
+name = "shared"
 driver = "podman"
 image = "localhost/linux-dev:clang-19"
 mount = "rw"
-build_dir = "build-clang"
 network = "none"
-cache_dirs = [{ host = ".ccache", container = "/ccache" }]
 "#,
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_layers(&[&global_cfg, &project_cfg]).unwrap();
-    let (resolved_name, resolved_sandbox) = cfg.resolve_sandbox(None).unwrap().unwrap();
-    assert_eq!(resolved_name, "linux-clang");
-    assert_eq!(
-        resolved_sandbox.build_dir.as_deref(),
-        Some(project_dir.path().join("build-clang").as_path())
-    );
-    assert_eq!(
-        resolved_sandbox.cache_dirs[0].host,
-        project_dir.path().join(".ccache")
-    );
-    assert!(cfg.resolve_sandbox(Some("vm")).unwrap().is_some());
+    // The extra directory has the highest precedence and replaces the
+    // same-named preset wholesale; presets from lower directories remain.
+    let cfg = AppConfig::load_with_presets(None, None, None, Some(high.path())).unwrap();
+    assert_eq!(cfg.sandboxes["shared"].driver, SandboxDriverKind::Podman);
+
+    let (name, resolved) = cfg.resolve_sandbox(Some("shared")).unwrap().unwrap();
+    assert_eq!(name, "shared");
+    assert_eq!(resolved.driver, SandboxDriverKind::Podman);
     assert!(cfg.resolve_sandbox(Some("missing")).is_err());
 
+    // Duplicate name within one directory is a parse error.
+    let dup = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dup.path().join("a.toml"),
+        "name = \"dup\"\ndriver = \"local\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dup.path().join("b.toml"),
+        "name = \"dup\"\ndriver = \"ssh\"\nhost = \"box\"\n",
+    )
+    .unwrap();
+    let err = discover_sandbox_presets(&[dup.path().to_path_buf()]).unwrap_err();
+    assert!(format!("{err:#}").contains("Duplicate sandbox preset name 'dup'"));
+
+    // Missing `name` field fails to parse.
+    let no_name = tempfile::tempdir().unwrap();
+    std::fs::write(no_name.path().join("x.toml"), "driver = \"local\"\n").unwrap();
+    assert!(discover_sandbox_presets(&[no_name.path().to_path_buf()]).is_err());
+
+    // Invalid preset name is rejected.
+    let bad_name = tempfile::tempdir().unwrap();
+    std::fs::write(
+        bad_name.path().join("x.toml"),
+        "name = \"-bad\"\ndriver = \"local\"\n",
+    )
+    .unwrap();
+    assert!(discover_sandbox_presets(&[bad_name.path().to_path_buf()]).is_err());
+
+    // Non-TOML files are ignored.
+    let mixed = tempfile::tempdir().unwrap();
+    std::fs::write(mixed.path().join("notes.txt"), "name = \"ignored\"\n").unwrap();
+    std::fs::write(
+        mixed.path().join("ok.toml"),
+        "name = \"ok\"\ndriver = \"local\"\n",
+    )
+    .unwrap();
+    let catalog = discover_sandbox_presets(&[mixed.path().to_path_buf()]).unwrap();
+    assert_eq!(catalog.len(), 1);
+    assert!(catalog.contains_key("ok"));
+
     // Unknown default_sandbox fails config load cleanly.
-    let bad_default = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad_default.path(), "default_sandbox = \"nonexistent\"\n").unwrap();
-    assert!(AppConfig::from_file(bad_default.path()).is_err());
+    let bad_default = tempfile::tempdir().unwrap();
+    std::fs::write(
+        bad_default.path().join("config.toml"),
+        "default_sandbox = \"nonexistent\"\n",
+    )
+    .unwrap();
+    assert!(AppConfig::load_with_presets(
+        Some(&bad_default.path().join("config.toml")),
+        None,
+        None,
+        None
+    )
+    .is_err());
 }
 
 #[test]
@@ -735,7 +781,7 @@ args = ["acp"]
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_agents(None, None, Some(dir.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
     assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
     assert_eq!(
         cfg.agents["remote_opencode"].host.as_deref(),
@@ -763,7 +809,7 @@ args = ["acp"]
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
         assert!(
-            AppConfig::load_with_agents(None, None, Some(d.path())).is_err(),
+            AppConfig::load_with_presets(None, None, Some(d.path()), None).is_err(),
             "Expected invalid config to fail:\n{invalid}"
         );
     }

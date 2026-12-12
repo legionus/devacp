@@ -3,7 +3,7 @@
 # <repo>/.devacp.toml or <repo>/devacp.toml (layered project overrides).
 
 default_agent = "agy"
-# Optional default build/test environment preset from [sandboxes.*]:
+# Optional default build/test sandbox preset from the discovered sandboxes directories:
 # default_sandbox = "linux-clang"
 message_format = "markdown" # "markdown" or "raw"
 # Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
@@ -89,12 +89,17 @@ max_memory_bytes = 16384
 #   args = ["acp"]
 #   auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
 
-# Example reproducible build/test environments ([sandboxes.*]):
+# Example reproducible build/test sandbox presets (standalone TOML files, not
+# part of this config). Each file lives in a sandboxes directory
+# (/usr/share/devacp/sandboxes/, ~/.config/devacp/sandboxes/, or an extra
+# --sandboxes-dir) and defines one preset via its name field:
 # Containers start lazily on the first approved sandbox_exec and are stopped when
 # devacp exits. Approved sandbox_exec calls run as background jobs (poll via
 # sandbox_job_status); owned Podman containers are watched and transparently
 # recreated if they die mid-session.
-# [sandboxes.linux-clang]
+#
+# Example file ~/.config/devacp/sandboxes/linux-clang.toml:
+# name = "linux-clang"
 # driver = "podman"
 # image = "localhost/linux-dev:clang-19"
 # mount = "rw" # "rw" or "ro"
@@ -102,12 +107,14 @@ max_memory_bytes = 16384
 # build_dir = "/srv/builds/linux-clang" # isolated automatically per git worktree
 # cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
 # env = { LLVM = "1", ARCH = "x86_64" }
-
-# [sandboxes.host]
+#
+# Example file ~/.config/devacp/sandboxes/host.toml:
+# name = "host"
 # driver = "local"
 # build_dir = "/tmp/devacp-build"
-
-# [sandboxes.qemu-vm]
+#
+# Example file ~/.config/devacp/sandboxes/qemu-vm.toml:
+# name = "qemu-vm"
 # driver = "ssh"
 # host = "kernel-vm"
 # workdir = "/src/linux"

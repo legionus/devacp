@@ -9,6 +9,7 @@ mod sandbox;
 mod io_util;
 mod keybindings;
 mod mcp;
+mod presets;
 mod refs;
 mod repo;
 mod sanitize;
@@ -75,6 +76,10 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "PATH")]
     agents_dir: Option<PathBuf>,
 
+    /// Extra directory with sandbox preset TOML files (highest precedence; overrides DEVACP_CONFIG_SANDBOXES_DIR)
+    #[arg(long, value_name = "PATH")]
+    sandboxes_dir: Option<PathBuf>,
+
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
     no_mcp: bool,
@@ -99,7 +104,7 @@ struct CommonAgentArgs {
     #[arg(long = "ref", value_name = "NAME=PATH")]
     refs: Vec<String>,
 
-    /// Reproducible build/test sandbox preset name from [sandboxes.*]
+    /// Reproducible build/test sandbox preset name from discovered sandbox presets
     #[arg(long = "sandbox", value_name = "NAME")]
     sandbox: Option<String>,
 }
@@ -110,6 +115,17 @@ impl CommonAgentArgs {
     fn resolve_agents_dir(&self) -> Option<PathBuf> {
         self.agents_dir.clone().or_else(|| {
             std::env::var("DEVACP_CONFIG_AGENTS_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        })
+    }
+
+    /// Resolve the extra sandboxes directory: `--sandboxes-dir` wins over
+    /// `DEVACP_CONFIG_SANDBOXES_DIR`.
+    fn resolve_sandboxes_dir(&self) -> Option<PathBuf> {
+        self.sandboxes_dir.clone().or_else(|| {
+            std::env::var("DEVACP_CONFIG_SANDBOXES_DIR")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
@@ -409,10 +425,11 @@ async fn main() -> Result<()> {
 
 async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
-    let cfg = AppConfig::load_with_agents(
+    let cfg = AppConfig::load_with_presets(
         args.common.config.as_deref(),
         args.common.repo.as_deref(),
         args.common.resolve_agents_dir().as_deref(),
+        args.common.resolve_sandboxes_dir().as_deref(),
     )?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
@@ -490,10 +507,11 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
 }
 
 async fn run_check(common: CommonAgentArgs) -> Result<()> {
-    let cfg = AppConfig::load_with_agents(
+    let cfg = AppConfig::load_with_presets(
         common.config.as_deref(),
         common.repo.as_deref(),
         common.resolve_agents_dir().as_deref(),
+        common.resolve_sandboxes_dir().as_deref(),
     )?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;

@@ -25,7 +25,7 @@ The working formula is three orthogonal layers that never leak into each other:
                      │ ACP (stdio)                       │ podman exec / ssh
                      ▼                                   ▼
   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-  │ Agent container (`podman --rm`)  │   │ Build sandboxes ([sandboxes.*])                          │
+  │ Agent container (`podman --rm`)  │   │ Build sandboxes (preset files)                           │
   │ • One generic image per agent    │   │ • Clean toolchain                │
   │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
   │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
@@ -67,8 +67,9 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
 
 ## Build environments and background jobs
 
-`[sandboxes.*]` presets are driven by `local`, `podman`, or `ssh` drivers
-(`src/env/`). Podman env containers start lazily on the first approved
+Sandbox presets are standalone TOML files (discovered like agent presets) driven
+by `local`, `podman`, or `ssh` drivers (`src/sandbox/`). Podman sandbox containers
+start lazily on the first approved
 `sandbox_exec`, run with `--entrypoint ""` so images with their own `ENTRYPOINT`
 still receive `sleep infinity` as the container command, and are watched by a
 detached `podman wait` child: when the container dies (OOM, manual removal,
@@ -78,20 +79,21 @@ container. External (`container = "..."`) containers are not owned by devacp;
 their liveness is checked with a cheap `podman inspect` before each exec.
 
 Approved `sandbox_exec` calls run as detached background jobs
-(`src/env/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
+(`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
 the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
-sanitized output. This keeps long compilations from holding the environment
-session mutex and lets the TUI show live env state while a build runs.
+sanitized output. This keeps long compilations from holding the sandbox session
+mutex and lets the TUI show live sandbox state while a build runs.
 
 ## Module map
 
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/config.rs` | Layered TOML config discovery/merge, agent preset file discovery, `[sandboxes.*]`, `[refs.*]`, `[mcp]` validation |
+| `src/config.rs` | Layered TOML config discovery/merge, agent/sandbox preset file discovery, `[refs.*]`, `[mcp]` validation |
+| `src/presets.rs` | Shared standalone-preset discovery machinery (directory precedence, wholesale replacement by `name`) |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
-| `src/env/` | Build environment drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |
+| `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |
 | `src/acp/` | ACP client, agent launcher (host/podman/ssh), protocol types |
 | `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |
 | `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |

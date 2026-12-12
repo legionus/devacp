@@ -8,10 +8,10 @@ Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
 
 - **Isolation:** ACP agents (`agy`, `opencode`, `gemini`, `claude-acp`, `codex-acp`) run locally or inside project-agnostic Podman containers / SSH hosts and reach the repository only through the embedded MCP server — your source tree is never mounted into the agent runtime, while host tools (`vim`, `git diff`, GPG/SSH keys) stay on the host where agents cannot touch them.
 - **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); browse and search all past sessions and memory notes in the built-in Sessions & Memories Index (`Ctrl+B` or `--index`).
-- **Reproducible build environments (`[sandboxes.*]`):** Route optional `sandbox_exec` build/test commands into separate `podman` (`--network=none`), `ssh`, or `local` environments as background jobs with `sandbox_job_status` polling, live status-bar state, automatic dead-container recovery, per-`git worktree` `build_dir` isolation, and `devacp ws new/list`.
+- **Reproducible build sandboxes (preset files):** Route optional `sandbox_exec` build/test commands into separate `podman` (`--network=none`), `ssh`, or `local` sandboxes as background jobs with `sandbox_job_status` polling, live status-bar state, automatic dead-container recovery, per-`git worktree` `build_dir` isolation, and `devacp ws new/list`.
 - **Read-only reference repositories (`[refs.*]` / `--ref`):** Expose secondary source trees (e.g. Linux kernel headers alongside `strace`) strictly read-only through `repo_refs_list` and the `repo` selector across MCP search/navigation tools.
 - **Controlled edits & git checkpoints:** Default `readonly` MCP mode allows inspection only; `--mcp-access edit` unlocks approval-gated `repo_write_file`, `repo_edit`, `repo_apply_patch`, and `sandbox_exec` with automatic `git write-tree` working-tree checkpoints and conflict-aware rollback (`Ctrl+Z` / `/rollback`).
-- **Seamless agent handoff:** Switch agents mid-task (`Ctrl+G` / `/agent`) with a compact structured handoff brief while keeping the running `[sandboxes.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server alive.
+- **Seamless agent handoff:** Switch agents mid-task (`Ctrl+G` / `/agent`) with a compact structured handoff brief while keeping the running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server alive.
 - **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, stateful terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
 
 ## Quick Start
@@ -49,7 +49,7 @@ cargo build --release --locked
 | Guide | Contents |
 |---|---|
 | [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
-| [Configuration & CLI](docs/configuration.md) | Layered config merging, agent preset files, `[sandboxes.*]`, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
+| [Configuration & CLI](docs/configuration.md) | Layered config merging, agent/sandbox preset files, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
 | [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, `$PAGER` diff / checkpoint rollback / Task Brief editor, slash commands |
 | [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all customizable color keys |
 | [Status Bar Format](docs/status-bar.md) | `[status_bar]` cockpit variables (`git_status`, `env`, `refs`, `access`, `checkpoints`), conditionals, `%=` alignment |

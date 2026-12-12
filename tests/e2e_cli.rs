@@ -220,11 +220,6 @@ fn podman_opencode_http_e2e_check() {
 default_agent = "opencode"
 default_sandbox = "build"
 
-[sandboxes.build]
-driver = "podman"
-image = "docker.io/library/alpine:3.20"
-network = "none"
-
 [refs.kref]
 path = "{}"
 "#,
@@ -247,6 +242,19 @@ args = ["acp"]
     )
     .unwrap();
 
+    let sandboxes_dir = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(&sandboxes_dir).unwrap();
+    std::fs::write(
+        sandboxes_dir.join("build.toml"),
+        r#"
+name = "build"
+driver = "podman"
+image = "docker.io/library/alpine:3.20"
+network = "none"
+"#,
+    )
+    .unwrap();
+
     let out = Command::new(devacp_bin())
         .args([
             "check",
@@ -259,6 +267,8 @@ args = ["acp"]
             "--agents-dir",
         ])
         .arg(&agents_dir)
+        .arg("--sandboxes-dir")
+        .arg(&sandboxes_dir)
         .arg("--config")
         .arg(&cfg_path)
         .arg("--repo")
