@@ -2,6 +2,7 @@
 
 //! Reproducible build and test environment configuration and lifecycle drivers.
 
+pub mod jobs;
 pub mod local;
 pub mod podman;
 pub mod ssh;

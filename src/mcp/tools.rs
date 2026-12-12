@@ -2,7 +2,8 @@
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
-use crate::env::{EnvSession, ExecRequest};
+use crate::env::jobs::{EnvJobRegistry, EnvJobState};
+use crate::env::EnvSession;
 use crate::mcp::edit::{
     RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
     prepare_apply_patch, prepare_edit, prepare_write_file,
@@ -33,6 +34,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ENV_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
+/// Safety-net upper bound for `env_exec timeout_sec`. The default stays 120s;
+/// long compilations are expected to run as background jobs polled via
+/// `env_job_status`, so this cap only guards against runaway processes.
+const MAX_ENV_EXEC_TIMEOUT_SEC: u64 = 3600;
 
 #[derive(Debug, Clone)]
 pub struct ToolDescriptor {
@@ -376,13 +381,19 @@ pub struct EnvExecArgs {
     /// Optional working directory relative to the repository root.
     #[serde(default)]
     pub cwd: Option<String>,
-    /// Execution timeout in seconds (default: 120, max: 600).
+    /// Execution timeout in seconds (default: 120, max: 3600). Safety net only; poll env_job_status for progress.
     #[serde(default = "default_env_exec_timeout")]
     pub timeout_sec: u64,
 }
 
 fn default_env_exec_timeout() -> u64 {
     120
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EnvJobStatusArgs {
+    /// Job id returned by env_exec.
+    pub job_id: String,
 }
 
 #[derive(Clone)]
@@ -430,6 +441,7 @@ pub struct McpToolContext {
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     pub env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
+    pub env_jobs: Option<Arc<EnvJobRegistry>>,
 }
 
 impl Default for McpToolContext {
@@ -441,6 +453,7 @@ impl Default for McpToolContext {
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
             env_session: None,
+            env_jobs: None,
         }
     }
 }
@@ -453,6 +466,7 @@ pub struct ToolRegistry {
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     env_session: Option<Arc<tokio::sync::Mutex<EnvSession>>>,
+    env_jobs: Option<Arc<EnvJobRegistry>>,
     call_count: Arc<AtomicU64>,
 }
 
@@ -482,6 +496,7 @@ impl ToolRegistry {
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
             env_session: ctx.env_session,
+            env_jobs: ctx.env_jobs,
             call_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -656,8 +671,13 @@ impl ToolRegistry {
             if self.env_session.is_some() {
                 list.push(ToolDescriptor {
                     name: "env_exec",
-                    description: "Execute a build or test command inside the configured reproducible environment (requires user approval; bounded output and timeout).",
+                    description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll env_job_status for exit code and bounded output.",
                     input_schema: schema_json::<EnvExecArgs>(),
+                });
+                list.push(ToolDescriptor {
+                    name: "env_job_status",
+                    description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with env_exec. No additional approval is required for polling.",
+                    input_schema: schema_json::<EnvJobStatusArgs>(),
                 });
             }
         }
@@ -675,6 +695,11 @@ impl ToolRegistry {
             if self.access_mode != McpAccessMode::Edit || self.env_session.is_none() {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
+            let Some(env_jobs) = self.env_jobs.as_ref() else {
+                return Err(ToolError::Execution(
+                    "Background job registry is unavailable for env_exec".to_string(),
+                ));
+            };
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let normalized = if args.is_null() { json!({}) } else { args };
             let parsed: EnvExecArgs = parse_args(normalized)?;
@@ -707,7 +732,7 @@ impl ToolRegistry {
                 let guard = env_arc.lock().await;
                 (guard.name().to_string(), guard.driver_kind().as_str())
             };
-            let timeout_sec = parsed.timeout_sec.clamp(1, 600);
+            let timeout_sec = parsed.timeout_sec.clamp(1, MAX_ENV_EXEC_TIMEOUT_SEC);
             let cwd_display = rel_cwd
                 .as_ref()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -732,37 +757,23 @@ impl ToolRegistry {
 
             match decision {
                 McpApprovalDecision::Approved => {
-                    let out = env_arc
-                        .lock()
-                        .await
-                        .exec(ExecRequest {
-                            argv: &parsed.argv,
-                            rel_cwd: rel_cwd.as_deref(),
-                            timeout: std::time::Duration::from_secs(timeout_sec),
-                            max_output_bytes: MAX_ENV_EXEC_OUTPUT_BYTES,
-                        })
+                    let job_id = env_jobs
+                        .spawn(
+                            Arc::clone(env_arc),
+                            parsed.argv.clone(),
+                            rel_cwd,
+                            std::time::Duration::from_secs(timeout_sec),
+                            MAX_ENV_EXEC_OUTPUT_BYTES,
+                        )
                         .await
                         .map_err(|e| ToolError::Execution(e.to_string()))?;
-
-                    let clean_stdout = sanitize_terminal_text(&out.stdout);
-                    let clean_stderr = sanitize_terminal_text(&out.stderr);
                     let mut resp = String::new();
                     writeln!(
                         resp,
-                        "env={env_name} ({driver_str}) | exit_code={} | timed_out={} | truncated={}",
-                        out.exit_code
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                        out.timed_out,
-                        out.truncated
+                        "job_id={job_id} | status=running | env={env_name} ({driver_str}) | timeout={timeout_sec}s"
                     )
                     .unwrap();
-                    if !clean_stdout.trim().is_empty() {
-                        writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
-                    }
-                    if !clean_stderr.trim().is_empty() {
-                        writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
-                    }
+                    writeln!(resp, "Poll env_job_status with job_id='{job_id}' for the exit code and bounded output.").unwrap();
                     return Ok(resp);
                 }
                 McpApprovalDecision::Denied(reason) => {
@@ -771,6 +782,84 @@ impl ToolRegistry {
                     )));
                 }
             }
+        }
+
+        if name == "env_job_status" {
+            if self.access_mode != McpAccessMode::Edit || self.env_session.is_none() {
+                return Err(ToolError::UnknownTool(name.to_string()));
+            }
+            let Some(env_jobs) = self.env_jobs.as_ref() else {
+                return Err(ToolError::Execution(
+                    "Background job registry is unavailable for env_job_status".to_string(),
+                ));
+            };
+            self.call_count.fetch_add(1, Ordering::Relaxed);
+            let normalized = if args.is_null() { json!({}) } else { args };
+            let parsed: EnvJobStatusArgs = parse_args(normalized)?;
+            let job_id = parsed.job_id.trim();
+            if job_id.is_empty() {
+                return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
+            }
+            validate_no_control_chars(job_id, "env_job_status job_id")
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+
+            let Some(snap) = env_jobs.status(job_id).await else {
+                return Err(ToolError::Execution(format!(
+                    "Unknown or evicted job id '{job_id}'"
+                )));
+            };
+
+            let mut resp = String::new();
+            writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
+            match snap.state {
+                EnvJobState::Running => {
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={}s (still running; poll again)",
+                        snap.argv,
+                        snap.elapsed.as_secs()
+                    )
+                    .unwrap();
+                }
+                EnvJobState::Finished => match snap.outcome {
+                    Some(crate::env::jobs::EnvJobOutcome::Output(out)) => {
+                        writeln!(
+                            resp,
+                            "argv: {:?} | elapsed={}s | exit_code={} | timed_out={} | truncated={}",
+                            snap.argv,
+                            snap.elapsed.as_secs(),
+                            out.exit_code
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "-".to_string()),
+                            out.timed_out,
+                            out.truncated
+                        )
+                        .unwrap();
+                        let clean_stdout = sanitize_terminal_text(&out.stdout);
+                        let clean_stderr = sanitize_terminal_text(&out.stderr);
+                        if !clean_stdout.trim().is_empty() {
+                            writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
+                        }
+                        if !clean_stderr.trim().is_empty() {
+                            writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
+                        }
+                    }
+                    Some(crate::env::jobs::EnvJobOutcome::Error(msg)) => {
+                        writeln!(
+                            resp,
+                            "argv: {:?} | elapsed={}s | error={}",
+                            snap.argv,
+                            snap.elapsed.as_secs(),
+                            sanitize_terminal_text(&msg)
+                        )
+                        .unwrap();
+                    }
+                    None => {
+                        writeln!(resp, "(job record lost; treat as failed)").unwrap();
+                    }
+                },
+            }
+            return Ok(resp);
         }
 
         if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {

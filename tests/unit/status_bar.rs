@@ -41,7 +41,7 @@ fn parses_default_format_and_renders_sections() {
     let right: String = sections[1].iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         left,
-        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master +2/-1) | MCP:devacp-repo(http:2) [edit] | env:rust (up) | refs:1 | cp:3 | ctx:9.3k/1.0M (0.9%)"
+        " ● OpenCode | opencode/big-pickle | mode:build | ya-agent (git:master +2/-1) | MCP:devacp-repo(http:2) [edit] | env:rust (active) | refs:1 | cp:3 | ctx:9.3k/1.0M (0.9%)"
     );
     assert_eq!(right, " F1:help");
 
@@ -58,7 +58,7 @@ fn parses_default_format_and_renders_sections() {
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert_eq!(rendered_cockpit, "+2/-1|rust:up|1|edit|cp:3");
+    assert_eq!(rendered_cockpit, "+2/-1|rust:active|1|edit|cp:3");
 }
 
 #[test]

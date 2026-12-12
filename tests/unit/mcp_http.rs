@@ -364,6 +364,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         Arc::clone(&primary),
         Arc::clone(&refs),
     )));
+    let env_jobs = Arc::new(crate::env::jobs::EnvJobRegistry::new());
 
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
     let recorded_approvals: Arc<std::sync::Mutex<Vec<String>>> =
@@ -389,6 +390,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
             checkpoints: Some(Arc::clone(&checkpoints)),
             env_session: Some(Arc::clone(&env_session)),
+            env_jobs: Some(Arc::clone(&env_jobs)),
             ..Default::default()
         },
     )
@@ -446,7 +448,13 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    for expected in ["repo_refs_list", "repo_edit", "repo_apply_patch", "env_exec"] {
+    for expected in [
+        "repo_refs_list",
+        "repo_edit",
+        "repo_apply_patch",
+        "env_exec",
+        "env_job_status",
+    ] {
         assert!(tool_names.contains(&expected), "missing {expected}");
     }
 
@@ -562,7 +570,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
             .contains("42")
     );
 
-    // Approved env_exec observes the edited working tree inside EnvSession
+    // Approved env_exec starts a background job; polling env_job_status shows
+    // the edited working tree observed inside EnvSession.
     let r9 = call_http_rpc(
         srv.bind_addr,
         &host,
@@ -576,12 +585,43 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
     )
     .await;
     assert_eq!(r9["result"]["isError"], false);
-    assert!(
-        r9["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("pub fn val() -> i32 { 42 }")
-    );
+    let r9_text = r9["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(r9_text.contains("status=running"), "got: {r9_text}");
+    let job_id = r9_text
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+
+    let mut r9_status = String::new();
+    for _ in 0..200 {
+        let resp = call_http_rpc(
+            srv.bind_addr,
+            &host,
+            &auth,
+            10,
+            "tools/call",
+            json!({
+                "name": "env_job_status",
+                "arguments": {"job_id": job_id}
+            }),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], false);
+        r9_status = resp["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        if r9_status.contains("status=finished") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(r9_status.contains("exit_code=0"), "got: {r9_status}");
+    assert!(r9_status.contains("pub fn val() -> i32 { 42 }"));
 
     {
         let approvals = recorded_approvals.lock().unwrap();
@@ -604,6 +644,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_env_exec_and_rolls_back_
         "pub fn val() -> i32 { 1 }\n"
     );
 
+    env_jobs.abort_all().await;
     env_session.lock().await.shutdown().await;
     srv.shutdown().await;
     gate_task.abort();

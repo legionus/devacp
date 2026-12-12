@@ -332,6 +332,7 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
 fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     use super::runtime::PreservedRepoInfra;
     use crate::checkpoint::CheckpointManager;
+    use crate::env::jobs::EnvJobRegistry;
     use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
 
     let store_dir = tempfile::tempdir().unwrap();
@@ -383,6 +384,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         approval_tx,
         checkpoints: Arc::clone(&checkpoints),
         env_session: env_session.clone(),
+        env_jobs: Some(Arc::new(EnvJobRegistry::new())),
         env_running: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));

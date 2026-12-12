@@ -4,6 +4,7 @@ use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{AgentPreset, AgentRuntime, ClipboardCommand, McpTransportMode, MessageFormat};
+use crate::env::jobs::EnvJobRegistry;
 use crate::env::{EnvConfig, EnvSession};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -35,6 +36,7 @@ pub(crate) struct RepoRuntime {
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
+    pub(crate) env_jobs: Option<Arc<EnvJobRegistry>>,
     pub(crate) env_running: Option<Arc<AtomicBool>>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
 }
@@ -45,6 +47,7 @@ pub(crate) struct PreservedRepoInfra {
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
+    pub(crate) env_jobs: Option<Arc<EnvJobRegistry>>,
     pub(crate) env_running: Option<Arc<AtomicBool>>,
 }
 
@@ -53,6 +56,12 @@ impl RepoRuntime {
         self.client.shutdown().await;
         if let Some(srv) = self.mcp_server {
             srv.shutdown().await;
+        }
+        // Abort background env jobs first: they hold the session mutex for the
+        // whole build, so shutting the session down first would block until the
+        // running command finishes. Aborting kills children via kill_on_drop.
+        if let Some(env_jobs) = self.env_jobs {
+            env_jobs.abort_all().await;
         }
         if let Some(env_sess) = self.env_session {
             env_sess.lock().await.shutdown().await;
@@ -336,6 +345,7 @@ impl RuntimeManager {
             approval_tx: rt.approval_tx,
             checkpoints: rt.checkpoints,
             env_session: rt.env_session,
+            env_jobs: rt.env_jobs,
             env_running: rt.env_running,
         })
     }
@@ -476,7 +486,7 @@ pub(crate) async fn boot_repo_runtime(
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
-    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session, env_running) =
+    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session, env_jobs, env_running) =
         match preserved {
             Some(p) => (
                 p.mcp_server,
@@ -484,12 +494,13 @@ pub(crate) async fn boot_repo_runtime(
                 p.approval_tx,
                 p.checkpoints,
                 p.env_session,
+                p.env_jobs,
                 p.env_running,
             ),
             None => {
                 let checkpoints =
                     Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-                let (env_session, env_running) = match env_cfg {
+                let (env_session, env_jobs, env_running) = match env_cfg {
                     Some((env_name, cfg)) => {
                         let sess = EnvSession::new(
                             env_name,
@@ -498,9 +509,13 @@ pub(crate) async fn boot_repo_runtime(
                             Arc::clone(&tool_ctx.refs),
                         );
                         let flag = sess.running_handle();
-                        (Some(Arc::new(Mutex::new(sess))), Some(flag))
+                        (
+                            Some(Arc::new(Mutex::new(sess))),
+                            Some(Arc::new(EnvJobRegistry::new())),
+                            Some(flag),
+                        )
                     }
-                    None => (None, None),
+                    None => (None, None, None),
                 };
                 let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
                 (
@@ -509,6 +524,7 @@ pub(crate) async fn boot_repo_runtime(
                     approval_tx,
                     checkpoints,
                     env_session,
+                    env_jobs,
                     env_running,
                 )
             }
@@ -516,6 +532,7 @@ pub(crate) async fn boot_repo_runtime(
     tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx.clone()));
     tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
     tool_ctx.env_session = env_session.clone();
+    tool_ctx.env_jobs = env_jobs.clone();
 
     let booted = boot_agent_reusing_mcp(
         repo_arc,
@@ -546,6 +563,7 @@ pub(crate) async fn boot_repo_runtime(
         mcp_call_count: booted.attached.call_count,
         checkpoints,
         env_session,
+        env_jobs,
         env_running,
         approval_tx,
     })

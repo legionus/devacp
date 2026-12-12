@@ -249,6 +249,7 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
 
 #[tokio::test]
 async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
+    use crate::env::jobs::EnvJobRegistry;
     use crate::env::{EnvConfig, EnvDriverKind, EnvMountMode, EnvSession};
     use crate::refs::RefRepoRegistry;
     use std::collections::HashMap;
@@ -286,6 +287,12 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
         },
     ));
     assert!(!ro_with_env.descriptors().iter().any(|d| d.name == "env_exec"));
+    assert!(
+        !ro_with_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "env_job_status")
+    );
 
     let edit_no_env = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -295,6 +302,12 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
         },
     ));
     assert!(!edit_no_env.descriptors().iter().any(|d| d.name == "env_exec"));
+    assert!(
+        !edit_no_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "env_job_status")
+    );
 
     // DenyAllGate rejects env_exec without starting the EnvSession
     let deny_env_sess = Arc::new(Mutex::new(EnvSession::new(
@@ -309,10 +322,12 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(DenyAllGate),
             env_session: Some(Arc::clone(&deny_env_sess)),
+            env_jobs: Some(Arc::new(EnvJobRegistry::new())),
             ..Default::default()
         },
     ));
     assert!(deny_reg.descriptors().iter().any(|d| d.name == "env_exec"));
+    assert!(deny_reg.descriptors().iter().any(|d| d.name == "env_job_status"));
     let denied = deny_reg
         .call_tool_async("env_exec", json!({ "argv": ["true"] }))
         .await
@@ -327,12 +342,16 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
         Arc::clone(&repo),
         refs,
     )));
+    // Approved env_exec starts a background job; polling env_job_status yields
+    // the sanitized, bounded output of the edited working tree.
+    let env_jobs = Arc::new(EnvJobRegistry::new());
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
             env_session: Some(Arc::clone(&env_sess)),
+            env_jobs: Some(Arc::clone(&env_jobs)),
             ..Default::default()
         },
     ));
@@ -347,10 +366,42 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
         )
         .await
         .unwrap();
-    assert!(res.contains("env=local (local) | exit_code=0"));
-    assert!(res.contains("sub"));
-    assert!(res.contains("red-err"));
-    assert!(!res.contains('\x1b'));
+    assert!(res.contains("status=running"));
+    let job_id = res
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Poll until the job finishes, then verify sanitized output and relative cwd.
+    let mut status = String::new();
+    for _ in 0..200 {
+        status = reg
+            .call_tool_async("env_job_status", json!({ "job_id": job_id }))
+            .await
+            .unwrap();
+        if status.contains("status=finished") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(status.contains("exit_code=0"), "got: {status}");
+    assert!(status.contains("sub"));
+    assert!(status.contains("red-err"));
+    assert!(!status.contains('\x1b'));
+
+    // Unknown job ids are rejected.
+    assert!(
+        reg.call_tool_async("env_job_status", json!({ "job_id": "job-99999-dead" }))
+            .await
+            .is_err()
+    );
 
     // Rejects empty argv, traversal, and .git cwd
     assert!(
@@ -369,5 +420,6 @@ async fn env_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
             .is_err()
     );
 
+    env_jobs.abort_all().await;
     env_sess.lock().await.shutdown().await;
 }
