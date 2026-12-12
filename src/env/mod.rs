@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -256,6 +257,9 @@ pub struct EnvSession {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
     state: EnvState,
+    /// Lock-free mirror of `state != Idle` so the TUI can read it while an
+    /// `env_exec` call holds the session mutex.
+    running: Arc<AtomicBool>,
 }
 
 impl EnvSession {
@@ -271,7 +275,13 @@ impl EnvSession {
             repo,
             refs,
             state: EnvState::Idle,
+            running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Shared handle reflecting whether the environment has been started.
+    pub fn running_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.running)
     }
 
     pub fn name(&self) -> &str {
@@ -282,6 +292,7 @@ impl EnvSession {
         self.config.driver
     }
 
+    #[cfg(test)]
     pub fn is_running(&self) -> bool {
         !matches!(self.state, EnvState::Idle)
     }
@@ -320,10 +331,12 @@ impl EnvSession {
 
     /// Stop and clean up any owned container started by this session.
     pub async fn shutdown(&mut self) {
+        let prev = std::mem::replace(&mut self.state, EnvState::Idle);
+        self.running.store(false, Ordering::Relaxed);
         if let EnvState::PodmanRunning {
             container_name,
             owned: true,
-        } = std::mem::replace(&mut self.state, EnvState::Idle)
+        } = prev
         {
             podman::stop_container(&container_name).await;
         }
@@ -365,6 +378,7 @@ impl EnvSession {
                 }
             }
         }
+        self.running.store(true, Ordering::Relaxed);
         Ok(())
     }
 }

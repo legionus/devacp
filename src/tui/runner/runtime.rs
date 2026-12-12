@@ -18,7 +18,7 @@ use crate::tui::runner::TuiMcpOptions;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use tokio::sync::{Mutex, mpsc};
 
 pub(crate) struct RepoRuntime {
@@ -35,6 +35,7 @@ pub(crate) struct RepoRuntime {
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
+    pub(crate) env_running: Option<Arc<AtomicBool>>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
 }
 
@@ -44,6 +45,7 @@ pub(crate) struct PreservedRepoInfra {
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) env_session: Option<Arc<Mutex<EnvSession>>>,
+    pub(crate) env_running: Option<Arc<AtomicBool>>,
 }
 
 impl RepoRuntime {
@@ -244,12 +246,11 @@ impl RuntimeManager {
 
         if let RuntimeState::Ready(rt) = &self.state {
             app.checkpoint_count = rt.checkpoints.lock().await.list().len();
-            app.env_running = match rt.env_session.as_ref() {
-                Some(sess) => sess.lock().await.is_running(),
-                None => false,
-            };
+            app.env_running_flag = rt.env_running.as_ref().map(Arc::clone);
+            app.env_running = app.is_env_running();
         } else {
             app.checkpoint_count = 0;
+            app.env_running_flag = None;
             app.env_running = false;
         }
     }
@@ -335,6 +336,7 @@ impl RuntimeManager {
             approval_tx: rt.approval_tx,
             checkpoints: rt.checkpoints,
             env_session: rt.env_session,
+            env_running: rt.env_running,
         })
     }
 
@@ -474,28 +476,43 @@ pub(crate) async fn boot_repo_runtime(
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
-    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session) = match preserved {
-        Some(p) => (
-            p.mcp_server,
-            p.mcp_approval_rx,
-            p.approval_tx,
-            p.checkpoints,
-            p.env_session,
-        ),
-        None => {
-            let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-            let env_session = env_cfg.map(|(env_name, cfg)| {
-                Arc::new(Mutex::new(EnvSession::new(
-                    env_name,
-                    cfg,
-                    Arc::clone(&repo_arc),
-                    Arc::clone(&tool_ctx.refs),
-                )))
-            });
-            let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-            (None, mcp_approval_rx, approval_tx, checkpoints, env_session)
-        }
-    };
+    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, env_session, env_running) =
+        match preserved {
+            Some(p) => (
+                p.mcp_server,
+                p.mcp_approval_rx,
+                p.approval_tx,
+                p.checkpoints,
+                p.env_session,
+                p.env_running,
+            ),
+            None => {
+                let checkpoints =
+                    Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+                let (env_session, env_running) = match env_cfg {
+                    Some((env_name, cfg)) => {
+                        let sess = EnvSession::new(
+                            env_name,
+                            cfg,
+                            Arc::clone(&repo_arc),
+                            Arc::clone(&tool_ctx.refs),
+                        );
+                        let flag = sess.running_handle();
+                        (Some(Arc::new(Mutex::new(sess))), Some(flag))
+                    }
+                    None => (None, None),
+                };
+                let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+                (
+                    None,
+                    mcp_approval_rx,
+                    approval_tx,
+                    checkpoints,
+                    env_session,
+                    env_running,
+                )
+            }
+        };
     tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx.clone()));
     tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
     tool_ctx.env_session = env_session.clone();
@@ -529,6 +546,7 @@ pub(crate) async fn boot_repo_runtime(
         mcp_call_count: booted.attached.call_count,
         checkpoints,
         env_session,
+        env_running,
         approval_tx,
     })
 }

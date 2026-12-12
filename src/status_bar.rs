@@ -654,7 +654,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::Env => {
             let label = match ctx.env_name {
                 Some(name) if !name.is_empty() => {
-                    let state = if ctx.env_running { "up" } else { "idle" };
+                    let state = if ctx.env_running { "active" } else { "idle" };
                     format!("env:{name} ({state})")
                 }
                 _ => String::new(),
@@ -673,7 +673,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::EnvState => {
             let label = match ctx.env_name {
                 Some(name) if !name.is_empty() => {
-                    if ctx.env_running { "up" } else { "idle" }.to_string()
+                    if ctx.env_running { "active" } else { "idle" }.to_string()
                 }
                 _ => String::new(),
             };

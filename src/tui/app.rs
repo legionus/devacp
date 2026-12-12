@@ -18,7 +18,7 @@ use crate::util::truncate_chars;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -458,6 +458,8 @@ pub struct AppState {
     pub git_status_summary: Option<String>,
     pub env_name: Option<String>,
     pub env_running: bool,
+    /// Live flag shared with the active `EnvSession` (read lock-free on draw).
+    pub env_running_flag: Option<Arc<AtomicBool>>,
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keybindings: KeyBindings,
@@ -624,6 +626,7 @@ impl AppState {
             git_status_summary,
             env_name: None,
             env_running: false,
+            env_running_flag: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -724,6 +727,7 @@ impl AppState {
             git_status_summary,
             env_name: None,
             env_running: false,
+            env_running_flag: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -792,6 +796,8 @@ impl AppState {
         self.available_commands.clear();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
+        self.env_running_flag = None;
+        self.env_running = false;
         self.agent_status = status;
     }
 
@@ -799,6 +805,12 @@ impl AppState {
         self.modal = Some(ActiveModal::FolderPicker {
             selected: self.index.selected_folder,
         });
+    }
+
+    pub fn is_env_running(&self) -> bool {
+        self.env_running_flag
+            .as_ref()
+            .map_or(self.env_running, |f| f.load(Ordering::Relaxed))
     }
 
     pub fn mcp_calls(&self) -> Option<u64> {

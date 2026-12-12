@@ -383,6 +383,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         approval_tx,
         checkpoints: Arc::clone(&checkpoints),
         env_session: env_session.clone(),
+        env_running: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
     assert!(Arc::ptr_eq(
