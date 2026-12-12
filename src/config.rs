@@ -201,6 +201,8 @@ pub struct AgentPresetFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxPresetFile {
     pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(flatten)]
     pub preset: SandboxConfig,
 }
