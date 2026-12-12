@@ -1,0 +1,101 @@
+# Architecture
+
+`devacp` is a single foreground process that acts as a cockpit for ACP coding
+agents. This document describes the runtime topology and module layout; the
+mandatory engineering rules (tests, `unsafe`, DCO) live in
+[Contributing](contributing.md), and user-facing configuration lives in
+[Configuration](configuration.md).
+
+## Isolation Model
+
+The working formula is three orthogonal layers that never leak into each other:
+
+> **Primary repository (`repo`) + read-only reference trees (`refs`)**
+> × **Reproducible build environment (`env`)**
+> × **Any isolated ACP agent (`agent`)**
+
+```text
+  HOST (vim, git diff, GPG/SSH keys; agents have no access to them)
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  devacp (foreground TUI — lives while open; closed = everything down)   │
+  │   • Single chat + embedded Markdown + permissions + git checkpoints     │
+  │   • SQLite history, FTS5 search, and repo memories (src/sessions.rs)    │
+  │   • Embedded MCP server (repo + refs + gated edits + env_exec jobs)     │
+  └──────────────────┬───────────────────────────────────┬──────────────────┘
+                     │ ACP (stdio)                       │ podman exec / ssh
+                     ▼                                   ▼
+  ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
+  │ Agent container (`podman --rm`)  │   │ Build environment ([envs.*])     │
+  │ • One generic image per agent    │   │ • Clean toolchain                │
+  │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
+  │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
+  │ • NO sources and NO keys         │   │ • NO agents and NO auth tokens   │
+  │ • Network only to LLM APIs       │   │ • Can run --network=none         │
+  └──────────────────────────────────┘   └──────────────────────────────────┘
+```
+
+Key invariants:
+
+- **No background daemon:** the lifecycle of the embedded MCP server, the agent
+  process/container, and the build environment is bound to the foreground
+  `devacp` process and shuts down cleanly on exit or `SIGINT`/`SIGTERM`.
+- **Agents never see the source tree directly:** containerized and remote
+  agents get an empty `--tmpfs` over their working directory and reach the
+  repository exclusively through token-efficient MCP tools (`repo_overview`,
+  `repo_symbols`, `repo_read_context`, `repo_search`, ...), so they cannot burn
+  tokens on `grep | sed | head` loops against a mounted tree.
+- **Untrusted-agent threat model:** every agent is treated as an untrusted
+  client — path/symlink containment via `canonicalize`, `.git/` isolation,
+  argument-injection defense (no `sh -c`, validated revisions), terminal
+  escape/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`),
+  `#![forbid(unsafe_code)]`, and never auto-approving permissions in code. See
+  [Contributing](contributing.md) for the full checklist.
+
+## MCP transports
+
+The embedded `devacp-repo` MCP server is attached to every agent session:
+
+- **Streamable HTTP** (`src/mcp/http.rs`) — used when the agent advertises
+  `mcpCapabilities.http == true`. The listener binds an ephemeral port and is
+  protected by an ephemeral 256-bit Bearer token (constant-time check), a
+  `Host` allowlist, `Origin` rejection, and a request body size limit. Podman
+  agents reach it via `host.containers.internal`, SSH agents via automatic
+  `ssh -R` loopback forwarding; no fixed TCP ports are opened on the host.
+- **stdio** (`devacp mcp-serve`) — fallback for host agents without HTTP MCP
+  support (such as `agy`). `stdout` is reserved strictly for JSON-RPC 2.0
+  frames; all logging goes to `stderr` or `--log-file`.
+
+## Build environments and background jobs
+
+`[envs.*]` presets are driven by `local`, `podman`, or `ssh` drivers
+(`src/env/`). Podman env containers start lazily on the first approved
+`env_exec`, run with `--entrypoint ""` so images with their own `ENTRYPOINT`
+still receive `sleep infinity` as the container command, and are watched by a
+detached `podman wait` child: when the container dies (OOM, manual removal,
+podman restart), the watcher flips the shared running flag immediately — the
+status bar goes idle at once — and the next exec transparently recreates the
+container. External (`container = "..."`) containers are not owned by devacp;
+their liveness is checked with a cheap `podman inspect` before each exec.
+
+Approved `env_exec` calls run as detached background jobs
+(`src/env/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
+the agent polls `env_job_status` for state, exit code, and bounded (64 KiB),
+sanitized output. This keeps long compilations from holding the environment
+session mutex and lets the TUI show live env state while a build runs.
+
+## Module map
+
+| Path | Responsibility |
+|---|---|
+| `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
+| `src/config.rs` | Layered TOML config discovery/merge, `[agents.*]`, `[envs.*]`, `[refs.*]`, `[mcp]` validation |
+| `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
+| `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
+| `src/env/` | Build environment drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |
+| `src/acp/` | ACP client, agent launcher (host/podman/ssh), protocol types |
+| `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |
+| `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |
+| `src/checkpoint.rs` | Git `write-tree` working-tree checkpoints and conflict-aware rollback |
+| `src/tui/` | Ratatui cockpit: chat view, sessions index, Markdown renderer, runner (agent event loop), modals |
+| `src/status_bar.rs` | tmux-style status bar template engine (`[status_bar]`) |
+| `src/sanitize.rs`, `src/io_util.rs`, `src/validate.rs` | Terminal sanitization, bounded I/O helpers, input validation shared across modules |

@@ -33,7 +33,7 @@ same normalized key combination.
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
 | `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup (seamless handoff) |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
-| `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and mutt-style Sessions Index |
+| `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and the Sessions & Memories Index |
 | `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
 | `view_diff` | `"Ctrl+D"` | View working-tree `git diff` in `$GIT_PAGER` / `$PAGER` (`less -R`) |
 | `rollback_checkpoint` | `"Ctrl+Z"` | Revert working tree to last agent checkpoint (blocks on external edits unless forced) |

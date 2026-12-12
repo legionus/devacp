@@ -114,6 +114,10 @@ args = []
 # args = ["acp"]
 
 # Example reproducible build/test environments ([envs.*]):
+# Containers start lazily on the first approved env_exec and are stopped when
+# devacp exits. Approved env_exec calls run as background jobs (poll via
+# env_job_status); owned Podman containers are watched and transparently
+# recreated if they die mid-session.
 # [envs.linux-clang]
 # driver = "podman"
 # image = "localhost/linux-dev:clang-19"

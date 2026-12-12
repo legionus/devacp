@@ -105,6 +105,14 @@ workdir = "/src/linux"
   overwrite each other's build outputs.
 - `[envs.*]` containers start lazily on the first approved `env_exec` call and
   are stopped cleanly when `devacp` exits or receives `SIGINT`/`SIGTERM`.
+- Approved `env_exec` calls run as background jobs (at most 4 concurrent) and
+  return a `job_id` immediately; poll `env_job_status` for the exit code and
+  bounded output. The status bar (`#{env}`) reflects live container state
+  (`active`/`idle`).
+- Owned Podman containers are watched by a detached `podman wait` child: if the
+  container dies mid-session (OOM, manual removal), the next `env_exec`
+  transparently recreates it. External containers (`container = "..."`) are not
+  owned by `devacp` and are only liveness-checked before exec.
 
 ## Read-Only Reference Repositories (`[refs.*]` & `--ref`)
 
@@ -148,9 +156,10 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `env_exec` (when `[envs.*]` is selected). Every
-  mutating or `env_exec` call requires interactive confirmation in the TUI
-  permission modal (never auto-approved in code), captures a lightweight
+  `repo_apply_patch`) and `env_exec`/`env_job_status` (when `[envs.*]` is
+  selected). Every mutating or `env_exec` call requires interactive
+  confirmation in the TUI permission modal (never auto-approved in code;
+  polling `env_job_status` needs no extra approval), captures a lightweight
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
@@ -159,7 +168,7 @@ max_tree_entries = 200
 TUI flags (apply to `devacp` and `devacp new`):
 
 - `--repo <PATH>` — Target repository or workspace directory (defaults to CWD inside a git repo).
-- `--index` — Start in the mutt-style Sessions Index instead of opening the current git repository directly.
+- `--index` — Start in the Sessions & Memories Index instead of opening the current git repository directly.
 - `--agent <NAME>` — Agent preset name from `[agents.*]`.
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
 - `--env <NAME>` — Environment preset name from `[envs.*]` (overrides `default_env`).
@@ -216,4 +225,5 @@ and per-call user approval):
 | `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
-| `env_exec` | Execute `argv` inside active `[envs.*]` (`local`/`podman`/`ssh`, relative `cwd`, bounded & sanitized output, timeout; requires `[envs.*]` configured) |
+| `env_exec` | Start `argv` inside the active `[envs.*]` (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `env_job_status` for the exit code and bounded (64 KiB) sanitized output; requires `[envs.*]` configured |
+| `env_job_status` | Poll a background `env_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |

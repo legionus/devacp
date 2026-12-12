@@ -6,9 +6,9 @@ Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
 
 ## Features
 
-- **Topology-2 isolation:** Run host tools (`vim`, `git diff`, GPG/SSH keys) on the host while ACP agents (`agy`, `opencode`, `gemini`, `claude-acp`, `codex-acp`) run locally or inside project-agnostic Podman containers / SSH hosts connected over Streamable HTTP MCP (or `devacp mcp-serve` stdio on the host) without mounting your source tree.
-- **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); switch to the mutt-style **Sessions & Memories Index** anytime via `Ctrl+B` or `--index`.
-- **Reproducible build environments (`[envs.*]`):** Route optional `env_exec` build/test commands into separate `podman` (`--network=none`), `ssh`, or `local` environments, with automatic per-`git worktree` `build_dir` isolation and `devacp ws new/list`.
+- **Isolation:** ACP agents (`agy`, `opencode`, `gemini`, `claude-acp`, `codex-acp`) run locally or inside project-agnostic Podman containers / SSH hosts and reach the repository only through the embedded MCP server — your source tree is never mounted into the agent runtime, while host tools (`vim`, `git diff`, GPG/SSH keys) stay on the host where agents cannot touch them.
+- **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); browse and search all past sessions and memory notes in the built-in Sessions & Memories Index (`Ctrl+B` or `--index`).
+- **Reproducible build environments (`[envs.*]`):** Route optional `env_exec` build/test commands into separate `podman` (`--network=none`), `ssh`, or `local` environments as background jobs with `env_job_status` polling, live status-bar state, automatic dead-container recovery, per-`git worktree` `build_dir` isolation, and `devacp ws new/list`.
 - **Read-only reference repositories (`[refs.*]` / `--ref`):** Expose secondary source trees (e.g. Linux kernel headers alongside `strace`) strictly read-only through `repo_refs_list` and the `repo` selector across MCP search/navigation tools.
 - **Controlled edits & git checkpoints:** Default `readonly` MCP mode allows inspection only; `--mcp-access edit` unlocks approval-gated `repo_write_file`, `repo_edit`, `repo_apply_patch`, and `env_exec` with automatic `git write-tree` working-tree checkpoints and conflict-aware rollback (`Ctrl+Z` / `/rollback`).
 - **Seamless agent handoff:** Switch agents mid-task (`Ctrl+G` / `/agent`) with a compact structured handoff brief while keeping the running `[envs.*]`, `refs`, checkpoints, and compatible embedded HTTP MCP server alive.
@@ -27,7 +27,7 @@ cargo build --release --locked
 ./target/release/devacp
 ./target/release/devacp --repo /path/to/repo --env linux-clang --mcp-access edit
 
-# Open the mutt-style Sessions & Memories Index explicitly (or toggle via Ctrl+B)
+# Browse all past sessions and memory notes (or toggle via Ctrl+B)
 ./target/release/devacp --index
 
 # Start a fresh chat session or resume a specific session ID
@@ -48,6 +48,7 @@ cargo build --release --locked
 
 | Guide | Contents |
 |---|---|
+| [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
 | [Configuration & CLI](docs/configuration.md) | Layered config merging, `[agents.*]`, `[envs.*]`, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
 | [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, `$PAGER` diff / checkpoint rollback / Task Brief editor, slash commands |
 | [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all customizable color keys |
