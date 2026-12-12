@@ -8,6 +8,7 @@ use crate::repo::RepoContext;
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
 use std::path::{Component, Path};
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -85,6 +86,12 @@ pub(crate) fn build_start_args(
         args.push(format!("{k}={v}"));
     }
 
+    // Clear any image ENTRYPOINT: `podman run <image> sleep infinity` appends
+    // the command to the image entrypoint instead of replacing it, so an image
+    // with its own ENTRYPOINT would run that program with `sleep infinity` as
+    // arguments and likely exit right after start.
+    args.push("--entrypoint".to_string());
+    args.push(String::new());
     args.push(image.to_string());
     args.push("sleep".to_string());
     args.push("infinity".to_string());
@@ -184,3 +191,51 @@ pub(crate) async fn stop_container(container_name: &str) {
     cmd.args(["rm", "-f", container_name]);
     let _ = run_command_bounded(&mut cmd, Duration::from_secs(10), 16 * 1024).await;
 }
+
+/// Best-effort removal of a possibly stale container with the same name.
+/// Used before (re)starting an owned container so leftover names from a
+/// previous crashed session do not block `podman run --name`.
+pub(crate) async fn remove_container_if_exists(container_name: &str) {
+    stop_container(container_name).await;
+}
+
+/// Check whether a container exists and is currently running.
+/// Returns `true` only when podman reports the container as running;
+/// any other outcome (missing, stopped, podman error) yields `false`.
+pub(crate) async fn container_running(container_name: &str) -> bool {
+    let mut cmd = Command::new("podman");
+    cmd.args(["inspect", "-f", "{{.State.Running}}", container_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(10), 64).await else {
+        return false;
+    };
+    out.exit_code == Some(0) && out.stdout.trim() == "true"
+}
+
+/// Check whether a podman error message indicates the container no longer
+/// exists. Used to trigger transparent recreation of owned containers after
+/// an exec fails with exit 125 "no such container".
+pub(crate) fn is_missing_container_error(stderr: &str) -> bool {
+    stderr.contains("no such container") || stderr.contains("no container with name or ID")
+}
+
+/// Spawn `podman wait <container_name>` as a detached child and return its
+/// handle. The child exits as soon as the container stops (or is removed),
+/// which lets the session observe container death event-driven instead of
+/// polling. Callers must abort the returned handle when done with it.
+pub(crate) fn spawn_container_waiter(container_name: &str) -> Result<tokio::process::Child> {
+    let mut cmd = Command::new("podman");
+    cmd.args(["wait", container_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    cmd.spawn().context("Failed to spawn Podman container waiter")
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/env_podman.rs"]
+mod tests;
