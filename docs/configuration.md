@@ -100,10 +100,10 @@ Each file defines exactly one preset via its `name` field (the filename is
 free-form) and an optional `description`. A preset with the same `name` in a
 higher-precedence directory replaces the lower one wholesale — there is no
 field-level merging. Duplicate `name=` within a single directory is an error.
-Set the default preset with `default_sandbox = "<name>"`. The built-in `host`
-preset (`driver = "local"`) ships as a file in `config/sandboxes/` in the
-repository; when running from a dev checkout, point `--sandboxes-dir` (or
-`DEVACP_CONFIG_SANDBOXES_DIR`) at that directory.
+Set the default preset with `default_sandbox = "<name>"`. Stock presets for
+`host` (`local`), `fedora` (`podman`), and `ubuntu` (`podman`) ship as files in
+`config/sandboxes/` in the repository; when running from a dev checkout, point
+`--sandboxes-dir` (or `DEVACP_CONFIG_SANDBOXES_DIR`) at that directory.
 
 ```toml
 # Podman build sandbox:

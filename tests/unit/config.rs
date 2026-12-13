@@ -1039,3 +1039,30 @@ mount_in_sandbox = true
     .unwrap_err();
     assert!(format!("{err:#}").contains("cannot define [projects]"));
 }
+
+#[test]
+fn stock_sandbox_presets_in_repo_parse_and_validate() {
+    use crate::sandbox::{SandboxDriverKind, SandboxMountMode};
+
+    let stock_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/sandboxes");
+    let presets = discover_sandbox_presets(&[stock_dir]).unwrap();
+    assert!(presets.contains_key("host"));
+    assert!(presets.contains_key("fedora"));
+    assert!(presets.contains_key("ubuntu"));
+
+    assert_eq!(presets["host"].driver, SandboxDriverKind::Local);
+
+    for (name, image) in [
+        ("fedora", "registry.fedoraproject.org/fedora:latest"),
+        ("ubuntu", "docker.io/library/ubuntu:24.04"),
+    ] {
+        let cfg = &presets[name];
+        assert_eq!(cfg.driver, SandboxDriverKind::Podman);
+        assert_eq!(cfg.image.as_deref(), Some(image));
+        assert_eq!(cfg.mount, SandboxMountMode::Rw);
+        assert_eq!(cfg.network.as_deref(), Some("none"));
+        assert!(cfg.commit_changes);
+        assert!(cfg.auto_pull);
+        assert!(cfg.sandbox_prepare.is_empty());
+    }
+}
