@@ -1296,23 +1296,67 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 ));
             }
 
-            // Compute the total number of lines needed: each section has a title line,
-            // then one row per entry. Add a blank line between sections.
-            let total_lines: usize = sections
+            // Pre-wrap every entry into (key_lines, desc_lines) so long
+            // descriptions wrap onto additional lines instead of being
+            // truncated by the table cell. `Table` renders each content line
+            // of a cell on its own row, so joining wrapped lines with '\n'
+            // and setting `Row::height` gives real word wrapping.
+            // One entry pre-wrapped into key lines and description lines.
+            type WrappedEntry = (Vec<String>, Vec<String>);
+            let mut sections_wrapped: Vec<(String, Vec<WrappedEntry>)> =
+                Vec::with_capacity(sections.len());
+            for (title, rows) in &sections {
+                // Column widths depend on the longest key in this section, so
+                // compute them before wrapping: the description column gets
+                // everything left after the key column, its 2-column gap, and
+                // a small safety margin. Wrapping at a guessed width would
+                // desync from the actual table columns and truncate text.
+                let key_col_width = rows
+                    .iter()
+                    .map(|(key, _)| display_width(key))
+                    .max()
+                    .unwrap_or(0)
+                    .min(inner.width.saturating_sub(12) as usize);
+                let desc_col_width = inner
+                    .width
+                    .saturating_sub(key_col_width as u16 + 4)
+                    .max(8) as usize;
+                let wrapped_rows: Vec<WrappedEntry> = rows
+                    .iter()
+                    .map(|(key, desc)| {
+                        (
+                            wrap_plain_lines(key, key_col_width.max(8)),
+                            wrap_plain_lines(desc, desc_col_width),
+                        )
+                    })
+                    .collect();
+                sections_wrapped.push((title.clone(), wrapped_rows));
+            }
+
+            // Total content height in terminal lines: title + one line per
+            // wrapped row (max of key/desc line counts) + blank separators.
+            let total_lines: usize = sections_wrapped
                 .iter()
-                .map(|(_, rows)| 1 + rows.len())
+                .map(|(_, rows)| {
+                    1 + rows
+                        .iter()
+                        .map(|(k, d)| k.len().max(d.len()))
+                        .sum::<usize>()
+                })
                 .sum::<usize>()
-                .saturating_add(sections.len().saturating_sub(1));
+                .saturating_add(sections_wrapped.len().saturating_sub(1));
 
             // Clamp the scroll offset to the rendered content height so the
             // End key (usize::MAX sentinel) lands on the last line.
             let max_scroll = total_lines.saturating_sub(inner.height as usize);
             let scroll_y = app.help_scroll.offset.min(max_scroll);
 
-            // Render each section as a table with two columns: key/command and description.
-            // Both columns are left-aligned (unlike pickers which right-align the name).
+            // Render each section as a table with two columns: key/command and
+            // description. Both columns are left-aligned (unlike pickers which
+            // right-align the name). Rows are windowed manually so the whole
+            // help content scrolls as one unit.
             let mut y_offset = 0usize;
-            for (idx, (section_title, rows)) in sections.iter().enumerate() {
+            for (idx, (section_title, rows)) in sections_wrapped.iter().enumerate() {
                 if idx > 0 {
                     // Blank line between sections.
                     y_offset += 1;
@@ -1336,46 +1380,53 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 }
                 y_offset += 1;
 
-                // Compute column width: longest key/command in this section.
+                // Compute column width: longest key/command line in this section.
                 let key_col_width = rows
                     .iter()
-                    .map(|(key, _)| key.chars().count())
+                    .flat_map(|(k, _)| k.iter())
+                    .map(|l| l.chars().count())
                     .max()
                     .unwrap_or(0)
                     .min(inner.width.saturating_sub(12) as usize);
 
-                // Build table rows.
-                let table_rows: Vec<Row> = rows
-                    .iter()
-                    .enumerate()
-                    .skip(scroll_y.saturating_sub(y_offset))
-                    .take(inner.height.saturating_sub(y_offset as u16) as usize)
-                    .map(|(_, (key, desc))| {
-                        Row::new(vec![
-                            Cell::from(key.clone()),
-                            Cell::from(desc.clone()),
+                // Window the rows against the scroll offset: skip lines above
+                // the viewport and keep only what fits below it.
+                let mut remaining = inner.height.saturating_sub(y_offset as u16);
+                let mut cursor_line = 0usize;
+                let mut table_rows: Vec<Row> = Vec::new();
+                for (key_lines, desc_lines) in rows {
+                    let row_height = key_lines.len().max(desc_lines.len()) as u16;
+                    if cursor_line + row_height as usize > scroll_y && remaining > 0 {
+                        // Join wrapped lines with '\n': `Text` renders each
+                        // content line on its own row of the cell area.
+                        let key_text = key_lines.join("\n");
+                        let desc_text = desc_lines.join("\n");
+                        table_rows.push(Row::new(vec![
+                            Cell::from(key_text),
+                            Cell::from(desc_text),
                         ])
-                    })
-                    .collect();
+                        .height(row_height));
+                        remaining = remaining.saturating_sub(row_height);
+                    }
+                    cursor_line += row_height as usize;
+                }
 
                 if !table_rows.is_empty() {
                     let table_rect = Rect {
                         x: inner.x,
                         y: inner.y.saturating_add(y_offset as u16),
                         width: inner.width,
-                        height: table_rows.len() as u16,
+                        height: remaining,
                     };
-                    if table_rect.y < inner.y + inner.height {
-                        let table = Table::new(
-                            table_rows,
-                            [Constraint::Length(key_col_width as u16 + 2), Constraint::Min(0)],
-                        )
-                        .column_spacing(2);
-                        frame.render_widget(table, table_rect);
-                    }
+                    let table = Table::new(
+                        table_rows,
+                        [Constraint::Length(key_col_width as u16 + 2), Constraint::Min(0)],
+                    )
+                    .column_spacing(2);
+                    frame.render_widget(table, table_rect);
                 }
 
-                y_offset += rows.len();
+                y_offset += cursor_line;
             }
         }
     }
