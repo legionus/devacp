@@ -199,12 +199,9 @@ pub(crate) async fn handle_modal_key(
                 KeyCode::Enter => {
                     if let Some(sandbox) = app.available_sandboxes.get(*selected).cloned() {
                         crate::tui::runner::events::switch_sandbox_preset(
-                            &sandbox.name,
+                            sandbox.name.as_deref(),
                             app,
                             runtime_mgr,
-                            store,
-                            logger,
-                            sess_cfg,
                             sandboxes,
                         )
                         .await;

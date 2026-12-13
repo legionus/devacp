@@ -54,13 +54,19 @@ pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>
 pub(crate) fn sandbox_options_from_presets(
     presets: &BTreeMap<String, SandboxConfig>,
 ) -> Vec<SandboxOption> {
-    presets
-        .iter()
-        .map(|(name, cfg)| SandboxOption {
-            name: name.clone(),
-            description: cfg.description.as_deref().map(sanitize_single_line),
-        })
-        .collect()
+    if presets.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(presets.len() + 1);
+    out.push(SandboxOption {
+        name: None,
+        description: Some("Disable sandbox".to_string()),
+    });
+    out.extend(presets.iter().map(|(name, cfg)| SandboxOption {
+        name: Some(name.clone()),
+        description: cfg.description.as_deref().map(sanitize_single_line),
+    }));
+    out
 }
 
 /// Apply the pending chat action once the ACP runtime is ready.
@@ -142,6 +148,7 @@ pub(crate) async fn run_pending_chat_action(
             app.transcript_cache.invalidate_all();
             app.pending_replay_context = replay_context;
             app.pending_workspace_hint = workspace_hint;
+            app.pending_sandbox_notice = None;
             app.active_parent_session_id = parent_session_id.clone();
             app.session_title = if title.is_empty() {
                 None
@@ -242,9 +249,11 @@ pub(crate) async fn run_pending_chat_action(
 
             let how = if resumed_natively {
                 app.pending_workspace_hint = None;
+                app.pending_sandbox_notice = None;
                 "native agent session/load"
             } else {
                 app.pending_workspace_hint = workspace_hint;
+                app.pending_sandbox_notice = None;
                 app.pending_replay_context =
                     build_replay_context(&loaded.replay_turns, sess_cfg.max_replay_bytes);
                 if app.pending_replay_context.is_some() {
@@ -338,6 +347,7 @@ pub(crate) async fn run_pending_chat_action(
                 None => build_replay_context(&active_turns, sess_cfg.max_replay_bytes),
             };
             app.pending_workspace_hint = workspace_hint;
+            app.pending_sandbox_notice = None;
             app.needs_acp_rebuild = false;
 
             if sess_cfg.enabled {
@@ -681,6 +691,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
     app.pending_replay_context =
         build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
     app.pending_workspace_hint = workspace_hint;
+    app.pending_sandbox_notice = None;
     app.needs_acp_rebuild = false;
     app.items.push(ChatItem::SystemNotice(
         "Rebuilt agent context from active messages.".to_string(),

@@ -3,7 +3,9 @@
 use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
-use crate::config::{AgentPreset, AgentRuntime, ClipboardCommand, McpTransportMode, MessageFormat};
+use crate::config::{
+    AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
+};
 use crate::sandbox::{
     ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SharedSandbox,
     new_shared_sandbox,
@@ -127,6 +129,7 @@ pub(crate) struct RuntimeManager {
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    sandbox_err_tx: mpsc::UnboundedSender<String>,
     pub(crate) pending_action: Option<PendingChatAction>,
 }
 
@@ -145,6 +148,7 @@ impl RuntimeManager {
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+        sandbox_err_tx: mpsc::UnboundedSender<String>,
     ) -> Self {
         Self {
             state: RuntimeState::Idle,
@@ -161,6 +165,7 @@ impl RuntimeManager {
             config_path,
             boot_tx,
             pipe_tx,
+            sandbox_err_tx,
             pending_action: None,
         }
     }
@@ -177,58 +182,43 @@ impl RuntimeManager {
         }
     }
 
-    /// Replace the active sandbox configuration. The next repo boot rebuilds
-    /// the `SandboxSession` from this value (callers must not preserve old
-    /// sandbox infra when switching).
-    pub(crate) fn set_sandbox_cfg(&mut self, cfg: Option<(String, Arc<SandboxConfig>)>) {
-        self.sandbox_cfg = cfg;
+    pub(crate) fn mcp_access_is_edit(&self) -> bool {
+        self.mcp_opts.access == McpAccessMode::Edit
     }
 
-    /// Switch the active sandbox preset on the current repo, rebuilding the
-    /// runtime without preserving the old sandbox session/jobs (they belong to
-    /// the previous sandbox). MCP infra and checkpoints are preserved.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn switch_sandbox_preserving_infra(
+    /// Hot-swap the active sandbox without restarting the ACP agent or MCP
+    /// server. Shuts down the previous sandbox cleanly, starts the new one in
+    /// the background when `mcp.access == edit`, and updates cockpit status.
+    pub(crate) async fn hot_swap_sandbox(
         &mut self,
-        repo: RepoContext,
+        next: Option<(String, Arc<SandboxConfig>)>,
         app: &mut AppState,
-        logger: &mut Option<SessionLogger>,
-        delete_agent_session_on_exit: bool,
     ) {
-        if let Some(preserved) = self
-            .take_preserved_infra_closing_agent(
-                &repo.root,
-                app,
-                logger,
-                delete_agent_session_on_exit,
-            )
-            .await
-        {
-            // Shut down the old sandbox cleanly and populate the shared slot
-            // from the new `sandbox_cfg` so ToolRegistry sees it immediately.
+        self.sandbox_cfg = next.clone();
+        let is_edit = self.mcp_access_is_edit();
+        let refs = Arc::clone(&self.refs);
+        let err_tx = self.sandbox_err_tx.clone();
+        if let RuntimeState::Ready(ref mut rt) = self.state {
             let old = {
-                let mut guard = preserved.sandbox.write().await;
+                let mut guard = rt.sandbox.write().await;
                 guard.take()
             };
+            rt.sandbox_state = None;
             if let Some(old) = old {
                 old.shutdown().await;
             }
-            let new_active = self.sandbox_cfg.as_ref().map(|(name, cfg)| {
-                ActiveSandbox::new(
-                    name.clone(),
-                    Arc::clone(cfg),
-                    Arc::new(repo.clone()),
-                    Arc::clone(&self.refs),
-                )
-            });
-            let mut preserved = preserved;
-            preserved.sandbox_state = new_active.as_ref().map(|a| a.live_state.clone());
-            *preserved.sandbox.write().await = new_active;
-            self.spawn_repo_boot(repo, app, Some(preserved));
-        } else {
-            self.ensure_repo_connected(repo, app, logger, delete_agent_session_on_exit)
-                .await;
+            if let Some((name, cfg)) = next {
+                let mut active =
+                    ActiveSandbox::new(name, cfg, Arc::new(rt.repo.clone()), refs);
+                if is_edit {
+                    active.spawn_eager_start(Some(err_tx));
+                }
+                let state = active.live_state.clone();
+                *rt.sandbox.write().await = Some(active);
+                rt.sandbox_state = Some(state);
+            }
         }
+        self.sync_cockpit_status(app).await;
     }
 
     pub(crate) fn current_runtime_repo_root(&self) -> Option<PathBuf> {
@@ -473,6 +463,7 @@ impl RuntimeManager {
         let sandbox_cfg = self.sandbox_cfg.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
+        let sandbox_err_tx = self.sandbox_err_tx.clone();
 
         tokio::spawn(async move {
             let result = boot_repo_runtime(
@@ -485,6 +476,7 @@ impl RuntimeManager {
                 advertise_url.as_deref(),
                 tool_ctx,
                 sandbox_cfg,
+                sandbox_err_tx,
                 config_path.as_deref(),
                 preserved,
             )
@@ -534,6 +526,7 @@ pub(crate) async fn boot_repo_runtime(
     mcp_advertise_url: Option<&str>,
     mut tool_ctx: McpToolContext,
     sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    sandbox_err_tx: mpsc::UnboundedSender<String>,
     config_path: Option<&std::path::Path>,
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
@@ -552,12 +545,16 @@ pub(crate) async fn boot_repo_runtime(
                 let checkpoints =
                     Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
                 let active = sandbox_cfg.map(|(sandbox_name, cfg)| {
-                    ActiveSandbox::new(
+                    let mut active = ActiveSandbox::new(
                         sandbox_name,
                         cfg,
                         Arc::clone(&repo_arc),
                         Arc::clone(&tool_ctx.refs),
-                    )
+                    );
+                    if tool_ctx.access_mode == McpAccessMode::Edit {
+                        active.spawn_eager_start(Some(sandbox_err_tx));
+                    }
+                    active
                 });
                 let state = active.as_ref().map(|a| a.live_state.clone());
                 let sandbox = new_shared_sandbox(active);
@@ -643,6 +640,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
     };
     app.pending_replay_context = None;
     app.pending_workspace_hint = None;
+    app.pending_sandbox_notice = None;
     app.chat_focus = ChatFocus::Input;
     app.close_pipe_prompt();
     app.selected_message_key = None;

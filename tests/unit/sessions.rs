@@ -1103,3 +1103,39 @@ fn composes_wire_prompt_from_hint_and_replay() {
         "HINT\n\nREPLAY\n\nhello"
     );
 }
+
+#[test]
+fn builds_sandbox_changed_notice_and_combines_prefixes() {
+    use crate::sandbox::SandboxDriverKind;
+
+    let switched = build_sandbox_changed_notice(
+        Some("old-env"),
+        Some(("linux-gcc", SandboxDriverKind::Podman)),
+    );
+    assert!(switched.contains("<sandbox_environment>"));
+    assert!(switched.contains("from 'old-env'"));
+    assert!(switched.contains("to 'linux-gcc' (driver: podman)"));
+    assert!(switched.contains("sandbox_exec"));
+
+    let enabled = build_sandbox_changed_notice(None, Some(("vm", SandboxDriverKind::Ssh)));
+    assert!(enabled.contains("has changed to 'vm' (driver: ssh)"));
+    assert!(!enabled.contains("from '"));
+
+    let disabled = build_sandbox_changed_notice(Some("vm"), None);
+    assert!(disabled.contains("sandbox 'vm' has been disabled"));
+    assert!(disabled.contains("unavailable"));
+
+    assert_eq!(combine_prompt_prefixes(None, None), None);
+    assert_eq!(
+        combine_prompt_prefixes(Some("A".into()), None).as_deref(),
+        Some("A")
+    );
+    assert_eq!(
+        combine_prompt_prefixes(None, Some("B".into())).as_deref(),
+        Some("B")
+    );
+    assert_eq!(
+        combine_prompt_prefixes(Some("A".into()), Some("B".into())).as_deref(),
+        Some("A\n\nB")
+    );
+}

@@ -135,12 +135,14 @@ workdir = "/src/linux"
 - When the repository is a linked `git worktree`, `devacp` automatically isolates
   `build_dir` under `<build_dir>/<worktree_slug>` so parallel patchsets never
   overwrite each other's build outputs.
-- Sandbox containers start lazily on the first approved `sandbox_exec` call and
-  are stopped cleanly when `devacp` exits or receives `SIGINT`/`SIGTERM`.
+- With `[mcp].access = "edit"`, the active sandbox starts eagerly in the
+  background on repo attach or `Ctrl+S` hot-swap (`starting` -> `active` ->
+  `idle` in `#{sandbox}`); in `readonly` mode it remains `idle`. Owned
+  containers/VMs are stopped cleanly when switching sandboxes or exiting `devacp`.
 - Approved `sandbox_exec` calls run as background jobs (at most 4 concurrent) and
   return a `job_id` immediately; poll `sandbox_job_status` for the exit code and
-  bounded output. The status bar (`#{env}`) reflects live container state
-  (`active`/`idle`).
+  bounded output. The status bar (`#{sandbox}`) reflects live sandbox state
+  (`starting`/`active`/`idle`).
 - Owned Podman containers are watched by a detached `podman wait` child: if the
   container dies mid-session (OOM, manual removal), the next `sandbox_exec`
   transparently recreates it. External containers (`container = "..."`) are not
@@ -188,8 +190,8 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (when a sandbox is
-  selected). Every mutating or `sandbox_exec` call requires interactive
+  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (hot-swappable via
+  `Ctrl+S`, including `(none)` to disable). Every mutating or `sandbox_exec` call requires interactive
   confirmation in the TUI permission modal (never auto-approved in code;
   polling `sandbox_job_status` needs no extra approval), captures a lightweight
   `git write-tree` checkpoint before the turn's first mutation, and detects

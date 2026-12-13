@@ -4,8 +4,10 @@ use crate::acp::client::AcpEvent;
 use crate::config::SessionsConfig;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
-use crate::sandbox::SandboxConfig;
-use crate::sessions::{SessionLogger, SessionRecord, SessionStore, unix_now};
+use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+use crate::sessions::{
+    SessionLogger, SessionRecord, SessionStore, build_sandbox_changed_notice, unix_now,
+};
 use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::runtime::{RuntimeManager, RuntimeState};
@@ -408,35 +410,43 @@ pub(crate) async fn switch_agent_preset(
         .await;
 }
 
-/// Switch the active sandbox preset, rebuilding the runtime so the new
-/// `SandboxSession` takes effect. The current ACP session is preserved.
-#[allow(clippy::too_many_arguments)]
+/// Hot-swap or disable the active sandbox preset without restarting the ACP
+/// agent or MCP server. Shuts down any previous sandbox cleanly, starts the new
+/// one eagerly in edit mode, and queues a one-time notice for the agent.
 pub(crate) async fn switch_sandbox_preset(
-    target_name: &str,
+    target: Option<&str>,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
-    logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
     sandboxes: &BTreeMap<String, SandboxConfig>,
 ) {
     use crate::tui::index::AppView;
-    let target = target_name.trim();
-    let Some(new_cfg) = sandboxes.get(target) else {
-        let available: Vec<&str> = sandboxes.keys().map(String::as_str).collect();
-        report_agent_switch_msg(
-            app,
-            format!(
-                "Unknown sandbox preset '{}'. Available: {}",
-                sanitize_single_line(target),
-                available.join(", ")
-            ),
-        );
-        return;
+
+    let normalized = target.map(str::trim).filter(|s| !s.is_empty());
+    let next_cfg = match normalized {
+        Some(name) => {
+            let Some(cfg) = sandboxes.get(name) else {
+                let available: Vec<&str> = sandboxes.keys().map(String::as_str).collect();
+                report_agent_switch_msg(
+                    app,
+                    format!(
+                        "Unknown sandbox preset '{}'. Available: {}",
+                        sanitize_single_line(name),
+                        available.join(", ")
+                    ),
+                );
+                return;
+            };
+            Some((name.to_string(), Arc::new(cfg.clone())))
+        }
+        None => None,
     };
 
-    if app.sandbox_name.as_deref() == Some(target) {
-        report_agent_switch_msg(app, format!("Already using sandbox '{target}'."));
+    if app.sandbox_name.as_deref() == normalized {
+        let msg = match normalized {
+            Some(name) => format!("Already using sandbox '{name}'."),
+            None => "Sandbox is already disabled.".to_string(),
+        };
+        report_agent_switch_msg(app, msg);
         return;
     }
 
@@ -448,52 +458,34 @@ pub(crate) async fn switch_sandbox_preset(
         return;
     }
 
-    let repo = match runtime_mgr.current_runtime_repo_root() {
-        Some(root) => RepoContext::discover(Some(&root)),
-        None => {
-            report_agent_switch_msg(
-                app,
-                "No active repository; open a folder before switching sandbox.".to_string(),
-            );
-            return;
-        }
-    };
-    let Ok(repo) = repo else {
+    if matches!(runtime_mgr.state, RuntimeState::Connecting { .. }) {
         report_agent_switch_msg(
             app,
-            "Failed to resolve the active repository for the sandbox switch.".to_string(),
+            "Wait for agent connection to finish before switching sandbox.".to_string(),
         );
         return;
+    }
+
+    let prev_name = app.sandbox_name.clone();
+    let next_meta = next_cfg
+        .as_ref()
+        .map(|(n, cfg)| (n.as_str(), cfg.driver));
+    let eager = runtime_mgr.mcp_access_is_edit()
+        && matches!(runtime_mgr.state, RuntimeState::Ready(_));
+    let msg = match next_meta {
+        Some((name, driver)) if eager && driver != SandboxDriverKind::Local => format!(
+            "Switched sandbox to '{name}' ({}); starting in background...",
+            driver.as_str()
+        ),
+        Some((name, driver)) => format!("Switched sandbox to '{name}' ({}).", driver.as_str()),
+        None => "Disabled sandbox.".to_string(),
     };
 
-    flush_unlogged_items(app, logger);
-    let was_persisted = app
-        .devacp_session_id
-        .as_deref()
-        .is_some_and(|sid| store.session_exists(sid));
-    let deferred_tags = logger
-        .as_ref()
-        .map(|l| l.pending_tags().to_vec())
-        .unwrap_or_default();
+    if app.view == AppView::Chat && !app.session_id.is_empty() && runtime_mgr.mcp_access_is_edit() {
+        app.pending_sandbox_notice =
+            Some(build_sandbox_changed_notice(prev_name.as_deref(), next_meta));
+    }
 
-    runtime_mgr.set_sandbox_cfg(Some((target.to_string(), Arc::new(new_cfg.clone()))));
-    app.sandbox_name = Some(target.to_string());
-    app.items.push(ChatItem::SystemNotice(format!(
-        "Switching sandbox to '{target}' (rebuilding sandbox session)..."
-    )));
-    app.flushed_item_count = app.items.len();
-
-    runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
-        was_persisted,
-        deferred_tags,
-        handoff_from_agent: None,
-    });
-    runtime_mgr
-        .switch_sandbox_preserving_infra(
-            repo,
-            app,
-            logger,
-            sess_cfg.delete_agent_session_on_exit,
-        )
-        .await;
+    runtime_mgr.hot_swap_sandbox(next_cfg, app).await;
+    report_agent_switch_msg(app, msg);
 }

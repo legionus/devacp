@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use super::actions::{agent_options_from_presets, apply_agent_selection, build_agent_catalog};
-use super::events::switch_agent_preset;
+use super::actions::{
+    agent_options_from_presets, apply_agent_selection, build_agent_catalog,
+    sandbox_options_from_presets,
+};
+use super::events::{switch_agent_preset, switch_sandbox_preset};
 use super::runtime::{
     RuntimeBootMsg, RuntimeManager, resolve_saved_session_agent, SavedAgentResolution,
 };
@@ -66,6 +69,7 @@ fn test_runtime_and_app(
 
     let (boot_tx, boot_rx) = mpsc::unbounded_channel();
     let (pipe_tx, _pipe_rx) = mpsc::unbounded_channel();
+    let (sandbox_err_tx, _sandbox_err_rx) = mpsc::unbounded_channel();
     let store_ctx = Some(McpStoreContext::with_agent_label(
         store.clone(),
         true,
@@ -91,6 +95,7 @@ fn test_runtime_and_app(
         None,
         boot_tx,
         pipe_tx,
+        sandbox_err_tx,
     );
 
     (tmp, store, app, runtime_mgr, None, boot_rx)
@@ -402,4 +407,116 @@ fn runtime_boot_error_splits_summary_and_strips_ansi_details() {
     assert_eq!(parsed.summary, "initialize failed: connection closed");
     assert!(!parsed.details.contains('\x1b'));
     assert!(parsed.details.contains("Agent stderr:\nline one\nline two"));
+}
+
+#[test]
+fn sandbox_options_from_presets_prepends_none_when_non_empty() {
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+    use std::collections::BTreeMap;
+
+    assert!(sandbox_options_from_presets(&BTreeMap::new()).is_empty());
+
+    let mut presets = BTreeMap::new();
+    presets.insert(
+        "rust".to_string(),
+        SandboxConfig {
+            description: Some("Rust toolchain".to_string()),
+            driver: SandboxDriverKind::Local,
+            image: None,
+            container: None,
+            mount: Default::default(),
+            build_dir: None,
+            cache_dirs: vec![],
+            network: None,
+            host: None,
+            workdir: None,
+            env: Default::default(),
+        },
+    );
+    let opts = sandbox_options_from_presets(&presets);
+    assert_eq!(opts.len(), 2);
+    assert_eq!(opts[0].name, None);
+    assert_eq!(opts[0].description.as_deref(), Some("Disable sandbox"));
+    assert_eq!(opts[1].name.as_deref(), Some("rust"));
+    assert_eq!(opts[1].description.as_deref(), Some("Rust toolchain"));
+}
+
+#[tokio::test]
+async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+    use std::collections::BTreeMap;
+
+    let (_tmp, _store, mut app, mut runtime_mgr, _logger, mut boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+
+    // Build an isolated Edit-mode manager so pending_sandbox_notice is queued.
+    let (boot_tx2, mut boot_rx2) = mpsc::unbounded_channel();
+    let (pipe_tx2, _pipe_rx2) = mpsc::unbounded_channel();
+    let (sandbox_err_tx2, _err_rx2) = mpsc::unbounded_channel();
+    let mut edit_mgr = RuntimeManager::new(
+        "opencode".into(),
+        runtime_mgr.presets["opencode"].clone(),
+        runtime_mgr.presets.clone(),
+        MessageFormat::Markdown,
+        None,
+        TuiMcpOptions {
+            enabled: true,
+            transport: McpTransportMode::Auto,
+            access: McpAccessMode::Edit,
+            bind: "127.0.0.1:0".into(),
+            advertise_url: None,
+        },
+        None,
+        Arc::new(RefRepoRegistry::default()),
+        None,
+        None,
+        boot_tx2,
+        pipe_tx2,
+        sandbox_err_tx2,
+    );
+
+    let mut sandboxes = BTreeMap::new();
+    sandboxes.insert(
+        "local".to_string(),
+        SandboxConfig {
+            description: Some("Host build".to_string()),
+            driver: SandboxDriverKind::Local,
+            image: None,
+            container: None,
+            mount: Default::default(),
+            build_dir: None,
+            cache_dirs: vec![],
+            network: None,
+            host: None,
+            workdir: None,
+            env: Default::default(),
+        },
+    );
+
+    app.view = AppView::Chat;
+    app.session_id = "sess-1".to_string();
+    switch_sandbox_preset(Some("local"), &mut app, &mut edit_mgr, &sandboxes).await;
+    assert_eq!(app.sandbox_name.as_deref(), Some("local"));
+    assert_eq!(
+        edit_mgr.sandbox_cfg.as_ref().map(|(n, _)| n.as_str()),
+        Some("local")
+    );
+    let notice = app.pending_sandbox_notice.take().expect("queued swap notice");
+    assert!(notice.contains("to 'local' (driver: local)"));
+    assert!(boot_rx2.try_recv().is_err(), "hot-swap must not reboot ACP");
+
+    // Disable sandbox via (none).
+    switch_sandbox_preset(None, &mut app, &mut edit_mgr, &sandboxes).await;
+    assert_eq!(app.sandbox_name, None);
+    assert!(edit_mgr.sandbox_cfg.is_none());
+    let disabled_notice = app
+        .pending_sandbox_notice
+        .take()
+        .expect("queued disable notice");
+    assert!(disabled_notice.contains("sandbox 'local' has been disabled"));
+    assert!(boot_rx2.try_recv().is_err());
+
+    // Keep unused helper variables quiet.
+    runtime_mgr.set_active_agent("opencode".into(), runtime_mgr.presets["opencode"].clone());
+    assert!(boot_rx.try_recv().is_err());
 }

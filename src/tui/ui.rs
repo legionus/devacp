@@ -1000,7 +1000,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let name_col = app
                 .available_sandboxes
                 .iter()
-                .map(|s| s.name.chars().count())
+                .map(|s| s.name.as_deref().unwrap_or("(none)").chars().count())
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
@@ -1026,14 +1026,15 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     } else {
                         fg_style(theme.agent_text.color())
                     };
-                    let mark = if Some(s.name.as_str()) == app.sandbox_name.as_deref() {
+                    let mark = if s.name.as_deref() == app.sandbox_name.as_deref() {
                         "*"
                     } else {
                         " "
                     };
+                    let label = s.name.as_deref().unwrap_or("(none)");
                     Row::new(vec![
                         // Right-align the name column via cell-level alignment.
-                        Cell::from(Line::from(format!("{mark} {}", s.name)).alignment(Alignment::Right))
+                        Cell::from(Line::from(format!("{mark} {label}")).alignment(Alignment::Right))
                             .style(name_style),
                         Cell::from(s.description.as_deref().unwrap_or("")).style(desc_style),
                     ])

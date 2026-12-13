@@ -4,7 +4,9 @@ use crate::checkpoint::RollbackError;
 use crate::config::{ClipboardCommand, SessionsConfig};
 use crate::keybindings::KeyAction;
 use crate::sanitize::sanitize_single_line;
-use crate::sessions::{SessionLogger, SessionStore, compose_wire_prompt, parse_tag_list};
+use crate::sessions::{
+    SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt, parse_tag_list,
+};
 use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome};
 use crate::tui::index::IndexMode;
 use crate::tui::markdown::extract_last_code_block;
@@ -454,8 +456,12 @@ pub(crate) async fn handle_chat_key(
                         if !was_persisted && logger.as_ref().is_some_and(|l| l.is_persisted()) {
                             let _ = app.index.refresh(store);
                         }
-                        let wire_prompt = compose_wire_prompt(
+                        let prefix = combine_prompt_prefixes(
                             app.pending_workspace_hint.take(),
+                            app.pending_sandbox_notice.take(),
+                        );
+                        let wire_prompt = compose_wire_prompt(
+                            prefix,
                             app.pending_replay_context.take(),
                             prompt_text,
                         );

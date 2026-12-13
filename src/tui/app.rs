@@ -413,7 +413,7 @@ pub struct AgentOption {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxOption {
-    pub name: String,
+    pub name: Option<String>,
     pub description: Option<String>,
 }
 
@@ -456,6 +456,7 @@ pub struct AppState {
     pub flushed_item_count: usize,
     pub pending_replay_context: Option<String>,
     pub pending_workspace_hint: Option<String>,
+    pub pending_sandbox_notice: Option<String>,
     pub current_mode: String,
     pub available_modes: Vec<ModeInfo>,
     pub current_model: String,
@@ -625,6 +626,7 @@ impl AppState {
             flushed_item_count: 0,
             pending_replay_context: None,
             pending_workspace_hint: None,
+            pending_sandbox_notice: None,
             current_mode: meta.current_mode,
             available_modes: meta.available_modes,
             current_model: meta.current_model,
@@ -727,6 +729,7 @@ impl AppState {
             flushed_item_count: 0,
             pending_replay_context: None,
             pending_workspace_hint: None,
+            pending_sandbox_notice: None,
             current_mode: String::new(),
             available_modes: Vec::new(),
             current_model: String::new(),
@@ -810,6 +813,7 @@ impl AppState {
         self.available_commands.clear();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
+        self.pending_sandbox_notice = None;
         self.sandbox_state_handle = None;
         self.sandbox_state = SandboxLiveState::Idle;
         self.agent_status = status;
@@ -1427,7 +1431,7 @@ impl AppState {
         let selected = self
             .available_sandboxes
             .iter()
-            .position(|s| Some(s.name.as_str()) == self.sandbox_name.as_deref())
+            .position(|s| s.name.as_deref() == self.sandbox_name.as_deref())
             .unwrap_or(0);
         self.modal = Some(ActiveModal::SandboxPicker { selected });
     }

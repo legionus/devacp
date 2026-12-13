@@ -192,6 +192,7 @@ pub async fn run_tui(
     let store = SessionStore::from_config(&sess_opts.config)?;
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
     let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
+    let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::unbounded_channel::<String>();
 
     let resolved_start = match &sess_opts.start {
         TuiStartMode::Index { initial_repo } => ResolvedStartKind::Index {
@@ -310,6 +311,7 @@ pub async fn run_tui(
         sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,
+        sandbox_err_tx,
     );
     runtime_mgr.sync_cockpit_status(&mut initial_app).await;
     let mut logger: Option<SessionLogger> = None;
@@ -378,6 +380,7 @@ pub async fn run_tui(
         &mut runtime_mgr,
         &mut boot_rx,
         &mut pipe_rx,
+        &mut sandbox_err_rx,
         &store,
         &mut logger,
         &sess_opts.config,
@@ -405,6 +408,7 @@ async fn event_loop(
     runtime_mgr: &mut RuntimeManager,
     boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
     pipe_rx: &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
+    sandbox_err_rx: &mut mpsc::UnboundedReceiver<String>,
     store: &SessionStore,
     logger: &mut Option<SessionLogger>,
     sess_cfg: &SessionsConfig,
@@ -455,6 +459,16 @@ async fn event_loop(
                     && (msg.session_id.is_none() || msg.session_id == app.devacp_session_id)
                 {
                     app.items.push(ChatItem::SystemNotice(msg.summary));
+                }
+            }
+            maybe_err = sandbox_err_rx.recv() => {
+                if let Some(msg) = maybe_err {
+                    let clean = sanitize_single_line(&msg);
+                    if app.view == AppView::Index {
+                        app.index.status_flash = Some(clean);
+                    } else {
+                        app.items.push(ChatItem::SystemNotice(clean));
+                    }
                 }
             }
             runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {

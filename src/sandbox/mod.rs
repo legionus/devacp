@@ -115,7 +115,6 @@ impl ActiveSandbox {
 
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
-    #[allow(dead_code)]
     pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<String>>) {
         if let Some(prev) = self.start_task.take() {
             prev.abort();
@@ -425,7 +424,6 @@ impl SandboxSession {
     }
 
     /// Ensure the underlying sandbox runtime is started.
-    #[allow(dead_code)]
     pub async fn start(&mut self) -> Result<()> {
         self.ensure_started().await
     }

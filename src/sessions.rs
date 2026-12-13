@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::config::{AgentRuntime, McpAccessMode, SessionsConfig};
+use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
@@ -3073,6 +3074,51 @@ repo_overview, repo_tree, repo_search, repo_symbols, repo_read_context, \
 repo_git_status, repo_git_log, repo_git_show, repo_git_diff.{extra_line}\n\
 </workspace_environment>"
     ))
+}
+
+/// Build a one-time notice telling the agent that the user hot-swapped or
+/// disabled the active build/test sandbox mid-session.
+pub fn build_sandbox_changed_notice(
+    prev: Option<&str>,
+    next: Option<(&str, SandboxDriverKind)>,
+) -> String {
+    match next {
+        Some((name, driver)) => {
+            let from = prev
+                .map(|p| format!(" from '{p}'"))
+                .unwrap_or_default();
+            format!(
+                "<sandbox_environment>\n\
+The active build/test sandbox has changed{from} to '{name}' (driver: {}).\n\
+Previous sandbox container/VM state and background jobs were terminated.\n\
+Subsequent `sandbox_exec` calls will run inside '{name}'.\n\
+</sandbox_environment>",
+                driver.as_str()
+            )
+        }
+        None => {
+            let from = prev
+                .map(|p| format!(" '{p}'"))
+                .unwrap_or_default();
+            format!(
+                "<sandbox_environment>\n\
+The build/test sandbox{from} has been disabled.\n\
+Previous sandbox container/VM state and background jobs were terminated.\n\
+`sandbox_exec` is unavailable until another sandbox preset is selected.\n\
+</sandbox_environment>"
+            )
+        }
+    }
+}
+
+/// Join two optional prompt prefixes (such as workspace instructions and a
+/// hot-swap sandbox notice) with a blank line when both are present.
+pub fn combine_prompt_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(format!("{x}\n\n{y}")),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
 }
 
 /// Compose the outgoing ACP prompt from optional one-time isolated workspace

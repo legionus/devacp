@@ -1415,3 +1415,34 @@ fn renders_scrollable_error_dialog_with_summary_and_multiline_details() {
         .join("\n");
     assert!(bot_text.contains("stderr line 30: detail"));
 }
+
+#[test]
+fn sandbox_picker_renders_none_option_and_marks_active() {
+    use crate::tui::app::SandboxOption;
+
+    let (_tmp, mut app) = make_test_app();
+    app.sandbox_name = None;
+    app.available_sandboxes = vec![
+        SandboxOption {
+            name: None,
+            description: Some("Disable sandbox".into()),
+        },
+        SandboxOption {
+            name: Some("rust".into()),
+            description: Some("Rust toolchain".into()),
+        },
+    ];
+    app.open_sandbox_picker();
+    assert!(matches!(app.modal, Some(ActiveModal::SandboxPicker { selected: 0 })));
+
+    let backend = TestBackend::new(80, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let rendered: String = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("* (none)"));
+    assert!(rendered.contains("Disable sandbox"));
+    assert!(rendered.contains("  rust"));
+}
