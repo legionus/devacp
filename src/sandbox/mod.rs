@@ -392,7 +392,6 @@ impl SandboxConfig {
 
     /// Return a copy of this sandbox layered with project-level `sandbox_prepare`
     /// commands (appended after the preset's commands) and optional overrides.
-    #[allow(dead_code)]
     pub fn with_prepare_overrides(
         &self,
         name: &str,

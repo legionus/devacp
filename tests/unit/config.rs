@@ -11,7 +11,7 @@ fn default_config_resolves_agy() {
         "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
     )
     .unwrap();
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -54,7 +54,9 @@ max_search_matches = 25
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None).unwrap();
+    let cfg =
+        AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None, None)
+            .unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
@@ -372,7 +374,9 @@ message_format = "raw"
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None).unwrap();
+    let cfg =
+        AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None, None)
+            .unwrap();
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
     let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
@@ -539,7 +543,7 @@ env = { LOG_LEVEL = "warn" }
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(
@@ -585,7 +589,7 @@ env = { LOG_LEVEL = "warn" }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, None, Some(d.path()), None).is_err(),
+            AppConfig::load_with_presets(None, None, Some(d.path()), None, None).is_err(),
             "expected error for:\n{bad_toml}"
         );
     }
@@ -682,7 +686,7 @@ network = "none"
 
     // The extra directory has the highest precedence and replaces the
     // same-named preset wholesale; presets from lower directories remain.
-    let cfg = AppConfig::load_with_presets(None, None, None, Some(high.path())).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, None, Some(high.path()), None).unwrap();
     assert_eq!(cfg.sandboxes["shared"].driver, SandboxDriverKind::Podman);
 
     let (name, resolved) = cfg.resolve_sandbox(Some("shared")).unwrap().unwrap();
@@ -742,6 +746,7 @@ network = "none"
         Some(&bad_default.path().join("config.toml")),
         None,
         None,
+        None,
         None
     )
     .is_err());
@@ -781,7 +786,7 @@ args = ["acp"]
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
     assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
     assert_eq!(
         cfg.agents["remote_opencode"].host.as_deref(),
@@ -809,7 +814,7 @@ args = ["acp"]
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, None, Some(d.path()), None).is_err(),
+            AppConfig::load_with_presets(None, None, Some(d.path()), None, None).is_err(),
             "Expected invalid config to fail:\n{invalid}"
         );
     }
@@ -892,4 +897,145 @@ fn discovers_presets_with_precedence_and_rejects_duplicates() {
     let catalog = discover_agent_presets(&[mixed.path().to_path_buf()]).unwrap();
     assert_eq!(catalog.len(), 1);
     assert!(catalog.contains_key("ok"));
+}
+
+#[test]
+fn discovers_and_resolves_trusted_projects_including_worktrees_and_rejects_local_repo_projects() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repos/kbd");
+    let wt_dir = tmp.path().join("worktrees/kbd-fix");
+    let ref_linux = tmp.path().join("refs/linux");
+    let ref_xkb = tmp.path().join("refs/xkb");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&ref_linux).unwrap();
+    std::fs::create_dir_all(&ref_xkb).unwrap();
+
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    git(&repo_dir, &["init"]);
+    git(&repo_dir, &["config", "user.name", "Test"]);
+    git(&repo_dir, &["config", "user.email", "t@example.com"]);
+    std::fs::write(repo_dir.join("README"), "hi\n").unwrap();
+    git(&repo_dir, &["add", "README"]);
+    git(&repo_dir, &["commit", "-m", "init"]);
+    git(
+        &repo_dir,
+        &["worktree", "add", &wt_dir.to_string_lossy(), "-b", "fix"],
+    );
+
+    let sandboxes_dir = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(&sandboxes_dir).unwrap();
+    std::fs::write(
+        sandboxes_dir.join("fedora.toml"),
+        r#"
+name = "fedora"
+driver = "podman"
+image = "fedora:41"
+sandbox_prepare = ["dnf install -y gcc"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        sandboxes_dir.join("local.toml"),
+        "name = \"local\"\ndriver = \"local\"\n",
+    )
+    .unwrap();
+
+    let projects_dir = tmp.path().join("projects");
+    std::fs::create_dir_all(&projects_dir).unwrap();
+    let user_cfg = tmp.path().join("config.toml");
+    std::fs::write(
+        &user_cfg,
+        format!(
+            r#"
+[projects.kbd]
+path = "{}"
+sandbox = "fedora"
+sandbox_prepare = ["dnf install -y flex"]
+
+[projects.kbd.refs.linux]
+path = "{}"
+"#,
+            repo_dir.display(),
+            ref_linux.display(),
+        ),
+    )
+    .unwrap();
+
+    // Standalone file overrides `[projects.kbd]` wholesale.
+    std::fs::write(
+        projects_dir.join("kbd.toml"),
+        r#"
+name = "kbd"
+path = "../repos/kbd"
+sandbox = "fedora"
+sandbox_shell = "/bin/bash"
+commit_changes = false
+sandbox_prepare = ["dnf install -y flex bison"]
+
+[refs.xkb]
+path = "../refs/xkb"
+mount_in_sandbox = true
+"#,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_presets(
+        Some(&user_cfg),
+        None,
+        None,
+        Some(&sandboxes_dir),
+        Some(&projects_dir),
+    )
+    .unwrap();
+    assert_eq!(cfg.projects.len(), 1);
+    assert_eq!(
+        cfg.projects["kbd"].sandbox_prepare,
+        vec!["dnf install -y flex bison"]
+    );
+    assert!(!cfg.projects["kbd"].refs.contains_key("linux"));
+    assert!(cfg.projects["kbd"].refs["xkb"].mount_in_sandbox);
+
+    // Matches both the main repo AND its linked git worktree via common_root.
+    let main_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let wt_ctx = RepoContext::discover(Some(&wt_dir)).unwrap();
+    assert_eq!(cfg.match_project(&main_ctx).unwrap().0, "kbd");
+    assert_eq!(cfg.match_project(&wt_ctx).unwrap().0, "kbd");
+
+    let (sb_name, sb_cfg) = cfg.resolve_effective_sandbox(None, Some(&wt_ctx)).unwrap().unwrap();
+    assert_eq!(sb_name, "fedora");
+    assert_eq!(
+        sb_cfg.sandbox_prepare,
+        vec!["dnf install -y gcc", "dnf install -y flex bison"]
+    );
+    assert_eq!(sb_cfg.effective_shell().program, "/bin/bash");
+    assert!(!sb_cfg.commit_changes);
+
+    let refs = cfg.resolve_effective_refs(Some(&wt_ctx), &[]).unwrap();
+    assert!(refs.get("xkb").is_some());
+
+    // CLI `--sandbox local` triggers validation failure when project has sandbox_prepare.
+    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_err());
+
+    // Repo-local `.devacp.toml` defining `[projects]` must be rejected as untrusted.
+    let bad_repo = tmp.path().join("untrusted");
+    std::fs::create_dir_all(&bad_repo).unwrap();
+    std::fs::write(
+        bad_repo.join(".devacp.toml"),
+        "[projects.evil]\npath = \"/tmp\"\nsandbox_prepare = [\"id\"]\n",
+    )
+    .unwrap();
+    let err = AppConfig::load_with_presets(
+        None,
+        Some(&bad_repo),
+        None,
+        Some(&sandboxes_dir),
+        Some(&projects_dir),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("cannot define [projects]"));
 }

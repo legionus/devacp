@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::sandbox::SandboxConfig;
+use crate::sandbox::{
+    SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
+};
 use crate::keybindings::KeyBindings;
-use crate::refs::{RefRepoConfig, validate_ref_name};
+use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
+use crate::repo::RepoContext;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
 use crate::validate::{
-    resolve_relative_path, validate_env_map, validate_no_control_chars, validate_safe_token,
+    expand_tilde_path, resolve_relative_path, validate_env_map, validate_identifier,
+    validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -205,6 +209,82 @@ pub struct SandboxPresetFile {
     pub description: Option<String>,
     #[serde(flatten)]
     pub preset: SandboxConfig,
+}
+
+/// Trusted per-repository project profile (`[projects.<name>]` in user
+/// `config.toml` or `~/.config/devacp/projects/*.toml`). Allows binding a
+/// repository (and its linked git worktrees) to a sandbox, reference trees, and
+/// project-specific `sandbox_prepare` setup commands without touching git files.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectConfig {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub sandbox: Option<String>,
+    #[serde(default)]
+    pub sandbox_shell: Option<SandboxShell>,
+    #[serde(default)]
+    pub commit_changes: Option<bool>,
+    #[serde(default)]
+    pub prepare_timeout_sec: Option<u64>,
+    #[serde(default)]
+    pub sandbox_prepare: Vec<String>,
+    #[serde(default)]
+    pub refs: BTreeMap<String, RefRepoConfig>,
+}
+
+impl ProjectConfig {
+    pub fn validate(&self, name: &str, sandboxes: &BTreeMap<String, SandboxConfig>) -> Result<()> {
+        validate_identifier(name, "Project name")?;
+        let raw_path = self
+            .path
+            .to_str()
+            .ok_or_else(|| anyhow!("Path of project '{name}' must be valid UTF-8"))?;
+        if raw_path.trim().is_empty() {
+            return Err(anyhow!("Path of project '{name}' cannot be empty"));
+        }
+        validate_no_control_chars(raw_path, &format!("path of project '{name}'"))?;
+
+        if let Some(sh) = self.sandbox_shell.as_ref() {
+            sh.validate(&format!("sandbox_shell of project '{name}'"))?;
+        }
+        validate_prepare_commands(
+            &self.sandbox_prepare,
+            &format!("sandbox_prepare of project '{name}'"),
+        )?;
+        if self.prepare_timeout_sec == Some(0) {
+            return Err(anyhow!(
+                "prepare_timeout_sec of project '{name}' must be positive"
+            ));
+        }
+        for (ref_name, ref_cfg) in &self.refs {
+            validate_ref_name(ref_name)?;
+            if let Some(desc) = ref_cfg.description.as_deref() {
+                validate_no_control_chars(desc, &format!("description of ref '{ref_name}'"))?;
+            }
+        }
+
+        if let Some(sname) = self.sandbox.as_deref() {
+            let cfg = sandboxes.get(sname).ok_or_else(|| {
+                anyhow!("Project '{name}' references unknown sandbox '{sname}'")
+            })?;
+            if cfg.driver == SandboxDriverKind::Local
+                && (!self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some())
+            {
+                return Err(anyhow!(
+                    "Project '{name}' sets sandbox_prepare/sandbox_shell on local sandbox '{sname}' (only podman/ssh allow prepare commands)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A single project profile file discovered from `~/.config/devacp/projects/`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectPresetFile {
+    pub name: String,
+    #[serde(flatten)]
+    pub project: ProjectConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -546,6 +626,8 @@ pub struct AppConfig {
     pub sandboxes: BTreeMap<String, SandboxConfig>,
     #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectConfig>,
 }
 
 fn default_agent_name() -> String {
@@ -577,6 +659,20 @@ pub fn discover_sandbox_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, San
     Ok(catalog.into_iter().collect())
 }
 
+/// Discover project profiles from directories in ascending precedence order.
+pub fn discover_project_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, ProjectConfig>> {
+    let catalog = crate::presets::discover_presets(dirs, "project", |raw, path| {
+        let mut file: ProjectPresetFile = toml::from_str(raw)?;
+        let base_dir = path.parent();
+        file.project.path = resolve_relative_path(&file.project.path, base_dir);
+        for ref_cfg in file.project.refs.values_mut() {
+            ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
+        }
+        Ok((file.name, file.project))
+    })?;
+    Ok(catalog.into_iter().collect())
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -594,6 +690,7 @@ impl Default for AppConfig {
             default_sandbox: None,
             sandboxes: BTreeMap::new(),
             refs: BTreeMap::new(),
+            projects: BTreeMap::new(),
         }
     }
 }
@@ -612,15 +709,16 @@ impl AppConfig {
         Self::load_config_layers(explicit_path, repo_dir)
     }
 
-    /// Load the main config layers and attach discovered agent and sandbox
-    /// presets. `agents_dir` / `sandboxes_dir` (from `--agents-dir`,
-    /// `--sandboxes-dir`, or the corresponding env vars) are appended to the
-    /// standard search paths with the highest precedence.
+    /// Load the main config layers and attach discovered agent, sandbox, and
+    /// project presets. `agents_dir` / `sandboxes_dir` / `projects_dir` (from CLI
+    /// flags or `DEVACP_CONFIG_*` env vars) are appended to the standard search
+    /// paths with the highest precedence.
     pub fn load_with_presets(
         explicit_path: Option<&Path>,
         repo_dir: Option<&Path>,
         agents_dir: Option<&Path>,
         sandboxes_dir: Option<&Path>,
+        projects_dir: Option<&Path>,
     ) -> Result<Self> {
         let mut cfg = Self::load_config_layers(explicit_path, repo_dir)?;
 
@@ -636,12 +734,22 @@ impl AppConfig {
         }
         cfg.sandboxes = discover_sandbox_presets(&sandbox_dirs)?;
 
+        let mut project_dirs = crate::presets::default_preset_dirs("projects");
+        if let Some(dir) = projects_dir {
+            project_dirs.push(dir.to_path_buf());
+        }
+        let discovered_projects = discover_project_presets(&project_dirs)?;
+        cfg.projects.extend(discovered_projects);
+
         if let Some(default_sandbox) = cfg.default_sandbox.as_deref()
             && !cfg.sandboxes.contains_key(default_sandbox)
         {
             return Err(anyhow!(
                 "default_sandbox '{default_sandbox}' does not match any discovered sandbox preset"
             ));
+        }
+        for (name, proj) in &cfg.projects {
+            proj.validate(name, &cfg.sandboxes)?;
         }
         Ok(cfg)
     }
@@ -651,11 +759,11 @@ impl AppConfig {
             return Self::from_file(path);
         }
 
-        let mut layers: Vec<PathBuf> = Vec::new();
+        let mut layers: Vec<(PathBuf, bool)> = Vec::new();
         if let Some(xdg_path) = Self::xdg_config_path()
             && xdg_path.is_file()
         {
-            layers.push(xdg_path);
+            layers.push((xdg_path, false));
         }
 
         let project_dir = match repo_dir {
@@ -666,12 +774,15 @@ impl AppConfig {
         for name in [".devacp.toml", "devacp.toml"] {
             let candidate = project_dir.join(name);
             if candidate.is_file() {
-                layers.push(candidate);
+                layers.push((candidate, true));
             }
         }
 
-        let layer_refs: Vec<&Path> = layers.iter().map(PathBuf::as_path).collect();
-        Self::load_with_layers(&layer_refs)
+        let layer_refs: Vec<(&Path, bool)> = layers
+            .iter()
+            .map(|(p, repo_local)| (p.as_path(), *repo_local))
+            .collect();
+        Self::load_with_layers_tagged(&layer_refs)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
@@ -680,18 +791,29 @@ impl AppConfig {
 
     /// Load and merge configuration files in ascending precedence order.
     pub fn load_with_layers(paths: &[&Path]) -> Result<Self> {
+        let tagged: Vec<(&Path, bool)> = paths.iter().map(|p| (*p, false)).collect();
+        Self::load_with_layers_tagged(&tagged)
+    }
+
+    fn load_with_layers_tagged(paths: &[(&Path, bool)]) -> Result<Self> {
         if paths.is_empty() {
             return Ok(Self::default());
         }
 
         let mut merged = toml::Table::new();
-        for path in paths {
+        for (path, is_repo_local) in paths {
             let mut table = {
                 let raw = std::fs::read_to_string(path)
                     .with_context(|| format!("Failed to read config file: {}", path.display()))?;
                 toml::from_str::<toml::Table>(&raw)
                     .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?
             };
+            if *is_repo_local && table.contains_key("projects") {
+                return Err(anyhow!(
+                    "Repo-local config '{}' cannot define [projects]; move project bindings and sandbox_prepare to ~/.config/devacp/config.toml or ~/.config/devacp/projects/*.toml",
+                    path.display()
+                ));
+            }
             resolve_layer_paths(&mut table, path.parent());
             merge_toml_tables(&mut merged, table);
         }
@@ -699,10 +821,16 @@ impl AppConfig {
         let mut parsed: AppConfig = toml::Value::Table(merged)
             .try_into()
             .with_context(|| {
-                let last = paths.last().map(|p| p.display().to_string()).unwrap_or_default();
+                let last = paths
+                    .last()
+                    .map(|(p, _)| p.display().to_string())
+                    .unwrap_or_default();
                 format!("Failed to decode merged TOML config ({last})")
             })?;
-        let display_path = paths.last().map(|p| p.display().to_string()).unwrap_or_default();
+        let display_path = paths
+            .last()
+            .map(|(p, _)| p.display().to_string())
+            .unwrap_or_default();
         parsed
             .keybindings
             .validate()
@@ -711,7 +839,8 @@ impl AppConfig {
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
         }
-        Self::apply_theme_file(&mut parsed, paths)?;
+        let plain_paths: Vec<&Path> = paths.iter().map(|(p, _)| *p).collect();
+        Self::apply_theme_file(&mut parsed, &plain_paths)?;
         Ok(parsed)
     }
 
@@ -805,23 +934,134 @@ impl AppConfig {
     }
 
     pub fn resolve_sandbox(&self, cli_sandbox: Option<&str>) -> Result<Option<(String, Arc<SandboxConfig>)>> {
-        let Some(name) = cli_sandbox.or(self.default_sandbox.as_deref()) else {
-            return Ok(None);
-        };
-        let cfg = self.sandboxes.get(name).cloned().ok_or_else(|| {
-            let mut available: Vec<&str> = self.sandboxes.keys().map(String::as_str).collect();
-            available.sort_unstable();
-            if available.is_empty() {
-                anyhow!("Unknown sandbox '{name}'. No sandbox presets found in the sandboxes directories")
-            } else {
-                anyhow!(
-                    "Unknown sandbox '{name}'. Available: {}",
-                    available.join(", ")
-                )
-            }
-        })?;
-        Ok(Some((name.to_string(), Arc::new(cfg))))
+        resolve_sandbox_for_repo(
+            &self.sandboxes,
+            &self.projects,
+            self.default_sandbox.as_deref(),
+            cli_sandbox,
+            None,
+        )
     }
+
+    #[allow(dead_code)]
+    pub fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {
+        match_project_in(&self.projects, repo)
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_effective_sandbox(
+        &self,
+        cli_sandbox: Option<&str>,
+        repo: Option<&RepoContext>,
+    ) -> Result<Option<(String, Arc<SandboxConfig>)>> {
+        resolve_sandbox_for_repo(
+            &self.sandboxes,
+            &self.projects,
+            self.default_sandbox.as_deref(),
+            cli_sandbox,
+            repo,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_effective_refs(
+        &self,
+        repo: Option<&RepoContext>,
+        cli_refs: &[(String, PathBuf)],
+    ) -> Result<RefRepoRegistry> {
+        resolve_refs_for_repo(&self.refs, &self.projects, cli_refs, repo)
+    }
+}
+
+fn normalize_match_path(path: &Path) -> PathBuf {
+    let expanded = expand_tilde_path(path);
+    std::fs::canonicalize(&expanded).unwrap_or(expanded)
+}
+
+/// Match `repo` (exact `repo.root` first, then `repo.common_root` for linked
+/// git worktrees) against configured project profiles.
+pub fn match_project_in<'a>(
+    projects: &'a BTreeMap<String, ProjectConfig>,
+    repo: &RepoContext,
+) -> Option<(&'a str, &'a ProjectConfig)> {
+    let root_norm = normalize_match_path(&repo.root);
+    if let Some((name, cfg)) = projects
+        .iter()
+        .find(|(_, p)| normalize_match_path(&p.path) == root_norm)
+    {
+        return Some((name.as_str(), cfg));
+    }
+    if let Some(common) = repo.common_root.as_deref() {
+        let common_norm = normalize_match_path(common);
+        if let Some((name, cfg)) = projects
+            .iter()
+            .find(|(_, p)| normalize_match_path(&p.path) == common_norm)
+        {
+            return Some((name.as_str(), cfg));
+        }
+    }
+    None
+}
+
+/// Resolve the active sandbox preset and apply any matching project's
+/// `sandbox_prepare` / `sandbox_shell` / `commit_changes` overrides.
+pub fn resolve_sandbox_for_repo(
+    sandboxes: &BTreeMap<String, SandboxConfig>,
+    projects: &BTreeMap<String, ProjectConfig>,
+    default_sandbox: Option<&str>,
+    cli_sandbox: Option<&str>,
+    repo: Option<&RepoContext>,
+) -> Result<Option<(String, Arc<SandboxConfig>)>> {
+    let matched = repo.and_then(|r| match_project_in(projects, r));
+    let Some(name) = cli_sandbox
+        .or_else(|| matched.and_then(|(_, p)| p.sandbox.as_deref()))
+        .or(default_sandbox)
+    else {
+        return Ok(None);
+    };
+    let base = sandboxes.get(name).ok_or_else(|| {
+        let mut available: Vec<&str> = sandboxes.keys().map(String::as_str).collect();
+        available.sort_unstable();
+        if available.is_empty() {
+            anyhow!("Unknown sandbox '{name}'. No sandbox presets found in the sandboxes directories")
+        } else {
+            anyhow!(
+                "Unknown sandbox '{name}'. Available: {}",
+                available.join(", ")
+            )
+        }
+    })?;
+
+    let effective = if let Some((_, proj)) = matched {
+        base.with_prepare_overrides(
+            name,
+            &proj.sandbox_prepare,
+            proj.sandbox_shell.as_ref(),
+            proj.commit_changes,
+            proj.prepare_timeout_sec,
+        )?
+    } else {
+        base.clone()
+    };
+    Ok(Some((name.to_string(), Arc::new(effective))))
+}
+
+/// Build the read-only reference registry merging base `[refs.*]`, any matching
+/// project's `refs`, and `--ref` CLI overrides.
+#[allow(dead_code)]
+pub fn resolve_refs_for_repo(
+    base_refs: &BTreeMap<String, RefRepoConfig>,
+    projects: &BTreeMap<String, ProjectConfig>,
+    cli_refs: &[(String, PathBuf)],
+    repo: Option<&RepoContext>,
+) -> Result<RefRepoRegistry> {
+    let mut merged = base_refs.clone();
+    if let Some((_, proj)) = repo.and_then(|r| match_project_in(projects, r)) {
+        for (name, cfg) in &proj.refs {
+            merged.insert(name.clone(), cfg.clone());
+        }
+    }
+    RefRepoRegistry::build(&merged, cli_refs)
 }
 
 fn resolve_table_path_field(table: &mut toml::Table, field: &str, base_dir: Option<&Path>) {
@@ -842,6 +1082,21 @@ fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
         for (_, entry) in refs_tbl.iter_mut() {
             if let toml::Value::Table(ref_tbl) = entry {
                 resolve_table_path_field(ref_tbl, "path", base_dir);
+            }
+        }
+    }
+
+    if let Some(toml::Value::Table(projs_tbl)) = table.get_mut("projects") {
+        for (_, entry) in projs_tbl.iter_mut() {
+            if let toml::Value::Table(proj_tbl) = entry {
+                resolve_table_path_field(proj_tbl, "path", base_dir);
+                if let Some(toml::Value::Table(prefs_tbl)) = proj_tbl.get_mut("refs") {
+                    for (_, rentry) in prefs_tbl.iter_mut() {
+                        if let toml::Value::Table(rtbl) = rentry {
+                            resolve_table_path_field(rtbl, "path", base_dir);
+                        }
+                    }
+                }
             }
         }
     }

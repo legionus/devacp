@@ -80,11 +80,33 @@ pub fn validate_env_map(env: &HashMap<String, String>, label: &str) -> Result<()
     Ok(())
 }
 
+/// Expand a leading `~` or `~/` path prefix using `$HOME`.
+pub fn expand_tilde_path(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if raw == "~"
+        && let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home);
+    }
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    path.to_path_buf()
+}
+
 /// Resolve a possibly-relative path against `base_dir` (e.g. a config file's directory).
+/// Expands leading `~/` first so home-relative paths are treated as absolute.
 pub fn resolve_relative_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
+    let expanded = expand_tilde_path(path);
     match base_dir {
-        Some(dir) if !path.is_absolute() => dir.join(path),
-        _ => path.to_path_buf(),
+        Some(dir) if !expanded.is_absolute() => dir.join(expanded),
+        _ => expanded,
     }
 }
 

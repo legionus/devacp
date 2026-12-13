@@ -66,4 +66,16 @@ fn resolves_relative_and_absolute_paths() {
         resolve_relative_path(Path::new("theme.toml"), None),
         PathBuf::from("theme.toml")
     );
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        assert_eq!(
+            expand_tilde_path(Path::new("~/scm/linux")),
+            PathBuf::from(&home).join("scm/linux")
+        );
+        assert_eq!(
+            resolve_relative_path(Path::new("~/scm/linux"), Some(Path::new("/etc/devacp"))),
+            PathBuf::from(&home).join("scm/linux")
+        );
+    }
 }

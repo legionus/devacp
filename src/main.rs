@@ -430,6 +430,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         args.common.repo.as_deref(),
         args.common.resolve_agents_dir().as_deref(),
         args.common.resolve_sandboxes_dir().as_deref(),
+        None,
     )?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
@@ -513,6 +514,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         common.repo.as_deref(),
         common.resolve_agents_dir().as_deref(),
         common.resolve_sandboxes_dir().as_deref(),
+        None,
     )?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
