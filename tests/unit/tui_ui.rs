@@ -1490,3 +1490,52 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         .join("\n");
     assert!(bot.contains("/quit") || bot.contains("/q"), "got:\n{bot}");
 }
+
+#[test]
+fn permission_modal_preserves_multiline_sandbox_exec_preview() {
+    use crate::acp::protocol::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use serde_json::json;
+
+    let (_tmp, mut app) = make_test_app();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            rpc_id: json!(1),
+            session_id: "sess-1".into(),
+            tool_call: PermissionToolCall {
+                tool_call_id: String::new(),
+                title: Some("Run in sandbox 'fedora' (podman): make -j4".into()),
+                kind: Some("mcp:sandbox_exec".into()),
+                raw_input: Some(json!(
+                    "sandbox: fedora (podman)\ncwd: . | timeout: 120s\nshell: /bin/sh -c\ncommand:\nmake -j4\ncargo test"
+                )),
+            },
+            options: vec![
+                PermissionOption {
+                    option_id: "allow".into(),
+                    name: "Allow once".into(),
+                    kind: Some("allow_once".into()),
+                },
+                PermissionOption {
+                    option_id: "deny".into(),
+                    name: "Reject".into(),
+                    kind: Some("reject_once".into()),
+                },
+            ],
+        },
+        reply: None,
+        selected: 0,
+    });
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let lines: Vec<String> = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect();
+    let full = lines.join("\n");
+    assert!(full.contains("sandbox: fedora (podman)"), "got:\n{full}");
+    assert!(full.contains("shell: /bin/sh -c"), "got:\n{full}");
+    assert!(lines.iter().any(|l| l.contains("make -j4")), "got:\n{full}");
+    assert!(lines.iter().any(|l| l.contains("cargo test")), "got:\n{full}");
+    assert!(full.contains("1. Allow once"), "got:\n{full}");
+}

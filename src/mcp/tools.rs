@@ -15,8 +15,9 @@ use crate::mcp::symbols::{
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
+use crate::sandbox::ssh::posix_shell_quote;
 use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole, SessionStore};
-use crate::util::format_unix_datetime;
+use crate::util::{format_unix_datetime, truncate_chars};
 use crate::validate::validate_no_control_chars;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
@@ -38,6 +39,77 @@ const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
 /// long compilations are expected to run as background jobs polled via
 /// `sandbox_job_status`, so this cap only guards against runaway processes.
 const MAX_SANDBOX_EXEC_TIMEOUT_SEC: u64 = 3600;
+
+fn is_shell_binary(token: &str) -> bool {
+    let base = Path::new(token)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(token);
+    matches!(base, "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh")
+}
+
+fn is_shell_c_flag(flag: &str) -> bool {
+    let Some(rest) = flag.strip_prefix('-') else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.ends_with('c')
+        && rest[..rest.len() - 1]
+            .chars()
+            .all(|c| matches!(c, 'e' | 'u' | 'x' | 'l' | 'i' | 's' | 'f' | 'v'))
+}
+
+fn format_shell_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '=' | '@' | '+' | ',')
+        })
+    {
+        arg.to_string()
+    } else {
+        posix_shell_quote(arg)
+    }
+}
+
+/// Format a `sandbox_exec` argv for human-readable permission prompts: unwrap
+/// common `sh -c "..."` / `bash -c "..."` wrappers so the actual script stands
+/// out cleanly without nested JSON/shell quoting, while quoting direct argvs.
+fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, String) {
+    let env_base = argv.first().and_then(|s| Path::new(s).file_name()).and_then(|s| s.to_str());
+    let shell_script = if argv.len() == 3 && is_shell_binary(&argv[0]) && is_shell_c_flag(&argv[1]) {
+        Some((format!("{} {}", argv[0], argv[1]), argv[2].trim()))
+    } else if argv.len() == 4
+        && env_base == Some("env")
+        && is_shell_binary(&argv[1])
+        && is_shell_c_flag(&argv[2])
+    {
+        Some((format!("{} {} {}", argv[0], argv[1], argv[2]), argv[3].trim()))
+    } else {
+        None
+    };
+
+    if let Some((shell_label, script)) = shell_script {
+        let display = if script.is_empty() {
+            "(empty command)".to_string()
+        } else {
+            script.to_string()
+        };
+        let summary = display
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("(empty command)")
+            .to_string();
+        return (summary, Some(shell_label), display);
+    }
+
+    let formatted = argv
+        .iter()
+        .map(|a| format_shell_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (formatted.clone(), None, formatted)
+}
 
 #[derive(Debug, Clone)]
 pub struct ToolDescriptor {
@@ -770,19 +842,23 @@ impl ToolRegistry {
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| ".".to_string());
-            let preview = format!(
-                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display}\nargv: {:?}\ntimeout: {timeout_sec}s",
-                parsed.argv
-            );
+            let (title_summary, shell_label, display_command) =
+                format_sandbox_exec_preview(&parsed.argv);
+            let clean_summary = truncate_chars(&sanitize_single_line(&title_summary), 100);
+            let preview = match shell_label {
+                Some(shell) => format!(
+                    "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
+                ),
+                None => format!(
+                    "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
+                ),
+            };
 
             let decision = self
                 .permission_gate
                 .request_approval(McpApprovalRequest {
                     tool_name: "sandbox_exec".to_string(),
-                    title: format!(
-                        "Run in sandbox '{sandbox_name}' ({driver_str}): {}",
-                        parsed.argv.join(" ")
-                    ),
+                    title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
                     preview,
                 })
                 .await;

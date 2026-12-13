@@ -591,3 +591,96 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
         "got: {repeat_cancel}"
     );
 }
+
+#[tokio::test]
+async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+    };
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct CapturingDenyGate {
+        captured: Mutex<Vec<McpApprovalRequest>>,
+    }
+
+    impl McpPermissionGate for CapturingDenyGate {
+        fn request_approval<'a>(
+            &'a self,
+            req: McpApprovalRequest,
+        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
+            self.captured.lock().unwrap().push(req);
+            Box::pin(async { McpApprovalDecision::Denied("captured".into()) })
+        }
+    }
+
+    let (_dir, repo) = init_git_dir();
+    let cfg = Arc::new(SandboxConfig {
+        description: None,
+        driver: SandboxDriverKind::Local,
+        image: None,
+        container: None,
+        mount: SandboxMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let gate = Arc::new(CapturingDenyGate {
+        captured: Mutex::new(Vec::new()),
+    });
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo.clone(),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: gate.clone(),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local".into(),
+                cfg,
+                repo,
+                Arc::new(RefRepoRegistry::default()),
+            ))),
+            ..Default::default()
+        },
+    ));
+
+    let _ = reg
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "argv": ["/bin/sh", "-c", "make -j4 && cargo test"] }),
+        )
+        .await;
+    let _ = reg
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "argv": ["cargo", "test", "--locked", "foo bar"] }),
+        )
+        .await;
+
+    let captured = gate.captured.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+
+    assert!(captured[0].title.contains("make -j4 && cargo test"), "title: {}", captured[0].title);
+    assert!(!captured[0].title.contains("/bin/sh"), "title: {}", captured[0].title);
+    assert!(captured[0].preview.contains("shell: /bin/sh -c"), "preview: {}", captured[0].preview);
+    assert!(
+        captured[0]
+            .preview
+            .contains("command:\nmake -j4 && cargo test"),
+        "preview: {}",
+        captured[0].preview
+    );
+    assert!(!captured[0].preview.contains("[\"/bin/sh\""));
+
+    assert!(
+        captured[1]
+            .preview
+            .contains("command: cargo test --locked 'foo bar'"),
+        "preview: {}",
+        captured[1].preview
+    );
+    assert!(!captured[1].preview.contains("shell:"));
+}

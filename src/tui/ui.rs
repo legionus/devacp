@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::config::MessageFormat;
-use crate::sanitize::sanitize_single_line;
+use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 #[cfg(test)]
 pub use crate::status_bar::format_compact_tokens;
@@ -818,7 +818,11 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let Some(modal) = &app.modal else { return };
     match modal {
         ActiveModal::Permission { req, selected, .. } => {
-            let popup = centered_rect(72, 55, area);
+            let has_multiline_preview = matches!(
+                req.tool_call.raw_input.as_ref(),
+                Some(serde_json::Value::String(s)) if s.contains('\n')
+            );
+            let popup = centered_rect(76, if has_multiline_preview { 72 } else { 55 }, area);
             let perm_color = theme.modal_permission.color();
             let inner = render_panel(
                 frame,
@@ -828,9 +832,10 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 perm_color,
             );
 
+            let opts_height = (req.options.len() as u16).clamp(2, 6);
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Min(4), Constraint::Length(6)])
+                .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
                 .split(inner);
 
             let title = req
@@ -839,30 +844,60 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .as_deref()
                 .unwrap_or("Tool execution");
             let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
-            let input_str = req
-                .tool_call
-                .raw_input
-                .as_ref()
-                .map(compact_json_preview)
-                .unwrap_or_else(|| "(no parameters)".to_string());
 
-            let info = Paragraph::new(vec![
+            let mut info_lines = vec![
                 Line::from(Span::styled(
                     format!("Tool: {title} [{kind}]"),
                     fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD),
                 )),
                 Line::default(),
-                Line::from(Span::styled(
-                    format!("Input: {input_str}"),
-                    fg_style(theme.tool_output.color()),
-                )),
-                Line::default(),
-                Line::from(Span::styled(
-                    "Choose with Up/Down + Enter (or 1..9, Esc=cancel):",
-                    fg_style(theme.system_text.color()),
-                )),
-            ])
-            .wrap(Wrap { trim: false });
+            ];
+            match req.tool_call.raw_input.as_ref() {
+                Some(serde_json::Value::String(text)) => {
+                    let clean = sanitize_terminal_text(text);
+                    let bounded = truncate_chars(clean.trim_end(), 1200);
+                    let mut raw_lines: Vec<&str> = bounded.lines().collect();
+                    let line_truncated = raw_lines.len() > 16;
+                    if line_truncated {
+                        raw_lines.truncate(16);
+                    }
+                    if raw_lines.is_empty() {
+                        info_lines.push(Line::from(Span::styled(
+                            "Input: (no parameters)",
+                            fg_style(theme.tool_output.color()),
+                        )));
+                    } else {
+                        for line in raw_lines {
+                            info_lines.push(Line::from(Span::styled(
+                                line.to_string(),
+                                fg_style(theme.tool_output.color()),
+                            )));
+                        }
+                        if line_truncated {
+                            info_lines.push(Line::from(Span::styled(
+                                "...",
+                                fg_style(theme.tool_output.color()),
+                            )));
+                        }
+                    }
+                }
+                other => {
+                    let input_str = other
+                        .map(compact_json_preview)
+                        .unwrap_or_else(|| "(no parameters)".to_string());
+                    info_lines.push(Line::from(Span::styled(
+                        format!("Input: {input_str}"),
+                        fg_style(theme.tool_output.color()),
+                    )));
+                }
+            }
+            info_lines.push(Line::default());
+            info_lines.push(Line::from(Span::styled(
+                "Choose with Up/Down + Enter (or 1..9, Esc=cancel):",
+                fg_style(theme.system_text.color()),
+            )));
+
+            let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
             frame.render_widget(info, chunks[0]);
 
             let list_items: Vec<ListItem> = req
