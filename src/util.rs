@@ -24,7 +24,6 @@ fn hex_nibble(v: u8) -> char {
 }
 
 /// Compute standard FIPS 180-4 SHA-256 digest encoded as 64 lowercase hex chars.
-#[allow(dead_code)]
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

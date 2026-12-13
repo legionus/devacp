@@ -15,7 +15,7 @@ fn start_args_keep_detached_run_and_sleep_infinity() {
         ..Default::default()
     };
 
-    let args = build_start_args("devacp-env-test", &cfg, &repo, &RefRepoRegistry::default())
+    let args = build_start_args("devacp-env-test", &cfg, &repo, &RefRepoRegistry::default(), None)
         .unwrap();
     // The container must stay detached (`-d`) so `start_container` can check
     // startup errors immediately; liveness is tracked by the `podman wait`
@@ -63,4 +63,52 @@ fn missing_container_error_detection() {
     // Unrelated errors must not trigger recreation.
     assert!(!is_missing_container_error("permission denied while connecting to podman socket"));
     assert!(!is_missing_container_error("command terminated with non-zero exit code"));
+}
+
+#[test]
+fn prepared_image_tag_and_containerfile_and_image_override() {
+    use crate::sandbox::SandboxShell;
+
+    let sh = SandboxShell::default_posix();
+    let bash = SandboxShell::parse_str("/bin/bash -ec").unwrap();
+    let cmds = vec![
+        "dnf install -y flex bison".to_string(),
+        "echo \"ok\"\nprintf 'done'".to_string(),
+    ];
+
+    let tag1 = prepared_image_tag("sha256:aaa", &sh, &cmds);
+    let tag2 = prepared_image_tag("sha256:aaa", &sh, &cmds);
+    assert_eq!(tag1, tag2);
+    assert!(tag1.starts_with("localhost/devacp-prepared:"));
+    assert_eq!(tag1.len(), "localhost/devacp-prepared:".len() + 16);
+
+    // Tag changes when base image id, shell, or command list changes.
+    assert_ne!(tag1, prepared_image_tag("sha256:bbb", &sh, &cmds));
+    assert_ne!(tag1, prepared_image_tag("sha256:aaa", &bash, &cmds));
+    assert_ne!(tag1, prepared_image_tag("sha256:aaa", &sh, &cmds[..1]));
+
+    let cf = render_prepare_containerfile("fedora:41", &bash, &cmds).unwrap();
+    assert!(cf.starts_with("FROM fedora:41\nLABEL devacp.prepared=\"true\"\n"));
+    assert!(
+        cf.contains("RUN [\"/bin/bash\",\"-ec\",\"dnf install -y flex bison\"]\n"),
+        "got:\n{cf}"
+    );
+    assert!(
+        cf.contains("RUN [\"/bin/bash\",\"-ec\",\"echo \\\"ok\\\"\\nprintf 'done'\"]\n"),
+        "got:\n{cf}"
+    );
+
+    // image_override keeps `--network none` and swaps only the final image token.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("fedora:41".into()),
+        network: Some("none".into()),
+        ..Default::default()
+    };
+    let args = build_start_args("c1", &cfg, &repo, &RefRepoRegistry::default(), Some(&tag1)).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--network", "none"]));
+    assert!(args.contains(&tag1));
+    assert!(!args.contains(&"fedora:41".to_string()));
 }

@@ -141,7 +141,8 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
     });
     cfg.env.insert("LLVM".into(), "1".into());
 
-    let start_args = podman::build_start_args("devacp-env-test", &cfg, &repo, &refs).unwrap();
+    let start_args =
+        podman::build_start_args("devacp-env-test", &cfg, &repo, &refs, None).unwrap();
     assert!(start_args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(
         start_args
@@ -396,6 +397,7 @@ fn isolates_effective_build_dir_per_linked_git_worktree() {
         &cfg,
         &wt_repo,
         &RefRepoRegistry::default(),
+        None,
     )
     .unwrap();
     assert!(podman_args.contains(&format!("{}:/build:rw", expected_wt_build.display())));

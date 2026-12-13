@@ -211,7 +211,6 @@ pub struct SandboxShell {
 }
 
 impl SandboxShell {
-    #[allow(dead_code)]
     pub fn default_posix() -> Self {
         Self {
             program: "/bin/sh".to_string(),
@@ -248,7 +247,6 @@ impl SandboxShell {
         })
     }
 
-    #[allow(dead_code)]
     pub fn argv_for_command(&self, cmd: &str) -> Vec<String> {
         let mut argv = Vec::with_capacity(2 + self.args.len());
         argv.push(self.program.clone());
@@ -386,7 +384,6 @@ impl Default for SandboxConfig {
 
 impl SandboxConfig {
     /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
-    #[allow(dead_code)]
     pub fn effective_shell(&self) -> SandboxShell {
         self.sandbox_shell
             .clone()
@@ -769,6 +766,63 @@ impl SandboxSession {
         }
     }
 
+    async fn run_prepare_commands(&self, container_name: Option<&str>) -> Result<()> {
+        if self.config.sandbox_prepare.is_empty() {
+            return Ok(());
+        }
+        let shell = self.config.effective_shell();
+        let timeout = Duration::from_secs(self.config.prepare_timeout_sec.clamp(1, 3600));
+        for (idx, cmd_str) in self.config.sandbox_prepare.iter().enumerate() {
+            let argv = shell.argv_for_command(cmd_str);
+            let req = ExecRequest {
+                argv: &argv,
+                rel_cwd: None,
+                timeout,
+                max_output_bytes: 64 * 1024,
+            };
+            let out = match (self.config.driver, container_name) {
+                (SandboxDriverKind::Podman, Some(cname)) => {
+                    podman::exec(cname, &self.config, None, req).await?
+                }
+                (SandboxDriverKind::Ssh, _) => ssh::exec(&self.config, None, req).await?,
+                (SandboxDriverKind::Local, _) => {
+                    return Err(anyhow!(
+                        "sandbox_prepare is not allowed on local sandbox '{}'",
+                        self.name
+                    ));
+                }
+                (SandboxDriverKind::Podman, None) => {
+                    return Err(anyhow!(
+                        "Missing container name while preparing Podman sandbox '{}'",
+                        self.name
+                    ));
+                }
+            };
+            if out.timed_out {
+                return Err(anyhow!(
+                    "sandbox_prepare step {} in '{}' timed out after {}s",
+                    idx + 1,
+                    self.name,
+                    timeout.as_secs()
+                ));
+            }
+            if out.exit_code != Some(0) {
+                let detail = if out.stderr.trim().is_empty() {
+                    out.stdout.trim()
+                } else {
+                    out.stderr.trim()
+                };
+                return Err(anyhow!(
+                    "sandbox_prepare step {} in '{}' failed (code {:?}): {detail}",
+                    idx + 1,
+                    self.name,
+                    out.exit_code
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn ensure_started(&mut self) -> Result<()> {
         // A dead owned container (watcher already fired) must be recreated
         // transparently instead of failing every exec with podman exit 125.
@@ -784,28 +838,79 @@ impl SandboxSession {
         }
 
         match self.config.driver {
-            SandboxDriverKind::Local | SandboxDriverKind::Ssh => {
+            SandboxDriverKind::Local => {
+                if !self.config.sandbox_prepare.is_empty() {
+                    return Err(anyhow!(
+                        "sandbox_prepare is not allowed on local sandbox '{}'",
+                        self.name
+                    ));
+                }
+                self.state = SandboxState::Ready;
+                self.live_state.store(SandboxLiveState::Active);
+            }
+            SandboxDriverKind::Ssh => {
+                if !self.config.sandbox_prepare.is_empty() {
+                    self.live_state.store(SandboxLiveState::Starting);
+                    if let Err(err) = self.run_prepare_commands(None).await {
+                        self.live_state.store(SandboxLiveState::Idle);
+                        return Err(err);
+                    }
+                }
                 self.state = SandboxState::Ready;
                 self.live_state.store(SandboxLiveState::Active);
             }
             SandboxDriverKind::Podman => {
-                if let Some(existing) = self.config.container.as_ref() {
+                if let Some(existing) = self.config.container.clone() {
+                    if !self.config.sandbox_prepare.is_empty() {
+                        self.live_state.store(SandboxLiveState::Starting);
+                        if !podman::container_running(&existing).await {
+                            self.live_state.store(SandboxLiveState::Idle);
+                            return Err(anyhow!(
+                                "Podman container '{existing}' for environment '{}' is not running",
+                                self.name
+                            ));
+                        }
+                        if let Err(err) = self.run_prepare_commands(Some(&existing)).await {
+                            self.live_state.store(SandboxLiveState::Idle);
+                            return Err(err);
+                        }
+                    }
                     self.state = SandboxState::PodmanRunning {
-                        container_name: existing.clone(),
+                        container_name: existing,
                         owned: false,
                     };
                     self.live_state.store(SandboxLiveState::Active);
                 } else {
                     self.live_state.store(SandboxLiveState::Starting);
+                    let image_override =
+                        if !self.config.sandbox_prepare.is_empty() && self.config.commit_changes {
+                            match podman::ensure_prepared_image(&self.config).await {
+                                Ok(tag) => Some(tag),
+                                Err(err) => {
+                                    self.live_state.store(SandboxLiveState::Idle);
+                                    return Err(err);
+                                }
+                            }
+                        } else {
+                            None
+                        };
                     let container_name = format!("devacp-sandbox-{}", Uuid::new_v4());
                     if let Err(err) = podman::start_container(
                         &container_name,
                         &self.config,
                         &self.repo,
                         &self.refs,
+                        image_override.as_deref(),
                     )
                     .await
                     {
+                        self.live_state.store(SandboxLiveState::Idle);
+                        return Err(err);
+                    }
+                    if image_override.is_none()
+                        && let Err(err) = self.run_prepare_commands(Some(&container_name)).await
+                    {
+                        podman::stop_container(&container_name).await;
                         self.live_state.store(SandboxLiveState::Idle);
                         return Err(err);
                     }

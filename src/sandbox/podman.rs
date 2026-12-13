@@ -2,18 +2,170 @@
 
 //! Podman container build and test environment driver.
 
-use crate::sandbox::{SandboxConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded};
+use crate::sandbox::{
+    ExecOutput, ExecRequest, SandboxConfig, SandboxShell, resolve_effective_build_dir,
+    run_command_bounded,
+};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::util::sha256_hex;
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
+use uuid::Uuid;
 
 const CONTAINER_WORKDIR: &str = "/work";
 const CONTAINER_BUILD_DIR: &str = "/build";
+
+struct TempPrepareDir(PathBuf);
+
+impl Drop for TempPrepareDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Compute a deterministic image tag `localhost/devacp-prepared:<hash16>` from
+/// the base image id, effective shell, and `sandbox_prepare` commands.
+pub(crate) fn prepared_image_tag(
+    base_image_id: &str,
+    shell: &SandboxShell,
+    commands: &[String],
+) -> String {
+    let mut payload = Vec::new();
+    let push_str = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
+    push_str(&mut payload, base_image_id);
+    push_str(&mut payload, &shell.program);
+    payload.extend_from_slice(&(shell.args.len() as u64).to_le_bytes());
+    for arg in &shell.args {
+        push_str(&mut payload, arg);
+    }
+    payload.extend_from_slice(&(commands.len() as u64).to_le_bytes());
+    for cmd in commands {
+        push_str(&mut payload, cmd);
+    }
+    let digest = sha256_hex(&payload);
+    format!("localhost/devacp-prepared:{}", &digest[..16])
+}
+
+/// Render a minimal Containerfile that runs each `sandbox_prepare` step via
+/// the configured `SandboxShell` using JSON exec-form `RUN [...]` instructions.
+pub(crate) fn render_prepare_containerfile(
+    base_image: &str,
+    shell: &SandboxShell,
+    commands: &[String],
+) -> Result<String> {
+    let mut out = format!("FROM {base_image}\nLABEL devacp.prepared=\"true\"\n");
+    for cmd in commands {
+        let argv = shell.argv_for_command(cmd);
+        let json_argv = serde_json::to_string(&argv)
+            .context("Failed to serialize sandbox_prepare command for Containerfile")?;
+        out.push_str("RUN ");
+        out.push_str(&json_argv);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+pub(crate) async fn inspect_image_id(image: &str) -> Result<String> {
+    let mut cmd = Command::new("podman");
+    cmd.args(["image", "inspect", "--format", "{{.Id}}", "--", image]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(30), 16 * 1024).await?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to inspect Podman base image '{image}' (ensure it is pulled locally): {}",
+            out.stderr.trim()
+        ));
+    }
+    let id = out.stdout.trim().to_string();
+    if id.is_empty() {
+        return Err(anyhow!("Podman returned empty image id for '{image}'"));
+    }
+    Ok(id)
+}
+
+pub(crate) async fn image_exists(tag: &str) -> bool {
+    let mut cmd = Command::new("podman");
+    cmd.args(["image", "exists", "--", tag])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    run_command_bounded(&mut cmd, Duration::from_secs(15), 1024)
+        .await
+        .is_ok_and(|o| o.exit_code == Some(0))
+}
+
+/// Ensure a cached prepared Podman image exists for `(cfg.image, cfg.sandbox_shell,
+/// cfg.sandbox_prepare)` and return its `localhost/devacp-prepared:<hash>` tag.
+pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String> {
+    let base_image = cfg
+        .image
+        .as_deref()
+        .ok_or_else(|| anyhow!("Podman environment requires an image"))?;
+    let shell = cfg.effective_shell();
+    let base_id = inspect_image_id(base_image).await?;
+    let tag = prepared_image_tag(&base_id, &shell, &cfg.sandbox_prepare);
+    if image_exists(&tag).await {
+        return Ok(tag);
+    }
+
+    let build_dir = std::env::temp_dir().join(format!("devacp-prepare-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&build_dir).with_context(|| {
+        format!(
+            "Failed to create temporary Containerfile directory '{}'",
+            build_dir.display()
+        )
+    })?;
+    let _guard = TempPrepareDir(build_dir.clone());
+    let containerfile_path = build_dir.join("Containerfile");
+    let contents = render_prepare_containerfile(base_image, &shell, &cfg.sandbox_prepare)?;
+    std::fs::write(&containerfile_path, contents).with_context(|| {
+        format!(
+            "Failed to write temporary Containerfile '{}'",
+            containerfile_path.display()
+        )
+    })?;
+
+    let total_timeout_sec = cfg
+        .prepare_timeout_sec
+        .clamp(1, 3600)
+        .saturating_mul(cfg.sandbox_prepare.len().max(1) as u64)
+        .min(3600);
+    let mut cmd = Command::new("podman");
+    cmd.args([
+        "build",
+        "-t",
+        &tag,
+        "-f",
+        &containerfile_path.to_string_lossy(),
+        &build_dir.to_string_lossy(),
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(total_timeout_sec), 64 * 1024)
+        .await?;
+    if out.timed_out {
+        return Err(anyhow!(
+            "Timed out after {total_timeout_sec}s preparing Podman image '{tag}' from '{base_image}'"
+        ));
+    }
+    if out.exit_code != Some(0) {
+        let detail = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
+        } else {
+            out.stderr.trim()
+        };
+        return Err(anyhow!(
+            "Failed to build prepared Podman image '{tag}' from '{base_image}' (code {:?}): {detail}",
+            out.exit_code
+        ));
+    }
+    Ok(tag)
+}
 
 /// Build `podman run -d ...` arguments for starting a clean build/test container.
 pub(crate) fn build_start_args(
@@ -21,10 +173,10 @@ pub(crate) fn build_start_args(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
+    image_override: Option<&str>,
 ) -> Result<Vec<String>> {
-    let image = cfg
-        .image
-        .as_deref()
+    let image = image_override
+        .or(cfg.image.as_deref())
         .ok_or_else(|| anyhow!("Podman environment requires an image"))?;
     let network = cfg.network.as_deref().unwrap_or("none");
 
@@ -146,6 +298,7 @@ pub(crate) async fn start_container(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
+    image_override: Option<&str>,
 ) -> Result<()> {
     if repo.is_worktree
         && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
@@ -157,7 +310,7 @@ pub(crate) async fn start_container(
             )
         })?;
     }
-    let args = build_start_args(container_name, cfg, repo, refs)?;
+    let args = build_start_args(container_name, cfg, repo, refs, image_override)?;
     let mut cmd = Command::new("podman");
     cmd.args(&args);
     let out = run_command_bounded(&mut cmd, Duration::from_secs(60), 64 * 1024).await?;
