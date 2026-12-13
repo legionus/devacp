@@ -706,3 +706,166 @@ fn slash_matcher_rebuild_includes_agent_modes_and_models() {
     assert!(names.contains(&"/mode".to_string()), "Missing /mode in {names:?}");
     assert!(names.contains(&"/model".to_string()), "Missing /model in {names:?}");
 }
+
+#[test]
+fn coalesces_sandbox_job_status_polls_per_job_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+        meta: None,
+    };
+    let mut app = AppState::new(
+        repo,
+        "test".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    // Poll 1 completes with running status output.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-1".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("mcp".into()),
+        status: Some("in_progress".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+    });
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "tc-1".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("job_id=job-1-aaaa | status=running".into()),
+    });
+
+    // Intervening thought block does not break coalescing within the same turn.
+    app.apply_session_update(SessionUpdate::AgentThoughtChunk("waiting...".into()));
+
+    // Poll 2 arrives as pending (no output yet): coalesces into poll 1 and preserves
+    // previous output until poll 2 produces new output.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-2".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("mcp".into()),
+        status: Some("pending".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+    });
+    assert_eq!(app.items.len(), 2);
+    match &app.items[0] {
+        ChatItem::ToolCallBlock {
+            id,
+            title,
+            status,
+            output_preview,
+            ..
+        } => {
+            assert_eq!(id, "tc-2");
+            assert_eq!(title, "devacp-repo_sandbox_job_status (×2)");
+            assert_eq!(status, "pending");
+            assert_eq!(
+                output_preview.as_deref(),
+                Some("job_id=job-1-aaaa | status=running")
+            );
+        }
+        other => panic!("expected ToolCallBlock, got {other:?}"),
+    }
+
+    // Poll 2 finishes and writes new output.
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "tc-2".into(),
+        title: Some("devacp-repo_sandbox_job_status".into()),
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("job_id=job-1-aaaa | status=finished | exit_code=0".into()),
+    });
+    assert_eq!(app.items.len(), 2);
+    match &app.items[0] {
+        ChatItem::ToolCallBlock {
+            title,
+            status,
+            output_preview,
+            ..
+        } => {
+            assert_eq!(title, "devacp-repo_sandbox_job_status (×2)");
+            assert_eq!(status, "completed");
+            assert_eq!(
+                output_preview.as_deref(),
+                Some("job_id=job-1-aaaa | status=finished | exit_code=0")
+            );
+        }
+        other => panic!("expected ToolCallBlock, got {other:?}"),
+    }
+
+    // Poll 3 starts without raw_input (delayed input delivered in ToolCallUpdate),
+    // and is currently selected before being merged away.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-3".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: None,
+        status: Some("pending".into()),
+        raw_input: None,
+        raw_output: None,
+    });
+    assert_eq!(app.items.len(), 3);
+    app.selected_message_key = Some(-3); // points at tc-3 (index 2)
+
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "tc-3".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+        text_content: Some("job_id=job-1-aaaa | status=finished | exit_code=0".into()),
+    });
+    assert_eq!(app.items.len(), 2);
+    assert_eq!(app.selected_message_key, Some(-1)); // re-mapped to index 0
+    match &app.items[0] {
+        ChatItem::ToolCallBlock { title, .. } => {
+            assert_eq!(title, "devacp-repo_sandbox_job_status (×3)");
+        }
+        other => panic!("expected ToolCallBlock, got {other:?}"),
+    }
+
+    // A different job_id gets its own ToolCallBlock.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-4".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("mcp".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-2-bbbb"})),
+        raw_output: None,
+    });
+    assert_eq!(app.items.len(), 3);
+
+    // Flushing + starting a new turn must NOT coalesce into the previous turn's block.
+    app.flushed_item_count = app.items.len();
+    app.items.push(ChatItem::user("next turn".into()));
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-5".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("mcp".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+    });
+    assert_eq!(app.items.len(), 5);
+}

@@ -1593,6 +1593,46 @@ impl AppState {
         }
     }
 
+    fn find_coalesceable_job_status_idx(&self, before_idx: usize, job_id: &str) -> Option<usize> {
+        let floor = self.flushed_item_count.max(before_idx.saturating_sub(64));
+        for idx in (floor..before_idx).rev() {
+            match &self.items[idx] {
+                ChatItem::UserMessage { .. } => break,
+                ChatItem::ToolCallBlock {
+                    title,
+                    input_preview,
+                    output_preview,
+                    ..
+                } if is_sandbox_job_status_title(title)
+                    && extract_sandbox_job_id(
+                        input_preview.as_deref(),
+                        output_preview.as_deref(),
+                    )
+                    .as_deref()
+                        == Some(job_id) =>
+                {
+                    return Some(idx);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn adjust_selection_after_remove(&mut self, removed_idx: usize, merged_into_idx: usize) {
+        let Some(key) = self.selected_message_key else {
+            return;
+        };
+        if key == -((removed_idx + 1) as i64) {
+            self.selected_message_key = Some(-((merged_into_idx + 1) as i64));
+        } else if key < 0 {
+            let idx = (-key - 1) as usize;
+            if idx > removed_idx {
+                self.selected_message_key = Some(-(idx as i64));
+            }
+        }
+    }
+
     fn upsert_tool_call(
         &mut self,
         id: String,
@@ -1607,20 +1647,27 @@ impl AppState {
         // a large resident window; if not found in the tail, push a new block.
         const TOOL_SCAN_TAIL: usize = 64;
         let start = self.items.len().saturating_sub(TOOL_SCAN_TAIL);
-        for (idx, item) in self.items.iter_mut().enumerate().rev().take_while(|(i, _)| i >= &start) {
-            if let ChatItem::ToolCallBlock {
-                id: existing_id,
-                title: existing_title,
-                kind: existing_kind,
-                status: existing_status,
-                input_preview: existing_in,
-                output_preview: existing_out,
-                seq: _,
-            } = item
-                && *existing_id == id
-            {
+        for idx in (start..self.items.len()).rev() {
+            let merge_job_id = {
+                let ChatItem::ToolCallBlock {
+                    id: existing_id,
+                    title: existing_title,
+                    kind: existing_kind,
+                    status: existing_status,
+                    input_preview: existing_in,
+                    output_preview: existing_out,
+                    seq: _,
+                } = &mut self.items[idx]
+                else {
+                    continue;
+                };
+                if *existing_id != id {
+                    continue;
+                }
                 if let Some(t) = title {
-                    *existing_title = t;
+                    let (_, existing_polls) = parse_poll_title(existing_title);
+                    let (new_base, _) = parse_poll_title(&t);
+                    *existing_title = format_poll_title(new_base, existing_polls);
                 }
                 if kind.is_some() {
                     *existing_kind = kind;
@@ -1634,10 +1681,99 @@ impl AppState {
                 if output_preview.is_some() {
                     *existing_out = output_preview;
                 }
-                self.transcript_cache.invalidate_item(idx);
+                if idx >= self.flushed_item_count && is_sandbox_job_status_title(existing_title) {
+                    extract_sandbox_job_id(existing_in.as_deref(), existing_out.as_deref())
+                } else {
+                    None
+                }
+            };
+
+            if let Some(job_id) = merge_job_id
+                && let Some(prev_idx) = self.find_coalesceable_job_status_idx(idx, &job_id)
+                && let ChatItem::ToolCallBlock {
+                    id: cur_id,
+                    title: cur_title,
+                    kind: cur_kind,
+                    status: cur_status,
+                    input_preview: cur_in,
+                    output_preview: cur_out,
+                    ..
+                } = self.items.remove(idx)
+            {
+                self.adjust_selection_after_remove(idx, prev_idx);
+                if let ChatItem::ToolCallBlock {
+                    id: prev_id,
+                    title: prev_title,
+                    kind: prev_kind,
+                    status: prev_status,
+                    input_preview: prev_in,
+                    output_preview: prev_out,
+                    ..
+                } = &mut self.items[prev_idx]
+                {
+                    let (_, prev_polls) = parse_poll_title(prev_title);
+                    let (cur_base, cur_polls) = parse_poll_title(&cur_title);
+                    *prev_id = cur_id;
+                    *prev_title =
+                        format_poll_title(cur_base, prev_polls.saturating_add(cur_polls));
+                    if cur_kind.is_some() {
+                        *prev_kind = cur_kind;
+                    }
+                    *prev_status = cur_status;
+                    if cur_in.is_some() {
+                        *prev_in = cur_in;
+                    }
+                    if cur_out.is_some() {
+                        *prev_out = cur_out;
+                    }
+                }
+                self.transcript_cache.invalidate_all();
                 return;
             }
+
+            self.transcript_cache.invalidate_item(idx);
+            return;
         }
+
+        if title.as_deref().is_some_and(is_sandbox_job_status_title)
+            && let Some(job_id) =
+                extract_sandbox_job_id(input_preview.as_deref(), output_preview.as_deref())
+            && let Some(prev_idx) = self.find_coalesceable_job_status_idx(self.items.len(), &job_id)
+        {
+            if let ChatItem::ToolCallBlock {
+                id: existing_id,
+                title: existing_title,
+                kind: existing_kind,
+                status: existing_status,
+                input_preview: existing_in,
+                output_preview: existing_out,
+                ..
+            } = &mut self.items[prev_idx]
+            {
+                let (prev_base, prev_polls) = parse_poll_title(existing_title);
+                let new_base = title
+                    .as_deref()
+                    .map(|t| parse_poll_title(t).0)
+                    .unwrap_or(prev_base);
+                *existing_id = id;
+                *existing_title = format_poll_title(new_base, prev_polls.saturating_add(1));
+                if kind.is_some() {
+                    *existing_kind = kind;
+                }
+                if let Some(s) = status {
+                    *existing_status = s;
+                }
+                if input_preview.is_some() {
+                    *existing_in = input_preview;
+                }
+                if output_preview.is_some() {
+                    *existing_out = output_preview;
+                }
+            }
+            self.transcript_cache.invalidate_item(prev_idx);
+            return;
+        }
+
         self.items.push(ChatItem::ToolCallBlock {
             seq: None,
             id,
@@ -1648,6 +1784,66 @@ impl AppState {
             output_preview,
         });
     }
+}
+
+fn parse_poll_title(title: &str) -> (&str, u32) {
+    if let Some(before_paren) = title.strip_suffix(')')
+        && let Some((base, num)) = before_paren.rsplit_once(" (×")
+        && let Ok(n) = num.parse::<u32>()
+        && n >= 2
+    {
+        return (base, n);
+    }
+    (title, 1)
+}
+
+fn format_poll_title(base: &str, polls: u32) -> String {
+    if polls <= 1 {
+        base.to_string()
+    } else {
+        format!("{base} (×{polls})")
+    }
+}
+
+fn is_sandbox_job_status_title(title: &str) -> bool {
+    let (base, _) = parse_poll_title(title);
+    let base = base.trim();
+    base == "sandbox_job_status"
+        || [
+            "_sandbox_job_status",
+            "/sandbox_job_status",
+            ":sandbox_job_status",
+            ".sandbox_job_status",
+            " sandbox_job_status",
+        ]
+        .iter()
+        .any(|suf| base.ends_with(suf))
+}
+
+fn extract_sandbox_job_id(
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
+) -> Option<String> {
+    if let Some(inp) = input_preview
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(inp)
+        && let Some(Value::String(id)) = map.get("job_id")
+        && !id.is_empty()
+    {
+        return Some(id.clone());
+    }
+    for text in [input_preview, output_preview].into_iter().flatten() {
+        if let Some((_, rest)) = text.split_once("job_id=") {
+            let trimmed = rest.trim_start_matches(['\'', '"']);
+            let id: String = trimmed
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 pub fn compact_json_preview(val: &Value) -> String {
