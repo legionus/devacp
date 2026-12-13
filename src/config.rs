@@ -933,6 +933,7 @@ impl AppConfig {
         Ok((name.to_string(), preset))
     }
 
+    #[cfg(test)]
     pub fn resolve_sandbox(&self, cli_sandbox: Option<&str>) -> Result<Option<(String, Arc<SandboxConfig>)>> {
         resolve_sandbox_for_repo(
             &self.sandboxes,
@@ -943,12 +944,10 @@ impl AppConfig {
         )
     }
 
-    #[allow(dead_code)]
     pub fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {
         match_project_in(&self.projects, repo)
     }
 
-    #[allow(dead_code)]
     pub fn resolve_effective_sandbox(
         &self,
         cli_sandbox: Option<&str>,
@@ -963,7 +962,6 @@ impl AppConfig {
         )
     }
 
-    #[allow(dead_code)]
     pub fn resolve_effective_refs(
         &self,
         repo: Option<&RepoContext>,
@@ -1048,7 +1046,6 @@ pub fn resolve_sandbox_for_repo(
 
 /// Build the read-only reference registry merging base `[refs.*]`, any matching
 /// project's `refs`, and `--ref` CLI overrides.
-#[allow(dead_code)]
 pub fn resolve_refs_for_repo(
     base_refs: &BTreeMap<String, RefRepoConfig>,
     projects: &BTreeMap<String, ProjectConfig>,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::client::AcpEvent;
-use crate::config::SessionsConfig;
+use crate::config::{SessionsConfig, match_project_in};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sandbox::{SandboxConfig, SandboxDriverKind};
@@ -422,6 +422,7 @@ pub(crate) async fn switch_sandbox_preset(
     use crate::tui::index::AppView;
 
     let normalized = target.map(str::trim).filter(|s| !s.is_empty());
+    let matched_project = match_project_in(&runtime_mgr.project_defaults.projects, &app.repo);
     let next_cfg = match normalized {
         Some(name) => {
             let Some(cfg) = sandboxes.get(name) else {
@@ -436,7 +437,32 @@ pub(crate) async fn switch_sandbox_preset(
                 );
                 return;
             };
-            Some((name.to_string(), Arc::new(cfg.clone())))
+            let effective = if cfg.driver != SandboxDriverKind::Local
+                && let Some((_, proj)) = matched_project
+            {
+                match cfg.with_prepare_overrides(
+                    name,
+                    &proj.sandbox_prepare,
+                    proj.sandbox_shell.as_ref(),
+                    proj.commit_changes,
+                    proj.prepare_timeout_sec,
+                ) {
+                    Ok(merged) => merged,
+                    Err(err) => {
+                        report_agent_switch_msg(
+                            app,
+                            format!(
+                                "Failed to apply project sandbox overrides: {}",
+                                sanitize_single_line(&format!("{err:#}"))
+                            ),
+                        );
+                        return;
+                    }
+                }
+            } else {
+                cfg.clone()
+            };
+            Some((name.to_string(), Arc::new(effective)))
         }
         None => None,
     };

@@ -147,6 +147,41 @@ workdir = "/src/linux"
   container dies mid-session (OOM, manual removal), the next `sandbox_exec`
   transparently recreates it. External containers (`container = "..."`) are not
   owned by `devacp` and are only liveness-checked before exec.
+- Sandbox presets (and trusted `[projects.*]` profiles) can define
+  `sandbox_prepare = ["..."]`, `sandbox_shell = "/bin/bash"`,
+  `commit_changes = true` (default), and `prepare_timeout_sec = 300` for
+  `podman` and `ssh` drivers (`local` forbids `sandbox_prepare`/`sandbox_shell`
+  so the live host is never mutated).
+  - For owned Podman with `commit_changes = true`, `devacp` builds and caches a
+    derived image tagged `localhost/devacp-prepared:<hash>` (indexed by base
+    image id, shell, and `sandbox_prepare` commands) so subsequent starts work
+    even under `network = "none"`.
+  - With `commit_changes = false`, external containers, or `ssh` VMs, commands
+    run sequentially on startup in `starting` state via `SandboxShell`.
+
+## Per-Repository Project Profiles (`[projects.*]` & `projects/*.toml`)
+
+Bind a repository (and its linked `git worktree` checkouts via `common_root`)
+to a default `sandbox`, project-specific `sandbox_prepare` commands, and
+reference `[refs.*]` in `~/.config/devacp/config.toml` or standalone files in
+`~/.config/devacp/projects/*.toml`:
+
+```toml
+# ~/.config/devacp/projects/kbd.toml (or [projects.kbd] in config.toml)
+name = "kbd"
+path = "~/scm/kbd"
+sandbox = "fedora-c"
+commit_changes = true
+sandbox_prepare = ["dnf install -y flex bison autoconf"]
+
+[refs.linux]
+path = "~/scm/linux"
+mount_in_sandbox = true
+```
+
+For security, repo-local `.devacp.toml` / `devacp.toml` files are forbidden
+from defining `[projects]`. Switching folders in the TUI automatically applies
+the matching project profile.
 
 ## Read-Only Reference Repositories (`[refs.*]` & `--ref`)
 
@@ -209,6 +244,7 @@ TUI flags (apply to `devacp` and `devacp new`):
 - `--agents-dir <PATH>` — Extra directory with agent preset TOML files (highest precedence; overrides `DEVACP_CONFIG_AGENTS_DIR`).
 - `--sandbox <NAME>` — Sandbox preset name from the discovered sandboxes directories (overrides `default_sandbox`).
 - `--sandboxes-dir <PATH>` — Extra directory with sandbox preset TOML files (highest precedence; overrides `DEVACP_CONFIG_SANDBOXES_DIR`).
+- `--projects-dir <PATH>` — Extra directory with trusted project profile TOML files (highest precedence; overrides `DEVACP_CONFIG_PROJECTS_DIR`).
 - `--ref <NAME=PATH>` — Attach a read-only reference repository (repeatable).
 - `--config <PATH>` — Explicit TOML config file path (disables layered auto-discovery).
 - `--mode <MODE>` — Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`).

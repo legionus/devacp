@@ -5,6 +5,7 @@ use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
     AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
+    ProjectConfig, resolve_refs_for_repo, resolve_sandbox_for_repo,
 };
 use crate::sandbox::{
     ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SharedSandbox,
@@ -13,7 +14,7 @@ use crate::sandbox::{
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
-use crate::refs::RefRepoRegistry;
+use crate::refs::{RefRepoConfig, RefRepoRegistry};
 use crate::repo::RepoContext;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger};
@@ -114,6 +115,19 @@ pub(crate) struct PipeDoneMsg {
     pub(crate) summary: String,
 }
 
+/// Static defaults and trusted per-repo project bindings used to
+/// automatically select sandboxes, `sandbox_prepare` overrides, and reference
+/// trees when connecting or switching repositories in the cockpit.
+#[derive(Clone, Default)]
+pub struct ProjectRuntimeDefaults {
+    pub projects: BTreeMap<String, ProjectConfig>,
+    pub sandboxes: BTreeMap<String, SandboxConfig>,
+    pub default_sandbox: Option<String>,
+    pub cli_sandbox: Option<String>,
+    pub base_refs: BTreeMap<String, RefRepoConfig>,
+    pub cli_refs: Vec<(String, PathBuf)>,
+}
+
 pub(crate) struct RuntimeManager {
     pub(crate) state: RuntimeState,
     generation: u64,
@@ -126,6 +140,7 @@ pub(crate) struct RuntimeManager {
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    pub(crate) project_defaults: ProjectRuntimeDefaults,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -145,6 +160,7 @@ impl RuntimeManager {
         store_ctx: Option<McpStoreContext>,
         refs: Arc<RefRepoRegistry>,
         sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+        project_defaults: ProjectRuntimeDefaults,
         config_path: Option<PathBuf>,
         boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
@@ -162,6 +178,7 @@ impl RuntimeManager {
             store_ctx,
             refs,
             sandbox_cfg,
+            project_defaults,
             config_path,
             boot_tx,
             pipe_tx,
@@ -415,6 +432,65 @@ impl RuntimeManager {
         }
     }
 
+    /// Resolve and apply any trusted `[projects.*]` profile matching `repo`
+    /// before booting a repository runtime, updating sandbox and refs cleanly.
+    pub(crate) async fn apply_project_for_repo(
+        &mut self,
+        repo: &RepoContext,
+        app: &mut AppState,
+    ) {
+        if !self.project_defaults.sandboxes.is_empty()
+            || !self.project_defaults.projects.is_empty()
+            || !self.project_defaults.base_refs.is_empty()
+            || !self.project_defaults.cli_refs.is_empty()
+        {
+            match resolve_sandbox_for_repo(
+                &self.project_defaults.sandboxes,
+                &self.project_defaults.projects,
+                self.project_defaults.default_sandbox.as_deref(),
+                self.project_defaults.cli_sandbox.as_deref(),
+                Some(repo),
+            ) {
+                Ok(sb) => self.sandbox_cfg = sb,
+                Err(err) => {
+                    let _ = self.sandbox_err_tx.send(sanitize_single_line(&format!(
+                        "Project sandbox configuration error: {err:#}"
+                    )));
+                    self.sandbox_cfg = resolve_sandbox_for_repo(
+                        &self.project_defaults.sandboxes,
+                        &self.project_defaults.projects,
+                        self.project_defaults.default_sandbox.as_deref(),
+                        self.project_defaults.cli_sandbox.as_deref(),
+                        None,
+                    )
+                    .ok()
+                    .flatten();
+                }
+            }
+
+            match resolve_refs_for_repo(
+                &self.project_defaults.base_refs,
+                &self.project_defaults.projects,
+                &self.project_defaults.cli_refs,
+                Some(repo),
+            ) {
+                Ok(refs) => self.refs = Arc::new(refs),
+                Err(err) => {
+                    let _ = self.sandbox_err_tx.send(sanitize_single_line(&format!(
+                        "Project reference repository error: {err:#}"
+                    )));
+                    if let Ok(base) = RefRepoRegistry::build(
+                        &self.project_defaults.base_refs,
+                        &self.project_defaults.cli_refs,
+                    ) {
+                        self.refs = Arc::new(base);
+                    }
+                }
+            }
+            self.sync_cockpit_status(app).await;
+        }
+    }
+
     pub(crate) async fn ensure_repo_connected(
         &mut self,
         repo: RepoContext,
@@ -429,6 +505,7 @@ impl RuntimeManager {
         self.close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
             .await;
 
+        self.apply_project_for_repo(&repo, app).await;
         self.spawn_repo_boot(repo, app, None);
     }
 

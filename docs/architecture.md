@@ -70,8 +70,10 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
 Sandbox presets are standalone TOML files (discovered like agent presets) driven
 by `local`, `podman`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
 `edit` mode, the configured sandbox starts eagerly in the background on repo
-attach or hot-swap (`Ctrl+S`); in `readonly` mode it stays `idle`. Podman
-sandbox containers run with `--entrypoint ""` so images with their own `ENTRYPOINT`
+attach or hot-swap (`Ctrl+S`), executing any configured `sandbox_prepare`
+steps (or building/reusing a cached `localhost/devacp-prepared:<hash>` Podman
+image when `commit_changes = true`) while showing `starting` in the status bar;
+in `readonly` mode it stays `idle`. Podman sandbox containers run with `--entrypoint ""` so images with their own `ENTRYPOINT`
 still receive `sleep infinity` as the container command, and are watched by a
 detached `podman wait` child: when the container dies (OOM, manual removal,
 podman restart), the watcher flips the shared running flag immediately — the

@@ -6,7 +6,8 @@ use super::actions::{
 };
 use super::events::{switch_agent_preset, switch_sandbox_preset};
 use super::runtime::{
-    RuntimeBootMsg, RuntimeManager, resolve_saved_session_agent, SavedAgentResolution,
+    ProjectRuntimeDefaults, RuntimeBootMsg, RuntimeManager, SavedAgentResolution,
+    resolve_saved_session_agent,
 };
 use super::{ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode};
 use crate::repo::RepoContext;
@@ -92,6 +93,7 @@ fn test_runtime_and_app(
         store_ctx,
         Arc::new(RefRepoRegistry::default()),
         None,
+        ProjectRuntimeDefaults::default(),
         None,
         boot_tx,
         pipe_tx,
@@ -452,6 +454,7 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         None,
         Arc::new(RefRepoRegistry::default()),
         None,
+        ProjectRuntimeDefaults::default(),
         None,
         boot_tx2,
         pipe_tx2,
@@ -494,4 +497,87 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
     // Keep unused helper variables quiet.
     runtime_mgr.set_active_agent("opencode".into(), runtime_mgr.presets["opencode"].clone());
     assert!(boot_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
+    use crate::config::ProjectConfig;
+    use crate::refs::RefRepoConfig;
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_a_dir = tmp.path().join("repo-a");
+    let repo_b_dir = tmp.path().join("repo-b");
+    let ref_dir = tmp.path().join("ref-linux");
+    std::fs::create_dir_all(&repo_a_dir).unwrap();
+    std::fs::create_dir_all(&repo_b_dir).unwrap();
+    std::fs::create_dir_all(&ref_dir).unwrap();
+    let repo_a = RepoContext::discover(Some(&repo_a_dir)).unwrap();
+    let repo_b = RepoContext::discover(Some(&repo_b_dir)).unwrap();
+
+    let mut sandboxes = BTreeMap::new();
+    sandboxes.insert(
+        "fedora".to_string(),
+        SandboxConfig {
+            driver: SandboxDriverKind::Podman,
+            image: Some("fedora:41".into()),
+            ..Default::default()
+        },
+    );
+    sandboxes.insert(
+        "base".to_string(),
+        SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            ..Default::default()
+        },
+    );
+
+    let mut proj_refs = BTreeMap::new();
+    proj_refs.insert(
+        "linux".to_string(),
+        RefRepoConfig {
+            path: ref_dir,
+            description: None,
+            mount_in_sandbox: true,
+        },
+    );
+    let mut projects = BTreeMap::new();
+    projects.insert(
+        "proj_a".to_string(),
+        ProjectConfig {
+            path: repo_a_dir,
+            sandbox: Some("fedora".into()),
+            sandbox_shell: None,
+            commit_changes: Some(false),
+            prepare_timeout_sec: None,
+            sandbox_prepare: vec!["dnf install -y flex".into()],
+            refs: proj_refs,
+        },
+    );
+
+    let (_tmp2, _store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    runtime_mgr.project_defaults = ProjectRuntimeDefaults {
+        projects,
+        sandboxes,
+        default_sandbox: Some("base".into()),
+        cli_sandbox: None,
+        base_refs: BTreeMap::new(),
+        cli_refs: Vec::new(),
+    };
+
+    runtime_mgr.apply_project_for_repo(&repo_a, &mut app).await;
+    assert_eq!(app.sandbox_name.as_deref(), Some("fedora"));
+    assert_eq!(app.refs_count, 1);
+    let (_, sb_a) = runtime_mgr.sandbox_cfg.as_ref().unwrap();
+    assert_eq!(sb_a.sandbox_prepare, vec!["dnf install -y flex"]);
+    assert!(!sb_a.commit_changes);
+
+    // Unmatched repo reverts cleanly to default_sandbox and empty refs.
+    runtime_mgr.apply_project_for_repo(&repo_b, &mut app).await;
+    assert_eq!(app.sandbox_name.as_deref(), Some("base"));
+    assert_eq!(app.refs_count, 0);
+    let (_, sb_b) = runtime_mgr.sandbox_cfg.as_ref().unwrap();
+    assert!(sb_b.sandbox_prepare.is_empty());
 }

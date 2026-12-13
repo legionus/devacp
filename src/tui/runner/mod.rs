@@ -29,6 +29,7 @@ use crate::tui::index::AppView;
 use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
 
 pub(crate) use actions::build_agent_catalog;
+pub use runtime::ProjectRuntimeDefaults;
 use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
 use crate::tui::runner::keys_index::handle_index_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
@@ -148,6 +149,7 @@ pub struct TuiSessionOptions {
     pub memory: MemoryConfig,
     pub refs: Arc<RefRepoRegistry>,
     pub sandbox: Option<(String, Arc<SandboxConfig>)>,
+    pub project_defaults: ProjectRuntimeDefaults,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
     pub cwd_repo: Option<RepoContext>,
@@ -308,6 +310,7 @@ pub async fn run_tui(
         mcp_store_ctx,
         Arc::clone(&sess_opts.refs),
         sess_opts.sandbox,
+        sess_opts.project_defaults,
         sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,

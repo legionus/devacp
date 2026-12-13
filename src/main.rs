@@ -30,7 +30,7 @@ use crate::repo::RepoContext;
 use crate::sessions::{
     MemorySaveParams, MemorySource, MemorySummary, SessionSort, SessionStore, build_threaded_rows,
 };
-use crate::tui::runner::{TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
+use crate::tui::runner::{ProjectRuntimeDefaults, TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
 use crate::util::{format_unix_datetime, truncate_chars};
 use anyhow::{Result, anyhow};
 use clap::{Args, Parser, Subcommand};
@@ -80,6 +80,10 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "PATH")]
     sandboxes_dir: Option<PathBuf>,
 
+    /// Extra directory with project profile TOML files (highest precedence; overrides DEVACP_CONFIG_PROJECTS_DIR)
+    #[arg(long, value_name = "PATH")]
+    projects_dir: Option<PathBuf>,
+
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
     no_mcp: bool,
@@ -109,27 +113,32 @@ struct CommonAgentArgs {
     sandbox: Option<String>,
 }
 
+fn resolve_override_dir(cli: &Option<PathBuf>, env_var: &str) -> Option<PathBuf> {
+    cli.clone().or_else(|| {
+        std::env::var(env_var)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    })
+}
+
 impl CommonAgentArgs {
     /// Resolve the extra agents directory: `--agents-dir` wins over
     /// `DEVACP_CONFIG_AGENTS_DIR`.
     fn resolve_agents_dir(&self) -> Option<PathBuf> {
-        self.agents_dir.clone().or_else(|| {
-            std::env::var("DEVACP_CONFIG_AGENTS_DIR")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-        })
+        resolve_override_dir(&self.agents_dir, "DEVACP_CONFIG_AGENTS_DIR")
     }
 
     /// Resolve the extra sandboxes directory: `--sandboxes-dir` wins over
     /// `DEVACP_CONFIG_SANDBOXES_DIR`.
     fn resolve_sandboxes_dir(&self) -> Option<PathBuf> {
-        self.sandboxes_dir.clone().or_else(|| {
-            std::env::var("DEVACP_CONFIG_SANDBOXES_DIR")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-        })
+        resolve_override_dir(&self.sandboxes_dir, "DEVACP_CONFIG_SANDBOXES_DIR")
+    }
+
+    /// Resolve the extra projects directory: `--projects-dir` wins over
+    /// `DEVACP_CONFIG_PROJECTS_DIR`.
+    fn resolve_projects_dir(&self) -> Option<PathBuf> {
+        resolve_override_dir(&self.projects_dir, "DEVACP_CONFIG_PROJECTS_DIR")
     }
 
     fn resolve_mcp_options(&self, cfg: &McpConfig) -> TuiMcpOptions {
@@ -430,21 +439,33 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         args.common.repo.as_deref(),
         args.common.resolve_agents_dir().as_deref(),
         args.common.resolve_sandboxes_dir().as_deref(),
-        None,
+        args.common.resolve_projects_dir().as_deref(),
     )?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
-    let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
-    let resolved_sandbox = cfg.resolve_sandbox(args.common.sandbox.as_deref())?;
-    let (agent_label, preset) =
-        cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let explicit_repo = match args.common.repo.as_deref() {
         Some(p) => Some(RepoContext::discover(Some(p))?),
         None => None,
     };
     let cwd_repo = RepoContext::discover(None).ok();
+    let initial_repo = explicit_repo
+        .as_ref()
+        .or_else(|| cwd_repo.as_ref().filter(|r| r.is_git));
+    let ref_registry = Arc::new(cfg.resolve_effective_refs(initial_repo, &cli_refs)?);
+    let resolved_sandbox =
+        cfg.resolve_effective_sandbox(args.common.sandbox.as_deref(), initial_repo)?;
+    let (agent_label, preset) =
+        cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
     let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp);
 
     let agents = tui::runner::build_agent_catalog(cfg.agents, &agent_label, &preset);
+    let project_defaults = ProjectRuntimeDefaults {
+        projects: cfg.projects,
+        sandboxes: cfg.sandboxes.clone(),
+        default_sandbox: cfg.default_sandbox,
+        cli_sandbox: args.common.sandbox,
+        base_refs: cfg.refs,
+        cli_refs,
+    };
     let ui_cfg = TuiUiConfig {
         keybindings: cfg.keybindings,
         theme: cfg.theme,
@@ -469,6 +490,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         memory: cfg.memory,
         refs: ref_registry,
         sandbox: resolved_sandbox,
+        project_defaults,
         start,
         initial_mode: args.mode,
         cwd_repo,
@@ -514,14 +536,16 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         common.repo.as_deref(),
         common.resolve_agents_dir().as_deref(),
         common.resolve_sandboxes_dir().as_deref(),
-        None,
+        common.resolve_projects_dir().as_deref(),
     )?;
     let cli_refs = parse_cli_refs(&common.refs)?;
-    let ref_registry = RefRepoRegistry::build(&cfg.refs, &cli_refs)?;
-    let resolved_sandbox = cfg.resolve_sandbox(common.sandbox.as_deref())?;
+    let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
+    let ref_registry = cfg.resolve_effective_refs(Some(repo_ctx.as_ref()), &cli_refs)?;
+    let resolved_sandbox =
+        cfg.resolve_effective_sandbox(common.sandbox.as_deref(), Some(repo_ctx.as_ref()))?;
+    let matched_project = cfg.match_project(&repo_ctx).map(|(n, _)| n.to_string());
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
-    let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
     let mcp_opts = common.resolve_mcp_options(&cfg.mcp);
 
     println!("Repository root : {}", repo_ctx.root.display());
@@ -531,6 +555,9 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         repo_ctx.branch.as_deref().unwrap_or("-"),
         repo_ctx.head_short.as_deref().unwrap_or("-")
     );
+    if let Some(proj_name) = matched_project {
+        println!("Project profile : {proj_name}");
+    }
     if !ref_registry.is_empty() {
         for (_, entry) in ref_registry.iter() {
             let desc_suffix = entry
@@ -550,6 +577,13 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     }
     if let Some((sandbox_name, sandbox_cfg)) = &resolved_sandbox {
         println!("Sandbox         : {} ({})", sandbox_name, sandbox_cfg.driver.as_str());
+        if !sandbox_cfg.sandbox_prepare.is_empty() {
+            println!(
+                "Sandbox prepare : {} step(s) (commit_changes={})",
+                sandbox_cfg.sandbox_prepare.len(),
+                sandbox_cfg.commit_changes
+            );
+        }
     }
     println!(
         "Agent preset    : {} ({} {})",
