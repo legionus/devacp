@@ -1446,3 +1446,47 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
     assert!(rendered.contains("Disable sandbox"));
     assert!(rendered.contains("  rust"));
 }
+
+#[test]
+fn help_modal_renders_tables_and_scrolls_across_sections() {
+    let (_tmp, mut app) = make_test_app();
+    app.view = AppView::Chat;
+    app.modal = Some(ActiveModal::Help);
+
+    let backend = TestBackend::new(80, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Top view (`scroll = 0`): must render both the first section title AND
+    // its table rows (previously `table_rect.height = remaining` became 0).
+    app.help_scroll.offset = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let top: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(top.contains("Keybindings:"), "got:\n{top}");
+    assert!(
+        top.contains("Submit prompt") || top.contains("Send prompt"),
+        "expected keybinding descriptions in top help viewport:\n{top}"
+    );
+
+    // Middle view (`scroll = 14`): previous sections must scroll off the top,
+    // advancing smoothly into later sections/slash commands without overlap.
+    app.help_scroll.offset = 14;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let mid: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!mid.contains("Keybindings:"), "top header should scroll away:\n{mid}");
+    assert!(mid.contains("Local Slash Commands:"), "got:\n{mid}");
+
+    // Bottom view (`scroll = usize::MAX`): clamps cleanly and shows the final rows.
+    app.help_scroll.offset = usize::MAX;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let bot: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(bot.contains("/quit") || bot.contains("/q"), "got:\n{bot}");
+}
