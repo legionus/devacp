@@ -291,6 +291,7 @@ pub enum KeyAction {
     ModePicker,
     ModelPicker,
     AgentPicker,
+    SandboxPicker,
     ToggleThoughts,
     SessionsIndex,
     ExternalEditor,
@@ -325,6 +326,8 @@ pub struct KeyBindings {
     pub model_picker: KeyBindingList,
     #[serde(default = "default_agent_picker")]
     pub agent_picker: KeyBindingList,
+    #[serde(default = "default_sandbox_picker")]
+    pub sandbox_picker: KeyBindingList,
     #[serde(default = "default_toggle_thoughts")]
     pub toggle_thoughts: KeyBindingList,
     #[serde(default = "default_sessions_index")]
@@ -395,6 +398,10 @@ fn default_agent_picker() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('g'), KeyModifiers::CONTROL)])
 }
 
+fn default_sandbox_picker() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('s'), KeyModifiers::CONTROL)])
+}
+
 fn default_toggle_thoughts() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
 }
@@ -434,6 +441,7 @@ impl Default for KeyBindings {
             mode_picker: default_mode_picker(),
             model_picker: default_model_picker(),
             agent_picker: default_agent_picker(),
+            sandbox_picker: default_sandbox_picker(),
             toggle_thoughts: default_toggle_thoughts(),
             sessions_index: default_sessions_index(),
             external_editor: default_external_editor(),
@@ -445,7 +453,7 @@ impl Default for KeyBindings {
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 18] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 19] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -459,6 +467,7 @@ impl KeyBindings {
             ("mode_picker", KeyAction::ModePicker, &self.mode_picker),
             ("model_picker", KeyAction::ModelPicker, &self.model_picker),
             ("agent_picker", KeyAction::AgentPicker, &self.agent_picker),
+            ("sandbox_picker", KeyAction::SandboxPicker, &self.sandbox_picker),
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
             ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
             ("external_editor", KeyAction::ExternalEditor, &self.external_editor),

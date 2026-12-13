@@ -567,8 +567,11 @@ pub fn discover_agent_presets(dirs: &[PathBuf]) -> Result<HashMap<String, AgentP
 /// Discover sandbox presets from directories in ascending precedence order.
 pub fn discover_sandbox_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, SandboxConfig>> {
     let catalog = crate::presets::discover_presets(dirs, "sandbox", |raw, _path| {
-        let file: SandboxPresetFile = toml::from_str(raw)?;
+        let mut file: SandboxPresetFile = toml::from_str(raw)?;
         file.preset.validate(&file.name)?;
+        // Carry the file-level description into the preset so the TUI sandbox
+        // picker can show it.
+        file.preset.description = file.description.take();
         Ok((file.name, file.preset))
     })?;
     Ok(catalog.into_iter().collect())

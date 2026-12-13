@@ -4,11 +4,14 @@ use crate::acp::client::AcpEvent;
 use crate::config::SessionsConfig;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
+use crate::sandbox::SandboxConfig;
 use crate::sessions::{SessionLogger, SessionRecord, SessionStore, unix_now};
 use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::runtime::{RuntimeManager, RuntimeState};
 use crate::util::truncate_chars;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Persist any transcript items that have not been logged yet.
 pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<SessionLogger>) {
@@ -402,5 +405,95 @@ pub(crate) async fn switch_agent_preset(
     });
     runtime_mgr
         .switch_agent_preserving_infra(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
+        .await;
+}
+
+/// Switch the active sandbox preset, rebuilding the runtime so the new
+/// `SandboxSession` takes effect. The current ACP session is preserved.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn switch_sandbox_preset(
+    target_name: &str,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    store: &SessionStore,
+    logger: &mut Option<SessionLogger>,
+    sess_cfg: &SessionsConfig,
+    sandboxes: &BTreeMap<String, SandboxConfig>,
+) {
+    use crate::tui::index::AppView;
+    let target = target_name.trim();
+    let Some(new_cfg) = sandboxes.get(target) else {
+        let available: Vec<&str> = sandboxes.keys().map(String::as_str).collect();
+        report_agent_switch_msg(
+            app,
+            format!(
+                "Unknown sandbox preset '{}'. Available: {}",
+                sanitize_single_line(target),
+                available.join(", ")
+            ),
+        );
+        return;
+    };
+
+    if app.sandbox_name.as_deref() == Some(target) {
+        report_agent_switch_msg(app, format!("Already using sandbox '{target}'."));
+        return;
+    }
+
+    if app.view == AppView::Chat && app.is_generating {
+        report_agent_switch_msg(
+            app,
+            "Wait for generation to finish or cancel before switching sandbox.".to_string(),
+        );
+        return;
+    }
+
+    let repo = match runtime_mgr.current_runtime_repo_root() {
+        Some(root) => RepoContext::discover(Some(&root)),
+        None => {
+            report_agent_switch_msg(
+                app,
+                "No active repository; open a folder before switching sandbox.".to_string(),
+            );
+            return;
+        }
+    };
+    let Ok(repo) = repo else {
+        report_agent_switch_msg(
+            app,
+            "Failed to resolve the active repository for the sandbox switch.".to_string(),
+        );
+        return;
+    };
+
+    flush_unlogged_items(app, logger);
+    let was_persisted = app
+        .devacp_session_id
+        .as_deref()
+        .is_some_and(|sid| store.session_exists(sid));
+    let deferred_tags = logger
+        .as_ref()
+        .map(|l| l.pending_tags().to_vec())
+        .unwrap_or_default();
+
+    runtime_mgr.set_sandbox_cfg(Some((target.to_string(), Arc::new(new_cfg.clone()))));
+    app.sandbox_name = Some(target.to_string());
+    app.items.push(ChatItem::SystemNotice(format!(
+        "Switching sandbox to '{target}' (rebuilding sandbox session)..."
+    )));
+    app.flushed_item_count = app.items.len();
+
+    runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
+        was_persisted,
+        deferred_tags,
+        handoff_from_agent: None,
+    });
+    runtime_mgr
+        .switch_sandbox_preserving_infra(
+            repo,
+            app,
+            logger,
+            sess_cfg.delete_agent_session_on_exit,
+        )
         .await;
 }

@@ -356,6 +356,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         common_root: None,
     });
     let sandbox_cfg = Arc::new(SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,

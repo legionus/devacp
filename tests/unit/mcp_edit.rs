@@ -259,6 +259,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     std::fs::create_dir_all(&sub).unwrap();
 
     let sandbox_cfg = Arc::new(SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,

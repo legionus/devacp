@@ -25,6 +25,7 @@ fn init_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
 
 fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {
     let cfg = Arc::new(SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,

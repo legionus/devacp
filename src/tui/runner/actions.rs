@@ -4,11 +4,12 @@ use crate::acp::client::AcpClient;
 use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
+use crate::sandbox::SandboxConfig;
 use crate::sessions::{
     CreateSessionParams, ForkSessionParams, HandoffContextParams, SessionLogger, SessionRecord,
     SessionStore, build_handoff_context, build_replay_context, generate_session_id, unix_now,
 };
-use crate::tui::app::{AgentOption, AppState, ChatItem};
+use crate::tui::app::{AgentOption, AppState, ChatItem, SandboxOption};
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::runtime::{
     RuntimeManager, RuntimeState, populate_app_from_loaded, resolve_saved_session_agent,
@@ -46,6 +47,18 @@ pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>
                 description: preset.description.clone(),
                 command_summary: sanitize_single_line(&cmd),
             }
+        })
+        .collect()
+}
+
+pub(crate) fn sandbox_options_from_presets(
+    presets: &BTreeMap<String, SandboxConfig>,
+) -> Vec<SandboxOption> {
+    presets
+        .iter()
+        .map(|(name, cfg)| SandboxOption {
+            name: name.clone(),
+            description: cfg.description.as_deref().map(sanitize_single_line),
         })
         .collect()
 }

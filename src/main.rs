@@ -451,6 +451,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         default_message_format: cfg.message_format,
         clipboard_command: cfg.clipboard_command,
         agents,
+        sandboxes: cfg.sandboxes,
     };
 
     let start = tui::runner::resolve_tui_start_mode(

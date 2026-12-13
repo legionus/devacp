@@ -1001,6 +1001,67 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 theme,
             );
         }
+        ActiveModal::SandboxPicker { selected } => {
+            let popup = centered_rect(60, 50, area);
+            // Content width inside the panel: two columns are consumed by the
+            // accent bar and its spacer (see `render_panel`).
+            let inner_width = popup.width.saturating_sub(2) as usize;
+            let name_col = app
+                .available_sandboxes
+                .iter()
+                .map(|s| s.name.chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(inner_width.saturating_sub(12));
+            let rows: Vec<Row> = app
+                .available_sandboxes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    // Cell styles are applied over the row style during
+                    // rendering, so the selected row must use the selection
+                    // foreground for its cells to stay readable on the accent
+                    // background.
+                    let selected = i == *selected;
+                    let name_style = if selected {
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(theme.modal_model.color())
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                    };
+                    let desc_style = if selected {
+                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
+                    } else {
+                        fg_style(theme.agent_text.color())
+                    };
+                    let mark = if Some(s.name.as_str()) == app.sandbox_name.as_deref() {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    Row::new(vec![
+                        // Right-align the name column via cell-level alignment.
+                        Cell::from(Line::from(format!("{mark} {}", s.name)).alignment(Alignment::Right))
+                            .style(name_style),
+                        Cell::from(s.description.as_deref().unwrap_or("")).style(desc_style),
+                    ])
+                })
+                .collect();
+            render_picker_table(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (60, 50),
+                    title: " Select Sandbox (Enter=switch, Esc=close) ",
+                    accent: theme.modal_model.color(),
+                    selected: *selected,
+                },
+                rows,
+                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                theme,
+            );
+        }
         ActiveModal::FolderPicker { selected } => {
             let is_mem = app.index.mode == IndexMode::Memories;
             let total: usize = app

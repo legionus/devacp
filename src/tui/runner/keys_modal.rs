@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::config::{MemoryConfig, SessionsConfig};
+use crate::sandbox::SandboxConfig;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
     parse_tag_list, unix_now, validate_memory_key,
@@ -13,6 +14,7 @@ use crate::tui::runner::runtime::RuntimeManager;
 use crate::tui::runner::terminal::TerminalExternalAction;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::BTreeMap;
 
 /// Handle a key press while a modal dialog is open.
 #[allow(clippy::too_many_arguments)]
@@ -25,6 +27,7 @@ pub(crate) async fn handle_modal_key(
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
+    sandboxes: &BTreeMap<String, SandboxConfig>,
 ) -> Option<TerminalExternalAction> {
     let mut modal = app.modal.take()?;
     let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
@@ -174,6 +177,35 @@ pub(crate) async fn handle_modal_key(
                             logger,
                             sess_cfg,
                             initial_mode,
+                        )
+                        .await;
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::SandboxPicker { selected } => {
+            if is_cancel {
+                return None;
+            }
+            let count = app.available_sandboxes.len();
+            if handle_list_nav(key.code, selected, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(sandbox) = app.available_sandboxes.get(*selected).cloned() {
+                        crate::tui::runner::events::switch_sandbox_preset(
+                            &sandbox.name,
+                            app,
+                            runtime_mgr,
+                            store,
+                            logger,
+                            sess_cfg,
+                            sandboxes,
                         )
                         .await;
                     }

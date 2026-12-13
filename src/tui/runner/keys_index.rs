@@ -79,6 +79,10 @@ pub(crate) async fn handle_index_key(
         app.open_agent_picker();
         return;
     }
+    if app.keybindings.sandbox_picker.matches(key) {
+        app.open_sandbox_picker();
+        return;
+    }
 
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => app.index.move_up(),

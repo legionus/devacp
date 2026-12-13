@@ -32,6 +32,7 @@ same normalized key combination.
 | `mode_picker` | `"Ctrl+M"` | Open ACP mode selector popup |
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
 | `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup (seamless handoff) |
+| `sandbox_picker` | `"Ctrl+S"` | Open sandbox preset selector popup (rebuilds the sandbox session) |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
 | `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and the Sessions & Memories Index |
 | `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
@@ -91,6 +92,10 @@ focus the conversation transcript and select individual user/assistant messages:
   Picker modal to switch between discovered agent presets without
   restarting `devacp`. Opening a saved session from the Index automatically
   switches to that session's recorded `last_agent` if the preset exists.
+- **Sandbox switching:** `sandbox_picker` (default `Ctrl+S`) opens the Sandbox
+  Picker modal to switch between discovered sandbox presets; the runtime
+  rebuilds the sandbox session for the active repository while keeping the
+  current ACP session.
 - **Open / Create / Edit / Fork:** `Enter` opens the selected session (or
   Memory Viewer popup in Memories view, or activates the focused folder); `m`
   or `n` is context-dependent (`Sessions`: starts a new chat session;
@@ -116,7 +121,7 @@ focus the conversation transcript and select individual user/assistant messages:
 
 - **Permission popup:** `Up`/`Down` (or `k`/`j`) + `Enter`, number keys
   `1..9`, or `cancel` (`Esc`) to reject.
-- **Mode / Model / Agent / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
+- **Mode / Model / Agent / Sandbox / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
   apply, or `cancel` (`Esc`) to close.
 - **Memory viewer:** `Up`/`Down`/`j`/`k`/`PgUp`/`PgDn` to scroll,
   `Esc`/`Enter`/`q` to close.

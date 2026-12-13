@@ -347,6 +347,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     let refs = Arc::new(crate::refs::RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&primary))));
     let sandbox_cfg = Arc::new(SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,

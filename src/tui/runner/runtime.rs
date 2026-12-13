@@ -178,6 +178,45 @@ impl RuntimeManager {
         }
     }
 
+    /// Replace the active sandbox configuration. The next repo boot rebuilds
+    /// the `SandboxSession` from this value (callers must not preserve old
+    /// sandbox infra when switching).
+    pub(crate) fn set_sandbox_cfg(&mut self, cfg: Option<(String, Arc<SandboxConfig>)>) {
+        self.sandbox_cfg = cfg;
+    }
+
+    /// Switch the active sandbox preset on the current repo, rebuilding the
+    /// runtime without preserving the old sandbox session/jobs (they belong to
+    /// the previous sandbox). MCP infra and checkpoints are preserved.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn switch_sandbox_preserving_infra(
+        &mut self,
+        repo: RepoContext,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        if let Some(mut preserved) = self
+            .take_preserved_infra_closing_agent(
+                &repo.root,
+                app,
+                logger,
+                delete_agent_session_on_exit,
+            )
+            .await
+        {
+            // Drop the old sandbox infra so `boot_repo_runtime` recreates it
+            // from the new `sandbox_cfg`.
+            preserved.sandbox_session = None;
+            preserved.sandbox_jobs = None;
+            preserved.sandbox_running = None;
+            self.spawn_repo_boot(repo, app, Some(preserved));
+        } else {
+            self.ensure_repo_connected(repo, app, logger, delete_agent_session_on_exit)
+                .await;
+        }
+    }
+
     pub(crate) fn current_runtime_repo_root(&self) -> Option<PathBuf> {
         match &self.state {
             RuntimeState::Ready(rt) => Some(rt.repo.root.clone()),

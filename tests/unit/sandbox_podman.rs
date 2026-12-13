@@ -11,6 +11,7 @@ fn start_args_keep_detached_run_and_sleep_infinity() {
     let dir = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(dir.path())).unwrap();
     let cfg = SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/linux-dev:clang-19".into()),
         container: None,

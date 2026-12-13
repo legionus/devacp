@@ -26,7 +26,7 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::index::AppView;
-use crate::tui::runner::actions::agent_options_from_presets;
+use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
 
 pub(crate) use actions::build_agent_catalog;
 use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
@@ -66,6 +66,7 @@ pub struct TuiUiConfig {
     pub default_message_format: MessageFormat,
     pub clipboard_command: Option<crate::config::ClipboardCommand>,
     pub agents: BTreeMap<String, AgentPreset>,
+    pub sandboxes: BTreeMap<String, SandboxConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +284,7 @@ pub async fn run_tui(
         .message_format
         .unwrap_or(ui_cfg.default_message_format);
     initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
+    initial_app.available_sandboxes = sandbox_options_from_presets(&ui_cfg.sandboxes);
     initial_app.index.refresh(&store)?;
 
     let mcp_store_ctx = if sess_opts.config.enabled || sess_opts.memory.enabled {
@@ -381,6 +383,7 @@ pub async fn run_tui(
         &sess_opts.config,
         &sess_opts.memory,
         sess_opts.initial_mode.as_deref(),
+        &ui_cfg.sandboxes,
     )
     .await;
 
@@ -407,6 +410,7 @@ async fn event_loop(
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
+    sandboxes: &BTreeMap<String, SandboxConfig>,
 ) -> Result<()> {
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
@@ -500,6 +504,7 @@ async fn event_loop(
                                 sess_cfg,
                                 mem_cfg,
                                 initial_mode,
+                                sandboxes,
                             ).await;
                         }
                     }
@@ -557,6 +562,7 @@ async fn handle_key_event(
     sess_cfg: &SessionsConfig,
     mem_cfg: &MemoryConfig,
     initial_mode: Option<&str>,
+    sandboxes: &BTreeMap<String, SandboxConfig>,
 ) -> Option<TerminalExternalAction> {
     // The slash popup consumes Esc to close itself before the generic
     // quit/cancel binding fires (Esc is also the default Cancel key).
@@ -593,6 +599,7 @@ async fn handle_key_event(
             sess_cfg,
             mem_cfg,
             initial_mode,
+            sandboxes,
         )
         .await;
     }

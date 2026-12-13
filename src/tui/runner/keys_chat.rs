@@ -160,6 +160,9 @@ pub(crate) async fn handle_chat_key(
             KeyAction::AgentPicker => {
                 app.open_agent_picker();
             }
+            KeyAction::SandboxPicker => {
+                app.open_sandbox_picker();
+            }
             KeyAction::ScrollUp => {
                 app.scroll_up(10);
                 if app.scroll_offset == 0 {
@@ -577,6 +580,10 @@ async fn handle_transcript_key(
             }
             KeyAction::AgentPicker => {
                 app.open_agent_picker();
+                return None;
+            }
+            KeyAction::SandboxPicker => {
+                app.open_sandbox_picker();
                 return None;
             }
             KeyAction::ScrollUp => {

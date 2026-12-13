@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 fn base_podman_env() -> SandboxConfig {
     SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/linux-dev:clang-19".into()),
         container: None,
@@ -24,6 +25,7 @@ fn validates_env_configs_per_driver() {
     assert!(base_podman_env().validate("linux-clang").is_ok());
 
     let attach_podman = SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Podman,
         image: None,
         container: Some("devacp-linux-box".into()),
@@ -32,6 +34,7 @@ fn validates_env_configs_per_driver() {
     assert!(attach_podman.validate("attach").is_ok());
 
     let ssh_ok = SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Ssh,
         image: None,
         container: None,
@@ -46,6 +49,7 @@ fn validates_env_configs_per_driver() {
     assert!(ssh_ok.validate("qemu-vm").is_ok());
 
     let local_ok = SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,
@@ -222,6 +226,7 @@ fn ssh_args_quote_shell_metacharacters_safely() {
     let mut env = HashMap::new();
     env.insert("ARCH".into(), "arm64".into());
     let cfg = SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Ssh,
         image: None,
         container: None,
@@ -259,6 +264,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
     let mut env_map = HashMap::new();
     env_map.insert("DEVACP_ENV_TEST".into(), "ok123".into());
     let cfg = Arc::new(SandboxConfig {
+        description: None,
         driver: SandboxDriverKind::Local,
         image: None,
         container: None,

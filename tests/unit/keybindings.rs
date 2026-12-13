@@ -141,6 +141,10 @@ fn matches_key_events_accurately() {
         Some(KeyAction::AgentPicker)
     );
     assert_eq!(
+        KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+        Some(KeyAction::SandboxPicker)
+    );
+    assert_eq!(
         KeyBindings::default().resolve(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
         Some(KeyAction::ViewDiff)
     );

@@ -188,6 +188,9 @@ pub enum ActiveModal {
     AgentPicker {
         selected: usize,
     },
+    SandboxPicker {
+        selected: usize,
+    },
     FolderPicker {
         selected: usize,
     },
@@ -407,6 +410,12 @@ pub struct AgentOption {
     pub command_summary: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxOption {
+    pub name: String,
+    pub description: Option<String>,
+}
+
 pub enum LocalCommandOutcome {
     Handled,
     Clear,
@@ -439,6 +448,7 @@ pub struct AppState {
     pub agent_name: String,
     pub agent_version: String,
     pub available_agents: Vec<AgentOption>,
+    pub available_sandboxes: Vec<SandboxOption>,
     pub session_id: String,
     pub devacp_session_id: Option<String>,
     pub session_title: Option<String>,
@@ -607,6 +617,7 @@ impl AppState {
             agent_name: meta.agent_name,
             agent_version: meta.agent_version,
             available_agents: Vec::new(),
+            available_sandboxes: Vec::new(),
             session_id: sess.session_id.clone(),
             devacp_session_id: None,
             session_title: None,
@@ -708,6 +719,7 @@ impl AppState {
             agent_name: clean_agent,
             agent_version: String::new(),
             available_agents: Vec::new(),
+            available_sandboxes: Vec::new(),
             session_id: String::new(),
             devacp_session_id: None,
             session_title: None,
@@ -1399,6 +1411,24 @@ impl AppState {
             .position(|a| a.name == self.agent_label)
             .unwrap_or(0);
         self.modal = Some(ActiveModal::AgentPicker { selected });
+    }
+
+    pub fn open_sandbox_picker(&mut self) {
+        if self.available_sandboxes.is_empty() {
+            let msg = "No sandbox presets configured.".to_string();
+            if self.view == AppView::Index {
+                self.index.status_flash = Some(msg);
+            } else {
+                self.items.push(ChatItem::SystemNotice(msg));
+            }
+            return;
+        }
+        let selected = self
+            .available_sandboxes
+            .iter()
+            .position(|s| Some(s.name.as_str()) == self.sandbox_name.as_deref())
+            .unwrap_or(0);
+        self.modal = Some(ActiveModal::SandboxPicker { selected });
     }
 
     pub fn apply_session_update(&mut self, update: SessionUpdate) {

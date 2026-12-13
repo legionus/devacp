@@ -70,6 +70,8 @@ pub struct SandboxCacheMount {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SandboxConfig {
+    #[serde(default)]
+    pub description: Option<String>,
     pub driver: SandboxDriverKind,
     #[serde(default)]
     pub image: Option<String>,
