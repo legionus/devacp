@@ -531,6 +531,19 @@ impl SandboxSession {
         }
     }
 
+    /// Clean up orphaned processes in an owned Podman container after a running
+    /// job is cancelled, then recreate a fresh container so subsequent commands
+    /// see a clean environment. No-op for host, SSH, or external containers.
+    pub async fn reset_after_cancel(&mut self) {
+        if matches!(
+            self.state,
+            SandboxState::PodmanRunning { owned: true, .. }
+        ) {
+            self.shutdown().await;
+            let _ = self.ensure_started().await;
+        }
+    }
+
     async fn ensure_started(&mut self) -> Result<()> {
         // A dead owned container (watcher already fired) must be recreated
         // transparently instead of failing every exec with podman exit 125.

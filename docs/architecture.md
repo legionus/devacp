@@ -82,8 +82,10 @@ their liveness is checked with a cheap `podman inspect` before each exec.
 Approved `sandbox_exec` calls run as detached background jobs
 (`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
 the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
-sanitized output. This keeps long compilations from holding the sandbox session
-mutex and lets the TUI show live sandbox state while a build runs.
+sanitized output, or aborts a running job via `sandbox_job_cancel` (which also
+recreates owned Podman containers so orphaned child processes are cleaned up).
+This keeps long compilations from holding the sandbox session mutex and lets
+the TUI show live sandbox state while a build runs.
 
 ## Module map
 

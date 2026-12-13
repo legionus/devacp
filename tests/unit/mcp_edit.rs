@@ -295,6 +295,12 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .iter()
             .any(|d| d.name == "sandbox_job_status")
     );
+    assert!(
+        !ro_with_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_job_cancel")
+    );
 
     let edit_no_env = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -310,6 +316,12 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .descriptors()
             .iter()
             .any(|d| d.name == "sandbox_job_status")
+    );
+    assert!(
+        edit_no_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_job_cancel")
     );
     let missing_err = edit_no_env
         .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
@@ -400,9 +412,19 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     assert!(status.contains("red-err"));
     assert!(!status.contains('\x1b'));
 
-    // Unknown job ids are rejected.
+    // Unknown job ids are rejected by both status and cancel.
     assert!(
         reg.call_tool_async("sandbox_job_status", json!({ "job_id": "job-99999-dead" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async("sandbox_job_cancel", json!({ "job_id": "job-99999-dead" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async("sandbox_job_cancel", json!({ "job_id": "" }))
             .await
             .is_err()
     );
@@ -494,4 +516,78 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
     .unwrap_err();
     assert!(res.to_string().contains("User denied sandbox_exec"));
     drop(held_guard);
+}
+
+#[tokio::test]
+async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
+    use std::collections::HashMap;
+
+    let (_dir, repo) = init_git_dir();
+    let cfg = Arc::new(SandboxConfig {
+        description: None,
+        driver: SandboxDriverKind::Local,
+        image: None,
+        container: None,
+        mount: SandboxMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo.clone(),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local".into(),
+                cfg,
+                repo,
+                Arc::new(RefRepoRegistry::default()),
+            ))),
+            ..Default::default()
+        },
+    ));
+
+    let res = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["/bin/sh", "-c", "sleep 30"] }))
+        .await
+        .unwrap();
+    let job_id = res
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let cancel_out = reg
+        .call_tool_async("sandbox_job_cancel", json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert!(cancel_out.contains("status=cancelled"), "got: {cancel_out}");
+
+    let status_out = reg
+        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert!(status_out.contains("status=cancelled"), "got: {status_out}");
+
+    let repeat_cancel = reg
+        .call_tool_async("sandbox_job_cancel", json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert!(
+        repeat_cancel.contains("already cancelled"),
+        "got: {repeat_cancel}"
+    );
 }

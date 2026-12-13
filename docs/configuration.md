@@ -190,10 +190,11 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status` (hot-swappable via
-  `Ctrl+S`, including `(none)` to disable). Every mutating or `sandbox_exec` call requires interactive
-  confirmation in the TUI permission modal (never auto-approved in code;
-  polling `sandbox_job_status` needs no extra approval), captures a lightweight
+  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status`/`sandbox_job_cancel`
+  (hot-swappable via `Ctrl+S`, including `(none)` to disable). Every mutating
+  or `sandbox_exec` call requires interactive confirmation in the TUI permission
+  modal (never auto-approved in code; polling `sandbox_job_status` or calling
+  `sandbox_job_cancel` needs no extra approval), captures a lightweight
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
@@ -263,3 +264,4 @@ and per-call user approval):
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
 | `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires a sandbox configured |
 | `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |
+| `sandbox_job_cancel` | Cancel a running background `sandbox_exec` job by `job_id` (kills the host process and recreates owned Podman containers to clean up orphaned children; no additional approval needed) |

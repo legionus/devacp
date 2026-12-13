@@ -455,6 +455,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         "repo_apply_patch",
         "sandbox_exec",
         "sandbox_job_status",
+        "sandbox_job_cancel",
     ] {
         assert!(tool_names.contains(&expected), "missing {expected}");
     }

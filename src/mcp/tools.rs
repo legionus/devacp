@@ -2,7 +2,7 @@
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
-use crate::sandbox::jobs::SandboxJobState;
+use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobState};
 use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
 use crate::mcp::edit::{
     RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
@@ -391,9 +391,21 @@ fn default_sandbox_exec_timeout() -> u64 {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SandboxJobStatusArgs {
+pub struct SandboxJobIdArgs {
     /// Job id returned by sandbox_exec.
     pub job_id: String,
+}
+
+fn parse_sandbox_job_id(args: Value, tool_name: &str) -> Result<String, ToolError> {
+    let normalized = if args.is_null() { json!({}) } else { args };
+    let parsed: SandboxJobIdArgs = parse_args(normalized)?;
+    let job_id = parsed.job_id.trim();
+    if job_id.is_empty() {
+        return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
+    }
+    validate_no_control_chars(job_id, &format!("{tool_name} job_id"))
+        .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+    Ok(job_id.to_string())
 }
 
 #[derive(Clone)]
@@ -694,13 +706,18 @@ impl ToolRegistry {
             // sandbox via Ctrl+S works without restarting the agent.
             list.push(ToolDescriptor {
                 name: "sandbox_exec",
-                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output.",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_status",
                 description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with sandbox_exec. No additional approval is required for polling.",
-                input_schema: schema_json::<SandboxJobStatusArgs>(),
+                input_schema: schema_json::<SandboxJobIdArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "sandbox_job_cancel",
+                description: "Cancel a running background job started with sandbox_exec by job_id. No additional approval is required.",
+                input_schema: schema_json::<SandboxJobIdArgs>(),
             });
         }
 
@@ -788,7 +805,11 @@ impl ToolRegistry {
                         "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
                     )
                     .unwrap();
-                    writeln!(resp, "Poll sandbox_job_status with job_id='{job_id}' for the exit code and bounded output.").unwrap();
+                    writeln!(
+                        resp,
+                        "Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                    )
+                    .unwrap();
                     return Ok(resp);
                 }
                 McpApprovalDecision::Denied(reason) => {
@@ -804,17 +825,10 @@ impl ToolRegistry {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
             self.call_count.fetch_add(1, Ordering::Relaxed);
-            let normalized = if args.is_null() { json!({}) } else { args };
-            let parsed: SandboxJobStatusArgs = parse_args(normalized)?;
-            let job_id = parsed.job_id.trim();
-            if job_id.is_empty() {
-                return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
-            }
-            validate_no_control_chars(job_id, "sandbox_job_status job_id")
-                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            let job_id = parse_sandbox_job_id(args, "sandbox_job_status")?;
 
             let (_, _, _, sandbox_jobs) = self.read_active_sandbox().await?;
-            let Some(snap) = sandbox_jobs.status(job_id).await else {
+            let Some(snap) = sandbox_jobs.status(&job_id).await else {
                 return Err(ToolError::Execution(format!(
                     "Unknown or evicted job id '{job_id}'"
                 )));
@@ -827,6 +841,15 @@ impl ToolRegistry {
                     writeln!(
                         resp,
                         "argv: {:?} | elapsed={}s (still running; poll again)",
+                        snap.argv,
+                        snap.elapsed.as_secs()
+                    )
+                    .unwrap();
+                }
+                SandboxJobState::Cancelled => {
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={}s (cancelled)",
                         snap.argv,
                         snap.elapsed.as_secs()
                     )
@@ -871,6 +894,30 @@ impl ToolRegistry {
                 },
             }
             return Ok(resp);
+        }
+
+        if name == "sandbox_job_cancel" {
+            if self.access_mode != McpAccessMode::Edit {
+                return Err(ToolError::UnknownTool(name.to_string()));
+            }
+            self.call_count.fetch_add(1, Ordering::Relaxed);
+            let job_id = parse_sandbox_job_id(args, "sandbox_job_cancel")?;
+
+            let (_, _, sandbox_session, sandbox_jobs) = self.read_active_sandbox().await?;
+            return match sandbox_jobs.cancel(&job_id, &sandbox_session).await {
+                CancelJobOutcome::Cancelled { argv, elapsed } => Ok(format!(
+                    "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={}s (cancelled)\n",
+                    elapsed.as_secs()
+                )),
+                CancelJobOutcome::AlreadyTerminal { state } => Ok(format!(
+                    "job_id={job_id} | status={} (already {}; nothing to cancel)\n",
+                    state.as_str(),
+                    state.as_str()
+                )),
+                CancelJobOutcome::NotFound => Err(ToolError::Execution(format!(
+                    "Unknown or evicted job id '{job_id}'"
+                ))),
+            };
         }
 
         if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {

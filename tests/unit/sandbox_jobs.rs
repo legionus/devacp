@@ -222,3 +222,73 @@ async fn finished_history_is_bounded() {
     registry.abort_all().await;
     session.lock().await.shutdown().await;
 }
+
+#[tokio::test]
+async fn cancel_aborts_running_job_records_cancelled_state_and_is_idempotent() {
+    let (_dir, repo) = init_repo();
+    let session = local_env(&repo);
+    let registry = Arc::new(SandboxJobRegistry::new());
+
+    let id = registry
+        .spawn(
+            Arc::clone(&session),
+            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            None,
+            std::time::Duration::from_secs(60),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+
+    // Give the spawned job task a brief chance to acquire the session mutex.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let cancelled = registry.cancel(&id, &session).await;
+    assert!(matches!(cancelled, CancelJobOutcome::Cancelled { .. }));
+
+    let snap = registry.status(&id).await.unwrap();
+    assert_eq!(snap.state, SandboxJobState::Cancelled);
+
+    // Repeating cancel on a terminal job is idempotent.
+    assert_eq!(
+        registry.cancel(&id, &session).await,
+        CancelJobOutcome::AlreadyTerminal {
+            state: SandboxJobState::Cancelled
+        }
+    );
+
+    // Unknown job ids report NotFound.
+    assert_eq!(
+        registry.cancel("job-99999-dead", &session).await,
+        CancelJobOutcome::NotFound
+    );
+
+    // Session mutex is released and subsequent commands run cleanly.
+    let followup_id = registry
+        .spawn(
+            Arc::clone(&session),
+            vec!["/bin/sh".into(), "-c".into(), "echo after-cancel".into()],
+            None,
+            std::time::Duration::from_secs(10),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    let followup = wait_finished(&registry, &followup_id).await;
+    match followup.outcome.unwrap() {
+        SandboxJobOutcome::Output(out) => {
+            assert_eq!(out.exit_code, Some(0));
+            assert!(out.stdout.contains("after-cancel"));
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+
+    assert_eq!(
+        registry.cancel(&followup_id, &session).await,
+        CancelJobOutcome::AlreadyTerminal {
+            state: SandboxJobState::Finished
+        }
+    );
+
+    registry.abort_all().await;
+    session.lock().await.shutdown().await;
+}

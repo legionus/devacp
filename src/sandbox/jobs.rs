@@ -14,6 +14,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -26,6 +27,7 @@ pub const FINISHED_JOB_HISTORY: usize = 10;
 pub enum SandboxJobState {
     Running,
     Finished,
+    Cancelled,
 }
 
 impl SandboxJobState {
@@ -33,8 +35,22 @@ impl SandboxJobState {
         match self {
             Self::Running => "running",
             Self::Finished => "finished",
+            Self::Cancelled => "cancelled",
         }
     }
+}
+
+/// Outcome of [`SandboxJobRegistry::cancel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelJobOutcome {
+    Cancelled {
+        argv: Vec<String>,
+        elapsed: Duration,
+    },
+    AlreadyTerminal {
+        state: SandboxJobState,
+    },
+    NotFound,
 }
 
 /// Outcome of a finished job: either the command output or a spawn error.
@@ -47,10 +63,12 @@ pub enum SandboxJobOutcome {
 struct JobRecord {
     state: SandboxJobState,
     started_at: Instant,
+    finished_elapsed: Option<Duration>,
     /// Command argv for display in status reports (already validated).
     argv: Vec<String>,
     outcome: Option<SandboxJobOutcome>,
-    handle: tokio::task::JoinHandle<()>,
+    started: Arc<AtomicBool>,
+    handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Registry of background environment jobs with bounded concurrency and a
@@ -96,8 +114,18 @@ impl SandboxJobRegistry {
         let id = format!("job-{}-{}", inner.next_seq, random_hex(4)?);
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
+        let started = Arc::new(AtomicBool::new(false));
+        let started_for_task = Arc::clone(&started);
         let handle = tokio::spawn(async move {
-            let outcome = run_job(session, argv, rel_cwd, timeout, max_output_bytes).await;
+            let outcome = run_job(
+                session,
+                started_for_task,
+                argv,
+                rel_cwd,
+                timeout,
+                max_output_bytes,
+            )
+            .await;
             registry.complete(job_id_for_task, outcome).await;
         });
         inner.running.insert(
@@ -105,9 +133,11 @@ impl SandboxJobRegistry {
             JobRecord {
                 state: SandboxJobState::Running,
                 started_at: Instant::now(),
+                finished_elapsed: None,
                 argv: argv_display.clone(),
                 outcome: None,
-                handle,
+                started,
+                handle: Some(handle),
             },
         );
         Ok(id)
@@ -119,7 +149,9 @@ impl SandboxJobRegistry {
         let record = inner.running.get(id).or_else(|| inner.finished.get(id))?;
         Some(JobSnapshot {
             state: record.state,
-            elapsed: record.started_at.elapsed(),
+            elapsed: record
+                .finished_elapsed
+                .unwrap_or_else(|| record.started_at.elapsed()),
             argv: record.argv.clone(),
             outcome: record.outcome.clone(),
         })
@@ -130,6 +162,52 @@ impl SandboxJobRegistry {
         self.snapshot(id).await
     }
 
+    /// Cancel a running background job by id. Aborts the task (killing any
+    /// host child via `kill_on_drop`), freezes its elapsed time in history,
+    /// and resets an owned Podman container if the cancelled job had already
+    /// started executing inside it.
+    pub async fn cancel(
+        &self,
+        id: &str,
+        session: &Arc<Mutex<SandboxSession>>,
+    ) -> CancelJobOutcome {
+        let mut record = {
+            let mut inner = self.inner.lock().await;
+            if let Some(rec) = inner.running.remove(id) {
+                rec
+            } else if let Some(done) = inner.finished.get(id) {
+                return CancelJobOutcome::AlreadyTerminal { state: done.state };
+            } else {
+                return CancelJobOutcome::NotFound;
+            }
+        };
+
+        if let Some(handle) = record.handle.take() {
+            handle.abort();
+            // Wait for the Drop path (`kill_on_drop`) and session mutex release
+            // before resetting or touching the finished table.
+            let _ = handle.await;
+        }
+
+        let elapsed = record.started_at.elapsed();
+        let argv = record.argv.clone();
+        let had_started = record.started.load(Ordering::Acquire);
+        record.state = SandboxJobState::Cancelled;
+        record.finished_elapsed = Some(elapsed);
+        record.outcome = None;
+
+        {
+            let mut inner = self.inner.lock().await;
+            push_finished(&mut inner, id.to_string(), record);
+        }
+
+        if had_started {
+            session.lock().await.reset_after_cancel().await;
+        }
+
+        CancelJobOutcome::Cancelled { argv, elapsed }
+    }
+
     /// Abort all running jobs (killing their child processes via
     /// `kill_on_drop`) and wait for them to settle. Called during runtime
     /// shutdown before the environment session is torn down, so shutdown does
@@ -138,7 +216,7 @@ impl SandboxJobRegistry {
         let handles: Vec<tokio::task::JoinHandle<()>> = {
             let mut inner = self.inner.lock().await;
             let (_, records): (Vec<_>, Vec<_>) = inner.running.drain().unzip();
-            records.into_iter().map(|r| r.handle).collect()
+            records.into_iter().filter_map(|r| r.handle).collect()
         };
         for handle in handles {
             handle.abort();
@@ -152,19 +230,23 @@ impl SandboxJobRegistry {
     async fn complete(&self, id: String, outcome: SandboxJobOutcome) {
         let mut inner = self.inner.lock().await;
         let Some(mut record) = inner.running.remove(&id) else {
-            // Job was aborted during shutdown; nothing to record.
+            // Job was aborted during shutdown or cancel; nothing to record.
             return;
         };
         record.state = SandboxJobState::Finished;
+        record.finished_elapsed = Some(record.started_at.elapsed());
         record.outcome = Some(outcome);
+        push_finished(&mut inner, id, record);
+    }
+}
 
-        inner.finished.insert(id.clone(), record);
-        inner.finished_order.push(id);
-        while inner.finished_order.len() > FINISHED_JOB_HISTORY {
-            if let Some(oldest) = inner.finished_order.first().cloned() {
-                inner.finished_order.remove(0);
-                inner.finished.remove(&oldest);
-            }
+fn push_finished(inner: &mut Inner, id: String, record: JobRecord) {
+    inner.finished.insert(id.clone(), record);
+    inner.finished_order.push(id);
+    while inner.finished_order.len() > FINISHED_JOB_HISTORY {
+        if let Some(oldest) = inner.finished_order.first().cloned() {
+            inner.finished_order.remove(0);
+            inner.finished.remove(&oldest);
         }
     }
 }
@@ -180,6 +262,7 @@ pub struct JobSnapshot {
 
 async fn run_job(
     session: Arc<Mutex<SandboxSession>>,
+    started: Arc<AtomicBool>,
     argv: Vec<String>,
     rel_cwd: Option<PathBuf>,
     timeout: Duration,
@@ -191,7 +274,9 @@ async fn run_job(
         timeout,
         max_output_bytes,
     };
-    match session.lock().await.exec(req).await {
+    let mut guard = session.lock().await;
+    started.store(true, Ordering::Release);
+    match guard.exec(req).await {
         Ok(out) => SandboxJobOutcome::Output(out),
         Err(e) => SandboxJobOutcome::Error(format!("{e:#}")),
     }
