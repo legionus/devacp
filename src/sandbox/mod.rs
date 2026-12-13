@@ -74,12 +74,16 @@ impl AtomicSandboxState {
 }
 
 /// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
-#[allow(dead_code)]
+/// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
 pub type SharedSandbox = Arc<tokio::sync::RwLock<Option<ActiveSandbox>>>;
+
+/// Create a new [`SharedSandbox`] slot holding `initial`.
+pub fn new_shared_sandbox(initial: Option<ActiveSandbox>) -> SharedSandbox {
+    Arc::new(tokio::sync::RwLock::new(initial))
+}
 
 /// Bundle of an active sandbox session, its background job registry,
 /// immutable metadata (`name`, `driver`), and lock-free live state handle.
-#[allow(dead_code)]
 pub struct ActiveSandbox {
     pub name: String,
     pub driver: SandboxDriverKind,
@@ -89,7 +93,6 @@ pub struct ActiveSandbox {
     start_task: Option<tokio::task::JoinHandle<()>>,
 }
 
-#[allow(dead_code)]
 impl ActiveSandbox {
     pub fn new(
         name: String,
@@ -112,6 +115,7 @@ impl ActiveSandbox {
 
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
+    #[allow(dead_code)]
     pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<String>>) {
         if let Some(prev) = self.start_task.take() {
             prev.abort();
@@ -424,14 +428,6 @@ impl SandboxSession {
     #[allow(dead_code)]
     pub async fn start(&mut self) -> Result<()> {
         self.ensure_started().await
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn driver_kind(&self) -> SandboxDriverKind {
-        self.config.driver
     }
 
     #[cfg(test)]

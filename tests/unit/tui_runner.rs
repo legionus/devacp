@@ -332,8 +332,7 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
 fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     use super::runtime::PreservedRepoInfra;
     use crate::checkpoint::CheckpointManager;
-    use crate::sandbox::jobs::SandboxJobRegistry;
-    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
 
     let store_dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(store_dir.path().join("sessions.db")).unwrap();
@@ -371,12 +370,12 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(
         Arc::clone(&repo),
     )));
-    let sandbox_session = Some(Arc::new(tokio::sync::Mutex::new(SandboxSession::new(
+    let sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
         "host".into(),
         sandbox_cfg,
         repo,
         Arc::new(RefRepoRegistry::default()),
-    ))));
+    )));
     let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
 
     let preserved = PreservedRepoInfra {
@@ -384,15 +383,11 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         mcp_approval_rx,
         approval_tx,
         checkpoints: Arc::clone(&checkpoints),
-        sandbox_session: sandbox_session.clone(),
-        sandbox_jobs: Some(Arc::new(SandboxJobRegistry::new())),
+        sandbox: Arc::clone(&sandbox),
         sandbox_state: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
-    assert!(Arc::ptr_eq(
-        preserved.sandbox_session.as_ref().unwrap(),
-        sandbox_session.as_ref().unwrap()
-    ));
+    assert!(Arc::ptr_eq(&preserved.sandbox, &sandbox));
     drop(preserved);
 }
 

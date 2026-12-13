@@ -2,8 +2,8 @@
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
-use crate::sandbox::jobs::{SandboxJobRegistry, SandboxJobState};
-use crate::sandbox::SandboxSession;
+use crate::sandbox::jobs::SandboxJobState;
+use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
 use crate::mcp::edit::{
     RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
     prepare_apply_patch, prepare_edit, prepare_write_file,
@@ -440,8 +440,7 @@ pub struct McpToolContext {
     pub access_mode: McpAccessMode,
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
-    pub sandbox_session: Option<Arc<tokio::sync::Mutex<SandboxSession>>>,
-    pub sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
+    pub sandbox: SharedSandbox,
 }
 
 impl Default for McpToolContext {
@@ -452,8 +451,7 @@ impl Default for McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
-            sandbox_session: None,
-            sandbox_jobs: None,
+            sandbox: new_shared_sandbox(None),
         }
     }
 }
@@ -465,8 +463,7 @@ pub struct ToolRegistry {
     access_mode: McpAccessMode,
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
-    sandbox_session: Option<Arc<tokio::sync::Mutex<SandboxSession>>>,
-    sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
+    sandbox: SharedSandbox,
     call_count: Arc<AtomicU64>,
 }
 
@@ -495,10 +492,35 @@ impl ToolRegistry {
             access_mode: ctx.access_mode,
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
-            sandbox_session: ctx.sandbox_session,
-            sandbox_jobs: ctx.sandbox_jobs,
+            sandbox: ctx.sandbox,
             call_count: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    async fn read_active_sandbox(
+        &self,
+    ) -> Result<
+        (
+            String,
+            SandboxDriverKind,
+            Arc<tokio::sync::Mutex<crate::sandbox::SandboxSession>>,
+            Arc<crate::sandbox::jobs::SandboxJobRegistry>,
+        ),
+        ToolError,
+    > {
+        let guard = self.sandbox.read().await;
+        let Some(active) = guard.as_ref() else {
+            return Err(ToolError::Execution(
+                "No sandbox is currently selected; pick one with Ctrl+S or pass --sandbox"
+                    .to_string(),
+            ));
+        };
+        Ok((
+            active.name.clone(),
+            active.driver,
+            Arc::clone(&active.session),
+            Arc::clone(&active.jobs),
+        ))
     }
 
     fn resolve_read_repo(&self, selector: Option<&str>) -> Result<&RepoContext, ToolError> {
@@ -668,18 +690,18 @@ impl ToolRegistry {
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
             });
-            if self.sandbox_session.is_some() {
-                list.push(ToolDescriptor {
-                    name: "sandbox_exec",
-                    description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output.",
-                    input_schema: schema_json::<SandboxExecArgs>(),
-                });
-                list.push(ToolDescriptor {
-                    name: "sandbox_job_status",
-                    description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with sandbox_exec. No additional approval is required for polling.",
-                    input_schema: schema_json::<SandboxJobStatusArgs>(),
-                });
-            }
+            // Always advertise sandbox tools in Edit mode so hot-swapping a
+            // sandbox via Ctrl+S works without restarting the agent.
+            list.push(ToolDescriptor {
+                name: "sandbox_exec",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output.",
+                input_schema: schema_json::<SandboxExecArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "sandbox_job_status",
+                description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with sandbox_exec. No additional approval is required for polling.",
+                input_schema: schema_json::<SandboxJobStatusArgs>(),
+            });
         }
 
         list
@@ -692,14 +714,9 @@ impl ToolRegistry {
         args: Value,
     ) -> Result<String, ToolError> {
         if name == "sandbox_exec" {
-            if self.access_mode != McpAccessMode::Edit || self.sandbox_session.is_none() {
+            if self.access_mode != McpAccessMode::Edit {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
-            let Some(sandbox_jobs) = self.sandbox_jobs.as_ref() else {
-                return Err(ToolError::Execution(
-                    "Background job registry is unavailable for sandbox_exec".to_string(),
-                ));
-            };
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let normalized = if args.is_null() { json!({}) } else { args };
             let parsed: SandboxExecArgs = parse_args(normalized)?;
@@ -727,11 +744,9 @@ impl ToolRegistry {
                 None => None,
             };
 
-            let sandbox_arc = self.sandbox_session.as_ref().unwrap();
-            let (sandbox_name, driver_str) = {
-                let guard = sandbox_arc.lock().await;
-                (guard.name().to_string(), guard.driver_kind().as_str())
-            };
+            let (sandbox_name, driver_kind, sandbox_session, sandbox_jobs) =
+                self.read_active_sandbox().await?;
+            let driver_str = driver_kind.as_str();
             let timeout_sec = parsed.timeout_sec.clamp(1, MAX_SANDBOX_EXEC_TIMEOUT_SEC);
             let cwd_display = rel_cwd
                 .as_ref()
@@ -759,7 +774,7 @@ impl ToolRegistry {
                 McpApprovalDecision::Approved => {
                     let job_id = sandbox_jobs
                         .spawn(
-                            Arc::clone(sandbox_arc),
+                            sandbox_session,
                             parsed.argv.clone(),
                             rel_cwd,
                             std::time::Duration::from_secs(timeout_sec),
@@ -785,14 +800,9 @@ impl ToolRegistry {
         }
 
         if name == "sandbox_job_status" {
-            if self.access_mode != McpAccessMode::Edit || self.sandbox_session.is_none() {
+            if self.access_mode != McpAccessMode::Edit {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
-            let Some(sandbox_jobs) = self.sandbox_jobs.as_ref() else {
-                return Err(ToolError::Execution(
-                    "Background job registry is unavailable for sandbox_job_status".to_string(),
-                ));
-            };
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let normalized = if args.is_null() { json!({}) } else { args };
             let parsed: SandboxJobStatusArgs = parse_args(normalized)?;
@@ -803,6 +813,7 @@ impl ToolRegistry {
             validate_no_control_chars(job_id, "sandbox_job_status job_id")
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
 
+            let (_, _, _, sandbox_jobs) = self.read_active_sandbox().await?;
             let Some(snap) = sandbox_jobs.status(job_id).await else {
                 return Err(ToolError::Execution(format!(
                     "Unknown or evicted job id '{job_id}'"

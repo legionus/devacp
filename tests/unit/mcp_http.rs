@@ -294,7 +294,9 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
 async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_back_checkpoint() {
     use crate::checkpoint::{CheckpointManager, RollbackError};
     use crate::config::McpAccessMode;
-    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
+    use crate::sandbox::{
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+    };
     use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
     use crate::refs::RefRepoConfig;
     use serde_json::{Value, json};
@@ -359,13 +361,12 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         workdir: None,
         env: HashMap::new(),
     });
-    let sandbox_session = Arc::new(Mutex::new(SandboxSession::new(
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
         "local-test".into(),
         sandbox_cfg,
         Arc::clone(&primary),
         Arc::clone(&refs),
     )));
-    let sandbox_jobs = Arc::new(crate::sandbox::jobs::SandboxJobRegistry::new());
 
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
     let recorded_approvals: Arc<std::sync::Mutex<Vec<String>>> =
@@ -390,8 +391,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
             checkpoints: Some(Arc::clone(&checkpoints)),
-            sandbox_session: Some(Arc::clone(&sandbox_session)),
-            sandbox_jobs: Some(Arc::clone(&sandbox_jobs)),
+            sandbox: Arc::clone(&shared_sandbox),
             ..Default::default()
         },
     )
@@ -645,8 +645,9 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         "pub fn val() -> i32 { 1 }\n"
     );
 
-    sandbox_jobs.abort_all().await;
-    sandbox_session.lock().await.shutdown().await;
+    if let Some(active) = shared_sandbox.write().await.take() {
+        active.shutdown().await;
+    }
     srv.shutdown().await;
     gate_task.abort();
 }

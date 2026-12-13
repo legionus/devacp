@@ -249,8 +249,9 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
 
 #[tokio::test]
 async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
-    use crate::sandbox::jobs::SandboxJobRegistry;
-    use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
+    use crate::sandbox::{
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+    };
     use crate::refs::RefRepoRegistry;
     use std::collections::HashMap;
 
@@ -273,17 +274,17 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     });
     let refs = Arc::new(RefRepoRegistry::default());
 
-    // Hidden when ReadOnly or when no SandboxSession is configured
+    // Hidden when ReadOnly; exposed in Edit mode even before a sandbox is selected.
     let ro_with_env = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
-            sandbox_session: Some(Arc::new(Mutex::new(SandboxSession::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
                 "local".into(),
                 Arc::clone(&sandbox_cfg),
                 Arc::clone(&repo),
                 Arc::clone(&refs),
-            )))),
+            ))),
             ..Default::default()
         },
     ));
@@ -299,31 +300,37 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
             ..Default::default()
         },
     ));
-    assert!(!edit_no_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
+    assert!(edit_no_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
     assert!(
-        !edit_no_env
+        edit_no_env
             .descriptors()
             .iter()
             .any(|d| d.name == "sandbox_job_status")
     );
+    let missing_err = edit_no_env
+        .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("No sandbox"));
 
-    // DenyAllGate rejects sandbox_exec without starting the SandboxSession
-    let deny_sandbox_sess = Arc::new(Mutex::new(SandboxSession::new(
+    // Hot-swapping SharedSandbox on an existing ToolRegistry works immediately.
+    let deny_active = ActiveSandbox::new(
         "local".into(),
         Arc::clone(&sandbox_cfg),
         Arc::clone(&repo),
         Arc::clone(&refs),
-    )));
+    );
+    let deny_sandbox_sess = Arc::clone(&deny_active.session);
     let deny_reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(DenyAllGate),
-            sandbox_session: Some(Arc::clone(&deny_sandbox_sess)),
-            sandbox_jobs: Some(Arc::new(SandboxJobRegistry::new())),
+            sandbox: new_shared_sandbox(Some(deny_active)),
             ..Default::default()
         },
     ));
@@ -336,23 +343,19 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     assert!(denied.to_string().contains("User denied sandbox_exec"));
     assert!(!deny_sandbox_sess.lock().await.is_running());
 
-    // Approved sandbox_exec executes in relative cwd, strips ANSI escapes, and enforces bounds
-    let sandbox_sess = Arc::new(Mutex::new(SandboxSession::new(
+    // Approved sandbox_exec executes in relative cwd, strips ANSI escapes, and enforces bounds.
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
         "local".into(),
         sandbox_cfg,
         Arc::clone(&repo),
         refs,
     )));
-    // Approved sandbox_exec starts a background job; polling sandbox_job_status yields
-    // the sanitized, bounded output of the edited working tree.
-    let sandbox_jobs = Arc::new(SandboxJobRegistry::new());
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            sandbox_session: Some(Arc::clone(&sandbox_sess)),
-            sandbox_jobs: Some(Arc::clone(&sandbox_jobs)),
+            sandbox: Arc::clone(&shared_sandbox),
             ..Default::default()
         },
     ));
@@ -421,6 +424,74 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .is_err()
     );
 
-    sandbox_jobs.abort_all().await;
-    sandbox_sess.lock().await.shutdown().await;
+    // Hot-swapping SharedSandbox to None immediately hides the active sandbox on the same ToolRegistry.
+    let old = shared_sandbox.write().await.take().unwrap();
+    old.shutdown().await;
+    assert!(
+        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock() {
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
+    use crate::refs::RefRepoRegistry;
+    use std::collections::HashMap;
+
+    struct RejectingGate;
+    impl McpPermissionGate for RejectingGate {
+        fn request_approval(
+            &self,
+            _req: McpApprovalRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = McpApprovalDecision> + Send + '_>>
+        {
+            Box::pin(async { McpApprovalDecision::Denied("busy".into()) })
+        }
+    }
+
+    let (_dir, repo) = init_git_dir();
+    let cfg = Arc::new(SandboxConfig {
+        description: None,
+        driver: SandboxDriverKind::Local,
+        image: None,
+        container: None,
+        mount: SandboxMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let active = ActiveSandbox::new(
+        "local".into(),
+        cfg,
+        Arc::clone(&repo),
+        Arc::new(RefRepoRegistry::default()),
+    );
+    let session = Arc::clone(&active.session);
+    // Hold the session mutex externally to simulate a long-running build job.
+    let held_guard = session.lock().await;
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo,
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(RejectingGate),
+            sandbox: new_shared_sandbox(Some(active)),
+            ..Default::default()
+        },
+    ));
+
+    // Must reach RejectingGate immediately instead of blocking on `held_guard`.
+    let res = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        reg.call_tool_async("sandbox_exec", json!({ "argv": ["echo", "hi"] })),
+    )
+    .await
+    .expect("sandbox_exec blocked on session mutex before approval gate")
+    .unwrap_err();
+    assert!(res.to_string().contains("User denied sandbox_exec"));
+    drop(held_guard);
 }
