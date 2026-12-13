@@ -128,7 +128,6 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     // descriptions line up vertically (like opencode's command palette).
     // The argument is rendered as `[hint]` for local commands and appended
     // verbatim for agent variants (`/mode build`, `/model <id>`).
-    let inner_width = area.width.saturating_sub(2) as usize;
     let label_of = |cmd: &crate::tui::slash_complete::SlashCommand| -> String {
         if cmd.args_hint.is_empty() {
             cmd.name.clone()
@@ -136,59 +135,10 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
             format!("{} [{}]", cmd.name, cmd.args_hint)
         }
     };
-    // Column width = longest label among the rows actually rendered (the rest
-    // scroll out of view and must not push descriptions off-screen).
-    let visible: Vec<&crate::tui::slash_complete::SlashCommand> = state
-        .matches
-        .iter()
-        .filter_map(|&idx| app.slash_matcher.command(idx))
-        .take(crate::tui::slash_complete::MAX_POPUP_ROWS)
-        .collect();
-    let label_col = visible
-        .iter()
-        .map(|cmd| label_of(cmd).chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(12));
-    let desc_width = inner_width.saturating_sub(label_col + 2);
-
-    // Build rows for *all* matches: the scroll window below is computed from
-    // `state.selected` over the full list, so truncating here would make
-    // `skip(scroll)` drop every row once the selection passes the cap and
-    // render an empty frame. Only the popup height is capped.
-    let rows: Vec<Line<'static>> = state
-        .matches
-        .iter()
-        .enumerate()
-        .map(|(i, &idx)| {
-            let Some(cmd) = app.slash_matcher.command(idx) else {
-                return Line::from("");
-            };
-            let selected = i == state.selected;
-            let name_style = if selected {
-                fg_style(app.theme.modal_selected_fg.color())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                fg_style(app.theme.user_text.color()).add_modifier(Modifier::BOLD)
-            };
-            let mut spans = vec![Span::styled(
-                truncate_chars(&label_of(cmd), label_col),
-                name_style,
-            )];
-            // Pad the label column so descriptions start at the same offset.
-            let pad = label_col.saturating_sub(label_of(cmd).chars().count());
-            spans.push(Span::raw(" ".repeat(pad + 2)));
-            spans.push(Span::styled(
-                truncate_chars(&cmd.description, desc_width),
-                fg_style(app.theme.agent_text.color()),
-            ));
-            Line::from(spans)
-        })
-        .collect();
 
     // Borderless panel: content rows only, no border padding. Keep a one
     // column left margin so the popup does not blend into the transcript.
-    let content_rows = rows.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
+    let content_rows = state.matches.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
     let popup_height = content_rows as u16;
     // Span the full width up to the transcript scrollbar column so command
     // descriptions are not truncated.
@@ -208,22 +158,66 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     // `[sel-h, sel-1]`, hiding the selected row itself (the highlight vanished
     // at the frame edge before scrolling kicked in).
     let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
-    let list: Vec<ListItem> = rows
-        .into_iter()
+
+    // Build rows for *all* matches: the scroll window above is computed from
+    // `state.selected` over the full list, so truncating here would make
+    // `skip(scroll)` drop every row once the selection passes the cap and
+    // render an empty frame. Only the popup height is capped.
+    let rows: Vec<Row> = state
+        .matches
+        .iter()
         .enumerate()
-        .skip(scroll)
-        .take(popup.height as usize)
-        .map(|(i, row)| {
-            let style = if i == state.selected {
+        .map(|(i, &idx)| {
+            let Some(cmd) = app.slash_matcher.command(idx) else {
+                return Row::new(vec![Cell::from(""), Cell::from("")]);
+            };
+            // Cell styles are applied over the row style during rendering, so
+            // the selected row must use the selection foreground for its cells
+            // to stay readable on the accent background.
+            let selected = i == state.selected;
+            let name_style = if selected {
                 fg_style(app.theme.modal_selected_fg.color())
                     .bg(app.theme.status_mode.color())
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default()
+                fg_style(app.theme.user_text.color()).add_modifier(Modifier::BOLD)
             };
-            ListItem::new(row).style(style)
+            let desc_style = if selected {
+                fg_style(app.theme.modal_selected_fg.color()).bg(app.theme.status_mode.color())
+            } else {
+                fg_style(app.theme.agent_text.color())
+            };
+            Row::new(vec![
+                Cell::from(label_of(cmd)).style(name_style),
+                Cell::from(cmd.description.clone()).style(desc_style),
+            ])
         })
         .collect();
+
+    // Column width = longest label among the rows actually rendered (the rest
+    // scroll out of view and must not push descriptions off-screen). Both
+    // columns are left-aligned; the table clips each cell to its own column,
+    // so a long command name no longer eats into the description.
+    let visible: Vec<&crate::tui::slash_complete::SlashCommand> = state
+        .matches
+        .iter()
+        .skip(scroll)
+        .take(popup.height as usize)
+        .filter_map(|&idx| app.slash_matcher.command(idx))
+        .collect();
+    let inner_width = popup.width.saturating_sub(2) as usize;
+    let label_col = visible
+        .iter()
+        .map(|cmd| label_of(cmd).chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(inner_width.saturating_sub(12));
+    let table = Table::new(
+        rows.into_iter().skip(scroll).take(popup.height as usize).collect::<Vec<_>>(),
+        [Constraint::Length(label_col as u16 + 2), Constraint::Min(0)],
+    )
+    .column_spacing(2)
+    .style(Style::default().bg(app.theme.bg_popup.color()));
     frame.render_widget(Clear, popup);
     // Paint the one-column left margin with the popup background too, so the
     // gap reads as part of the window instead of showing the transcript bg.
@@ -238,10 +232,7 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
             .style(Style::default().bg(app.theme.bg_popup.color())),
         margin,
     );
-    frame.render_widget(
-        List::new(list).style(Style::default().bg(app.theme.bg_popup.color())),
-        popup,
-    );
+    frame.render_widget(table, popup);
 }
 
 pub(super) fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'static> {
