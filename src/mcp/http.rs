@@ -4,7 +4,6 @@ use crate::io_util::MAX_LINE_BYTES;
 use crate::mcp::protocol::process_jsonrpc_message;
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::repo::RepoContext;
-use crate::util::random_hex;
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
@@ -18,6 +17,7 @@ use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -71,7 +71,7 @@ impl EmbeddedHttpMcp {
             None => format!("http://{actual_addr}/mcp"),
         };
 
-        let bearer_token = random_hex(32)?;
+        let bearer_token = Uuid::new_v4().to_string();
         let expected_auth = format!("Bearer {bearer_token}");
 
         let mut allowed_hosts = HashSet::new();
