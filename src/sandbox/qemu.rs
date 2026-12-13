@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 pub(crate) const GUEST_WORKDIR: &str = "/work";
 const GUEST_BUILD_DIR: &str = "/build";
+pub(crate) const DEFAULT_QEMU_DISK_SIZE_GB: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VirtiofsMount {
@@ -236,7 +237,9 @@ pub(crate) fn render_cloud_init_user_data(
     allow_sudo: bool,
     mounts: &[VirtiofsMount],
 ) -> String {
-    let mut out = String::from("#cloud-config\nssh_pwauth: false\nusers:\n");
+    let mut out = String::from(
+        "#cloud-config\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
+    );
     writeln!(out, "  - name: {}", yaml_quote(ssh_user)).unwrap();
     if allow_sudo {
         out.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
@@ -526,19 +529,60 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
     Ok(dest)
 }
 
-async fn create_qcow2_overlay(backing: &Path, overlay: &Path) -> Result<()> {
-    let backing_abs = std::fs::canonicalize(backing).unwrap_or_else(|_| backing.to_path_buf());
+pub(crate) fn parse_qemu_img_virtual_size(json: &str) -> Result<u64> {
+    let val: serde_json::Value = serde_json::from_str(json)
+        .context("Failed to parse JSON output from qemu-img info")?;
+    val.get("virtual-size")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| anyhow!("Missing 'virtual-size' in qemu-img info output"))
+}
+
+pub(crate) fn build_qcow2_overlay_args(
+    backing: &Path,
+    overlay: &Path,
+    backing_virtual_bytes: u64,
+    min_size_gb: u32,
+) -> Vec<String> {
+    let mut args = vec![
+        "create".to_string(),
+        "-f".to_string(),
+        "qcow2".to_string(),
+        "-b".to_string(),
+        backing.to_string_lossy().into_owned(),
+        "-F".to_string(),
+        "qcow2".to_string(),
+        overlay.to_string_lossy().into_owned(),
+    ];
+    let target_bytes = u64::from(min_size_gb).saturating_mul(1024 * 1024 * 1024);
+    if target_bytes > backing_virtual_bytes {
+        args.push(format!("{min_size_gb}G"));
+    }
+    args
+}
+
+async fn query_image_virtual_size(image: &Path) -> Result<u64> {
     let mut cmd = Command::new("qemu-img");
-    cmd.args([
-        "create",
-        "-f",
-        "qcow2",
-        "-b",
-        &backing_abs.to_string_lossy(),
-        "-F",
-        "qcow2",
-        &overlay.to_string_lossy(),
-    ]);
+    cmd.args(["info", "--output=json", "--", &image.to_string_lossy()]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 64 * 1024)
+        .await
+        .context("Failed to spawn qemu-img info")?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to inspect QEMU base image '{}' with qemu-img (code {:?}): {}",
+            image.display(),
+            out.exit_code,
+            out.stderr.trim()
+        ));
+    }
+    parse_qemu_img_virtual_size(&out.stdout)
+}
+
+async fn create_qcow2_overlay(backing: &Path, overlay: &Path, min_size_gb: u32) -> Result<()> {
+    let backing_abs = std::fs::canonicalize(backing).unwrap_or_else(|_| backing.to_path_buf());
+    let backing_size = query_image_virtual_size(&backing_abs).await?;
+    let args = build_qcow2_overlay_args(&backing_abs, overlay, backing_size, min_size_gb);
+    let mut cmd = Command::new("qemu-img");
+    cmd.args(&args);
     let out = run_command_bounded(&mut cmd, Duration::from_secs(30), 16 * 1024)
         .await
         .context("Failed to spawn qemu-img")?;
@@ -723,7 +767,8 @@ impl QemuInstance {
         let mut dir_guard = TempPathGuard::new(run_dir.clone());
 
         let disk_path = run_dir.join("disk.qcow2");
-        create_qcow2_overlay(backing_disk, &disk_path).await?;
+        let min_disk_gb = cfg.disk_size_gb.unwrap_or(DEFAULT_QEMU_DISK_SIZE_GB);
+        create_qcow2_overlay(backing_disk, &disk_path, min_disk_gb).await?;
 
         let identity_path = run_dir.join("client_ed25519");
         let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-client").await?;
@@ -1053,7 +1098,8 @@ async fn ensure_prepared_qcow2(
 
     let tmp_disk = prepared_path.with_file_name(format!(".prepare-{}.qcow2", Uuid::new_v4()));
     let mut disk_guard = TempPathGuard::new(tmp_disk.clone());
-    create_qcow2_overlay(base_image, &tmp_disk).await?;
+    let min_disk_gb = cfg.disk_size_gb.unwrap_or(DEFAULT_QEMU_DISK_SIZE_GB);
+    create_qcow2_overlay(base_image, &tmp_disk, min_disk_gb).await?;
 
     // Run a temporary prepare instance directly against `tmp_disk` via a
     // second-level overlay? Writing directly to `tmp_disk` lets `poweroff`

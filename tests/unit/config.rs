@@ -1078,6 +1078,7 @@ fn stock_sandbox_presets_in_repo_parse_and_validate() {
     assert!(vm.image_sha256.is_none());
     assert_eq!(vm.memory_mb, Some(2048));
     assert_eq!(vm.cpus, Some(2));
+    assert_eq!(vm.disk_size_gb, Some(20));
     assert_eq!(vm.mount, SandboxMountMode::Rw);
     assert_eq!(vm.network.as_deref(), Some("none"));
     assert!(vm.commit_changes);

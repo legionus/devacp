@@ -394,6 +394,8 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub cpus: Option<u32>,
     #[serde(default)]
+    pub disk_size_gb: Option<u32>,
+    #[serde(default)]
     pub accel: Option<QemuAccel>,
     #[serde(default)]
     pub allow_sudo: bool,
@@ -428,6 +430,7 @@ impl Default for SandboxConfig {
             image_sha256: None,
             memory_mb: None,
             cpus: None,
+            disk_size_gb: None,
             accel: None,
             allow_sudo: false,
             virtiofsd_bin: None,
@@ -477,6 +480,7 @@ impl SandboxConfig {
             || self.image_sha256.is_some()
             || self.memory_mb.is_some()
             || self.cpus.is_some()
+            || self.disk_size_gb.is_some()
             || self.accel.is_some()
             || self.allow_sudo
             || self.virtiofsd_bin.is_some()
@@ -601,6 +605,13 @@ impl SandboxConfig {
                 {
                     return Err(anyhow!(
                         "Invalid cpus ({cpus}) of QEMU environment '{name}': expected 1..=256"
+                    ));
+                }
+                if let Some(gb) = self.disk_size_gb
+                    && !(1..=2048).contains(&gb)
+                {
+                    return Err(anyhow!(
+                        "Invalid disk_size_gb ({gb}) of QEMU environment '{name}': expected 1..=2048"
                     ));
                 }
                 for (path_opt, label) in [

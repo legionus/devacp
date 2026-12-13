@@ -575,6 +575,7 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
         image_sha256: Some("a".repeat(64)),
         memory_mb: Some(4096),
         cpus: Some(4),
+        disk_size_gb: Some(20),
         accel: Some(QemuAccel::Tcg),
         allow_sudo: true,
         network: Some("none".into()),
@@ -625,6 +626,22 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
     );
     assert!(
         SandboxConfig {
+            disk_size_gb: Some(0),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            disk_size_gb: Some(4096),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
             image_url: Some("ftp://example.com/img.qcow2".into()),
             ..url_only
         }
@@ -636,6 +653,14 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
     assert!(
         SandboxConfig {
             allow_sudo: true,
+            ..base_podman_env()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            disk_size_gb: Some(20),
             ..base_podman_env()
         }
         .validate("bad")

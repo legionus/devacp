@@ -133,6 +133,7 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
 # image_sha256 = "..."       # optional SHA-256 verification of downloaded base image
 memory_mb = 2048
 cpus = 2
+disk_size_gb = 20            # minimum virtual qcow2 overlay size in GiB (default 20)
 accel = "kvm"                # "kvm" (default) or "tcg" software fallback
 allow_sudo = false           # default false for runtime exec; enabled during cached prepare
 # virtiofsd_bin = "/usr/libexec/virtiofsd" # optional explicit path
@@ -172,9 +173,12 @@ workdir = "/src/linux"
     (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
     mounts). The guest boots using a pure-Rust `NoCloud` ISO 9660 seed
     (`cidata`) and ephemeral loopback SSH credentials (`127.0.0.1:<port>`).
-  - Running VMs default to `allow_sudo = false` (override with `allow_sudo = true`)
-    and `network = "none"` (`restrict=on`); optional `ssh_user`, `accel`
-    (`"kvm"` or `"tcg"`), `qemu_bin`, and `virtiofsd_bin` override defaults.
+  - Running VMs default to `allow_sudo = false` (override with `allow_sudo = true`),
+    `network = "none"` (`restrict=on`), and `disk_size_gb = 20` (thin-provisioned
+    `qcow2` overlays grow to at least `disk_size_gb` without shrinking larger
+    local images, and `cloud-init` expands `/` with `growpart`/`resize_rootfs`).
+    Optional `ssh_user`, `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, and
+    `virtiofsd_bin` override defaults.
 - Sandbox presets (and trusted `[projects.*]` profiles) can define
   `sandbox_prepare = ["..."]`, `sandbox_shell = "/bin/bash"`,
   `commit_changes = true` (default), `auto_pull = true` (default), and

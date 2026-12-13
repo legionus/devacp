@@ -80,6 +80,8 @@ fn render_cloud_init_user_data_enforces_allow_sudo_and_mounts() {
     assert!(no_sudo.contains("sudo: false"));
     assert!(!no_sudo.contains("NOPASSWD"));
     assert!(no_sudo.contains("ssh_pwauth: false"));
+    assert!(no_sudo.contains("growpart:"));
+    assert!(no_sudo.contains("resize_rootfs: true"));
     assert!(no_sudo.contains("'rw,nofail'"));
     assert!(no_sudo.contains("'ro,nofail'"));
     assert!(no_sudo.contains("[ mkdir, -p, '/refs/linux' ]"));
@@ -246,5 +248,35 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
     assert_eq!(
         resolve_virtiofsd_bin(Some(Path::new("/custom/virtiofsd"))),
         PathBuf::from("/custom/virtiofsd")
+    );
+}
+
+#[test]
+fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
+    let parsed = parse_qemu_img_virtual_size(
+        r#"{"virtual-size": 2361393152, "format": "qcow2"}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed, 2_361_393_152);
+    assert!(parse_qemu_img_virtual_size(r#"{"format": "qcow2"}"#).is_err());
+
+    let small_args = build_qcow2_overlay_args(
+        Path::new("/base.qcow2"),
+        Path::new("/overlay.qcow2"),
+        parsed,
+        20,
+    );
+    assert_eq!(small_args.last().map(String::as_str), Some("20G"));
+
+    let large_backing = 50u64 * 1024 * 1024 * 1024;
+    let large_args = build_qcow2_overlay_args(
+        Path::new("/big.qcow2"),
+        Path::new("/overlay.qcow2"),
+        large_backing,
+        20,
+    );
+    assert_eq!(
+        large_args.last().map(String::as_str),
+        Some("/overlay.qcow2")
     );
 }
