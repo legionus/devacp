@@ -10,9 +10,8 @@ pub mod ssh;
 use crate::io_util::read_bounded_stream;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::util::random_hex;
 use crate::validate::{
-    sanitize_container_label, validate_env_map, validate_host_bind_path, validate_identifier,
+    validate_env_map, validate_host_bind_path, validate_identifier,
     validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
@@ -24,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -440,12 +440,7 @@ impl SandboxSession {
                         owned: false,
                     };
                 } else {
-                    let suffix = random_hex(6)?;
-                    let container_name = format!(
-                        "devacp-env-{}-{}-{suffix}",
-                        sanitize_container_label(&self.name),
-                        std::process::id()
-                    );
+                    let container_name = format!("devacp-env-{}", Uuid::new_v4());
                     // Best-effort cleanup of a stale container with the same
                     // name (e.g. left over from a crashed previous session).
                     podman::remove_container_if_exists(&container_name).await;

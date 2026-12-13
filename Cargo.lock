@@ -565,6 +565,7 @@ dependencies = [
  "tree-sitter-typescript",
  "unicode-segmentation",
  "unicode-width",
+ "uuid",
 ]
 
 [[package]]

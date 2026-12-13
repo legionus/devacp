@@ -4,11 +4,11 @@
 
 use crate::config::{AgentPreset, AgentRuntime};
 use crate::sandbox::ssh::posix_shell_quote;
-use crate::util::random_hex;
-use crate::validate::{sanitize_container_label, validate_host_bind_path};
+use crate::validate::validate_host_bind_path;
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 /// Resolved OS process specification for spawning an ACP agent.
 #[derive(Debug, Clone)]
@@ -61,12 +61,7 @@ pub(crate) fn build_podman_launch_spec(
         .ok_or_else(|| anyhow!("Podman agent '{agent_label}' requires an image"))?;
     validate_host_bind_path(repo_root, "repository root")?;
 
-    let container_name = format!(
-        "devacp-agent-{}-{}-{}",
-        sanitize_container_label(agent_label),
-        std::process::id(),
-        random_hex(6)?
-    );
+    let container_name = format!("devacp-agent-{}", Uuid::new_v4());
 
     let mut args = vec![
         "run".to_string(),

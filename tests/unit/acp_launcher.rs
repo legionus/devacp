@@ -55,7 +55,9 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
 
     assert_eq!(spec.program, "podman");
     let container_name = spec.podman_container_name.clone().unwrap();
-    assert!(container_name.starts_with("devacp-agent-opencode-podman-"));
+    assert!(container_name.starts_with("devacp-agent-"));
+    let suffix = container_name.strip_prefix("devacp-agent-").unwrap();
+    assert!(uuid::Uuid::parse_str(suffix).is_ok(), "invalid uuid: {suffix}");
     assert!(spec.args.windows(2).any(|w| w == ["--name", &container_name]));
     assert!(spec.args.windows(2).any(|w| {
         w[0] == "--tmpfs" && w[1] == "/srv/linux:rw,noexec,nosuid,size=16m,mode=1777"
