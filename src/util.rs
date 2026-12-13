@@ -166,7 +166,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Compute streaming SHA-256 hex digest of a file on disk in 64 KiB chunks.
-#[allow(dead_code)]
 pub fn sha256_file_hex(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();

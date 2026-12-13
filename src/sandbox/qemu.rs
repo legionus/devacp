@@ -1,0 +1,1089 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! QEMU/KVM cloud VM sandbox driver with `virtiofsd`, pure-Rust `NoCloud` seed
+//! ISOs, ephemeral loopback SSH, and thin `qcow2` prepare-layer caching.
+
+use crate::refs::RefRepoRegistry;
+use crate::repo::RepoContext;
+use crate::sandbox::iso9660::build_nocloud_iso;
+use crate::sandbox::ssh::build_remote_exec_script;
+use crate::sandbox::{
+    ExecOutput, ExecRequest, QemuAccel, SandboxConfig, SandboxMountMode, SandboxShell,
+    prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
+};
+use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
+use crate::validate::{expand_tilde_path, validate_host_bind_path};
+use anyhow::{Context, Result, anyhow};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+use tokio::process::Command;
+use uuid::Uuid;
+
+pub(crate) const GUEST_WORKDIR: &str = "/work";
+const GUEST_BUILD_DIR: &str = "/build";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VirtiofsMount {
+    pub tag: String,
+    pub host_path: PathBuf,
+    pub guest_path: String,
+    pub read_only: bool,
+}
+
+struct TempPathGuard(PathBuf, bool);
+
+impl TempPathGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(path, false)
+    }
+
+    fn disarm(&mut self) {
+        self.1 = true;
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if !self.1 {
+            if self.0.is_dir() {
+                let _ = std::fs::remove_dir_all(&self.0);
+            } else {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+    }
+}
+
+pub(crate) fn default_qemu_bin() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "qemu-system-aarch64"
+    } else {
+        "qemu-system-x86_64"
+    }
+}
+
+pub(crate) fn resolve_virtiofsd_bin(override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return expand_tilde_path(p);
+    }
+    for candidate in [
+        "/usr/libexec/virtiofsd",
+        "/usr/lib/qemu/virtiofsd",
+        "/usr/bin/virtiofsd",
+    ] {
+        let p = Path::new(candidate);
+        if p.is_file() {
+            return p.to_path_buf();
+        }
+    }
+    PathBuf::from("virtiofsd")
+}
+
+pub(crate) fn collect_virtiofs_mounts(
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+    refs: &RefRepoRegistry,
+) -> Result<Vec<VirtiofsMount>> {
+    validate_host_bind_path(&repo.root, "repository root")?;
+    let mut mounts = vec![VirtiofsMount {
+        tag: "work".to_string(),
+        host_path: repo.root.clone(),
+        guest_path: GUEST_WORKDIR.to_string(),
+        read_only: cfg.mount == SandboxMountMode::Ro,
+    }];
+
+    if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
+        validate_host_bind_path(&build_dir, "environment build_dir")?;
+        mounts.push(VirtiofsMount {
+            tag: "build".to_string(),
+            host_path: build_dir,
+            guest_path: GUEST_BUILD_DIR.to_string(),
+            read_only: false,
+        });
+    }
+
+    for (idx, (_, entry)) in refs.iter().enumerate() {
+        if !entry.mount_in_sandbox {
+            continue;
+        }
+        validate_host_bind_path(&entry.context().root, &format!("ref '{}'", entry.name))?;
+        mounts.push(VirtiofsMount {
+            tag: format!("ref-{idx}"),
+            host_path: entry.context().root.clone(),
+            guest_path: format!("/refs/{}", entry.name),
+            read_only: true,
+        });
+    }
+
+    for (idx, cache) in cfg.cache_dirs.iter().enumerate() {
+        validate_host_bind_path(&cache.host, "environment cache_dirs.host")?;
+        mounts.push(VirtiofsMount {
+            tag: format!("cache-{idx}"),
+            host_path: cache.host.clone(),
+            guest_path: cache.container.to_string_lossy().into_owned(),
+            read_only: cache.read_only,
+        });
+    }
+
+    Ok(mounts)
+}
+
+pub(crate) fn build_virtiofsd_args(
+    socket_path: &Path,
+    shared_dir: &Path,
+    read_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--socket-path".to_string(),
+        socket_path.to_string_lossy().into_owned(),
+        "--shared-dir".to_string(),
+        shared_dir.to_string_lossy().into_owned(),
+        "--sandbox".to_string(),
+        "namespace".to_string(),
+        "--seccomp".to_string(),
+        "kill".to_string(),
+    ];
+    if read_only {
+        args.push("--readonly".to_string());
+    }
+    args
+}
+
+pub(crate) fn render_cloud_init_meta_data(instance_id: &str, hostname: &str) -> String {
+    format!("instance-id: {instance_id}\nlocal-hostname: {hostname}\n")
+}
+
+fn yaml_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub(crate) fn render_cloud_init_user_data(
+    ssh_user: &str,
+    client_pubkey: &str,
+    host_privkey_pem: &str,
+    host_pubkey: &str,
+    allow_sudo: bool,
+    mounts: &[VirtiofsMount],
+) -> String {
+    let mut out = String::from("#cloud-config\nssh_pwauth: false\nusers:\n");
+    writeln!(out, "  - name: {}", yaml_quote(ssh_user)).unwrap();
+    if allow_sudo {
+        out.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
+    } else {
+        out.push_str("    sudo: false\n");
+    }
+    out.push_str("    ssh_authorized_keys:\n");
+    writeln!(out, "      - {}", yaml_quote(client_pubkey.trim())).unwrap();
+
+    out.push_str("ssh_keys:\n");
+    out.push_str("  ed25519_private: |\n");
+    for line in host_privkey_pem.lines() {
+        writeln!(out, "    {line}").unwrap();
+    }
+    writeln!(out, "  ed25519_public: {}", yaml_quote(host_pubkey.trim())).unwrap();
+
+    if !mounts.is_empty() {
+        out.push_str("bootcmd:\n");
+        for m in mounts {
+            writeln!(
+                out,
+                "  - [ mkdir, -p, {} ]",
+                yaml_quote(&m.guest_path)
+            )
+            .unwrap();
+        }
+        out.push_str("mounts:\n");
+        for m in mounts {
+            let opts = if m.read_only { "ro,nofail" } else { "rw,nofail" };
+            writeln!(
+                out,
+                "  - [ {}, {}, virtiofs, {}, '0', '0' ]",
+                yaml_quote(&m.tag),
+                yaml_quote(&m.guest_path),
+                yaml_quote(opts)
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+pub(crate) fn base_image_cache_path(cfg: &SandboxConfig) -> Result<PathBuf> {
+    if let Some(img) = cfg.image.as_deref() {
+        return Ok(expand_tilde_path(Path::new(img)));
+    }
+    let url = cfg
+        .image_url
+        .as_deref()
+        .ok_or_else(|| anyhow!("QEMU environment requires 'image' or 'image_url'"))?;
+    let key = cfg
+        .image_sha256
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| sha256_hex(url.as_bytes()));
+    let dir = xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "images"])
+        .unwrap_or_else(|| std::env::temp_dir().join("devacp-images"));
+    Ok(dir.join(format!("qemu-{}.qcow2", &key[..16])))
+}
+
+pub(crate) fn prepared_qcow2_path(
+    base_fingerprint: &str,
+    shell: &SandboxShell,
+    commands: &[String],
+) -> PathBuf {
+    let key = prepared_cache_key(base_fingerprint, shell, commands);
+    let dir = xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "qemu"])
+        .unwrap_or_else(|| std::env::temp_dir().join("devacp-qemu"));
+    dir.join(format!("prepared-{key}.qcow2"))
+}
+
+pub(crate) struct QemuLaunchSpec<'a> {
+    pub disk_path: &'a Path,
+    pub seed_iso_path: &'a Path,
+    pub console_log_path: &'a Path,
+    pub ssh_port: u16,
+    pub memory_mb: u32,
+    pub cpus: u32,
+    pub accel: QemuAccel,
+    pub restrict_net: bool,
+    pub virtiofs_sockets: &'a [(&'a str, &'a Path)],
+}
+
+pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
+    let machine_base = if cfg!(target_arch = "aarch64") {
+        "virt"
+    } else {
+        "q35"
+    };
+    let cpu = match spec.accel {
+        QemuAccel::Kvm => "host",
+        QemuAccel::Tcg => "max",
+    };
+    let restrict = if spec.restrict_net { "on" } else { "off" };
+
+    let mut args = vec![
+        "-machine".to_string(),
+        format!("{machine_base},accel={}", spec.accel.as_str()),
+        "-cpu".to_string(),
+        cpu.to_string(),
+        "-m".to_string(),
+        spec.memory_mb.to_string(),
+        "-smp".to_string(),
+        spec.cpus.to_string(),
+        "-nographic".to_string(),
+        "-display".to_string(),
+        "none".to_string(),
+        "-monitor".to_string(),
+        "none".to_string(),
+        "-serial".to_string(),
+        format!("file:{}", spec.console_log_path.display()),
+        "-drive".to_string(),
+        format!("file={},format=qcow2,if=virtio", spec.disk_path.display()),
+        "-drive".to_string(),
+        format!(
+            "file={},media=cdrom,readonly=on,if=virtio",
+            spec.seed_iso_path.display()
+        ),
+        "-netdev".to_string(),
+        format!(
+            "user,id=net0,restrict={restrict},hostfwd=tcp:127.0.0.1:{}-:22",
+            spec.ssh_port
+        ),
+        "-device".to_string(),
+        "virtio-net-pci,netdev=net0".to_string(),
+    ];
+
+    if !spec.virtiofs_sockets.is_empty() {
+        args.push("-object".to_string());
+        args.push(format!(
+            "memory-backend-memfd,id=mem,size={}M,share=on",
+            spec.memory_mb
+        ));
+        args.push("-numa".to_string());
+        args.push("node,memdev=mem".to_string());
+        for (idx, (tag, sock_path)) in spec.virtiofs_sockets.iter().enumerate() {
+            let id = format!("vfs{idx}");
+            args.push("-chardev".to_string());
+            args.push(format!("socket,id={id},path={}", sock_path.display()));
+            args.push("-device".to_string());
+            args.push(format!("vhost-user-fs-pci,chardev={id},tag={tag}"));
+        }
+    }
+
+    args
+}
+
+pub(crate) struct QemuSshEndpoint<'a> {
+    pub port: u16,
+    pub ssh_user: &'a str,
+    pub identity_path: &'a Path,
+    pub known_hosts_path: &'a Path,
+}
+
+pub(crate) fn build_qemu_ssh_args(
+    endpoint: &QemuSshEndpoint<'_>,
+    env: &HashMap<String, String>,
+    workdir: Option<&str>,
+    rel_cwd: Option<&Path>,
+    argv: &[String],
+) -> Vec<String> {
+    let script = build_remote_exec_script(env, workdir, rel_cwd, argv);
+    vec![
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
+        "-o".to_string(),
+        format!("UserKnownHostsFile={}", endpoint.known_hosts_path.display()),
+        "-o".to_string(),
+        "IdentitiesOnly=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=5".to_string(),
+        "-p".to_string(),
+        endpoint.port.to_string(),
+        "-i".to_string(),
+        endpoint.identity_path.to_string_lossy().into_owned(),
+        "-l".to_string(),
+        endpoint.ssh_user.to_string(),
+        "--".to_string(),
+        "127.0.0.1".to_string(),
+        script,
+    ]
+}
+
+pub(crate) fn base_image_fingerprint(path: &Path, cfg: &SandboxConfig) -> Result<String> {
+    if let Some(sha) = cfg.image_sha256.as_deref() {
+        return Ok(sha.to_ascii_lowercase());
+    }
+    let meta = std::fs::metadata(path).with_context(|| {
+        format!("Failed to stat QEMU base image '{}'", path.display())
+    })?;
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    Ok(sha256_hex(
+        format!("{}:{}:{secs}:{nanos}", canon.display(), meta.len()).as_bytes(),
+    ))
+}
+
+pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
+    let dest = base_image_cache_path(cfg)?;
+    if !dest.is_file() {
+        let Some(url) = cfg.image_url.as_deref() else {
+            return Err(anyhow!(
+                "QEMU base image '{}' does not exist",
+                dest.display()
+            ));
+        };
+        if !cfg.auto_pull {
+            return Err(anyhow!(
+                "QEMU base image '{}' is missing locally and auto_pull = false; download '{url}' manually first",
+                dest.display()
+            ));
+        }
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "Failed to create QEMU image cache directory '{}'",
+                    parent.display()
+                )
+            })?;
+        }
+
+        let tmp = dest.with_file_name(format!(".download-{}.part", Uuid::new_v4()));
+        let mut guard = TempPathGuard::new(tmp.clone());
+        let timeout_sec = cfg.prepare_timeout_sec.clamp(300, 3600);
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--output",
+            &tmp.to_string_lossy(),
+            "--",
+            url,
+        ]);
+        let out = run_command_bounded(&mut cmd, Duration::from_secs(timeout_sec), 64 * 1024)
+            .await
+            .context("Failed to spawn curl to download QEMU image")?;
+        if out.timed_out {
+            return Err(anyhow!(
+                "Timed out after {timeout_sec}s downloading QEMU image from '{url}'"
+            ));
+        }
+        if out.exit_code != Some(0) {
+            return Err(anyhow!(
+                "Failed to download QEMU image from '{url}' (code {:?}): {}",
+                out.exit_code,
+                out.stderr.trim()
+            ));
+        }
+
+        if let Some(expected) = cfg.image_sha256.as_deref() {
+            let actual = sha256_file_hex(&tmp)?;
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(anyhow!(
+                    "SHA-256 mismatch for downloaded QEMU image '{url}': expected {expected}, got {actual}"
+                ));
+            }
+        }
+        std::fs::rename(&tmp, &dest).with_context(|| {
+            format!(
+                "Failed to move downloaded QEMU image into '{}'",
+                dest.display()
+            )
+        })?;
+        guard.disarm();
+        return Ok(dest);
+    }
+
+    if let Some(expected) = cfg.image_sha256.as_deref() {
+        let actual = sha256_file_hex(&dest)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(anyhow!(
+                "SHA-256 mismatch for local QEMU image '{}': expected {expected}, got {actual}",
+                dest.display()
+            ));
+        }
+    }
+    Ok(dest)
+}
+
+async fn create_qcow2_overlay(backing: &Path, overlay: &Path) -> Result<()> {
+    let backing_abs = std::fs::canonicalize(backing).unwrap_or_else(|_| backing.to_path_buf());
+    let mut cmd = Command::new("qemu-img");
+    cmd.args([
+        "create",
+        "-f",
+        "qcow2",
+        "-b",
+        &backing_abs.to_string_lossy(),
+        "-F",
+        "qcow2",
+        &overlay.to_string_lossy(),
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(30), 16 * 1024)
+        .await
+        .context("Failed to spawn qemu-img")?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to create qcow2 overlay '{}' (code {:?}): {}",
+            overlay.display(),
+            out.exit_code,
+            out.stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+async fn generate_ssh_keypair(path: &Path, comment: &str) -> Result<(String, String)> {
+    let mut cmd = Command::new("ssh-keygen");
+    cmd.args([
+        "-q",
+        "-t",
+        "ed25519",
+        "-N",
+        "",
+        "-C",
+        comment,
+        "-f",
+        &path.to_string_lossy(),
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 16 * 1024)
+        .await
+        .context("Failed to spawn ssh-keygen")?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "ssh-keygen failed (code {:?}): {}",
+            out.exit_code,
+            out.stderr.trim()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let priv_key = std::fs::read_to_string(path)?;
+    let pub_key = std::fs::read_to_string(format!("{}.pub", path.display()))?;
+    Ok((priv_key, pub_key))
+}
+
+fn allocate_loopback_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .context("Failed to bind ephemeral loopback port for QEMU SSH")?;
+    Ok(listener.local_addr()?.port())
+}
+
+async fn verify_virtiofsd_readonly(bin: &Path) -> Result<()> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--help");
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(5), 64 * 1024)
+        .await
+        .with_context(|| format!("Failed to invoke virtiofsd '{}'", bin.display()))?;
+    if out.stdout.contains("--readonly") || out.stderr.contains("--readonly") {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "virtiofsd '{}' does not support '--readonly', required for safe read-only mounts",
+            bin.display()
+        ))
+    }
+}
+
+fn check_accel_available(accel: QemuAccel) -> Result<()> {
+    if accel == QemuAccel::Kvm {
+        let kvm = Path::new("/dev/kvm");
+        if !kvm.exists() {
+            return Err(anyhow!(
+                "/dev/kvm is missing; configure 'accel = \"tcg\"' to run without hardware virtualization"
+            ));
+        }
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(kvm)
+            .context("Cannot open /dev/kvm for read/write (check kvm group permissions or set accel = \"tcg\")")?;
+    }
+    Ok(())
+}
+
+fn read_console_tail(path: &Path, max_bytes: usize) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let slice = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        &bytes
+    };
+    String::from_utf8_lossy(slice).trim().to_string()
+}
+
+/// Live QEMU VM instance with attached `virtiofsd` daemons, ephemeral SSH
+/// credentials, temporary `run_dir`, and process-exit watcher.
+#[allow(dead_code)]
+pub(crate) struct QemuInstance {
+    run_dir: PathBuf,
+    ssh_port: u16,
+    ssh_user: String,
+    identity_path: PathBuf,
+    known_hosts_path: PathBuf,
+    console_log_path: PathBuf,
+    exited: Arc<AtomicBool>,
+    child: Option<tokio::process::Child>,
+    virtiofsd_children: Vec<tokio::process::Child>,
+}
+
+#[allow(dead_code)]
+impl QemuInstance {
+    pub(crate) fn is_alive(&mut self) -> bool {
+        if self.exited.load(Ordering::Relaxed) {
+            return false;
+        }
+        if let Some(child) = self.child.as_mut()
+            && matches!(child.try_wait(), Ok(Some(_)) | Err(_))
+        {
+            self.exited.store(true, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) async fn start_session(
+        env_name: &str,
+        cfg: &SandboxConfig,
+        repo: &RepoContext,
+        refs: &RefRepoRegistry,
+    ) -> Result<Self> {
+        let base_image = ensure_base_image(cfg).await?;
+        let backing_disk = if !cfg.sandbox_prepare.is_empty() && cfg.commit_changes {
+            ensure_prepared_qcow2(env_name, cfg, &base_image).await?
+        } else {
+            base_image
+        };
+
+        let mounts = collect_virtiofs_mounts(cfg, repo, refs)?;
+        if repo.is_worktree
+            && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
+        {
+            std::fs::create_dir_all(&build_dir).with_context(|| {
+                format!(
+                    "Failed to create worktree build_dir '{}'",
+                    build_dir.display()
+                )
+            })?;
+        }
+
+        let restrict_net = cfg.network.as_deref().unwrap_or("none") == "none";
+        Self::boot_vm(
+            env_name,
+            cfg,
+            &backing_disk,
+            &mounts,
+            cfg.allow_sudo,
+            restrict_net,
+        )
+        .await
+    }
+
+    async fn boot_vm(
+        env_name: &str,
+        cfg: &SandboxConfig,
+        backing_disk: &Path,
+        mounts: &[VirtiofsMount],
+        allow_sudo: bool,
+        restrict_net: bool,
+    ) -> Result<Self> {
+        let accel = cfg.accel.unwrap_or_default();
+        check_accel_available(accel)?;
+
+        let run_dir = std::env::temp_dir().join(format!("devacp-qemu-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&run_dir)?;
+        let mut dir_guard = TempPathGuard::new(run_dir.clone());
+
+        let disk_path = run_dir.join("disk.qcow2");
+        create_qcow2_overlay(backing_disk, &disk_path).await?;
+
+        let identity_path = run_dir.join("client_ed25519");
+        let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-client").await?;
+        let host_key_path = run_dir.join("host_ed25519");
+        let (host_priv, host_pub) = generate_ssh_keypair(&host_key_path, "devacp-host").await?;
+
+        let ssh_port = allocate_loopback_port()?;
+        let known_hosts_path = run_dir.join("known_hosts");
+        std::fs::write(
+            &known_hosts_path,
+            format!("[127.0.0.1]:{ssh_port} {}\n", host_pub.trim()),
+        )?;
+
+        let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
+        let meta = render_cloud_init_meta_data(&format!("devacp-{env_name}"), env_name);
+        let user = render_cloud_init_user_data(
+            &ssh_user,
+            &client_pub,
+            &host_priv,
+            &host_pub,
+            allow_sudo,
+            mounts,
+        );
+        let iso_bytes = build_nocloud_iso(
+            "cidata",
+            &[("meta-data", meta.as_bytes()), ("user-data", user.as_bytes())],
+        )?;
+        let seed_iso_path = run_dir.join("seed.iso");
+        std::fs::write(&seed_iso_path, iso_bytes)?;
+
+        let mut virtiofsd_children = Vec::new();
+        let mut virtiofs_sockets: Vec<(String, PathBuf)> = Vec::new();
+        if !mounts.is_empty() {
+            let vfs_bin = resolve_virtiofsd_bin(cfg.virtiofsd_bin.as_deref());
+            if mounts.iter().any(|m| m.read_only) {
+                verify_virtiofsd_readonly(&vfs_bin).await?;
+            }
+            for m in mounts {
+                let sock = run_dir.join(format!("vfs-{}.sock", m.tag));
+                let log_path = run_dir.join(format!("vfs-{}.log", m.tag));
+                let log_file = std::fs::File::create(&log_path)?;
+                let log_err = log_file.try_clone()?;
+                let args = build_virtiofsd_args(&sock, &m.host_path, m.read_only);
+                let mut cmd = Command::new(&vfs_bin);
+                cmd.args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(log_err))
+                    .kill_on_drop(true);
+                let child = cmd.spawn().with_context(|| {
+                    format!(
+                        "Failed to spawn virtiofsd '{}' for '{}'",
+                        vfs_bin.display(),
+                        m.host_path.display()
+                    )
+                })?;
+                virtiofsd_children.push(child);
+                virtiofs_sockets.push((m.tag.clone(), sock));
+            }
+
+            // Wait briefly for all virtiofsd sockets to appear.
+            for (idx, (_, sock)) in virtiofs_sockets.iter().enumerate() {
+                let mut ready = false;
+                for _ in 0..50 {
+                    if sock.exists() {
+                        ready = true;
+                        break;
+                    }
+                    if matches!(virtiofsd_children[idx].try_wait(), Ok(Some(_))) {
+                        let log = read_console_tail(&run_dir.join(format!("vfs-{}.log", mounts[idx].tag)), 1024);
+                        return Err(anyhow!("virtiofsd exited early: {log}"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if !ready {
+                    return Err(anyhow!(
+                        "Timed out waiting for virtiofsd socket '{}'",
+                        sock.display()
+                    ));
+                }
+            }
+        }
+
+        let console_log_path = run_dir.join("console.log");
+        let qemu_bin = cfg
+            .qemu_bin
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(default_qemu_bin()));
+        let sock_refs: Vec<(&str, &Path)> = virtiofs_sockets
+            .iter()
+            .map(|(t, p)| (t.as_str(), p.as_path()))
+            .collect();
+        let qemu_args = build_qemu_args(&QemuLaunchSpec {
+            disk_path: &disk_path,
+            seed_iso_path: &seed_iso_path,
+            console_log_path: &console_log_path,
+            ssh_port,
+            memory_mb: cfg.memory_mb.unwrap_or(2048),
+            cpus: cfg.cpus.unwrap_or(2),
+            accel,
+            restrict_net,
+            virtiofs_sockets: &sock_refs,
+        });
+
+        let mut cmd = Command::new(&qemu_bin);
+        cmd.args(&qemu_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn QEMU '{}'", qemu_bin.display()))?;
+
+        let mut instance = Self {
+            run_dir,
+            ssh_port,
+            ssh_user,
+            identity_path,
+            known_hosts_path,
+            console_log_path,
+            exited: Arc::new(AtomicBool::new(false)),
+            child: Some(child),
+            virtiofsd_children,
+        };
+        dir_guard.disarm();
+
+        let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
+        if let Err(err) = instance.wait_for_ssh(boot_timeout).await {
+            instance.shutdown().await;
+            return Err(err);
+        }
+        Ok(instance)
+    }
+
+    async fn wait_for_ssh(&mut self, timeout: Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let probe_argv = vec!["true".to_string()];
+        let empty_env = HashMap::new();
+        while tokio::time::Instant::now() < deadline {
+            if !self.is_alive() {
+                let tail = read_console_tail(&self.console_log_path, 2048);
+                return Err(anyhow!("QEMU exited during boot: {tail}"));
+            }
+            let args = build_qemu_ssh_args(
+                &QemuSshEndpoint {
+                    port: self.ssh_port,
+                    ssh_user: &self.ssh_user,
+                    identity_path: &self.identity_path,
+                    known_hosts_path: &self.known_hosts_path,
+                },
+                &empty_env,
+                None,
+                None,
+                &probe_argv,
+            );
+            let mut cmd = Command::new("ssh");
+            cmd.args(&args);
+            if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
+                && out.exit_code == Some(0)
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let tail = read_console_tail(&self.console_log_path, 2048);
+        Err(anyhow!(
+            "Timed out after {}s waiting for QEMU SSH on port {}: {tail}",
+            timeout.as_secs(),
+            self.ssh_port
+        ))
+    }
+
+    pub(crate) async fn exec(
+        &self,
+        cfg: &SandboxConfig,
+        rel_cwd: Option<&Path>,
+        req: ExecRequest<'_>,
+    ) -> Result<ExecOutput> {
+        self.exec_with_workdir(cfg, Some(GUEST_WORKDIR), rel_cwd, req)
+            .await
+    }
+
+    async fn exec_with_workdir(
+        &self,
+        cfg: &SandboxConfig,
+        workdir: Option<&str>,
+        rel_cwd: Option<&Path>,
+        req: ExecRequest<'_>,
+    ) -> Result<ExecOutput> {
+        let args = build_qemu_ssh_args(
+            &QemuSshEndpoint {
+                port: self.ssh_port,
+                ssh_user: &self.ssh_user,
+                identity_path: &self.identity_path,
+                known_hosts_path: &self.known_hosts_path,
+            },
+            &cfg.env,
+            workdir,
+            rel_cwd,
+            req.argv,
+        );
+        let mut cmd = Command::new("ssh");
+        cmd.args(&args);
+        run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
+    }
+
+    async fn wait_clean_exit(&mut self, timeout: Duration) -> Result<()> {
+        let Some(ref mut child) = self.child else {
+            return Ok(());
+        };
+        match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(Ok(status)) if status.success() => {
+                self.exited.store(true, Ordering::Relaxed);
+                self.child = None;
+                Ok(())
+            }
+            Ok(Ok(status)) => Err(anyhow!("QEMU exited with status {status}")),
+            Ok(Err(e)) => Err(anyhow!("Failed waiting for QEMU exit: {e}")),
+            Err(_) => Err(anyhow!("Timed out waiting for QEMU clean shutdown")),
+        }
+    }
+
+    pub(crate) async fn shutdown(&mut self) {
+        self.exited.store(true, Ordering::Relaxed);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        for mut vfs in self.virtiofsd_children.drain(..) {
+            let _ = vfs.kill().await;
+            let _ = vfs.wait().await;
+        }
+        let _ = std::fs::remove_dir_all(&self.run_dir);
+    }
+}
+
+impl Drop for QemuInstance {
+    fn drop(&mut self) {
+        self.exited.store(true, Ordering::Relaxed);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+        for mut vfs in self.virtiofsd_children.drain(..) {
+            let _ = vfs.start_kill();
+        }
+        let _ = std::fs::remove_dir_all(&self.run_dir);
+    }
+}
+
+async fn ensure_prepared_qcow2(
+    env_name: &str,
+    cfg: &SandboxConfig,
+    base_image: &Path,
+) -> Result<PathBuf> {
+    let shell = cfg.effective_shell();
+    let fingerprint = base_image_fingerprint(base_image, cfg)?;
+    let prepared_path = prepared_qcow2_path(&fingerprint, &shell, &cfg.sandbox_prepare);
+    if prepared_path.is_file() {
+        return Ok(prepared_path);
+    }
+
+    if let Some(parent) = prepared_path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "Failed to create QEMU prepared cache directory '{}'",
+                parent.display()
+            )
+        })?;
+    }
+
+    let tmp_disk = prepared_path.with_file_name(format!(".prepare-{}.qcow2", Uuid::new_v4()));
+    let mut disk_guard = TempPathGuard::new(tmp_disk.clone());
+    create_qcow2_overlay(base_image, &tmp_disk).await?;
+
+    // Run a temporary prepare instance directly against `tmp_disk` via a
+    // second-level overlay? Writing directly to `tmp_disk` lets `poweroff`
+    // flush installed packages straight into `tmp_disk`.
+    let run_dir = std::env::temp_dir().join(format!("devacp-qemu-prep-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&run_dir)?;
+    let _run_guard = TempPathGuard::new(run_dir.clone());
+
+    let accel = cfg.accel.unwrap_or_default();
+    check_accel_available(accel)?;
+    let identity_path = run_dir.join("client_ed25519");
+    let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-prep-client").await?;
+    let host_key_path = run_dir.join("host_ed25519");
+    let (host_priv, host_pub) = generate_ssh_keypair(&host_key_path, "devacp-prep-host").await?;
+    let ssh_port = allocate_loopback_port()?;
+    let known_hosts_path = run_dir.join("known_hosts");
+    std::fs::write(
+        &known_hosts_path,
+        format!("[127.0.0.1]:{ssh_port} {}\n", host_pub.trim()),
+    )?;
+    let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
+    let meta = render_cloud_init_meta_data(&format!("devacp-prep-{env_name}"), env_name);
+    let user = render_cloud_init_user_data(&ssh_user, &client_pub, &host_priv, &host_pub, true, &[]);
+    let iso_bytes = build_nocloud_iso(
+        "cidata",
+        &[("meta-data", meta.as_bytes()), ("user-data", user.as_bytes())],
+    )?;
+    let seed_iso_path = run_dir.join("seed.iso");
+    std::fs::write(&seed_iso_path, iso_bytes)?;
+
+    let console_log_path = run_dir.join("console.log");
+    let qemu_bin = cfg
+        .qemu_bin
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(default_qemu_bin()));
+    let qemu_args = build_qemu_args(&QemuLaunchSpec {
+        disk_path: &tmp_disk,
+        seed_iso_path: &seed_iso_path,
+        console_log_path: &console_log_path,
+        ssh_port,
+        memory_mb: cfg.memory_mb.unwrap_or(2048),
+        cpus: cfg.cpus.unwrap_or(2),
+        accel,
+        restrict_net: false,
+        virtiofs_sockets: &[],
+    });
+    let mut cmd = Command::new(&qemu_bin);
+    cmd.args(&qemu_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("Failed to spawn QEMU for prepare '{}'", qemu_bin.display()))?;
+
+    let mut inst = QemuInstance {
+        run_dir,
+        ssh_port,
+        ssh_user,
+        identity_path,
+        known_hosts_path,
+        console_log_path,
+        exited: Arc::new(AtomicBool::new(false)),
+        child: Some(child),
+        virtiofsd_children: Vec::new(),
+    };
+
+    let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
+    inst.wait_for_ssh(boot_timeout).await?;
+
+    let step_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(1, 3600));
+    for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
+        let argv = shell.argv_for_command(cmd_str);
+        let out = inst
+            .exec_with_workdir(
+                cfg,
+                None,
+                None,
+                ExecRequest {
+                    argv: &argv,
+                    rel_cwd: None,
+                    timeout: step_timeout,
+                    max_output_bytes: 64 * 1024,
+                },
+            )
+            .await?;
+        if out.timed_out {
+            inst.shutdown().await;
+            return Err(anyhow!(
+                "sandbox_prepare step {} in QEMU '{}' timed out after {}s",
+                idx + 1,
+                env_name,
+                step_timeout.as_secs()
+            ));
+        }
+        if out.exit_code != Some(0) {
+            inst.shutdown().await;
+            let detail = if out.stderr.trim().is_empty() {
+                out.stdout.trim()
+            } else {
+                out.stderr.trim()
+            };
+            return Err(anyhow!(
+                "sandbox_prepare step {} in QEMU '{}' failed (code {:?}): {detail}",
+                idx + 1,
+                env_name,
+                out.exit_code
+            ));
+        }
+    }
+
+    // Reset cloud-init and remove prepare-time sudoers before caching.
+    let cleanup_argv = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        "sudo -n rm -f /etc/sudoers.d/90-cloud-init-users && sudo -n cloud-init clean || true; sync; sudo -n poweroff || poweroff".to_string(),
+    ];
+    let _ = inst
+        .exec_with_workdir(
+            cfg,
+            None,
+            None,
+            ExecRequest {
+                argv: &cleanup_argv,
+                rel_cwd: None,
+                timeout: Duration::from_secs(20),
+                max_output_bytes: 4096,
+            },
+        )
+        .await;
+
+    inst.wait_clean_exit(Duration::from_secs(30)).await?;
+    inst.shutdown().await;
+
+    std::fs::rename(&tmp_disk, &prepared_path).with_context(|| {
+        format!(
+            "Failed to persist prepared qcow2 image '{}'",
+            prepared_path.display()
+        )
+    })?;
+    disk_guard.disarm();
+    Ok(prepared_path)
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/sandbox_qemu.rs"]
+mod tests;

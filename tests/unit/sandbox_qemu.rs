@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::refs::{RefRepoConfig, RefRepoRegistry};
+use crate::repo::RepoContext;
+use crate::sandbox::SandboxConfig;
+use std::collections::BTreeMap;
+
+#[test]
+fn build_qemu_args_handles_kvm_tcg_restrict_and_virtiofs() {
+    let mounts = [(
+        "work",
+        Path::new("/tmp/vfs-work.sock"),
+    ), (
+        "ref-0",
+        Path::new("/tmp/vfs-ref0.sock"),
+    )];
+    let args = build_qemu_args(&QemuLaunchSpec {
+        disk_path: Path::new("/tmp/disk.qcow2"),
+        seed_iso_path: Path::new("/tmp/seed.iso"),
+        console_log_path: Path::new("/tmp/console.log"),
+        ssh_port: 22222,
+        memory_mb: 4096,
+        cpus: 4,
+        accel: QemuAccel::Tcg,
+        restrict_net: true,
+        virtiofs_sockets: &mounts,
+    });
+
+    assert!(args.iter().any(|a| a.contains("accel=tcg")));
+    assert!(args.windows(2).any(|w| w == ["-cpu", "max"]));
+    assert!(args.windows(2).any(|w| w == ["-m", "4096"]));
+    assert!(args.windows(2).any(|w| w == ["-smp", "4"]));
+    assert!(args.contains(&"file:/tmp/console.log".to_string()));
+    assert!(
+        args.iter()
+            .any(|a| a == "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:22222-:22")
+    );
+    assert!(args.contains(&"memory-backend-memfd,id=mem,size=4096M,share=on".to_string()));
+    assert!(args.contains(&"vhost-user-fs-pci,chardev=vfs0,tag=work".to_string()));
+    assert!(args.contains(&"vhost-user-fs-pci,chardev=vfs1,tag=ref-0".to_string()));
+}
+
+#[test]
+fn build_virtiofsd_args_adds_readonly_when_requested() {
+    let ro = build_virtiofsd_args(Path::new("/tmp/s.sock"), Path::new("/refs/linux"), true);
+    assert!(ro.windows(2).any(|w| w == ["--sandbox", "namespace"]));
+    assert!(ro.windows(2).any(|w| w == ["--seccomp", "kill"]));
+    assert!(ro.contains(&"--readonly".to_string()));
+
+    let rw = build_virtiofsd_args(Path::new("/tmp/s.sock"), Path::new("/repo"), false);
+    assert!(!rw.contains(&"--readonly".to_string()));
+}
+
+#[test]
+fn render_cloud_init_user_data_enforces_allow_sudo_and_mounts() {
+    let mounts = vec![
+        VirtiofsMount {
+            tag: "work".into(),
+            host_path: PathBuf::from("/src/app"),
+            guest_path: "/work".into(),
+            read_only: false,
+        },
+        VirtiofsMount {
+            tag: "ref-0".into(),
+            host_path: PathBuf::from("/src/linux"),
+            guest_path: "/refs/linux".into(),
+            read_only: true,
+        },
+    ];
+
+    let no_sudo = render_cloud_init_user_data(
+        "devacp",
+        "ssh-ed25519 AAAA test",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+        "ssh-ed25519 BBBB host",
+        false,
+        &mounts,
+    );
+    assert!(no_sudo.contains("sudo: false"));
+    assert!(!no_sudo.contains("NOPASSWD"));
+    assert!(no_sudo.contains("ssh_pwauth: false"));
+    assert!(no_sudo.contains("'rw,nofail'"));
+    assert!(no_sudo.contains("'ro,nofail'"));
+    assert!(no_sudo.contains("[ mkdir, -p, '/refs/linux' ]"));
+
+    let with_sudo = render_cloud_init_user_data(
+        "devacp",
+        "ssh-ed25519 AAAA test",
+        "key",
+        "ssh-ed25519 BBBB host",
+        true,
+        &[],
+    );
+    assert!(with_sudo.contains("sudo: ALL=(ALL) NOPASSWD:ALL"));
+}
+
+#[test]
+fn prepared_qcow2_path_changes_on_fingerprint_shell_and_commands() {
+    let sh = SandboxShell::default_posix();
+    let bash = SandboxShell::parse_str("/bin/bash -ec").unwrap();
+    let cmds = vec!["apt-get update && apt-get install -y gcc".to_string()];
+
+    let p1 = prepared_qcow2_path("fp1", &sh, &cmds);
+    let p2 = prepared_qcow2_path("fp1", &sh, &cmds);
+    assert_eq!(p1, p2);
+    assert_ne!(p1, prepared_qcow2_path("fp2", &sh, &cmds));
+    assert_ne!(p1, prepared_qcow2_path("fp1", &bash, &cmds));
+    assert_ne!(p1, prepared_qcow2_path("fp1", &sh, &["true".into()]));
+}
+
+#[tokio::test]
+async fn ensure_base_image_checks_auto_pull_and_optional_sha256() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing_img = tmp.path().join("missing.qcow2");
+
+    let no_pull = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some(missing_img.to_string_lossy().into_owned()),
+        image_url: Some("https://example.com/test.qcow2".into()),
+        auto_pull: false,
+        ..Default::default()
+    };
+    let err = ensure_base_image(&no_pull).await.unwrap_err();
+    assert!(err.to_string().contains("auto_pull = false"));
+
+    // Existing image passes when sha256 omitted or matches, fails on mismatch.
+    let real_img = tmp.path().join("ubuntu.qcow2");
+    std::fs::write(&real_img, b"fake-qcow2-payload").unwrap();
+    let ok_no_sha = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some(real_img.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    assert_eq!(ensure_base_image(&ok_no_sha).await.unwrap(), real_img);
+
+    let actual_sha = sha256_file_hex(&real_img).unwrap();
+    let ok_with_sha = SandboxConfig {
+        image_sha256: Some(actual_sha),
+        ..ok_no_sha.clone()
+    };
+    assert_eq!(ensure_base_image(&ok_with_sha).await.unwrap(), real_img);
+
+    let bad_sha = SandboxConfig {
+        image_sha256: Some("0".repeat(64)),
+        ..ok_no_sha
+    };
+    let err = ensure_base_image(&bad_sha).await.unwrap_err();
+    assert!(err.to_string().contains("SHA-256 mismatch"));
+}
+
+#[test]
+fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let build_dir = tmp.path().join("build");
+    let ref_a = tmp.path().join("linux");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&build_dir).unwrap();
+    std::fs::create_dir_all(&ref_a).unwrap();
+
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "linux".into(),
+        RefRepoConfig {
+            path: ref_a,
+            description: None,
+            mount_in_sandbox: true,
+        },
+    );
+    let refs = RefRepoRegistry::build(&ref_cfgs, &[]).unwrap();
+    let cfg = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some("/tmp/vm.qcow2".into()),
+        mount: SandboxMountMode::Ro,
+        build_dir: Some(build_dir),
+        ..Default::default()
+    };
+
+    let mounts = collect_virtiofs_mounts(&cfg, &repo, &refs).unwrap();
+    assert_eq!(mounts.len(), 3);
+    assert_eq!(mounts[0].tag, "work");
+    assert!(mounts[0].read_only);
+    assert_eq!(mounts[1].tag, "build");
+    assert!(!mounts[1].read_only);
+    assert_eq!(mounts[2].guest_path, "/refs/linux");
+    assert!(mounts[2].read_only);
+}

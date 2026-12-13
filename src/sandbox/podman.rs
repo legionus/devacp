@@ -3,12 +3,11 @@
 //! Podman container build and test environment driver.
 
 use crate::sandbox::{
-    ExecOutput, ExecRequest, SandboxConfig, SandboxShell, resolve_effective_build_dir,
-    run_command_bounded,
+    ExecOutput, ExecRequest, SandboxConfig, SandboxShell, prepared_cache_key,
+    resolve_effective_build_dir, run_command_bounded,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::util::sha256_hex;
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
 use std::path::{Component, Path, PathBuf};
@@ -35,23 +34,10 @@ pub(crate) fn prepared_image_tag(
     shell: &SandboxShell,
     commands: &[String],
 ) -> String {
-    let mut payload = Vec::new();
-    let push_str = |buf: &mut Vec<u8>, s: &str| {
-        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
-    };
-    push_str(&mut payload, base_image_id);
-    push_str(&mut payload, &shell.program);
-    payload.extend_from_slice(&(shell.args.len() as u64).to_le_bytes());
-    for arg in &shell.args {
-        push_str(&mut payload, arg);
-    }
-    payload.extend_from_slice(&(commands.len() as u64).to_le_bytes());
-    for cmd in commands {
-        push_str(&mut payload, cmd);
-    }
-    let digest = sha256_hex(&payload);
-    format!("localhost/devacp-prepared:{}", &digest[..16])
+    format!(
+        "localhost/devacp-prepared:{}",
+        prepared_cache_key(base_image_id, shell, commands)
+    )
 }
 
 /// Render a minimal Containerfile that runs each `sandbox_prepare` step via

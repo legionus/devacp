@@ -6,6 +6,7 @@ pub mod iso9660;
 pub mod jobs;
 pub mod local;
 pub mod podman;
+pub mod qemu;
 pub mod ssh;
 
 use crate::io_util::read_bounded_stream;
@@ -177,7 +178,6 @@ pub enum QemuAccel {
 }
 
 impl QemuAccel {
-    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
@@ -1214,6 +1214,32 @@ pub(crate) async fn run_command_bounded(
         stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
         truncated: out_trunc || err_trunc,
     })
+}
+
+/// Compute a 16-hex-char cache key from a base image fingerprint/id,
+/// effective shell, and ordered `sandbox_prepare` commands.
+pub(crate) fn prepared_cache_key(
+    base_id: &str,
+    shell: &SandboxShell,
+    commands: &[String],
+) -> String {
+    fn push(hasher: &mut crate::util::Sha256, s: &str) {
+        hasher.update(&(s.len() as u64).to_le_bytes());
+        hasher.update(s.as_bytes());
+    }
+
+    let mut hasher = crate::util::Sha256::new();
+    push(&mut hasher, base_id);
+    push(&mut hasher, &shell.program);
+    hasher.update(&(shell.args.len() as u64).to_le_bytes());
+    for arg in &shell.args {
+        push(&mut hasher, arg);
+    }
+    hasher.update(&(commands.len() as u64).to_le_bytes());
+    for cmd in commands {
+        push(&mut hasher, cmd);
+    }
+    hasher.finalize_hex()[..16].to_string()
 }
 
 #[cfg(test)]

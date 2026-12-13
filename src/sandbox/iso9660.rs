@@ -105,7 +105,6 @@ fn build_dir_record(
 
 /// Build an ECMA-119 ISO 9660 image with Rock Ridge (`SP`/`NM`) filenames in the
 /// root directory, suitable as a `NoCloud` (`cidata`) cloud-init seed ISO.
-#[allow(dead_code)]
 pub(crate) fn build_nocloud_iso(volume_id: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
     let vol_clean = volume_id.trim();
     if vol_clean.is_empty() || vol_clean.len() > 32 {
