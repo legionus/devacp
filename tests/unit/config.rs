@@ -1049,6 +1049,7 @@ fn stock_sandbox_presets_in_repo_parse_and_validate() {
     assert!(presets.contains_key("host"));
     assert!(presets.contains_key("fedora"));
     assert!(presets.contains_key("ubuntu"));
+    assert!(presets.contains_key("ubuntu-vm"));
 
     assert_eq!(presets["host"].driver, SandboxDriverKind::Local);
 
@@ -1065,4 +1066,22 @@ fn stock_sandbox_presets_in_repo_parse_and_validate() {
         assert!(cfg.auto_pull);
         assert!(cfg.sandbox_prepare.is_empty());
     }
+
+    let vm = &presets["ubuntu-vm"];
+    assert_eq!(vm.driver, SandboxDriverKind::Qemu);
+    assert_eq!(
+        vm.image_url.as_deref(),
+        Some(
+            "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
+        )
+    );
+    assert!(vm.image_sha256.is_none());
+    assert_eq!(vm.memory_mb, Some(2048));
+    assert_eq!(vm.cpus, Some(2));
+    assert_eq!(vm.mount, SandboxMountMode::Rw);
+    assert_eq!(vm.network.as_deref(), Some("none"));
+    assert!(vm.commit_changes);
+    assert!(vm.auto_pull);
+    assert!(!vm.allow_sudo);
+    assert!(vm.sandbox_prepare.is_empty());
 }

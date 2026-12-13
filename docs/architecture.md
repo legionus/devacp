@@ -22,7 +22,7 @@ The working formula is three orthogonal layers that never leak into each other:
   │   • SQLite history, FTS5 search, and repo memories (src/sessions.rs)    │
   │   • Embedded MCP server (repo + refs + gated edits + sandbox_exec jobs) │
   └──────────────────┬───────────────────────────────────┬──────────────────┘
-                     │ ACP (stdio)                       │ podman exec / ssh
+                     │ ACP (stdio)                       │ podman / qemu / ssh
                      ▼                                   ▼
   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
   │ Agent container (`podman --rm`)  │   │ Build sandboxes (preset files)                           │
@@ -68,11 +68,12 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
 ## Build environments and background jobs
 
 Sandbox presets are standalone TOML files (discovered like agent presets) driven
-by `local`, `podman`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
+by `local`, `podman`, `qemu`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
 `edit` mode, the configured sandbox starts eagerly in the background on repo
 attach or hot-swap (`Ctrl+S`), executing any configured `sandbox_prepare`
 steps (or building/reusing a cached `localhost/devacp-prepared:<hash>` Podman
-image when `commit_changes = true`) while showing `starting` in the status bar;
+image or `~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when
+`commit_changes = true`) while showing `starting` in the status bar;
 in `readonly` mode it stays `idle`. Podman sandbox containers run with `--entrypoint ""` so images with their own `ENTRYPOINT`
 still receive `sleep infinity` as the container command, and are watched by a
 detached `podman wait` child: when the container dies (OOM, manual removal,
@@ -80,12 +81,18 @@ podman restart), the watcher flips the shared running flag immediately — the
 status bar goes idle at once — and the next exec transparently recreates the
 container. External (`container = "..."`) containers are not owned by devacp;
 their liveness is checked with a cheap `podman inspect` before each exec.
+QEMU sandboxes share the workspace, optional `build_dir`/`cache_dirs`, and
+`mount_in_sandbox` references over `virtiofsd` (`--sandbox namespace --seccomp kill`,
+adding `--readonly` when read-only), provision a pure-Rust ISO 9660 `NoCloud`
+seed (`src/sandbox/iso9660.rs`), and execute commands over ephemeral loopback
+SSH against a copy-on-write `qcow2` overlay.
 
 Approved `sandbox_exec` calls run as detached background jobs
 (`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
 the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
 sanitized output, or aborts a running job via `sandbox_job_cancel` (which also
-recreates owned Podman containers so orphaned child processes are cleaned up).
+recreates owned Podman containers and QEMU VMs so orphaned child processes are
+cleaned up).
 This keeps long compilations from holding the sandbox session mutex and lets
 the TUI show live sandbox state while a build runs.
 
@@ -98,7 +105,7 @@ the TUI show live sandbox state while a build runs.
 | `src/presets.rs` | Shared standalone-preset discovery machinery (directory precedence, wholesale replacement by `name`) |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
-| `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `ssh`), session lifecycle, container watcher, background job registry |
+| `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, session lifecycle, container watcher, background job registry |
 | `src/acp/` | ACP client, agent launcher (host/podman/ssh), protocol types |
 | `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |
 | `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |
