@@ -385,7 +385,7 @@ fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(help_full.contains("Keybindings:"));
-    assert!(help_full.contains("Left Gutter Colors:"));
+    assert!(help_full.contains("Local Slash Commands:"));
     assert!(help_full.contains("F1"));
 }
 
@@ -488,7 +488,7 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
     assert!(help_full.contains("F2 / Ctrl+G / q to close"));
     assert!(help_full.contains("Ctrl+P"));
     assert!(help_full.contains("Ctrl+G"));
-    assert!(help_full.contains("repo_git_show"));
+    assert!(help_full.contains("/rollback [force]"));
 }
 
 #[test]

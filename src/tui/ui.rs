@@ -1215,139 +1215,168 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 kb.history_next.display_joined()
             );
 
-            let mut help_lines = if app.view == AppView::Index {
-                vec![
-                    Line::from(Span::styled(
-                        "Sessions & Memories Index Keybindings (mutt-style):",
-                        fg_style(help_color).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from("  j/k, Up/Down, g/G    Move cursor (PgUp/PgDn to page)"),
-                    Line::from("  1 / 2 / M            Switch view: Sessions / Memories / Toggle"),
-                    Line::from("  Enter                Open session or memory / switch folder"),
-                    Line::from("  m / n / e / f        New session or memory / Edit memory / Fork session"),
-                    Line::from("  T                    Edit tags on selected session or memory"),
-                    Line::from("  d / u / $            Mark delete / unmark / expunge marked"),
-                    Line::from("  l or /               Filter (~a ~r ~m ~t ~k ~s ~b, free text)"),
-                    Line::from("  o                    Cycle sort order"),
-                    Line::from("  c / Tab / b          Change folder / focus sidebar / toggle sidebar"),
-                    Line::from(format!("  a / {:<16} Switch ACP agent preset", kb.agent_picker.display_joined())),
-                    Line::from(format!("  {:<20} Return to active chat session", kb.sessions_index.display_joined())),
-                    Line::from(format!("  {:<20} Quit devacp", kb.quit_or_cancel.display_joined())),
-                ]
+            // Build a list of sections, each with a title and rows. Each section
+            // is rendered as a two-column table (key/command on the left, description
+            // on the right). The whole content scrolls vertically if it exceeds the panel.
+            let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+
+            if app.view == AppView::Index {
+                sections.push((
+                    "Sessions & Memories Index Keybindings (mutt-style):".to_string(),
+                    vec![
+                        ("j/k, Up/Down, g/G".to_string(), "Move cursor (PgUp/PgDn to page)".to_string()),
+                        ("1 / 2 / M".to_string(), "Switch view: Sessions / Memories / Toggle".to_string()),
+                        ("Enter".to_string(), "Open session or memory / switch folder".to_string()),
+                        ("m / n / e / f".to_string(), "New session or memory / Edit memory / Fork session".to_string()),
+                        ("T".to_string(), "Edit tags on selected session or memory".to_string()),
+                        ("d / u / $".to_string(), "Mark delete / unmark / expunge marked".to_string()),
+                        ("l or /".to_string(), "Filter (~a ~r ~m ~t ~k ~s ~b, free text)".to_string()),
+                        ("o".to_string(), "Cycle sort order".to_string()),
+                        ("c / Tab / b".to_string(), "Change folder / focus sidebar / toggle sidebar".to_string()),
+                        (format!("a / {}", kb.agent_picker.display_joined()), "Switch ACP agent preset".to_string()),
+                        (kb.sessions_index.display_joined(), "Return to active chat session".to_string()),
+                        (kb.quit_or_cancel.display_joined(), "Quit devacp".to_string()),
+                    ],
+                ));
             } else {
-                vec![
-                    Line::from(Span::styled(
-                        "Keybindings:",
-                        fg_style(help_color).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from(format!("  {:<24} {}", kb.help.display_joined(), "Toggle this help popup")),
-                    Line::from(format!("  {:<24} {}", kb.submit.display_joined(), "Send prompt")),
-                    Line::from(format!("  {:<24} {}", kb.newline.display_joined(), "Insert newline in prompt")),
-                    Line::from(format!("  {:<24} {}", kb.external_editor.display_joined(), "Edit prompt in $VISUAL / $EDITOR")),
-                    Line::from(format!("  {:<24} {}", kb.view_diff.display_joined(), "View working tree git diff in $PAGER")),
-                    Line::from(format!("  {:<24} {}", kb.rollback_checkpoint.display_joined(), "Roll back last agent checkpoint")),
-                    Line::from(format!("  {:<24} {}", kb.edit_brief.display_joined(), "Edit Task Brief note in $EDITOR")),
-                    Line::from(format!("  {:<24} {}", kb.cancel.display_joined(), "Cancel generation / back to index when idle")),
-                    Line::from(format!("  {:<24} {}", kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle")),
-                    Line::from(format!("  {:<24} {}", history_label, "Navigate prompt input history")),
-                    Line::from(format!("  {:<24} {}", scroll_label, "Scroll transcript")),
-                    Line::from(format!(
-                        "  {:<24} {}",
-                        format!(
-                            "{} / {}",
-                            kb.mode_picker.display_joined(),
-                            kb.model_picker.display_joined()
-                        ),
-                        "Open mode / model selector"
-                    )),
-                    Line::from(format!("  {:<24} {}", kb.agent_picker.display_joined(), "Open ACP agent selector")),
-                    Line::from(format!("  {:<24} {}", kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks")),
-                    Line::from(format!("  {:<24} {}", kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index")),
-                    Line::from(format!("  {:<24} {}", "Tab", "Focus transcript (j/k, y:copy, |:pipe, f:fork, x:exclude, d:delete)")),
-                    Line::from(format!("  {:<24} {}", "1..9 / Enter", "Choose option in permission prompt")),
-                    Line::default(),
-                    Line::from(Span::styled(
-                        "Left Gutter Colors:",
-                        fg_style(theme.tool_running.color()).add_modifier(Modifier::BOLD),
-                    )),
-                    gutter_line(
-                        Some(theme.prompt_gutter.color()),
-                        vec![Span::raw(format!(
-                            "{} = Prompt & your messages",
-                            theme.prompt_gutter
-                        ))],
-                    ),
-                    gutter_line(
-                        Some(theme.agent_gutter.color()),
-                        vec![Span::raw(format!(
-                            "{} = Agent response",
-                            theme.agent_gutter
-                        ))],
-                    ),
-                    gutter_line(
-                        Some(theme.thinking_gutter.color()),
-                        vec![Span::raw(format!(
-                            "{} = Agent thinking / system notices",
-                            theme.thinking_gutter
-                        ))],
-                    ),
-                    gutter_line(
-                        Some(theme.tool_running.color()),
-                        vec![Span::raw(format!(
-                            "{}/{}/{} = Tool call status",
-                            theme.tool_running, theme.tool_completed, theme.tool_failed
-                        ))],
-                    ),
-                    Line::default(),
-                    Line::from(Span::styled(
-                        "Local Slash Commands:",
-                        fg_style(help_color).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from("  /help              Show this help"),
-                    Line::from("  /agent [name]        Switch ACP agent (or open picker)"),
-                    Line::from("  /mode /model [id]    Switch mode or model (or open picker)"),
-                    Line::from("  /thoughts            Toggle reasoning block visibility"),
-                    Line::from("  /message_format [f]  Set message rendering ('markdown' or 'raw')"),
-                    Line::from("  /repo                Show current git repo summary"),
-                    Line::from("  /diff | /brief       View git diff in $PAGER or edit task-brief"),
-                    Line::from("  /rollback [force]    Revert working tree to last checkpoint"),
-                    Line::from("  /title <text>        Set title for current session"),
-                    Line::from("  /tag [+|-tag ...]    Show or update tags for current session"),
-                    Line::from("  /fork                Branch current session into a child thread"),
-                    Line::from("  /sessions /memory    Switch to Sessions or Memories Index"),
-                    Line::from("  /copy [code]         Copy last reply (or its last code block)"),
-                    Line::from("  /clear | /quit       Clear chat transcript or exit devacp"),
-                    Line::default(),
-                    Line::from(Span::styled(
-                        "Embedded devacp-repo MCP Tools (attached automatically):",
-                        fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from("  repo_overview, repo_tree, repo_search, repo_symbols,"),
-                    Line::from("  repo_read_context, repo_git_status, repo_git_diff,"),
-                    Line::from("  repo_git_show, repo_git_log, repo_related_files,"),
-                    Line::from("  repo_session_search/read, repo_memory_*"),
-                ]
-            };
-            if !app.available_commands.is_empty() {
-                help_lines.push(Line::default());
-                help_lines.push(Line::from(Span::styled(
-                    "Agent Slash Commands (forwarded to ACP agent):",
-                    fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
-                )));
-                for cmd in app.available_commands.iter().take(10) {
-                    help_lines.push(Line::from(format!("  /{} — {}", cmd.name, cmd.description)));
-                }
+                sections.push((
+                    "Keybindings:".to_string(),
+                    vec![
+                        (kb.help.display_joined(), "Toggle this help popup".to_string()),
+                        (kb.submit.display_joined(), "Send prompt".to_string()),
+                        (kb.newline.display_joined(), "Insert newline in prompt".to_string()),
+                        (kb.external_editor.display_joined(), "Edit prompt in $VISUAL / $EDITOR".to_string()),
+                        (kb.view_diff.display_joined(), "View working tree git diff in $PAGER".to_string()),
+                        (kb.rollback_checkpoint.display_joined(), "Roll back last agent checkpoint".to_string()),
+                        (kb.edit_brief.display_joined(), "Edit Task Brief note in $EDITOR".to_string()),
+                        (kb.cancel.display_joined(), "Cancel generation / back to index when idle".to_string()),
+                        (kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle".to_string()),
+                        (history_label, "Navigate prompt input history".to_string()),
+                        (scroll_label, "Scroll transcript".to_string()),
+                        (format!("{} / {}", kb.mode_picker.display_joined(), kb.model_picker.display_joined()), "Open mode / model selector".to_string()),
+                        (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
+                        (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
+                        (kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index".to_string()),
+                        ("Tab".to_string(), "Focus transcript (j/k, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
+                        ("1..9 / Enter".to_string(), "Choose option in permission prompt".to_string()),
+                    ],
+                ));
+
+                sections.push((
+                    "Local Slash Commands:".to_string(),
+                    vec![
+                        ("/help".to_string(), "Show this help".to_string()),
+                        ("/agent [name]".to_string(), "Switch ACP agent (or open picker)".to_string()),
+                        ("/mode /model [id]".to_string(), "Switch mode or model (or open picker)".to_string()),
+                        ("/thoughts".to_string(), "Toggle reasoning block visibility".to_string()),
+                        ("/message_format [f]".to_string(), "Set message rendering ('markdown' or 'raw')".to_string()),
+                        ("/repo".to_string(), "Show current git repo summary".to_string()),
+                        ("/diff | /brief".to_string(), "View git diff in $PAGER or edit task-brief".to_string()),
+                        ("/rollback [force]".to_string(), "Revert working tree to last checkpoint".to_string()),
+                        ("/title <text>".to_string(), "Set title for current session".to_string()),
+                        ("/tag [+|-tag ...]".to_string(), "Show or update tags for current session".to_string()),
+                        ("/fork".to_string(), "Branch current session into a child thread".to_string()),
+                        ("/sessions /memory".to_string(), "Switch to Sessions or Memories Index".to_string()),
+                        ("/copy [code]".to_string(), "Copy last reply (or its last code block)".to_string()),
+                        ("/clear | /quit".to_string(), "Clear chat transcript or exit devacp".to_string()),
+                    ],
+                ));
             }
+
+            if !app.available_commands.is_empty() {
+                let agent_cmds: Vec<(String, String)> = app
+                    .available_commands
+                    .iter()
+                    .take(10)
+                    .map(|cmd| (format!("/{}", cmd.name), cmd.description.clone()))
+                    .collect();
+                sections.push((
+                    "Agent Slash Commands (forwarded to ACP agent):".to_string(),
+                    agent_cmds,
+                ));
+            }
+
+            // Compute the total number of lines needed: each section has a title line,
+            // then one row per entry. Add a blank line between sections.
+            let total_lines: usize = sections
+                .iter()
+                .map(|(_, rows)| 1 + rows.len())
+                .sum::<usize>()
+                .saturating_add(sections.len().saturating_sub(1));
+
             // Clamp the scroll offset to the rendered content height so the
             // End key (usize::MAX sentinel) lands on the last line.
-            let max_scroll = help_lines.len().saturating_sub(inner.height as usize);
+            let max_scroll = total_lines.saturating_sub(inner.height as usize);
             let scroll_y = app.help_scroll.offset.min(max_scroll);
-            frame.render_widget(
-                Paragraph::new(help_lines)
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll_y as u16, 0)),
-                inner,
-            );
+
+            // Render each section as a table with two columns: key/command and description.
+            // Both columns are left-aligned (unlike pickers which right-align the name).
+            let mut y_offset = 0usize;
+            for (idx, (section_title, rows)) in sections.iter().enumerate() {
+                if idx > 0 {
+                    // Blank line between sections.
+                    y_offset += 1;
+                }
+
+                // Section title.
+                let title_rect = Rect {
+                    x: inner.x,
+                    y: inner.y.saturating_add(y_offset as u16),
+                    width: inner.width,
+                    height: 1,
+                };
+                if title_rect.y < inner.y + inner.height {
+                    frame.render_widget(
+                        Paragraph::new(Line::from(Span::styled(
+                            section_title.clone(),
+                            fg_style(help_color).add_modifier(Modifier::BOLD),
+                        ))),
+                        title_rect,
+                    );
+                }
+                y_offset += 1;
+
+                // Compute column width: longest key/command in this section.
+                let key_col_width = rows
+                    .iter()
+                    .map(|(key, _)| key.chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .min(inner.width.saturating_sub(12) as usize);
+
+                // Build table rows.
+                let table_rows: Vec<Row> = rows
+                    .iter()
+                    .enumerate()
+                    .skip(scroll_y.saturating_sub(y_offset))
+                    .take(inner.height.saturating_sub(y_offset as u16) as usize)
+                    .map(|(_, (key, desc))| {
+                        Row::new(vec![
+                            Cell::from(key.clone()),
+                            Cell::from(desc.clone()),
+                        ])
+                    })
+                    .collect();
+
+                if !table_rows.is_empty() {
+                    let table_rect = Rect {
+                        x: inner.x,
+                        y: inner.y.saturating_add(y_offset as u16),
+                        width: inner.width,
+                        height: table_rows.len() as u16,
+                    };
+                    if table_rect.y < inner.y + inner.height {
+                        let table = Table::new(
+                            table_rows,
+                            [Constraint::Length(key_col_width as u16 + 2), Constraint::Min(0)],
+                        )
+                        .column_spacing(2);
+                        frame.render_widget(table, table_rect);
+                    }
+                }
+
+                y_offset += rows.len();
+            }
         }
     }
 }
