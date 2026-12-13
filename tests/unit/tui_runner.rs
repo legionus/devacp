@@ -337,7 +337,7 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
 fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     use super::runtime::PreservedRepoInfra;
     use crate::checkpoint::CheckpointManager;
-    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
 
     let store_dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(store_dir.path().join("sessions.db")).unwrap();
@@ -360,17 +360,8 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         common_root: None,
     });
     let sandbox_cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: vec![],
-        network: None,
-        host: None,
-        workdir: None,
-        env: Default::default(),
+        ..Default::default()
     });
     let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(
         Arc::clone(&repo),
@@ -422,15 +413,7 @@ fn sandbox_options_from_presets_prepends_none_when_non_empty() {
         SandboxConfig {
             description: Some("Rust toolchain".to_string()),
             driver: SandboxDriverKind::Local,
-            image: None,
-            container: None,
-            mount: Default::default(),
-            build_dir: None,
-            cache_dirs: vec![],
-            network: None,
-            host: None,
-            workdir: None,
-            env: Default::default(),
+            ..Default::default()
         },
     );
     let opts = sandbox_options_from_presets(&presets);
@@ -481,15 +464,7 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         SandboxConfig {
             description: Some("Host build".to_string()),
             driver: SandboxDriverKind::Local,
-            image: None,
-            container: None,
-            mount: Default::default(),
-            build_dir: None,
-            cache_dirs: vec![],
-            network: None,
-            host: None,
-            workdir: None,
-            env: Default::default(),
+            ..Default::default()
         },
     );
 

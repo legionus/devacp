@@ -295,12 +295,12 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     use crate::checkpoint::{CheckpointManager, RollbackError};
     use crate::config::McpAccessMode;
     use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
     };
     use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
     use crate::refs::RefRepoConfig;
     use serde_json::{Value, json};
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::BTreeMap;
     use std::process::Command;
     use tokio::sync::{Mutex, mpsc};
 
@@ -349,17 +349,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     let refs = Arc::new(crate::refs::RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&primary))));
     let sandbox_cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: vec![],
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
         "local-test".into(),

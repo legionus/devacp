@@ -6,17 +6,9 @@ use std::collections::BTreeMap;
 
 fn base_podman_env() -> SandboxConfig {
     SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/linux-dev:clang-19".into()),
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     }
 }
 
@@ -34,32 +26,16 @@ fn validates_env_configs_per_driver() {
     assert!(attach_podman.validate("attach").is_ok());
 
     let ssh_ok = SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Ssh,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
         host: Some("kernel-devbox".into()),
         workdir: Some("/src/linux".into()),
-        env: HashMap::new(),
+        ..Default::default()
     };
     assert!(ssh_ok.validate("qemu-vm").is_ok());
 
     let local_ok = SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     };
     assert!(local_ok.validate("host").is_ok());
 
@@ -226,17 +202,11 @@ fn ssh_args_quote_shell_metacharacters_safely() {
     let mut env = HashMap::new();
     env.insert("ARCH".into(), "arm64".into());
     let cfg = SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Ssh,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
         host: Some("devbox".into()),
         workdir: Some("/src/my linux".into()),
         env,
+        ..Default::default()
     };
 
     let args = ssh::build_ssh_args(
@@ -264,17 +234,9 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
     let mut env_map = HashMap::new();
     env_map.insert("DEVACP_ENV_TEST".into(), "ok123".into());
     let cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
         env: env_map,
+        ..Default::default()
     });
 
     let mut session = SandboxSession::new("local".into(), cfg, repo, refs);
@@ -444,17 +406,8 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
     let dir = tempfile::tempdir().unwrap();
     let repo = Arc::new(RepoContext::discover(Some(dir.path())).unwrap());
     let local_cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
 
     let mut active = ActiveSandbox::new(
@@ -482,17 +435,10 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
 
     // Invalid Podman image failure must revert state to Idle and emit an error notice.
     let bad_cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/devacp-nonexistent-image-xyz:never".into()),
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
         network: Some("none".into()),
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let mut bad_active = ActiveSandbox::new(
         "bad-podman".into(),
@@ -509,4 +455,89 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
     assert!(err_msg.contains("bad-podman"), "got: {err_msg}");
     assert_eq!(bad_active.live_state.load(), SandboxLiveState::Idle);
     bad_active.shutdown().await;
+}
+
+#[test]
+fn sandbox_prepare_shell_deserializes_and_validates() {
+    #[derive(Deserialize)]
+    struct ShellHolder {
+        shell: SandboxShell,
+    }
+
+    let s1: ShellHolder = toml::from_str(r#"shell = "/bin/bash""#).unwrap();
+    assert_eq!(s1.shell.program, "/bin/bash");
+    assert_eq!(s1.shell.args, vec!["-c"]);
+    assert_eq!(
+        s1.shell.argv_for_command("echo hi"),
+        vec!["/bin/bash", "-c", "echo hi"]
+    );
+
+    let s2: ShellHolder = toml::from_str(r#"shell = "/bin/bash -ec""#).unwrap();
+    assert_eq!(s2.shell.program, "/bin/bash");
+    assert_eq!(s2.shell.args, vec!["-ec"]);
+
+    let s3: ShellHolder = toml::from_str(r#"shell = ["/bin/bash", "-euo", "pipefail", "-c"]"#).unwrap();
+    assert_eq!(s3.shell.program, "/bin/bash");
+    assert_eq!(s3.shell.args, vec!["-euo", "pipefail", "-c"]);
+
+    assert!(toml::from_str::<ShellHolder>(r#"shell = """#).is_err());
+    assert!(toml::from_str::<ShellHolder>(r#"shell = []"#).is_err());
+
+    // Default commit_changes is true; default prepare_timeout_sec is 300.
+    let podman: SandboxConfig = toml::from_str(
+        r#"
+driver = "podman"
+image = "fedora:latest"
+sandbox_prepare = ["dnf install -y flex"]
+"#,
+    )
+    .unwrap();
+    assert!(podman.commit_changes);
+    assert_eq!(podman.prepare_timeout_sec, DEFAULT_PREPARE_TIMEOUT_SEC);
+    assert!(podman.validate("fedora").is_ok());
+
+    let ssh = SandboxConfig {
+        driver: SandboxDriverKind::Ssh,
+        host: Some("vm".into()),
+        sandbox_prepare: vec!["sudo dnf install -y flex".into()],
+        sandbox_shell: Some(s3.shell.clone()),
+        ..Default::default()
+    };
+    assert!(ssh.validate("vm").is_ok());
+
+    // Local driver rejects sandbox_prepare and sandbox_shell.
+    let local_prepare = SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        sandbox_prepare: vec!["echo oops".into()],
+        ..Default::default()
+    };
+    assert!(local_prepare.validate("local").is_err());
+
+    let local_shell = SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        sandbox_shell: Some(s1.shell),
+        ..Default::default()
+    };
+    assert!(local_shell.validate("local").is_err());
+
+    // Empty prepare step is rejected; multiline prepare script is accepted.
+    let bad_empty = SandboxConfig {
+        sandbox_prepare: vec!["   ".into()],
+        ..podman.clone()
+    };
+    assert!(bad_empty.validate("fedora").is_err());
+
+    let multiline = podman
+        .with_prepare_overrides(
+            "fedora",
+            &["if ! command -v bison >/dev/null; then\n\tdnf install -y bison\nfi".into()],
+            Some(&SandboxShell::parse_str("/bin/bash").unwrap()),
+            Some(false),
+            Some(600),
+        )
+        .unwrap();
+    assert_eq!(multiline.sandbox_prepare.len(), 2);
+    assert_eq!(multiline.effective_shell().program, "/bin/bash");
+    assert!(!multiline.commit_changes);
+    assert_eq!(multiline.prepare_timeout_sec, 600);
 }

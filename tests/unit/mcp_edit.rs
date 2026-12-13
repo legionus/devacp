@@ -250,27 +250,17 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
 #[tokio::test]
 async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
     use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
     };
     use crate::refs::RefRepoRegistry;
-    use std::collections::HashMap;
 
     let (_dir, repo) = init_git_dir();
     let sub = repo.root.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
 
     let sandbox_cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let refs = Arc::new(RefRepoRegistry::default());
 
@@ -458,9 +448,8 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
 
 #[tokio::test]
 async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock() {
-    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     use crate::refs::RefRepoRegistry;
-    use std::collections::HashMap;
 
     struct RejectingGate;
     impl McpPermissionGate for RejectingGate {
@@ -475,17 +464,8 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let active = ActiveSandbox::new(
         "local".into(),
@@ -521,22 +501,12 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
 #[tokio::test]
 async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
     use crate::refs::RefRepoRegistry;
-    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox};
-    use std::collections::HashMap;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
         repo.clone(),
@@ -596,9 +566,8 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
 async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     use crate::refs::RefRepoRegistry;
     use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, SandboxMountMode, new_shared_sandbox,
+        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
     };
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
     struct CapturingDenyGate {
@@ -617,17 +586,8 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     let gate = Arc::new(CapturingDenyGate {
         captured: Mutex::new(Vec::new()),

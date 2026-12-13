@@ -15,8 +15,11 @@ use crate::validate::{
     validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -187,6 +190,145 @@ pub struct SandboxCacheMount {
     pub read_only: bool,
 }
 
+/// Default per-step timeout for `sandbox_prepare` commands (seconds).
+pub const DEFAULT_PREPARE_TIMEOUT_SEC: u64 = 300;
+
+fn default_commit_changes() -> bool {
+    true
+}
+
+fn default_prepare_timeout_sec() -> u64 {
+    DEFAULT_PREPARE_TIMEOUT_SEC
+}
+
+/// Shell command used to run `sandbox_prepare` strings inside a sandbox.
+/// Accepts either a command string (`"/bin/bash"` or `"/bin/bash -ec"`) or
+/// an argv list (`["/bin/bash", "-euo", "pipefail", "-c"]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxShell {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl SandboxShell {
+    #[allow(dead_code)]
+    pub fn default_posix() -> Self {
+        Self {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string()],
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self> {
+        let (program, args) = crate::config::parse_command_words(raw, "sandbox_shell")?;
+        let mut shell = Self { program, args };
+        if shell.args.is_empty() {
+            shell.args.push("-c".to_string());
+        }
+        Ok(shell)
+    }
+
+    pub fn from_parts(mut parts: Vec<String>) -> Result<Self> {
+        if parts.is_empty() {
+            return Err(anyhow!("sandbox_shell cannot be empty"));
+        }
+        for part in &parts {
+            validate_no_control_chars(part, "sandbox_shell")?;
+        }
+        let program = parts.remove(0);
+        if program.trim().is_empty() {
+            return Err(anyhow!("sandbox_shell program cannot be empty"));
+        }
+        if parts.is_empty() {
+            parts.push("-c".to_string());
+        }
+        Ok(Self {
+            program,
+            args: parts,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn argv_for_command(&self, cmd: &str) -> Vec<String> {
+        let mut argv = Vec::with_capacity(2 + self.args.len());
+        argv.push(self.program.clone());
+        argv.extend(self.args.iter().cloned());
+        argv.push(cmd.to_string());
+        argv
+    }
+
+    pub fn validate(&self, label: &str) -> Result<()> {
+        if self.program.trim().is_empty() {
+            return Err(anyhow!("{label} program cannot be empty"));
+        }
+        validate_no_control_chars(&self.program, label)?;
+        for arg in &self.args {
+            validate_no_control_chars(arg, label)?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for SandboxShell {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut parts = Vec::with_capacity(1 + self.args.len());
+        parts.push(self.program.as_str());
+        parts.extend(self.args.iter().map(String::as_str));
+        parts.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SandboxShell {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct SandboxShellVisitor;
+
+        impl<'de> Visitor<'de> for SandboxShellVisitor {
+            type Value = SandboxShell;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a shell command string or non-empty list of arguments")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
+                SandboxShell::parse_str(v).map_err(de::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut parts = Vec::new();
+                while let Some(elem) = seq.next_element::<String>()? {
+                    parts.push(elem);
+                }
+                SandboxShell::from_parts(parts).map_err(de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_any(SandboxShellVisitor)
+    }
+}
+
+/// Validate `sandbox_prepare` command strings. Multiline commands (`\n`, `\r`,
+/// `\t`) are permitted while NUL and other ASCII/Unicode control characters are
+/// rejected.
+pub fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
+    for (idx, cmd) in cmds.iter().enumerate() {
+        if cmd.trim().is_empty() {
+            return Err(anyhow!("{label}[{idx}] cannot be empty"));
+        }
+        if cmd
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(anyhow!(
+                "{label}[{idx}] contains disallowed control characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SandboxConfig {
     #[serde(default)]
@@ -210,13 +352,91 @@ pub struct SandboxConfig {
     pub workdir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub sandbox_prepare: Vec<String>,
+    #[serde(default)]
+    pub sandbox_shell: Option<SandboxShell>,
+    #[serde(default = "default_commit_changes")]
+    pub commit_changes: bool,
+    #[serde(default = "default_prepare_timeout_sec")]
+    pub prepare_timeout_sec: u64,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            description: None,
+            driver: SandboxDriverKind::Local,
+            image: None,
+            container: None,
+            mount: SandboxMountMode::Rw,
+            build_dir: None,
+            cache_dirs: Vec::new(),
+            network: None,
+            host: None,
+            workdir: None,
+            env: HashMap::new(),
+            sandbox_prepare: Vec::new(),
+            sandbox_shell: None,
+            commit_changes: default_commit_changes(),
+            prepare_timeout_sec: default_prepare_timeout_sec(),
+        }
+    }
 }
 
 impl SandboxConfig {
+    /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
+    #[allow(dead_code)]
+    pub fn effective_shell(&self) -> SandboxShell {
+        self.sandbox_shell
+            .clone()
+            .unwrap_or_else(SandboxShell::default_posix)
+    }
+
+    /// Return a copy of this sandbox layered with project-level `sandbox_prepare`
+    /// commands (appended after the preset's commands) and optional overrides.
+    #[allow(dead_code)]
+    pub fn with_prepare_overrides(
+        &self,
+        name: &str,
+        extra_prepare: &[String],
+        shell: Option<&SandboxShell>,
+        commit_changes: Option<bool>,
+        prepare_timeout_sec: Option<u64>,
+    ) -> Result<Self> {
+        let mut merged = self.clone();
+        if !extra_prepare.is_empty() {
+            merged.sandbox_prepare.extend(extra_prepare.iter().cloned());
+        }
+        if let Some(sh) = shell {
+            merged.sandbox_shell = Some(sh.clone());
+        }
+        if let Some(cc) = commit_changes {
+            merged.commit_changes = cc;
+        }
+        if let Some(timeout) = prepare_timeout_sec {
+            merged.prepare_timeout_sec = timeout;
+        }
+        merged.validate(name)?;
+        Ok(merged)
+    }
+
     /// Validate environment configuration and ensure driver-specific invariants hold.
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_identifier(name, "Environment name")?;
         validate_env_map(&self.env, &format!("environment '{name}'"))?;
+        if let Some(shell) = self.sandbox_shell.as_ref() {
+            shell.validate(&format!("sandbox_shell of environment '{name}'"))?;
+        }
+        validate_prepare_commands(
+            &self.sandbox_prepare,
+            &format!("sandbox_prepare of environment '{name}'"),
+        )?;
+        if self.prepare_timeout_sec == 0 {
+            return Err(anyhow!(
+                "prepare_timeout_sec of environment '{name}' must be positive"
+            ));
+        }
 
         match self.driver {
             SandboxDriverKind::Podman => {
@@ -291,6 +511,11 @@ impl SandboxConfig {
                 }
             }
             SandboxDriverKind::Local => {
+                if !self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some() {
+                    return Err(anyhow!(
+                        "Local environment '{name}' cannot set 'sandbox_prepare' or 'sandbox_shell' (use podman or ssh)"
+                    ));
+                }
                 if self.image.is_some()
                     || self.container.is_some()
                     || !self.cache_dirs.is_empty()

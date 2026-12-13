@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxSession};
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxSession};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -25,17 +24,8 @@ fn init_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
 
 fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {
     let cfg = Arc::new(SandboxConfig {
-        description: None,
         driver: SandboxDriverKind::Local,
-        image: None,
-        container: None,
-        mount: SandboxMountMode::Rw,
-        build_dir: None,
-        cache_dirs: Vec::new(),
-        network: None,
-        host: None,
-        workdir: None,
-        env: HashMap::new(),
+        ..Default::default()
     });
     Arc::new(Mutex::new(SandboxSession::new(
         "local".into(),
