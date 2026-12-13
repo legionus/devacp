@@ -583,7 +583,6 @@ fn read_console_tail(path: &Path, max_bytes: usize) -> String {
 
 /// Live QEMU VM instance with attached `virtiofsd` daemons, ephemeral SSH
 /// credentials, temporary `run_dir`, and process-exit watcher.
-#[allow(dead_code)]
 pub(crate) struct QemuInstance {
     run_dir: PathBuf,
     ssh_port: u16,
@@ -596,7 +595,6 @@ pub(crate) struct QemuInstance {
     virtiofsd_children: Vec<tokio::process::Child>,
 }
 
-#[allow(dead_code)]
 impl QemuInstance {
     pub(crate) fn is_alive(&mut self) -> bool {
         if self.exited.load(Ordering::Relaxed) {
@@ -848,6 +846,62 @@ impl QemuInstance {
             .await
     }
 
+    pub(crate) async fn run_prepare_steps(
+        &self,
+        env_name: &str,
+        cfg: &SandboxConfig,
+        in_workspace: bool,
+    ) -> Result<()> {
+        if cfg.sandbox_prepare.is_empty() {
+            return Ok(());
+        }
+        let shell = cfg.effective_shell();
+        let step_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(1, 3600));
+        let workdir = if in_workspace {
+            Some(GUEST_WORKDIR)
+        } else {
+            None
+        };
+        for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
+            let argv = shell.argv_for_command(cmd_str);
+            let out = self
+                .exec_with_workdir(
+                    cfg,
+                    workdir,
+                    None,
+                    ExecRequest {
+                        argv: &argv,
+                        rel_cwd: None,
+                        timeout: step_timeout,
+                        max_output_bytes: 64 * 1024,
+                    },
+                )
+                .await?;
+            if out.timed_out {
+                return Err(anyhow!(
+                    "sandbox_prepare step {} in QEMU '{}' timed out after {}s",
+                    idx + 1,
+                    env_name,
+                    step_timeout.as_secs()
+                ));
+            }
+            if out.exit_code != Some(0) {
+                let detail = if out.stderr.trim().is_empty() {
+                    out.stdout.trim()
+                } else {
+                    out.stderr.trim()
+                };
+                return Err(anyhow!(
+                    "sandbox_prepare step {} in QEMU '{}' failed (code {:?}): {detail}",
+                    idx + 1,
+                    env_name,
+                    out.exit_code
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn exec_with_workdir(
         &self,
         cfg: &SandboxConfig,
@@ -1008,47 +1062,14 @@ async fn ensure_prepared_qcow2(
     };
 
     let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
-    inst.wait_for_ssh(boot_timeout).await?;
+    if let Err(err) = inst.wait_for_ssh(boot_timeout).await {
+        inst.shutdown().await;
+        return Err(err);
+    }
 
-    let step_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(1, 3600));
-    for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
-        let argv = shell.argv_for_command(cmd_str);
-        let out = inst
-            .exec_with_workdir(
-                cfg,
-                None,
-                None,
-                ExecRequest {
-                    argv: &argv,
-                    rel_cwd: None,
-                    timeout: step_timeout,
-                    max_output_bytes: 64 * 1024,
-                },
-            )
-            .await?;
-        if out.timed_out {
-            inst.shutdown().await;
-            return Err(anyhow!(
-                "sandbox_prepare step {} in QEMU '{}' timed out after {}s",
-                idx + 1,
-                env_name,
-                step_timeout.as_secs()
-            ));
-        }
-        if out.exit_code != Some(0) {
-            inst.shutdown().await;
-            let detail = if out.stderr.trim().is_empty() {
-                out.stdout.trim()
-            } else {
-                out.stderr.trim()
-            };
-            return Err(anyhow!(
-                "sandbox_prepare step {} in QEMU '{}' failed (code {:?}): {detail}",
-                idx + 1,
-                env_name,
-                out.exit_code
-            ));
-        }
+    if let Err(err) = inst.run_prepare_steps(env_name, cfg, false).await {
+        inst.shutdown().await;
+        return Err(err);
     }
 
     // Reset cloud-init and remove prepare-time sudoers before caching.
@@ -1071,7 +1092,10 @@ async fn ensure_prepared_qcow2(
         )
         .await;
 
-    inst.wait_clean_exit(Duration::from_secs(30)).await?;
+    if let Err(err) = inst.wait_clean_exit(Duration::from_secs(30)).await {
+        inst.shutdown().await;
+        return Err(err);
+    }
     inst.shutdown().await;
 
     std::fs::rename(&tmp_disk, &prepared_path).with_context(|| {

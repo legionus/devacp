@@ -729,13 +729,13 @@ pub struct ExecOutput {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum SandboxState {
     Idle,
     PodmanRunning {
         container_name: String,
         owned: bool,
     },
+    QemuRunning(Box<qemu::QemuInstance>),
     Ready,
 }
 
@@ -871,8 +871,36 @@ impl SandboxSession {
             (SandboxDriverKind::Ssh, _) => {
                 ssh::exec(&self.config, rel_cwd.as_deref(), req).await
             }
+            (SandboxDriverKind::Qemu, SandboxState::QemuRunning(_)) => {
+                let (out, needs_recreate) = {
+                    let SandboxState::QemuRunning(inst) = &mut self.state else {
+                        unreachable!()
+                    };
+                    let out = inst.exec(&self.config, rel_cwd.as_deref(), req).await?;
+                    let needs_recreate = out.timed_out || !inst.is_alive();
+                    (out, needs_recreate)
+                };
+                if needs_recreate {
+                    self.shutdown().await;
+                    self.ensure_started().await?;
+                    if out.timed_out {
+                        return Ok(out);
+                    }
+                    let SandboxState::QemuRunning(inst) = &self.state else {
+                        return Err(anyhow!(
+                            "QEMU environment '{}' failed to re-enter running state",
+                            self.name
+                        ));
+                    };
+                    return inst.exec(&self.config, rel_cwd.as_deref(), req).await;
+                }
+                Ok(out)
+            }
             (SandboxDriverKind::Qemu, _) => {
-                Err(anyhow!("QEMU environment '{}' is not running", self.name))
+                Err(anyhow!(
+                    "QEMU environment '{}' failed to enter running state",
+                    self.name
+                ))
             }
             (SandboxDriverKind::Podman, _) => {
                 Err(anyhow!("Podman environment '{}' failed to enter running state", self.name))
@@ -880,7 +908,7 @@ impl SandboxSession {
         }
     }
 
-    /// Stop and clean up any owned container started by this session.
+    /// Stop and clean up any owned container or QEMU VM started by this session.
     pub async fn shutdown(&mut self) {
         let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
         self.live_state.store(SandboxLiveState::Idle);
@@ -891,22 +919,28 @@ impl SandboxSession {
             watcher.task.abort();
             let _ = watcher.task.await;
         }
-        if let SandboxState::PodmanRunning {
-            container_name,
-            owned: true,
-        } = prev
-        {
-            podman::stop_container(&container_name).await;
+        match prev {
+            SandboxState::PodmanRunning {
+                container_name,
+                owned: true,
+            } => {
+                podman::stop_container(&container_name).await;
+            }
+            SandboxState::QemuRunning(mut inst) => {
+                inst.shutdown().await;
+            }
+            _ => {}
         }
     }
 
-    /// Clean up orphaned processes in an owned Podman container after a running
-    /// job is cancelled, then recreate a fresh container so subsequent commands
-    /// see a clean environment. No-op for host, SSH, or external containers.
+    /// Clean up orphaned processes in an owned Podman container or QEMU VM
+    /// after a running job is cancelled, then recreate a fresh instance so
+    /// subsequent commands see a clean environment. No-op for host, SSH, or
+    /// external containers.
     pub async fn reset_after_cancel(&mut self) {
         if matches!(
             self.state,
-            SandboxState::PodmanRunning { owned: true, .. }
+            SandboxState::PodmanRunning { owned: true, .. } | SandboxState::QemuRunning(_)
         ) {
             self.shutdown().await;
             let _ = self.ensure_started().await;
@@ -986,6 +1020,16 @@ impl SandboxSession {
                 return Ok(());
             }
         }
+        let qemu_alive = if let SandboxState::QemuRunning(inst) = &mut self.state {
+            Some(inst.is_alive())
+        } else {
+            None
+        };
+        match qemu_alive {
+            Some(true) => return Ok(()),
+            Some(false) => self.shutdown().await,
+            None => {}
+        }
         if !matches!(self.state, SandboxState::Idle) {
             return Ok(());
         }
@@ -1013,10 +1057,31 @@ impl SandboxSession {
                 self.live_state.store(SandboxLiveState::Active);
             }
             SandboxDriverKind::Qemu => {
-                return Err(anyhow!(
-                    "QEMU environment '{}' startup is not yet wired",
-                    self.name
-                ));
+                self.live_state.store(SandboxLiveState::Starting);
+                let mut inst = match qemu::QemuInstance::start_session(
+                    &self.name,
+                    &self.config,
+                    &self.repo,
+                    &self.refs,
+                )
+                .await
+                {
+                    Ok(inst) => inst,
+                    Err(err) => {
+                        self.live_state.store(SandboxLiveState::Idle);
+                        return Err(err);
+                    }
+                };
+                if !self.config.commit_changes
+                    && !self.config.sandbox_prepare.is_empty()
+                    && let Err(err) = inst.run_prepare_steps(&self.name, &self.config, true).await
+                {
+                    inst.shutdown().await;
+                    self.live_state.store(SandboxLiveState::Idle);
+                    return Err(err);
+                }
+                self.state = SandboxState::QemuRunning(Box::new(inst));
+                self.live_state.store(SandboxLiveState::Active);
             }
             SandboxDriverKind::Podman => {
                 if let Some(existing) = self.config.container.clone() {

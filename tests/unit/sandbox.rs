@@ -642,3 +642,35 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn qemu_sandbox_session_start_failure_resets_live_state_to_idle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let refs = RefRepoRegistry::default();
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("/nonexistent/devacp-missing-base.qcow2".into()),
+        auto_pull: false,
+        ..Default::default()
+    };
+    let mut session = SandboxSession::new(
+        "ubuntu-vm".into(),
+        Arc::new(cfg),
+        Arc::new(repo),
+        Arc::new(refs),
+    );
+    assert!(session.start().await.is_err());
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Idle);
+    assert!(!session.is_running());
+}
