@@ -197,6 +197,10 @@ fn default_commit_changes() -> bool {
     true
 }
 
+fn default_auto_pull() -> bool {
+    true
+}
+
 fn default_prepare_timeout_sec() -> u64 {
     DEFAULT_PREPARE_TIMEOUT_SEC
 }
@@ -356,6 +360,8 @@ pub struct SandboxConfig {
     pub sandbox_shell: Option<SandboxShell>,
     #[serde(default = "default_commit_changes")]
     pub commit_changes: bool,
+    #[serde(default = "default_auto_pull")]
+    pub auto_pull: bool,
     #[serde(default = "default_prepare_timeout_sec")]
     pub prepare_timeout_sec: u64,
 }
@@ -377,6 +383,7 @@ impl Default for SandboxConfig {
             sandbox_prepare: Vec::new(),
             sandbox_shell: None,
             commit_changes: default_commit_changes(),
+            auto_pull: default_auto_pull(),
             prepare_timeout_sec: default_prepare_timeout_sec(),
         }
     }

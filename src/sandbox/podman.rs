@@ -101,6 +101,30 @@ pub(crate) async fn image_exists(tag: &str) -> bool {
         .is_ok_and(|o| o.exit_code == Some(0))
 }
 
+pub(crate) async fn pull_image(image: &str, timeout: Duration) -> Result<()> {
+    let mut cmd = Command::new("podman");
+    cmd.args(["pull", "--quiet", "--", image]);
+    let out = run_command_bounded(&mut cmd, timeout, 64 * 1024).await?;
+    if out.timed_out {
+        return Err(anyhow!(
+            "Timed out after {}s pulling Podman base image '{image}'",
+            timeout.as_secs()
+        ));
+    }
+    if out.exit_code != Some(0) {
+        let detail = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
+        } else {
+            out.stderr.trim()
+        };
+        return Err(anyhow!(
+            "Failed to pull Podman base image '{image}' (code {:?}): {detail}",
+            out.exit_code
+        ));
+    }
+    Ok(())
+}
+
 /// Ensure a cached prepared Podman image exists for `(cfg.image, cfg.sandbox_shell,
 /// cfg.sandbox_prepare)` and return its `localhost/devacp-prepared:<hash>` tag.
 pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String> {
@@ -108,6 +132,16 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         .image
         .as_deref()
         .ok_or_else(|| anyhow!("Podman environment requires an image"))?;
+    if !image_exists(base_image).await {
+        if cfg.auto_pull {
+            let pull_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 3600));
+            pull_image(base_image, pull_timeout).await?;
+        } else {
+            return Err(anyhow!(
+                "Podman base image '{base_image}' is not present locally and auto_pull = false; pull it manually first"
+            ));
+        }
+    }
     let shell = cfg.effective_shell();
     let base_id = inspect_image_id(base_image).await?;
     let tag = prepared_image_tag(&base_id, &shell, &cfg.sandbox_prepare);
@@ -140,6 +174,7 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
     let mut cmd = Command::new("podman");
     cmd.args([
         "build",
+        "--pull=never",
         "-t",
         &tag,
         "-f",
@@ -187,6 +222,11 @@ pub(crate) fn build_start_args(
         "-d".to_string(),
         "--rm".to_string(),
         "--init".to_string(),
+    ];
+    if !cfg.auto_pull || image_override.is_some() {
+        args.push("--pull=never".to_string());
+    }
+    args.extend([
         "--name".to_string(),
         container_name.to_string(),
         "--network".to_string(),
@@ -199,7 +239,7 @@ pub(crate) fn build_start_args(
             repo.root.display(),
             cfg.mount.as_str()
         ),
-    ];
+    ]);
 
     if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
         validate_host_bind_path(&build_dir, "environment build_dir")?;

@@ -149,9 +149,12 @@ workdir = "/src/linux"
   owned by `devacp` and are only liveness-checked before exec.
 - Sandbox presets (and trusted `[projects.*]` profiles) can define
   `sandbox_prepare = ["..."]`, `sandbox_shell = "/bin/bash"`,
-  `commit_changes = true` (default), and `prepare_timeout_sec = 300` for
-  `podman` and `ssh` drivers (`local` forbids `sandbox_prepare`/`sandbox_shell`
-  so the live host is never mutated).
+  `commit_changes = true` (default), `auto_pull = true` (default), and
+  `prepare_timeout_sec = 300` for `podman` and `ssh` drivers (`local` forbids
+  `sandbox_prepare`/`sandbox_shell` so the live host is never mutated).
+  - With `auto_pull = true`, `devacp` automatically pulls a missing Podman
+    base image before running `sandbox_prepare`; set `auto_pull = false` to
+    require pre-pulled local images (`--pull=never`).
   - For owned Podman with `commit_changes = true`, `devacp` builds and caches a
     derived image tagged `localhost/devacp-prepared:<hash>` (indexed by base
     image id, shell, and `sandbox_prepare` commands) so subsequent starts work

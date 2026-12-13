@@ -495,8 +495,19 @@ sandbox_prepare = ["dnf install -y flex"]
     )
     .unwrap();
     assert!(podman.commit_changes);
+    assert!(podman.auto_pull);
     assert_eq!(podman.prepare_timeout_sec, DEFAULT_PREPARE_TIMEOUT_SEC);
     assert!(podman.validate("fedora").is_ok());
+
+    let no_pull: SandboxConfig = toml::from_str(
+        r#"
+driver = "podman"
+image = "fedora:latest"
+auto_pull = false
+"#,
+    )
+    .unwrap();
+    assert!(!no_pull.auto_pull);
 
     let ssh = SandboxConfig {
         driver: SandboxDriverKind::Ssh,

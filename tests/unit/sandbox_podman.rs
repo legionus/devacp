@@ -111,4 +111,19 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
     assert!(args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(args.contains(&tag1));
     assert!(!args.contains(&"fedora:41".to_string()));
+    assert!(args.contains(&"--pull=never".to_string()));
+
+    // With auto_pull = true and no override, --pull=never is omitted;
+    // with auto_pull = false, --pull=never is enforced.
+    let default_args =
+        build_start_args("c2", &cfg, &repo, &RefRepoRegistry::default(), None).unwrap();
+    assert!(!default_args.contains(&"--pull=never".to_string()));
+
+    let no_pull_cfg = SandboxConfig {
+        auto_pull: false,
+        ..cfg
+    };
+    let no_pull_args =
+        build_start_args("c3", &no_pull_cfg, &repo, &RefRepoRegistry::default(), None).unwrap();
+    assert!(no_pull_args.contains(&"--pull=never".to_string()));
 }
