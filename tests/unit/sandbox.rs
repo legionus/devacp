@@ -554,3 +554,91 @@ auto_pull = false
     assert!(!multiline.commit_changes);
     assert_eq!(multiline.prepare_timeout_sec, 600);
 }
+
+#[test]
+fn validates_qemu_sandbox_config_fields() {
+    // URL without sha256 is permitted (sha256 is an optional verification extra).
+    let url_only: SandboxConfig = toml::from_str(
+        r#"
+driver = "qemu"
+image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
+"#,
+    )
+    .unwrap();
+    assert_eq!(url_only.driver, SandboxDriverKind::Qemu);
+    assert!(!url_only.allow_sudo);
+    assert!(url_only.validate("ubuntu-vm").is_ok());
+
+    let local_with_sha = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("~/images/fedora.qcow2".into()),
+        image_sha256: Some("a".repeat(64)),
+        memory_mb: Some(4096),
+        cpus: Some(4),
+        accel: Some(QemuAccel::Tcg),
+        allow_sudo: true,
+        network: Some("none".into()),
+        ssh_user: Some("builder".into()),
+        ..Default::default()
+    };
+    assert!(local_with_sha.validate("fedora-vm").is_ok());
+
+    // Missing both image and image_url is rejected.
+    let missing_img = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        ..Default::default()
+    };
+    assert!(missing_img.validate("bad").is_err());
+
+    // Invalid sha256 / network / memory / cpus / scheme are rejected.
+    assert!(
+        SandboxConfig {
+            image_sha256: Some("not-hex".into()),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            network: Some("bridge".into()),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            memory_mb: Some(64),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            cpus: Some(0),
+            ..url_only.clone()
+        }
+        .validate("bad")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            image_url: Some("ftp://example.com/img.qcow2".into()),
+            ..url_only
+        }
+        .validate("bad")
+        .is_err()
+    );
+
+    // Non-QEMU drivers reject QEMU-only fields.
+    assert!(
+        SandboxConfig {
+            allow_sudo: true,
+            ..base_podman_env()
+        }
+        .validate("bad")
+        .is_err()
+    );
+}

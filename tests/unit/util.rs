@@ -67,3 +67,19 @@ fn sha256_hex_matches_standard_nist_vectors() {
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
 }
+
+#[test]
+fn sha256_streaming_and_file_match_one_shot() {
+    let payload: Vec<u8> = (0..130_000).map(|i| (i % 251) as u8).collect();
+    let one_shot = sha256_hex(&payload);
+
+    let mut streamer = Sha256::new();
+    for chunk in payload.chunks(37) {
+        streamer.update(chunk);
+    }
+    assert_eq!(streamer.finalize_hex(), one_shot);
+
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), &payload).unwrap();
+    assert_eq!(sha256_file_hex(f.path()).unwrap(), one_shot);
+}

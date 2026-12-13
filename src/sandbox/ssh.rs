@@ -4,6 +4,7 @@
 
 use crate::sandbox::{SandboxConfig, ExecOutput, ExecRequest, run_command_bounded};
 use anyhow::{Result, anyhow};
+use std::collections::HashMap;
 use std::path::{Component, Path};
 use tokio::process::Command;
 
@@ -22,6 +23,33 @@ pub(crate) fn posix_shell_quote(arg: &str) -> String {
     out
 }
 
+/// Build a safe POSIX remote command snippet `export K='V' && cd -- '...' && exec ...`
+/// shared by direct SSH sandboxes and QEMU loopback SSH execution.
+pub(crate) fn build_remote_exec_script(
+    env: &HashMap<String, String>,
+    workdir: Option<&str>,
+    rel_cwd: Option<&Path>,
+    argv: &[String],
+) -> String {
+    let mut script_parts: Vec<String> = Vec::new();
+
+    if !env.is_empty() {
+        let mut env_pairs: Vec<(&String, &String)> = env.iter().collect();
+        env_pairs.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in env_pairs {
+            script_parts.push(format!("export {k}={}", posix_shell_quote(v)));
+        }
+    }
+
+    if let Some(target_dir) = resolve_remote_dir(workdir, rel_cwd) {
+        script_parts.push(format!("cd -- {}", posix_shell_quote(&target_dir)));
+    }
+
+    let quoted_argv: Vec<String> = argv.iter().map(|a| posix_shell_quote(a)).collect();
+    script_parts.push(format!("exec {}", quoted_argv.join(" ")));
+    script_parts.join(" && ")
+}
+
 /// Build `ssh -o BatchMode=yes -- <host> <remote_cmd>` arguments without
 /// invoking a local shell on the host.
 pub(crate) fn build_ssh_args(
@@ -34,29 +62,14 @@ pub(crate) fn build_ssh_args(
         .as_deref()
         .ok_or_else(|| anyhow!("SSH environment requires a host"))?;
 
-    let mut script_parts: Vec<String> = Vec::new();
-
-    if !cfg.env.is_empty() {
-        let mut env_pairs: Vec<(&String, &String)> = cfg.env.iter().collect();
-        env_pairs.sort_by(|a, b| a.0.cmp(b.0));
-        for (k, v) in env_pairs {
-            script_parts.push(format!("export {k}={}", posix_shell_quote(v)));
-        }
-    }
-
-    if let Some(target_dir) = resolve_remote_dir(cfg.workdir.as_deref(), rel_cwd) {
-        script_parts.push(format!("cd -- {}", posix_shell_quote(&target_dir)));
-    }
-
-    let quoted_argv: Vec<String> = argv.iter().map(|a| posix_shell_quote(a)).collect();
-    script_parts.push(format!("exec {}", quoted_argv.join(" ")));
+    let script = build_remote_exec_script(&cfg.env, cfg.workdir.as_deref(), rel_cwd, argv);
 
     Ok(vec![
         "-o".to_string(),
         "BatchMode=yes".to_string(),
         "--".to_string(),
         host.to_string(),
-        script_parts.join(" && "),
+        script,
     ])
 }
 

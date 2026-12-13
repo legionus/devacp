@@ -153,6 +153,7 @@ pub enum SandboxDriverKind {
     Local,
     Podman,
     Ssh,
+    Qemu,
 }
 
 impl SandboxDriverKind {
@@ -161,6 +162,25 @@ impl SandboxDriverKind {
             Self::Local => "local",
             Self::Podman => "podman",
             Self::Ssh => "ssh",
+            Self::Qemu => "qemu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum QemuAccel {
+    #[default]
+    Kvm,
+    Tcg,
+}
+
+impl QemuAccel {
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kvm => "kvm",
+            Self::Tcg => "tcg",
         }
     }
 }
@@ -364,6 +384,24 @@ pub struct SandboxConfig {
     pub auto_pull: bool,
     #[serde(default = "default_prepare_timeout_sec")]
     pub prepare_timeout_sec: u64,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub image_sha256: Option<String>,
+    #[serde(default)]
+    pub memory_mb: Option<u32>,
+    #[serde(default)]
+    pub cpus: Option<u32>,
+    #[serde(default)]
+    pub accel: Option<QemuAccel>,
+    #[serde(default)]
+    pub allow_sudo: bool,
+    #[serde(default)]
+    pub virtiofsd_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub qemu_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub ssh_user: Option<String>,
 }
 
 impl Default for SandboxConfig {
@@ -385,6 +423,15 @@ impl Default for SandboxConfig {
             commit_changes: default_commit_changes(),
             auto_pull: default_auto_pull(),
             prepare_timeout_sec: default_prepare_timeout_sec(),
+            image_url: None,
+            image_sha256: None,
+            memory_mb: None,
+            cpus: None,
+            accel: None,
+            allow_sudo: false,
+            virtiofsd_bin: None,
+            qemu_bin: None,
+            ssh_user: None,
         }
     }
 }
@@ -424,6 +471,35 @@ impl SandboxConfig {
         Ok(merged)
     }
 
+    fn has_qemu_only_fields(&self) -> bool {
+        self.image_url.is_some()
+            || self.image_sha256.is_some()
+            || self.memory_mb.is_some()
+            || self.cpus.is_some()
+            || self.accel.is_some()
+            || self.allow_sudo
+            || self.virtiofsd_bin.is_some()
+            || self.qemu_bin.is_some()
+            || self.ssh_user.is_some()
+    }
+
+    fn validate_build_and_cache(&self, name: &str) -> Result<()> {
+        if let Some(build_dir) = self.build_dir.as_ref() {
+            validate_host_bind_path(build_dir, &format!("build_dir of environment '{name}'"))?;
+        }
+        for cache in &self.cache_dirs {
+            validate_host_bind_path(
+                &cache.host,
+                &format!("cache_dirs.host of environment '{name}'"),
+            )?;
+            validate_container_mount_target(
+                &cache.container,
+                &format!("cache_dirs.container of environment '{name}'"),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Validate environment configuration and ensure driver-specific invariants hold.
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_identifier(name, "Environment name")?;
@@ -443,9 +519,9 @@ impl SandboxConfig {
 
         match self.driver {
             SandboxDriverKind::Podman => {
-                if self.host.is_some() || self.workdir.is_some() {
+                if self.host.is_some() || self.workdir.is_some() || self.has_qemu_only_fields() {
                     return Err(anyhow!(
-                        "Podman environment '{name}' cannot set SSH fields ('host' or 'workdir')"
+                        "Podman environment '{name}' cannot set SSH or QEMU fields"
                     ));
                 }
                 match (self.image.as_deref(), self.container.as_deref()) {
@@ -469,22 +545,81 @@ impl SandboxConfig {
                 if let Some(net) = self.network.as_deref() {
                     validate_safe_token(net, &format!("network of environment '{name}'"))?;
                 }
-                if let Some(build_dir) = self.build_dir.as_ref() {
-                    validate_host_bind_path(
-                        build_dir,
-                        &format!("build_dir of environment '{name}'"),
-                    )?;
+                self.validate_build_and_cache(name)?;
+            }
+            SandboxDriverKind::Qemu => {
+                if self.container.is_some() || self.host.is_some() || self.workdir.is_some() {
+                    return Err(anyhow!(
+                        "QEMU environment '{name}' cannot set 'container', 'host', or 'workdir'"
+                    ));
                 }
-                for cache in &self.cache_dirs {
-                    validate_host_bind_path(
-                        &cache.host,
-                        &format!("cache_dirs.host of environment '{name}'"),
-                    )?;
-                    validate_container_mount_target(
-                        &cache.container,
-                        &format!("cache_dirs.container of environment '{name}'"),
-                    )?;
+                if self.image.is_none() && self.image_url.is_none() {
+                    return Err(anyhow!(
+                        "QEMU environment '{name}' must specify 'image', 'image_url', or both"
+                    ));
                 }
+                if let Some(img) = self.image.as_deref() {
+                    if img.trim().is_empty() {
+                        return Err(anyhow!("image of environment '{name}' cannot be empty"));
+                    }
+                    validate_no_control_chars(img, &format!("image of environment '{name}'"))?;
+                }
+                if let Some(url) = self.image_url.as_deref() {
+                    validate_no_control_chars(url, &format!("image_url of environment '{name}'"))?;
+                    if url.chars().any(char::is_whitespace)
+                        || (!url.starts_with("https://") && !url.starts_with("http://"))
+                    {
+                        return Err(anyhow!(
+                            "Invalid image_url of environment '{name}': must be an http:// or https:// URL without whitespace"
+                        ));
+                    }
+                }
+                if let Some(sha) = self.image_sha256.as_deref()
+                    && (sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Err(anyhow!(
+                        "Invalid image_sha256 of environment '{name}': expected 64 hexadecimal characters"
+                    ));
+                }
+                if let Some(net) = self.network.as_deref()
+                    && !matches!(net, "none" | "user")
+                {
+                    return Err(anyhow!(
+                        "Invalid network '{net}' of QEMU environment '{name}': expected 'none' or 'user'"
+                    ));
+                }
+                if let Some(mem) = self.memory_mb
+                    && !(256..=1_048_576).contains(&mem)
+                {
+                    return Err(anyhow!(
+                        "Invalid memory_mb ({mem}) of QEMU environment '{name}': expected 256..=1048576"
+                    ));
+                }
+                if let Some(cpus) = self.cpus
+                    && !(1..=256).contains(&cpus)
+                {
+                    return Err(anyhow!(
+                        "Invalid cpus ({cpus}) of QEMU environment '{name}': expected 1..=256"
+                    ));
+                }
+                for (path_opt, label) in [
+                    (self.virtiofsd_bin.as_ref(), "virtiofsd_bin"),
+                    (self.qemu_bin.as_ref(), "qemu_bin"),
+                ] {
+                    if let Some(p) = path_opt {
+                        let s = p
+                            .to_str()
+                            .ok_or_else(|| anyhow!("{label} of environment '{name}' must be valid UTF-8"))?;
+                        if s.trim().is_empty() {
+                            return Err(anyhow!("{label} of environment '{name}' cannot be empty"));
+                        }
+                        validate_no_control_chars(s, &format!("{label} of environment '{name}'"))?;
+                    }
+                }
+                if let Some(user) = self.ssh_user.as_deref() {
+                    validate_identifier(user, &format!("ssh_user of environment '{name}'"))?;
+                }
+                self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Ssh => {
                 if self.image.is_some()
@@ -492,9 +627,10 @@ impl SandboxConfig {
                     || self.build_dir.is_some()
                     || !self.cache_dirs.is_empty()
                     || self.network.is_some()
+                    || self.has_qemu_only_fields()
                 {
                     return Err(anyhow!(
-                        "SSH environment '{name}' cannot set Podman-only fields"
+                        "SSH environment '{name}' cannot set Podman or QEMU fields"
                     ));
                 }
                 let host = self.host.as_deref().ok_or_else(|| {
@@ -516,7 +652,7 @@ impl SandboxConfig {
             SandboxDriverKind::Local => {
                 if !self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some() {
                     return Err(anyhow!(
-                        "Local environment '{name}' cannot set 'sandbox_prepare' or 'sandbox_shell' (use podman or ssh)"
+                        "Local environment '{name}' cannot set 'sandbox_prepare' or 'sandbox_shell' (use podman, ssh, or qemu)"
                     ));
                 }
                 if self.image.is_some()
@@ -525,9 +661,10 @@ impl SandboxConfig {
                     || self.network.is_some()
                     || self.host.is_some()
                     || self.workdir.is_some()
+                    || self.has_qemu_only_fields()
                 {
                     return Err(anyhow!(
-                        "Local environment '{name}' cannot set Podman or SSH fields"
+                        "Local environment '{name}' cannot set Podman, SSH, or QEMU fields"
                     ));
                 }
             }
@@ -733,6 +870,9 @@ impl SandboxSession {
             (SandboxDriverKind::Ssh, _) => {
                 ssh::exec(&self.config, rel_cwd.as_deref(), req).await
             }
+            (SandboxDriverKind::Qemu, _) => {
+                Err(anyhow!("QEMU environment '{}' is not running", self.name))
+            }
             (SandboxDriverKind::Podman, _) => {
                 Err(anyhow!("Podman environment '{}' failed to enter running state", self.name))
             }
@@ -791,6 +931,12 @@ impl SandboxSession {
                     podman::exec(cname, &self.config, None, req).await?
                 }
                 (SandboxDriverKind::Ssh, _) => ssh::exec(&self.config, None, req).await?,
+                (SandboxDriverKind::Qemu, _) => {
+                    return Err(anyhow!(
+                        "QEMU prepare commands are handled during session startup for '{}'",
+                        self.name
+                    ));
+                }
                 (SandboxDriverKind::Local, _) => {
                     return Err(anyhow!(
                         "sandbox_prepare is not allowed on local sandbox '{}'",
@@ -864,6 +1010,12 @@ impl SandboxSession {
                 }
                 self.state = SandboxState::Ready;
                 self.live_state.store(SandboxLiveState::Active);
+            }
+            SandboxDriverKind::Qemu => {
+                return Err(anyhow!(
+                    "QEMU environment '{}' startup is not yet wired",
+                    self.name
+                ));
             }
             SandboxDriverKind::Podman => {
                 if let Some(existing) = self.config.container.clone() {
