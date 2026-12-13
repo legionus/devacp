@@ -20,10 +20,126 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
+use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
+
+/// Runtime lifecycle state of an active sandbox session.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxLiveState {
+    #[default]
+    Idle = 0,
+    Starting = 1,
+    Active = 2,
+}
+
+impl SandboxLiveState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Starting => "starting",
+            Self::Active => "active",
+        }
+    }
+
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Starting,
+            2 => Self::Active,
+            _ => Self::Idle,
+        }
+    }
+}
+
+/// Lock-free shared handle mirroring [`SandboxSession`] liveness so the TUI
+/// can render status updates without contending on the session mutex.
+#[derive(Clone, Debug)]
+pub struct AtomicSandboxState(Arc<AtomicU8>);
+
+impl AtomicSandboxState {
+    pub fn new(initial: SandboxLiveState) -> Self {
+        Self(Arc::new(AtomicU8::new(initial as u8)))
+    }
+
+    pub fn load(&self) -> SandboxLiveState {
+        SandboxLiveState::from_u8(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn store(&self, state: SandboxLiveState) {
+        self.0.store(state as u8, Ordering::Relaxed);
+    }
+}
+
+/// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
+#[allow(dead_code)]
+pub type SharedSandbox = Arc<tokio::sync::RwLock<Option<ActiveSandbox>>>;
+
+/// Bundle of an active sandbox session, its background job registry,
+/// immutable metadata (`name`, `driver`), and lock-free live state handle.
+#[allow(dead_code)]
+pub struct ActiveSandbox {
+    pub name: String,
+    pub driver: SandboxDriverKind,
+    pub session: Arc<Mutex<SandboxSession>>,
+    pub jobs: Arc<jobs::SandboxJobRegistry>,
+    pub live_state: AtomicSandboxState,
+    start_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[allow(dead_code)]
+impl ActiveSandbox {
+    pub fn new(
+        name: String,
+        config: Arc<SandboxConfig>,
+        repo: Arc<RepoContext>,
+        refs: Arc<RefRepoRegistry>,
+    ) -> Self {
+        let driver = config.driver;
+        let sess = SandboxSession::new(name.clone(), config, repo, refs);
+        let live_state = sess.state_handle();
+        Self {
+            name,
+            driver,
+            session: Arc::new(Mutex::new(sess)),
+            jobs: Arc::new(jobs::SandboxJobRegistry::new()),
+            live_state,
+            start_task: None,
+        }
+    }
+
+    /// Eagerly start the underlying sandbox in a background task so slow
+    /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
+    pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<String>>) {
+        if let Some(prev) = self.start_task.take() {
+            prev.abort();
+        }
+        self.live_state.store(SandboxLiveState::Starting);
+        let session = Arc::clone(&self.session);
+        let live_state = self.live_state.clone();
+        let name = self.name.clone();
+        self.start_task = Some(tokio::spawn(async move {
+            if let Err(err) = session.lock().await.start().await {
+                live_state.store(SandboxLiveState::Idle);
+                if let Some(tx) = err_tx {
+                    let _ = tx.send(format!("Sandbox '{name}' failed to start: {err:#}"));
+                }
+            }
+        }));
+    }
+
+    /// Abort any background startup/exec tasks and shut down the sandbox.
+    pub async fn shutdown(mut self) {
+        if let Some(task) = self.start_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        self.jobs.abort_all().await;
+        self.session.lock().await.shutdown().await;
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -274,9 +390,9 @@ pub struct SandboxSession {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
     state: SandboxState,
-    /// Lock-free mirror of `state != Idle` so the TUI can read it while an
+    /// Lock-free mirror of session liveness so the TUI can read it while a
     /// `sandbox_exec` call holds the session mutex.
-    running: Arc<AtomicBool>,
+    live_state: AtomicSandboxState,
     /// Liveness watcher for the currently running owned container, if any.
     watcher: Option<ContainerWatcher>,
 }
@@ -294,14 +410,20 @@ impl SandboxSession {
             repo,
             refs,
             state: SandboxState::Idle,
-            running: Arc::new(AtomicBool::new(false)),
+            live_state: AtomicSandboxState::new(SandboxLiveState::Idle),
             watcher: None,
         }
     }
 
-    /// Shared handle reflecting whether the environment is currently alive.
-    pub fn running_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.running)
+    /// Shared handle reflecting whether the sandbox is idle, starting, or active.
+    pub fn state_handle(&self) -> AtomicSandboxState {
+        self.live_state.clone()
+    }
+
+    /// Ensure the underlying sandbox runtime is started.
+    #[allow(dead_code)]
+    pub async fn start(&mut self) -> Result<()> {
+        self.ensure_started().await
     }
 
     pub fn name(&self) -> &str {
@@ -398,7 +520,7 @@ impl SandboxSession {
     /// Stop and clean up any owned container started by this session.
     pub async fn shutdown(&mut self) {
         let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
-        self.running.store(false, Ordering::Relaxed);
+        self.live_state.store(SandboxLiveState::Idle);
         if let Some(watcher) = self.watcher.take() {
             // Mark exited first so the watcher task does not race with us on
             // state/flag updates, then stop waiting on it.
@@ -432,6 +554,7 @@ impl SandboxSession {
         match self.config.driver {
             SandboxDriverKind::Local | SandboxDriverKind::Ssh => {
                 self.state = SandboxState::Ready;
+                self.live_state.store(SandboxLiveState::Active);
             }
             SandboxDriverKind::Podman => {
                 if let Some(existing) = self.config.container.as_ref() {
@@ -439,44 +562,52 @@ impl SandboxSession {
                         container_name: existing.clone(),
                         owned: false,
                     };
+                    self.live_state.store(SandboxLiveState::Active);
                 } else {
-                    let container_name = format!("devacp-env-{}", Uuid::new_v4());
-                    // Best-effort cleanup of a stale container with the same
-                    // name (e.g. left over from a crashed previous session).
-                    podman::remove_container_if_exists(&container_name).await;
-                    podman::start_container(
+                    self.live_state.store(SandboxLiveState::Starting);
+                    let container_name = format!("devacp-sandbox-{}", Uuid::new_v4());
+                    if let Err(err) = podman::start_container(
                         &container_name,
                         &self.config,
                         &self.repo,
                         &self.refs,
                     )
-                    .await?;
+                    .await
+                    {
+                        self.live_state.store(SandboxLiveState::Idle);
+                        return Err(err);
+                    }
                     self.state = SandboxState::PodmanRunning {
                         container_name: container_name.clone(),
                         owned: true,
                     };
-                    self.spawn_watcher(&container_name);
+                    let live = if self.spawn_watcher(&container_name) {
+                        SandboxLiveState::Active
+                    } else {
+                        SandboxLiveState::Idle
+                    };
+                    self.live_state.store(live);
                 }
             }
         }
-        self.running.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     /// Spawn the detached `podman wait` watcher for an owned container.
-    fn spawn_watcher(&mut self, container_name: &str) {
+    /// Returns `true` when the waiter spawned cleanly.
+    fn spawn_watcher(&mut self, container_name: &str) -> bool {
         let exited = Arc::new(AtomicBool::new(false));
-        let running = Arc::clone(&self.running);
+        let live_state = self.live_state.clone();
         let mut child = match podman::spawn_container_waiter(container_name) {
             Ok(child) => child,
             Err(err) => {
                 // Without a watcher the status bar could go stale again; keep
-                // the session honest by treating the env as not running until
+                // the session honest by treating the sandbox as idle until
                 // the next exec re-checks liveness.
                 tracing::warn!(
                     "Failed to spawn Podman container waiter for '{container_name}': {err:#}"
                 );
-                return;
+                return false;
             }
         };
         let exited_for_task = Arc::clone(&exited);
@@ -489,23 +620,24 @@ impl SandboxSession {
                 return;
             }
             // Mark the watcher as fired so `ensure_started` recreates the
-            // container on the next exec, and clear the running flag so the
-            // status bar goes idle immediately.
+            // container on the next exec, and reset the state so the status
+            // bar goes idle immediately.
             exited_for_task.store(true, Ordering::Relaxed);
-            running.store(false, Ordering::Relaxed);
+            live_state.store(SandboxLiveState::Idle);
         });
         self.watcher = Some(ContainerWatcher { exited, task });
+        true
     }
 
     /// Reset session state after the owned container was observed dead: drop
-    /// the watcher and clear the running flag so the status bar goes idle.
+    /// the watcher and clear the live state so the status bar goes idle.
     fn mark_dead(&mut self) {
         if let Some(watcher) = self.watcher.take() {
             watcher.exited.store(true, Ordering::Relaxed);
             watcher.task.abort();
         }
         self.state = SandboxState::Idle;
-        self.running.store(false, Ordering::Relaxed);
+        self.live_state.store(SandboxLiveState::Idle);
     }
 }
 

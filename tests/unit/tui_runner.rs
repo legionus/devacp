@@ -386,7 +386,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         checkpoints: Arc::clone(&checkpoints),
         sandbox_session: sandbox_session.clone(),
         sandbox_jobs: Some(Arc::new(SandboxJobRegistry::new())),
-        sandbox_running: None,
+        sandbox_state: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
     assert!(Arc::ptr_eq(

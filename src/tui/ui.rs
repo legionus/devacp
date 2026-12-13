@@ -733,7 +733,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         git_branch: git_branch.as_deref(),
         git_status: app.git_status_summary.as_deref(),
         sandbox_name: app.sandbox_name.as_deref(),
-        sandbox_running: app.is_sandbox_running(),
+        sandbox_state: app.current_sandbox_state(),
         refs_count: app.refs_count,
         mcp_mode: &app.mcp_mode,
         mcp_calls: app.mcp_calls(),

@@ -8,6 +8,7 @@ use crate::config::{McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
+use crate::sandbox::{AtomicSandboxState, SandboxLiveState};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
@@ -18,7 +19,7 @@ use crate::util::truncate_chars;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -468,9 +469,9 @@ pub struct AppState {
     pub mcp_access: McpAccessMode,
     pub git_status_summary: Option<String>,
     pub sandbox_name: Option<String>,
-    pub sandbox_running: bool,
-    /// Live flag shared with the active `SandboxSession` (read lock-free on draw).
-    pub sandbox_running_flag: Option<Arc<AtomicBool>>,
+    pub sandbox_state: SandboxLiveState,
+    /// Live handle shared with the active `SandboxSession` (read lock-free on draw).
+    pub sandbox_state_handle: Option<AtomicSandboxState>,
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keybindings: KeyBindings,
@@ -637,8 +638,8 @@ impl AppState {
             mcp_access: McpAccessMode::ReadOnly,
             git_status_summary,
             sandbox_name: None,
-            sandbox_running: false,
-            sandbox_running_flag: None,
+            sandbox_state: SandboxLiveState::Idle,
+            sandbox_state_handle: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -739,8 +740,8 @@ impl AppState {
             mcp_access: McpAccessMode::ReadOnly,
             git_status_summary,
             sandbox_name: None,
-            sandbox_running: false,
-            sandbox_running_flag: None,
+            sandbox_state: SandboxLiveState::Idle,
+            sandbox_state_handle: None,
             refs_count: 0,
             checkpoint_count: 0,
             keybindings,
@@ -809,8 +810,8 @@ impl AppState {
         self.available_commands.clear();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
-        self.sandbox_running_flag = None;
-        self.sandbox_running = false;
+        self.sandbox_state_handle = None;
+        self.sandbox_state = SandboxLiveState::Idle;
         self.agent_status = status;
     }
 
@@ -820,10 +821,10 @@ impl AppState {
         });
     }
 
-    pub fn is_sandbox_running(&self) -> bool {
-        self.sandbox_running_flag
+    pub fn current_sandbox_state(&self) -> SandboxLiveState {
+        self.sandbox_state_handle
             .as_ref()
-            .map_or(self.sandbox_running, |f| f.load(Ordering::Relaxed))
+            .map_or(self.sandbox_state, |h| h.load())
     }
 
     pub fn mcp_calls(&self) -> Option<u64> {

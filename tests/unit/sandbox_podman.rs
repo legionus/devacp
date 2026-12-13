@@ -60,13 +60,6 @@ async fn spawn_waiter_fails_for_missing_podman_binary() {
     }
 }
 
-#[tokio::test]
-async fn remove_container_if_exists_is_idempotent() {
-    // Removing a non-existent container must not panic or hang.
-    remove_container_if_exists("devacp-env-definitely-missing-xyz").await;
-    remove_container_if_exists("devacp-env-definitely-missing-xyz").await;
-}
-
 #[test]
 fn missing_container_error_detection() {
     // The exact podman message seen when an owned container was removed.

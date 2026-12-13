@@ -5,7 +5,7 @@ use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{AgentPreset, AgentRuntime, ClipboardCommand, McpTransportMode, MessageFormat};
 use crate::sandbox::jobs::SandboxJobRegistry;
-use crate::sandbox::{SandboxConfig, SandboxSession};
+use crate::sandbox::{AtomicSandboxState, SandboxConfig, SandboxLiveState, SandboxSession};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
@@ -19,7 +19,7 @@ use crate::tui::runner::TuiMcpOptions;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 use tokio::sync::{Mutex, mpsc};
 
 pub(crate) struct RepoRuntime {
@@ -37,7 +37,7 @@ pub(crate) struct RepoRuntime {
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) sandbox_session: Option<Arc<Mutex<SandboxSession>>>,
     pub(crate) sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
-    pub(crate) sandbox_running: Option<Arc<AtomicBool>>,
+    pub(crate) sandbox_state: Option<AtomicSandboxState>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
 }
 
@@ -48,7 +48,7 @@ pub(crate) struct PreservedRepoInfra {
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) sandbox_session: Option<Arc<Mutex<SandboxSession>>>,
     pub(crate) sandbox_jobs: Option<Arc<SandboxJobRegistry>>,
-    pub(crate) sandbox_running: Option<Arc<AtomicBool>>,
+    pub(crate) sandbox_state: Option<AtomicSandboxState>,
 }
 
 impl RepoRuntime {
@@ -209,7 +209,7 @@ impl RuntimeManager {
             // from the new `sandbox_cfg`.
             preserved.sandbox_session = None;
             preserved.sandbox_jobs = None;
-            preserved.sandbox_running = None;
+            preserved.sandbox_state = None;
             self.spawn_repo_boot(repo, app, Some(preserved));
         } else {
             self.ensure_repo_connected(repo, app, logger, delete_agent_session_on_exit)
@@ -294,12 +294,12 @@ impl RuntimeManager {
 
         if let RuntimeState::Ready(rt) = &self.state {
             app.checkpoint_count = rt.checkpoints.lock().await.list().len();
-            app.sandbox_running_flag = rt.sandbox_running.as_ref().map(Arc::clone);
-            app.sandbox_running = app.is_sandbox_running();
+            app.sandbox_state_handle = rt.sandbox_state.clone();
+            app.sandbox_state = app.current_sandbox_state();
         } else {
             app.checkpoint_count = 0;
-            app.sandbox_running_flag = None;
-            app.sandbox_running = false;
+            app.sandbox_state_handle = None;
+            app.sandbox_state = SandboxLiveState::Idle;
         }
     }
 
@@ -385,7 +385,7 @@ impl RuntimeManager {
             checkpoints: rt.checkpoints,
             sandbox_session: rt.sandbox_session,
             sandbox_jobs: rt.sandbox_jobs,
-            sandbox_running: rt.sandbox_running,
+            sandbox_state: rt.sandbox_state,
         })
     }
 
@@ -525,7 +525,7 @@ pub(crate) async fn boot_repo_runtime(
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
-    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, sandbox_session, sandbox_jobs, sandbox_running) =
+    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, sandbox_session, sandbox_jobs, sandbox_state) =
         match preserved {
             Some(p) => (
                 p.mcp_server,
@@ -534,12 +534,12 @@ pub(crate) async fn boot_repo_runtime(
                 p.checkpoints,
                 p.sandbox_session,
                 p.sandbox_jobs,
-                p.sandbox_running,
+                p.sandbox_state,
             ),
             None => {
                 let checkpoints =
                     Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-                let (sandbox_session, sandbox_jobs, sandbox_running) = match sandbox_cfg {
+                let (sandbox_session, sandbox_jobs, sandbox_state) = match sandbox_cfg {
                     Some((sandbox_name, cfg)) => {
                         let sess = SandboxSession::new(
                             sandbox_name,
@@ -547,11 +547,11 @@ pub(crate) async fn boot_repo_runtime(
                             Arc::clone(&repo_arc),
                             Arc::clone(&tool_ctx.refs),
                         );
-                        let flag = sess.running_handle();
+                        let state = sess.state_handle();
                         (
                             Some(Arc::new(Mutex::new(sess))),
                             Some(Arc::new(SandboxJobRegistry::new())),
-                            Some(flag),
+                            Some(state),
                         )
                     }
                     None => (None, None, None),
@@ -564,7 +564,7 @@ pub(crate) async fn boot_repo_runtime(
                     checkpoints,
                     sandbox_session,
                     sandbox_jobs,
-                    sandbox_running,
+                    sandbox_state,
                 )
             }
         };
@@ -603,7 +603,7 @@ pub(crate) async fn boot_repo_runtime(
         checkpoints,
         sandbox_session,
         sandbox_jobs,
-        sandbox_running,
+        sandbox_state,
         approval_tx,
     })
 }

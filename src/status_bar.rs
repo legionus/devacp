@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::sandbox::SandboxLiveState;
 use crate::theme::Theme;
 use anyhow::{Result, anyhow};
 use ratatui::style::{Color, Modifier, Style};
@@ -254,7 +255,7 @@ pub struct StatusBarContext<'a> {
     pub git_branch: Option<&'a str>,
     pub git_status: Option<&'a str>,
     pub sandbox_name: Option<&'a str>,
-    pub sandbox_running: bool,
+    pub sandbox_state: SandboxLiveState,
     pub refs_count: usize,
     pub mcp_mode: &'a str,
     pub mcp_calls: Option<u64>,
@@ -654,15 +655,16 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::Sandbox => {
             let label = match ctx.sandbox_name {
                 Some(name) if !name.is_empty() => {
-                    let state = if ctx.sandbox_running { "active" } else { "idle" };
-                    format!("sandbox:{name} ({state})")
+                    format!("sandbox:{name} ({})", ctx.sandbox_state.as_str())
                 }
                 _ => String::new(),
             };
-            let style = if ctx.sandbox_running {
-                fg_style(theme.status_idle.color()).add_modifier(Modifier::BOLD)
-            } else {
-                fg_style(theme.status_ctx.color())
+            let style = match ctx.sandbox_state {
+                SandboxLiveState::Active => {
+                    fg_style(theme.status_idle.color()).add_modifier(Modifier::BOLD)
+                }
+                SandboxLiveState::Starting => fg_style(theme.status_mode.color()),
+                SandboxLiveState::Idle => fg_style(theme.status_ctx.color()),
             };
             (label, style)
         }
@@ -672,9 +674,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         ),
         StatusVar::SandboxState => {
             let label = match ctx.sandbox_name {
-                Some(name) if !name.is_empty() => {
-                    if ctx.sandbox_running { "active" } else { "idle" }.to_string()
-                }
+                Some(name) if !name.is_empty() => ctx.sandbox_state.as_str().to_string(),
                 _ => String::new(),
             };
             (label, fg_style(theme.status_ctx.color()))

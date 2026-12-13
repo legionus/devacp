@@ -89,7 +89,7 @@ impl SandboxJobRegistry {
         let mut inner = self.inner.lock().await;
         if inner.running.len() >= MAX_RUNNING_JOBS {
             anyhow::bail!(
-                "Too many concurrent env jobs running (limit {MAX_RUNNING_JOBS}); wait for one to finish"
+                "Too many concurrent sandbox jobs running (limit {MAX_RUNNING_JOBS}); wait for one to finish"
             );
         }
         inner.next_seq += 1;

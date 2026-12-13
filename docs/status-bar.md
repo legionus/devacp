@@ -33,9 +33,9 @@ characters) are rejected at config load time.
 | `#{branch}` | `git:<branch>` in git repositories, `dir` otherwise | `status_repo` |
 | `#{git_branch}` | Raw git branch name (empty in non-git directories) | `status_repo` |
 | `#{git_status}` | Compact working-tree change counter (`+M`, `-D`, or `+M/-D`; empty when clean) | `status_mode` |
-| `#{sandbox}` | Active sandbox status (`sandbox:<name> (active)` or `sandbox:<name> (idle)`), empty when none | `status_idle` / `status_ctx` |
+| `#{sandbox}` | Active sandbox status (`sandbox:<name> (active)`, `(starting)`, or `(idle)`), empty when none | `status_idle` / `status_ctx` |
 | `#{sandbox_name}` | Configured sandbox preset name (empty when none) | `status_ctx` |
-| `#{sandbox_state}` | `"active"` or `"idle"` when a sandbox is configured, empty otherwise | `status_ctx` |
+| `#{sandbox_state}` | `"active"`, `"starting"`, or `"idle"` when a sandbox is configured, empty otherwise | `status_ctx` |
 | `#{refs}` | Reference repo summary (`refs:<N>`) when attached, empty when `0` | `status_mcp` |
 | `#{refs_count}` | Number of attached reference repos (`1`, `2`, ...), empty when `0` | `status_mcp` |
 | `#{mcp}` | `MCP:devacp-repo(http:N)`, `MCP:devacp-repo(stdio)`, or `MCP:off` | `status_mcp` |

@@ -150,7 +150,7 @@ async fn running_job_limit_is_enforced() {
         )
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("Too many concurrent env jobs"));
+    assert!(err.to_string().contains("Too many concurrent sandbox jobs"));
 
     registry.abort_all().await;
     session.lock().await.shutdown().await;

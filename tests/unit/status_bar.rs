@@ -17,7 +17,7 @@ fn sample_ctx() -> StatusBarContext<'static> {
         git_branch: Some("master"),
         git_status: Some("+2/-1"),
         sandbox_name: Some("rust"),
-        sandbox_running: true,
+        sandbox_state: SandboxLiveState::Active,
         refs_count: 1,
         mcp_mode: "http",
         mcp_calls: Some(2),
@@ -99,6 +99,14 @@ fn evaluates_conditionals_negation_nesting_and_escapes() {
             .collect::<String>(),
         "calls=3"
     );
+
+    ctx.sandbox_state = SandboxLiveState::Starting;
+    let s_fmt = ChatStatusBarFormat::parse("#{sandbox}|#{sandbox_state}").unwrap();
+    let starting: String = s_fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(starting, "sandbox:rust (starting)|starting");
 }
 
 #[test]

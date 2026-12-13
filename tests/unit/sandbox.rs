@@ -438,3 +438,75 @@ fn isolates_effective_build_dir_per_linked_git_worktree() {
     .unwrap();
     assert!(podman_args.contains(&format!("{}:/build:rw", expected_wt_build.display())));
 }
+
+#[tokio::test]
+async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(RepoContext::discover(Some(dir.path())).unwrap());
+    let local_cfg = Arc::new(SandboxConfig {
+        description: None,
+        driver: SandboxDriverKind::Local,
+        image: None,
+        container: None,
+        mount: SandboxMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: None,
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+
+    let mut active = ActiveSandbox::new(
+        "local".into(),
+        local_cfg,
+        Arc::clone(&repo),
+        Arc::new(RefRepoRegistry::default()),
+    );
+    assert_eq!(active.live_state.load(), SandboxLiveState::Idle);
+    let (err_tx, mut err_rx) = mpsc::unbounded_channel();
+    active.spawn_eager_start(Some(err_tx));
+
+    for _ in 0..100 {
+        if active.live_state.load() == SandboxLiveState::Active {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(active.live_state.load(), SandboxLiveState::Active);
+    assert!(err_rx.try_recv().is_err());
+
+    let state_handle = active.live_state.clone();
+    active.shutdown().await;
+    assert_eq!(state_handle.load(), SandboxLiveState::Idle);
+
+    // Invalid Podman image failure must revert state to Idle and emit an error notice.
+    let bad_cfg = Arc::new(SandboxConfig {
+        description: None,
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/devacp-nonexistent-image-xyz:never".into()),
+        container: None,
+        mount: SandboxMountMode::Rw,
+        build_dir: None,
+        cache_dirs: Vec::new(),
+        network: Some("none".into()),
+        host: None,
+        workdir: None,
+        env: HashMap::new(),
+    });
+    let mut bad_active = ActiveSandbox::new(
+        "bad-podman".into(),
+        bad_cfg,
+        repo,
+        Arc::new(RefRepoRegistry::default()),
+    );
+    let (bad_tx, mut bad_rx) = mpsc::unbounded_channel();
+    bad_active.spawn_eager_start(Some(bad_tx));
+    let err_msg = tokio::time::timeout(std::time::Duration::from_secs(15), bad_rx.recv())
+        .await
+        .expect("timed out waiting for eager start failure")
+        .expect("error message");
+    assert!(err_msg.contains("bad-podman"), "got: {err_msg}");
+    assert_eq!(bad_active.live_state.load(), SandboxLiveState::Idle);
+    bad_active.shutdown().await;
+}

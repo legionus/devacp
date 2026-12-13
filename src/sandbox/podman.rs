@@ -192,13 +192,6 @@ pub(crate) async fn stop_container(container_name: &str) {
     let _ = run_command_bounded(&mut cmd, Duration::from_secs(10), 16 * 1024).await;
 }
 
-/// Best-effort removal of a possibly stale container with the same name.
-/// Used before (re)starting an owned container so leftover names from a
-/// previous crashed session do not block `podman run --name`.
-pub(crate) async fn remove_container_if_exists(container_name: &str) {
-    stop_container(container_name).await;
-}
-
 /// Check whether a container exists and is currently running.
 /// Returns `true` only when podman reports the container as running;
 /// any other outcome (missing, stopped, podman error) yields `false`.
