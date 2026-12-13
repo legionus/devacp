@@ -22,7 +22,7 @@
 //! caller passes it to [`FixedDiffTerminal::draw`].
 
 use crate::tui::diff::BufferDiff;
-use ratatui::backend::Backend;
+use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
@@ -108,8 +108,15 @@ impl<B: Backend> FixedDiffTerminal<B> {
     }
 
     /// Clears the terminal screen and forces a full redraw on the next frame.
+    ///
+    /// Deliberately avoids [`Terminal::clear`], which snapshots the backend
+    /// cursor position via a DSR (`ESC[6n`) round-trip. Terminals that do not
+    /// answer the query in time make that call fail (and, with it, any action
+    /// that clears after resuming from an external program such as the git
+    /// diff pager). Clearing the region directly is enough here: dropping
+    /// `prev_buffer` forces every cell to be redrawn on the next frame anyway.
     pub fn clear(&mut self) -> Result<(), B::Error> {
-        self.terminal.clear()?;
+        self.terminal.backend_mut().clear_region(ClearType::All)?;
         self.prev_buffer = None;
         Ok(())
     }
