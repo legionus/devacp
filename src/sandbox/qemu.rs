@@ -67,14 +67,70 @@ pub(crate) fn default_qemu_bin() -> &'static str {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct VhostUserDescriptor {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    binary: Option<PathBuf>,
+}
+
+pub(crate) fn discover_virtiofsd_from_vhost_user_dirs(dirs: &[&Path]) -> Option<PathBuf> {
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut json_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        json_paths.sort();
+
+        for path in json_paths {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > 64 * 1024 {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(desc) = serde_json::from_str::<VhostUserDescriptor>(&content) else {
+                continue;
+            };
+            if desc.kind.as_deref() == Some("fs")
+                && let Some(binary) = desc.binary
+                && binary.is_absolute()
+                && binary.is_file()
+            {
+                return Some(binary);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_virtiofsd_bin(override_path: Option<&Path>) -> PathBuf {
     if let Some(p) = override_path {
         return expand_tilde_path(p);
     }
+    if let Some(found) = discover_virtiofsd_from_vhost_user_dirs(&[
+        Path::new("/etc/qemu/vhost-user"),
+        Path::new("/usr/share/qemu/vhost-user"),
+        Path::new("/usr/local/share/qemu/vhost-user"),
+    ]) {
+        return found;
+    }
     for candidate in [
         "/usr/libexec/virtiofsd",
+        "/usr/libexec/qemu/virtiofsd",
+        "/usr/lib/virtiofsd",
         "/usr/lib/qemu/virtiofsd",
+        "/usr/lib64/virtiofsd",
+        "/usr/lib64/qemu/virtiofsd",
         "/usr/bin/virtiofsd",
+        "/usr/sbin/virtiofsd",
     ] {
         let p = Path::new(candidate);
         if p.is_file() {
@@ -541,7 +597,12 @@ async fn verify_virtiofsd_readonly(bin: &Path) -> Result<()> {
     cmd.arg("--help");
     let out = run_command_bounded(&mut cmd, Duration::from_secs(5), 64 * 1024)
         .await
-        .with_context(|| format!("Failed to invoke virtiofsd '{}'", bin.display()))?;
+        .with_context(|| {
+            format!(
+                "Failed to invoke virtiofsd '{}' (install virtiofsd or set virtiofsd_bin in the sandbox preset)",
+                bin.display()
+            )
+        })?;
     if out.stdout.contains("--readonly") || out.stderr.contains("--readonly") {
         Ok(())
     } else {
@@ -714,7 +775,7 @@ impl QemuInstance {
                     .kill_on_drop(true);
                 let child = cmd.spawn().with_context(|| {
                     format!(
-                        "Failed to spawn virtiofsd '{}' for '{}'",
+                        "Failed to spawn virtiofsd '{}' for '{}' (install virtiofsd or set virtiofsd_bin in the sandbox preset)",
                         vfs_bin.display(),
                         m.host_path.display()
                     )

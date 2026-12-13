@@ -187,3 +187,64 @@ fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
     assert_eq!(mounts[2].guest_path, "/refs/linux");
     assert!(mounts[2].read_only);
 }
+
+#[test]
+fn discovers_virtiofsd_from_vhost_user_descriptors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let etc_dir = tmp.path().join("etc-vhost");
+    let usr_dir = tmp.path().join("usr-vhost");
+    std::fs::create_dir_all(&etc_dir).unwrap();
+    std::fs::create_dir_all(&usr_dir).unwrap();
+
+    let bin_etc = tmp.path().join("virtiofsd-etc");
+    let bin_usr = tmp.path().join("virtiofsd-usr");
+    std::fs::write(&bin_etc, b"#!/bin/sh\n").unwrap();
+    std::fs::write(&bin_usr, b"#!/bin/sh\n").unwrap();
+
+    std::fs::write(
+        usr_dir.join("10-gpu.json"),
+        format!(
+            r#"{{"type":"gpu","binary":"{}"}}"#,
+            bin_usr.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        usr_dir.join("20-missing.json"),
+        r#"{"type":"fs","binary":"/nonexistent/virtiofsd"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        usr_dir.join("30-relative.json"),
+        r#"{"type":"fs","binary":"virtiofsd"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        usr_dir.join("50-virtiofsd.json"),
+        format!(
+            r#"{{"type":"fs","binary":"{}"}}"#,
+            bin_usr.display()
+        ),
+    )
+    .unwrap();
+
+    let found = discover_virtiofsd_from_vhost_user_dirs(&[&etc_dir, &usr_dir]);
+    assert_eq!(found.as_deref(), Some(bin_usr.as_path()));
+
+    // Higher-precedence directory overrides usr_dir.
+    std::fs::write(
+        etc_dir.join("50-virtiofsd.json"),
+        format!(
+            r#"{{"type":"fs","binary":"{}"}}"#,
+            bin_etc.display()
+        ),
+    )
+    .unwrap();
+    let overridden = discover_virtiofsd_from_vhost_user_dirs(&[&etc_dir, &usr_dir]);
+    assert_eq!(overridden.as_deref(), Some(bin_etc.as_path()));
+
+    assert_eq!(
+        resolve_virtiofsd_bin(Some(Path::new("/custom/virtiofsd"))),
+        PathBuf::from("/custom/virtiofsd")
+    );
+}
