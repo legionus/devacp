@@ -210,6 +210,8 @@ pub struct SandboxPresetFile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentPreset {
     #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub runtime: AgentRuntime,
     #[serde(default)]
     pub image: Option<String>,
@@ -232,6 +234,7 @@ pub struct AgentPreset {
 impl AgentPreset {
     pub fn host(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
+            description: None,
             runtime: AgentRuntime::Host,
             image: None,
             host: None,
@@ -552,8 +555,11 @@ fn default_agent_name() -> String {
 /// Discover agent presets from directories in ascending precedence order.
 pub fn discover_agent_presets(dirs: &[PathBuf]) -> Result<HashMap<String, AgentPreset>> {
     crate::presets::discover_presets(dirs, "agent", |raw, _path| {
-        let file: AgentPresetFile = toml::from_str(raw)?;
+        let mut file: AgentPresetFile = toml::from_str(raw)?;
         file.preset.validate(&file.name)?;
+        // Carry the file-level description into the preset so the TUI agent
+        // picker can show it.
+        file.preset.description = file.description.take();
         Ok((file.name, file.preset))
     })
 }

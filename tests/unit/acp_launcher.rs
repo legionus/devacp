@@ -24,7 +24,8 @@ fn host_launcher_passes_command_args_env_and_cwd() {
 #[test]
 fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
     let preset = AgentPreset {
-        runtime: AgentRuntime::Podman,
+            description: None,
+            runtime: AgentRuntime::Podman,
         image: Some("ghcr.io/example/opencode:latest".into()),
         host: None,
         command: "opencode".into(),
@@ -95,7 +96,8 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
 #[test]
 fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
     let preset = AgentPreset {
-        runtime: AgentRuntime::Podman,
+            description: None,
+            runtime: AgentRuntime::Podman,
         image: Some("ghcr.io/anomalyco/opencode:latest".into()),
         host: None,
         command: String::new(),
@@ -117,7 +119,8 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
 #[test]
 fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
     let preset = AgentPreset {
-        runtime: AgentRuntime::Ssh,
+            description: None,
+            runtime: AgentRuntime::Ssh,
         image: None,
         host: Some("dev-box.internal".into()),
         command: "opencode".into(),

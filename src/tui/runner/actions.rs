@@ -43,6 +43,7 @@ pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>
             };
             AgentOption {
                 name: name.clone(),
+                description: preset.description.clone(),
                 command_summary: sanitize_single_line(&cmd),
             }
         })

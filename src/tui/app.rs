@@ -403,6 +403,7 @@ impl MemoryEditorState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentOption {
     pub name: String,
+    pub description: Option<String>,
     pub command_summary: String,
 }
 

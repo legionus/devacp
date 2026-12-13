@@ -18,11 +18,12 @@ pub(super) use crate::tui::text_width::{
 use crate::tui::transcript_cache::CachedBlock;
 use crate::util::{format_unix_datetime, truncate_chars};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+    Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Table, Wrap,
 };
 use std::path::Path;
 
@@ -943,15 +944,50 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::AgentPicker { selected } => {
-            let rows: Vec<String> = app
+            let popup = centered_rect(60, 50, area);
+            // Content width inside the panel: two columns are consumed by the
+            // accent bar and its spacer (see `render_panel`).
+            let inner_width = popup.width.saturating_sub(2) as usize;
+            let name_col = app
                 .available_agents
                 .iter()
-                .map(|a| {
+                .map(|a| a.name.chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(inner_width.saturating_sub(12));
+            let rows: Vec<Row> = app
+                .available_agents
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    // Cell styles are applied over the row style during
+                    // rendering, so the selected row must use the selection
+                    // foreground for its cells to stay readable on the accent
+                    // background.
+                    let selected = i == *selected;
+                    let name_style = if selected {
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(theme.modal_mode.color())
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                    };
+                    let desc_style = if selected {
+                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_mode.color())
+                    } else {
+                        fg_style(theme.agent_text.color())
+                    };
                     let mark = if a.name == app.agent_label { "*" } else { " " };
-                    format!("{mark} {} — {}", a.name, a.command_summary)
+                    Row::new(vec![
+                        // Right-align the name column via cell-level alignment.
+                        Cell::from(Line::from(format!("{mark} {}", a.name)).alignment(Alignment::Right))
+                            .style(name_style),
+                        Cell::from(a.description.as_deref().unwrap_or(&a.command_summary))
+                            .style(desc_style),
+                    ])
                 })
                 .collect();
-            render_picker_modal(
+            render_picker_table(
                 frame,
                 area,
                 PickerSpec {
@@ -961,6 +997,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     selected: *selected,
                 },
                 rows,
+                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
                 theme,
             );
         }
@@ -1450,6 +1487,23 @@ fn render_picker_modal(
     rows: Vec<String>,
     theme: &Theme,
 ) {
+    let list_items: Vec<ListItem> = rows
+        .into_iter()
+        .map(|row| ListItem::new(Line::from(row)))
+        .collect();
+    render_picker_list(frame, area, spec, list_items, theme);
+}
+
+/// Render a picker modal backed by a plain [`List`] of items. Shared by the
+/// string-row picker and the table-based agent picker so both keep identical
+/// panel chrome, selection highlighting, and scroll windowing.
+fn render_picker_list(
+    frame: &mut Frame,
+    area: Rect,
+    spec: PickerSpec<'_>,
+    list_items: Vec<ListItem>,
+    theme: &Theme,
+) {
     let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
@@ -1460,23 +1514,57 @@ fn render_picker_modal(
     // the slash popup): rows above the viewport are skipped, and once the
     // selection passes the bottom edge the window follows it down.
     let scroll = spec.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
-    let list_items: Vec<ListItem> = rows
+    let visible: Vec<ListItem> = list_items
         .into_iter()
         .enumerate()
         .skip(scroll)
         .take(inner.height as usize)
-        .map(|(i, row)| {
-            let style = if i == spec.selected {
-                fg_style(theme.modal_selected_fg.color())
-                    .bg(spec.accent)
-                    .add_modifier(Modifier::BOLD)
+        .map(|(i, item)| {
+            // `i` is relative to the scroll window; compare against the
+            // absolute selection index.
+            if i + scroll == spec.selected {
+                item.style(
+                    fg_style(theme.modal_selected_fg.color())
+                        .bg(spec.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                fg_style(theme.user_text.color())
-            };
-            ListItem::new(row).style(style)
+                item
+            }
         })
         .collect();
-    frame.render_widget(List::new(list_items), inner);
+    frame.render_widget(List::new(visible), inner);
+}
+
+/// Render a picker modal backed by a real [`Table`] with the given column
+/// constraints. The selected row is highlighted; per-cell styles set at build
+/// time are overridden for the selection only via row-level styling.
+fn render_picker_table(
+    frame: &mut Frame,
+    area: Rect,
+    spec: PickerSpec<'_>,
+    rows: Vec<Row>,
+    widths: [Constraint; 2],
+    theme: &Theme,
+) {
+    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    // Scroll the table so the selected row stays visible (same windowing as
+    // the list picker): rows above the viewport are skipped, and once the
+    // selection passes the bottom edge the window follows it down. Callers
+    // bake the selection highlight into the cell styles of the selected row.
+    let scroll = spec.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let table_rows: Vec<Row> = rows
+        .into_iter()
+        .skip(scroll)
+        .take(inner.height as usize)
+        .collect();
+    let table = Table::new(table_rows, widths).column_spacing(2);
+    frame.render_widget(table, inner);
 }
 
 /// Render a borderless floating panel: clear the area, fill it with the

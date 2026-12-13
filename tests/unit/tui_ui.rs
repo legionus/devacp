@@ -1125,10 +1125,12 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
+            description: Some("Antigravity CLI over ACP".into()),
             command_summary: "agy acp".into(),
         },
         AgentOption {
             name: "opencode".into(),
+            description: Some("OpenCode CLI over ACP".into()),
             command_summary: "opencode acp".into(),
         },
     ];
@@ -1142,8 +1144,15 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(picker_full.contains("Select Agent"), "got:\n{picker_full}");
-    assert!(picker_full.contains("* opencode — opencode acp"), "got:\n{picker_full}");
-    assert!(picker_full.contains("  agy — agy acp"), "got:\n{picker_full}");
+    // Two-column table: name column right-aligned, description left-aligned.
+    assert!(
+        picker_full.contains("* opencode  OpenCode CLI over ACP"),
+        "got:\n{picker_full}"
+    );
+    assert!(
+        picker_full.contains("      agy  Antigravity CLI over ACP"),
+        "got:\n{picker_full}"
+    );
 
     app.modal = Some(ActiveModal::Help);
     terminal.draw(|f| render(f, &mut app)).unwrap();
