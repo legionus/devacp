@@ -673,7 +673,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                         ("/message_format [f]".to_string(), "Set message rendering ('markdown' or 'raw')".to_string()),
                         ("/repo".to_string(), "Show current git repo summary".to_string()),
                         ("/refs".to_string(), "List attached reference repositories".to_string()),
-                        ("/diff | /brief".to_string(), "View git diff in $PAGER or edit task-brief".to_string()),
+                        ("/diff | /brief | /shell".to_string(), "View git diff, edit task-brief, or open sandbox shell".to_string()),
                         ("/rollback [force]".to_string(), "Revert working tree to last checkpoint".to_string()),
                         ("/permissions [reset|remove <N>]".to_string(), "Inspect or revoke MCP permission rules".to_string()),
                         ("/title <text>".to_string(), "Set title for current session".to_string()),

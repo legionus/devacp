@@ -287,3 +287,19 @@ network = "none"
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+fn sandbox_list_cli_runs_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(devacp_bin())
+        .args(["sandbox", "list"])
+        .env("XDG_STATE_HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "devacp sandbox list failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No sandbox state directories"));
+}

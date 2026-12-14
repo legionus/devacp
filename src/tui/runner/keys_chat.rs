@@ -426,6 +426,39 @@ pub(crate) async fn handle_chat_key(
                     LocalCommandOutcome::ViewDiff => {
                         return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
                     }
+                    LocalCommandOutcome::OpenSandboxShell => match app.sandbox_name.as_deref() {
+                        None => {
+                            app.items.push(ChatItem::SystemNotice(
+                                "No sandbox is configured for this session (press Ctrl+S to select one)."
+                                    .to_string(),
+                            ));
+                        }
+                        Some(name) => {
+                            match crate::sandbox::inspect::load_live_runtime_info(name) {
+                                Ok(Some(info)) => {
+                                    return guard_external_action(
+                                        app,
+                                        TerminalExternalAction::OpenSandboxShell(info.endpoint),
+                                    );
+                                }
+                                Ok(None) => {
+                                    let dir_hint = crate::sandbox::inspect::sandbox_state_dir(name)
+                                        .ok()
+                                        .filter(|d| d.is_dir())
+                                        .map(|d| format!(" Logs: {}", d.display()))
+                                        .unwrap_or_default();
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Sandbox '{name}' has no live VM/container runtime right now.{dir_hint}"
+                                    )));
+                                }
+                                Err(e) => {
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Cannot inspect sandbox '{name}': {e}"
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     LocalCommandOutcome::RollbackCheckpoint { force } => {
                         perform_rollback_checkpoint(app, runtime_mgr, force).await;
                     }

@@ -173,7 +173,6 @@ impl Drop for RuntimeInfoGuard {
     }
 }
 
-#[cfg(test)]
 pub fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -188,7 +187,11 @@ pub fn pid_is_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(test)]
+pub fn load_live_runtime_info(name: &str) -> Result<Option<SandboxRuntimeInfo>> {
+    let dir = sandbox_state_dir(name)?;
+    Ok(load_live_runtime_info_from_dir(&dir))
+}
+
 pub(crate) fn load_live_runtime_info_from_dir(dir: &Path) -> Option<SandboxRuntimeInfo> {
     let runtime_path = sandbox_runtime_file(dir);
     let bytes = std::fs::read(&runtime_path).ok()?;
@@ -204,9 +207,36 @@ pub(crate) fn load_live_runtime_info_from_dir(dir: &Path) -> Option<SandboxRunti
     Some(info)
 }
 
+pub fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRuntimeInfo>)> {
+    let root = sandboxes_state_root();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if validate_identifier(&name, "Sandbox name").is_err() {
+            continue;
+        }
+        let live = load_live_runtime_info_from_dir(&path);
+        out.push((name, path, live));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 /// Build `(program, argv)` to open an interactive shell inside a live sandbox
 /// without spawning a host intermediate shell.
-#[cfg(test)]
 pub fn build_interactive_shell_command(endpoint: &SandboxEndpoint) -> (String, Vec<String>) {
     use crate::sandbox::ssh::posix_shell_quote;
     match endpoint {

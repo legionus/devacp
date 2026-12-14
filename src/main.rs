@@ -32,7 +32,7 @@ use crate::sessions::{
 };
 use crate::tui::runner::{ProjectRuntimeDefaults, TuiMcpOptions, TuiSessionOptions, TuiUiConfig};
 use crate::util::{format_unix_datetime, truncate_chars};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
 use std::io::Read;
 use std::path::PathBuf;
@@ -244,6 +244,43 @@ enum Commands {
         #[command(subcommand)]
         action: WsCommands,
     },
+    /// Open an interactive shell or inspect logs for active/prepared sandboxes
+    Sandbox {
+        #[command(subcommand)]
+        action: SandboxCommands,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum SandboxLogSource {
+    All,
+    Prepare,
+    Console,
+    Qemu,
+}
+
+#[derive(Debug, Subcommand)]
+enum SandboxCommands {
+    /// Open an interactive shell inside a running (or preparing) sandbox
+    Shell {
+        /// Sandbox preset name (omit if only one live sandbox is running)
+        name: Option<String>,
+    },
+    /// Show or follow logs (prepare.log, console.log, qemu.stderr.log) for a sandbox
+    Logs {
+        /// Sandbox preset name (omit if only one sandbox exists)
+        name: Option<String>,
+
+        /// Follow log output as new lines are written
+        #[arg(short = 'f', long)]
+        follow: bool,
+
+        /// Which log file to display
+        #[arg(long, value_enum, default_value = "all")]
+        source: SandboxLogSource,
+    },
+    /// List known sandboxes, their live status, and log directories
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -427,6 +464,10 @@ async fn main() -> Result<()> {
         Some(Commands::Ws { action }) => {
             init_logging(None, false)?;
             run_ws_cli(action)
+        }
+        Some(Commands::Sandbox { action }) => {
+            init_logging(None, false)?;
+            run_sandbox_cli(action).await
         }
         None => launch_tui(cli.tui, false).await,
     }
@@ -1034,6 +1075,246 @@ fn print_memory_table(list: &[MemorySummary], repo_ctx: Option<&RepoContext>) {
             m.display_title(),
             tag_suffix,
         );
+    }
+}
+
+fn resolve_live_sandbox(name: Option<&str>) -> Result<sandbox::inspect::SandboxRuntimeInfo> {
+    if let Some(target) = name {
+        return sandbox::inspect::load_live_runtime_info(target)?.ok_or_else(|| {
+            let dir_hint = sandbox::inspect::sandbox_state_dir(target)
+                .ok()
+                .filter(|d| d.is_dir())
+                .map(|d| format!(" (logs: {})", d.display()))
+                .unwrap_or_default();
+            anyhow!("Sandbox '{target}' has no live runtime{dir_hint}")
+        });
+    }
+
+    let live: Vec<_> = sandbox::inspect::list_sandbox_entries()
+        .into_iter()
+        .filter_map(|(_, _, info)| info)
+        .collect();
+    match live.as_slice() {
+        [] => Err(anyhow!(
+            "No live sandboxes found (run `devacp sandbox list` to inspect log directories)."
+        )),
+        [single] => Ok(single.clone()),
+        many => {
+            let names: Vec<&str> = many.iter().map(|i| i.name.as_str()).collect();
+            Err(anyhow!(
+                "Multiple live sandboxes active ({}); specify one: `devacp sandbox shell <NAME>`",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+fn resolve_sandbox_log_dir(name: Option<&str>) -> Result<(String, PathBuf)> {
+    if let Some(target) = name {
+        let dir = sandbox::inspect::sandbox_state_dir(target)?;
+        if !dir.is_dir() {
+            return Err(anyhow!(
+                "No logs found for sandbox '{target}' (expected directory {})",
+                dir.display()
+            ));
+        }
+        return Ok((target.to_string(), dir));
+    }
+
+    let entries = sandbox::inspect::list_sandbox_entries();
+    let live: Vec<_> = entries
+        .iter()
+        .filter(|(_, _, info)| info.is_some())
+        .collect();
+    if let [(n, dir, _)] = live.as_slice() {
+        return Ok((n.clone(), dir.clone()));
+    }
+    if entries.len() == 1 {
+        let (n, dir, _) = &entries[0];
+        return Ok((n.clone(), dir.clone()));
+    }
+    if entries.is_empty() {
+        return Err(anyhow!(
+            "No sandbox logs found under {}",
+            sandbox::inspect::sandboxes_state_root().display()
+        ));
+    }
+    let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
+    Err(anyhow!(
+        "Multiple sandboxes have logs ({}); specify one: `devacp sandbox logs <NAME>`",
+        names.join(", ")
+    ))
+}
+
+fn sandbox_log_targets(
+    state_dir: &std::path::Path,
+    source: SandboxLogSource,
+) -> Vec<(&'static str, PathBuf)> {
+    match source {
+        SandboxLogSource::Prepare => vec![(
+            "prepare.log",
+            sandbox::inspect::sandbox_prepare_log(state_dir),
+        )],
+        SandboxLogSource::Console => vec![(
+            "console.log",
+            sandbox::inspect::sandbox_console_log(state_dir),
+        )],
+        SandboxLogSource::Qemu => vec![(
+            "qemu.stderr.log",
+            sandbox::inspect::sandbox_qemu_stderr_log(state_dir),
+        )],
+        SandboxLogSource::All => vec![
+            (
+                "prepare.log",
+                sandbox::inspect::sandbox_prepare_log(state_dir),
+            ),
+            (
+                "console.log",
+                sandbox::inspect::sandbox_console_log(state_dir),
+            ),
+            (
+                "qemu.stderr.log",
+                sandbox::inspect::sandbox_qemu_stderr_log(state_dir),
+            ),
+        ],
+    }
+}
+
+fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < *offset {
+        *offset = 0;
+    }
+    if len == *offset {
+        return None;
+    }
+    file.seek(SeekFrom::Start(*offset)).ok()?;
+    let mut out = String::new();
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = file.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        *offset += n as u64;
+        out.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    let _ = std::io::stdout().flush();
+    Some(out)
+}
+
+async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
+    match action {
+        SandboxCommands::List => {
+            let entries = sandbox::inspect::list_sandbox_entries();
+            if entries.is_empty() {
+                println!(
+                    "No sandbox state directories under {}.",
+                    sandbox::inspect::sandboxes_state_root().display()
+                );
+                return Ok(());
+            }
+            println!(
+                "{:<18} {:<12} {:<8} {:<24} LOGS",
+                "NAME", "STATUS", "DRIVER", "REPO"
+            );
+            for (name, dir, live) in entries {
+                if let Some(info) = live {
+                    let drv = match info.endpoint {
+                        sandbox::inspect::SandboxEndpoint::Qemu { .. } => "qemu",
+                        sandbox::inspect::SandboxEndpoint::Podman { .. } => "podman",
+                        sandbox::inspect::SandboxEndpoint::Ssh { .. } => "ssh",
+                    };
+                    println!(
+                        "{:<18} {:<12} {:<8} {:<24} {}",
+                        name,
+                        info.phase,
+                        drv,
+                        truncate_chars(&info.repo_root.display().to_string(), 24),
+                        dir.display()
+                    );
+                } else {
+                    println!("{:<18} {:<12} {:<8} {:<24} {}", name, "stopped", "-", "-", dir.display());
+                }
+            }
+            Ok(())
+        }
+        SandboxCommands::Shell { name } => {
+            let info = resolve_live_sandbox(name.as_deref())?;
+            let (program, args) = sandbox::inspect::build_interactive_shell_command(&info.endpoint);
+            eprintln!("Connecting to sandbox '{}' ({})...", info.name, info.phase);
+            let status = std::process::Command::new(&program)
+                .args(&args)
+                .status()
+                .with_context(|| format!("Failed to start interactive shell '{program}'"))?;
+            if let Some(code) = status.code()
+                && code != 0
+                && code != 130
+            {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        SandboxCommands::Logs {
+            name,
+            follow,
+            source,
+        } => {
+            let (sb_name, state_dir) = resolve_sandbox_log_dir(name.as_deref())?;
+            let targets = sandbox_log_targets(&state_dir, source);
+            let mut offsets: Vec<(&'static str, PathBuf, u64)> =
+                targets.into_iter().map(|(label, p)| (label, p, 0)).collect();
+            let multiple_logs = offsets.len() > 1;
+            let mut last_printed_label: Option<&'static str> = None;
+
+            for (label, path, off) in &mut offsets {
+                if let Some(chunk) = read_new_log_bytes(path, off)
+                    && !chunk.is_empty()
+                {
+                    if multiple_logs {
+                        println!("==> {sb_name}/{label} ({}) <==", path.display());
+                    }
+                    print!("{chunk}");
+                    if !chunk.ends_with('\n') {
+                        println!();
+                    }
+                    last_printed_label = Some(label);
+                }
+            }
+            if !follow {
+                if last_printed_label.is_none() {
+                    println!(
+                        "No log data written yet in {} (check `devacp sandbox logs -f {sb_name}`).",
+                        state_dir.display()
+                    );
+                }
+                return Ok(());
+            }
+
+            let shutdown = wait_shutdown_signal();
+            tokio::pin!(shutdown);
+            loop {
+                for (label, path, off) in &mut offsets {
+                    if let Some(chunk) = read_new_log_bytes(path, off)
+                        && !chunk.is_empty()
+                    {
+                        if multiple_logs && last_printed_label != Some(*label) {
+                            println!("==> {sb_name}/{label} <==");
+                            last_printed_label = Some(*label);
+                        }
+                        print!("{chunk}");
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    }
+                }
+                tokio::select! {
+                    _ = &mut shutdown => break,
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+            }
+            Ok(())
+        }
     }
 }
 

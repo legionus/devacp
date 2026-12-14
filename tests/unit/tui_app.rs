@@ -1186,3 +1186,24 @@ fn parses_permissions_and_perms_slash_commands() {
     ));
     assert!(app.items.len() > prev);
 }
+
+#[test]
+fn shell_slash_command_resolves_to_open_sandbox_shell() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/shell"),
+        LocalCommandOutcome::OpenSandboxShell
+    ));
+    let mut matcher = slash_complete::SlashMatcher::new(slash_complete::local_commands());
+    let hits = matcher.match_indices("sh");
+    assert!(hits.iter().any(|&i| matcher.command(i).is_some_and(|c| c.name == "/shell")));
+}

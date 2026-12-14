@@ -381,6 +381,7 @@ pub enum LocalCommandOutcome {
     CopyLast { code_only: bool },
     ForkSession,
     ViewDiff,
+    OpenSandboxShell,
     RollbackCheckpoint { force: bool },
     Permissions(PermissionsCommand),
     EditBrief,
@@ -1435,6 +1436,7 @@ impl AppState {
                 LocalCommandOutcome::Handled
             }
             "/diff" => LocalCommandOutcome::ViewDiff,
+            "/shell" => LocalCommandOutcome::OpenSandboxShell,
             "/brief" => LocalCommandOutcome::EditBrief,
             "/rollback" => {
                 let force = rest.eq_ignore_ascii_case("force") || rest == "--force";

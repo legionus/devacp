@@ -20,12 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TerminalExternalAction {
     EditChatInput,
     EditMemoryEditorContent,
     EditTaskBrief,
     ViewGitDiff,
+    OpenSandboxShell(crate::sandbox::inspect::SandboxEndpoint),
 }
 
 const DEFAULT_TASK_BRIEF_TEMPLATE: &str = "# Task Brief\n\n## Goal\n\n## Constraints\n\n## Notes";
@@ -193,6 +194,23 @@ pub(crate) async fn run_external_action(
                         "Failed to open git diff in pager: {e}"
                     )));
                 }
+            }
+        }
+        TerminalExternalAction::OpenSandboxShell(endpoint) => {
+            let outcome = suspend_run_blocking(terminal, move || {
+                let (program, args) =
+                    crate::sandbox::inspect::build_interactive_shell_command(&endpoint);
+                let status = std::process::Command::new(&program)
+                    .args(&args)
+                    .status()
+                    .map_err(|e| anyhow::anyhow!("Failed to start '{program}': {e}"))?;
+                Ok(status.code())
+            })
+            .await?;
+            if let Err(e) = outcome {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Sandbox shell failed: {e}"
+                )));
             }
         }
     }
