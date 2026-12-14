@@ -17,7 +17,7 @@ pub(super) use crate::tui::text_width::{
     count_wrapped_lines, cursor_xy, display_width, wrap_plain_lines,
 };
 use crate::tui::transcript_cache::CachedBlock;
-use crate::util::{format_unix_datetime, truncate_chars};
+use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -67,26 +67,7 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         .split(area);
 
     render_transcript(frame, chunks[0], app);
-    // Divider row between transcript and input zone. In Transcript mode it
-    // doubles as the mode hint line so the input field itself always shows
-    // the prompt text.
-    if app.chat_focus == ChatFocus::Transcript {
-        let label = " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) ";
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_chars(label, chunks[1].width as usize),
-                fg_style(app.theme.selected_gutter.color()).add_modifier(Modifier::BOLD),
-            )))
-            .style(Style::default().bg(app.theme.divider.color())),
-            chunks[1],
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::raw(" ".repeat(chunks[1].width as usize))))
-                .style(Style::default().bg(app.theme.divider.color())),
-            chunks[1],
-        );
-    }
+    render_divider(frame, chunks[1], app);
     if let Some(pos) = render_input(frame, chunks[2], app) {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
@@ -114,6 +95,90 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if app.slash_popup.is_some() && app.modal.is_none() {
         render_slash_popup(frame, area, app);
     }
+}
+
+/// Render the divider row separating the transcript from the prompt input:
+/// transcript mode hints, live turn spinner + elapsed timer while generating,
+/// and a right-aligned new-output badge when scrolled up.
+fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
+    let width = area.width as usize;
+    let right_badge = if app.has_unseen_output && !app.auto_scroll && app.max_scroll > 0 {
+        Some(match app.chat_focus {
+            ChatFocus::Transcript => " ↓ New output (G) ".to_string(),
+            ChatFocus::Input => {
+                format!(" ↓ New output ({}) ", app.keybindings.scroll_down.display_joined())
+            }
+        })
+    } else {
+        None
+    };
+
+    let (left_label, left_color) = if app.chat_focus == ChatFocus::Transcript {
+        (
+            " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) "
+                .to_string(),
+            app.theme.selected_gutter.color(),
+        )
+    } else if app.is_generating {
+        let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+        let cancel = app.keybindings.cancel.display_joined();
+        let text = match app.turn_started_at {
+            Some(started) => format!(
+                " {spinner} Working… {}  ({cancel}: cancel)",
+                format_duration_compact(started.elapsed())
+            ),
+            None => format!(" {spinner} Working…  ({cancel}: cancel)"),
+        };
+        (text, app.theme.tool_running.color())
+    } else {
+        (String::new(), app.theme.system_text.color())
+    };
+
+    if left_label.is_empty() && right_badge.is_none() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::raw(" ".repeat(width))))
+                .style(Style::default().bg(app.theme.divider.color())),
+            area,
+        );
+        return;
+    }
+
+    let mut spans = Vec::new();
+    if let Some(badge) = right_badge {
+        let right_w = display_width(&badge);
+        if !left_label.is_empty() {
+            let avail_left = width.saturating_sub(right_w + 1);
+            let left_trimmed = truncate_chars(&left_label, avail_left);
+            let left_w = display_width(&left_trimmed);
+            let gap = width.saturating_sub(left_w + right_w);
+            spans.push(Span::styled(
+                left_trimmed,
+                fg_style(left_color).add_modifier(Modifier::BOLD),
+            ));
+            if gap > 0 {
+                spans.push(Span::raw(" ".repeat(gap)));
+            }
+        } else {
+            let gap = width.saturating_sub(right_w);
+            if gap > 0 {
+                spans.push(Span::raw(" ".repeat(gap)));
+            }
+        }
+        spans.push(Span::styled(
+            badge,
+            fg_style(app.theme.tool_running.color()).add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        spans.push(Span::styled(
+            truncate_chars(&left_label, width),
+            fg_style(left_color).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(app.theme.divider.color())),
+        area,
+    );
 }
 
 /// Render the slash-command autocomplete popup as a floating box anchored
@@ -314,8 +379,12 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         app.auto_scroll = false;
     } else if app.auto_scroll {
         app.scroll_offset = app.max_scroll;
+        app.has_unseen_output = false;
     } else {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
+        if app.scroll_offset >= app.max_scroll {
+            app.has_unseen_output = false;
+        }
     }
 
     // Pass B: clone only the visible window of lines into a buffer. Blocks are

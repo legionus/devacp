@@ -145,7 +145,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
             }
         }
         AcpEvent::AgentExited => {
-            app.is_generating = false;
+            app.stop_turn();
             flush_unlogged_items(app, logger);
             app.items
                 .push(ChatItem::SystemNotice("ACP agent process exited.".to_string()));

@@ -469,8 +469,7 @@ pub(crate) async fn handle_chat_key(
                             prompt_text,
                         );
                         app.reset_stream_sanitizers();
-                        app.auto_scroll = true;
-                        app.is_generating = true;
+                        app.start_turn();
                         client.prompt_async(app.session_id.clone(), wire_prompt);
                     }
                 }

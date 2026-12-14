@@ -1606,3 +1606,47 @@ fn renders_user_message_timestamp_right_aligned() {
     assert!(header.trim_end().ends_with("2026-12-07 15:24"), "got: {header}");
     assert!(body.contains("this is a much longer prompt"), "got: {body}");
 }
+
+#[test]
+fn renders_divider_working_spinner_and_new_output_badge() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    for i in 0..20 {
+        app.items.push(ChatItem::user(format!("line {i}")));
+    }
+    app.is_generating = true;
+    app.turn_started_at = Some(
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(12))
+            .unwrap(),
+    );
+
+    let backend = TestBackend::new(90, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let divider_y = 9;
+    let line = row_text(terminal.backend().buffer(), divider_y);
+    assert!(line.contains("Working…"), "got: {line}");
+    assert!(line.contains("12."), "got: {line}");
+    assert!(line.contains(": cancel)"), "got: {line}");
+
+    // Scroll up: unseen chunks while !auto_scroll trigger right-aligned badge.
+    app.scroll_up(10);
+    app.apply_session_update(crate::acp::protocol::SessionUpdate::AgentMessageChunk(
+        "new answer".into(),
+    ));
+    assert!(app.has_unseen_output);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let line2 = row_text(terminal.backend().buffer(), divider_y);
+    assert!(
+        line2.trim_end().ends_with("↓ New output (PgDn)"),
+        "got: {line2}"
+    );
+
+    // Scrolling back to bottom clears unseen output flag and badge.
+    app.scroll_down(10_000);
+    assert!(!app.has_unseen_output);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let line3 = row_text(terminal.backend().buffer(), divider_y);
+    assert!(!line3.contains("New output"), "got: {line3}");
+}

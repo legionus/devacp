@@ -331,7 +331,7 @@ impl RuntimeManager {
         delete_agent_session_on_exit: bool,
     ) {
         crate::tui::runner::events::flush_unlogged_items(app, logger);
-        app.is_generating = false;
+        app.stop_turn();
 
         let old = std::mem::replace(&mut self.state, RuntimeState::Idle);
         if let RuntimeState::Ready(rt) = old {
@@ -375,7 +375,7 @@ impl RuntimeManager {
         }
 
         crate::tui::runner::events::flush_unlogged_items(app, logger);
-        app.is_generating = false;
+        app.stop_turn();
 
         let RuntimeState::Ready(rt) = std::mem::replace(&mut self.state, RuntimeState::Idle) else {
             return None;

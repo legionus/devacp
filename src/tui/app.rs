@@ -492,6 +492,8 @@ pub struct AppState {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub is_generating: bool,
+    pub turn_started_at: Option<std::time::Instant>,
+    pub has_unseen_output: bool,
     pub show_thoughts: bool,
     pub message_format: MessageFormat,
     pub tick: usize,
@@ -664,6 +666,8 @@ impl AppState {
             theme,
             status_bar: StatusBarConfig::default(),
             is_generating: false,
+            turn_started_at: None,
+            has_unseen_output: false,
             show_thoughts: true,
             message_format: MessageFormat::Markdown,
             tick: 0,
@@ -768,6 +772,8 @@ impl AppState {
             theme,
             status_bar,
             is_generating: false,
+            turn_started_at: None,
+            has_unseen_output: false,
             show_thoughts: true,
             message_format: MessageFormat::Markdown,
             tick: 0,
@@ -853,6 +859,18 @@ impl AppState {
         self.mcp_call_count
             .as_ref()
             .map(|c| c.load(Ordering::Relaxed))
+    }
+
+    pub fn start_turn(&mut self) {
+        self.is_generating = true;
+        self.turn_started_at = Some(std::time::Instant::now());
+        self.auto_scroll = true;
+        self.has_unseen_output = false;
+    }
+
+    pub fn stop_turn(&mut self) {
+        self.is_generating = false;
+        self.turn_started_at = None;
     }
 
     pub fn reset_stream_sanitizers(&mut self) {
@@ -1065,6 +1083,7 @@ impl AppState {
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.max_scroll);
         if self.scroll_offset >= self.max_scroll {
             self.auto_scroll = true;
+            self.has_unseen_output = false;
         }
     }
 
@@ -1463,6 +1482,9 @@ impl AppState {
                 if clean.is_empty() {
                     return;
                 }
+                if !self.auto_scroll {
+                    self.has_unseen_output = true;
+                }
                 if let Some(ChatItem::AssistantMessage { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
                     if let Some(last_idx) = self.items.len().checked_sub(1) {
@@ -1477,6 +1499,9 @@ impl AppState {
                 let clean = self.thought_sanitizer.push(&text);
                 if clean.is_empty() {
                     return;
+                }
+                if !self.auto_scroll && self.show_thoughts {
+                    self.has_unseen_output = true;
                 }
                 if let Some(ChatItem::ThoughtBlock { text: buf, .. }) = self.items.last_mut() {
                     buf.push_str(&clean);
@@ -1499,14 +1524,17 @@ impl AppState {
                 let status_str = sanitize_single_line(status.as_deref().unwrap_or("pending"));
                 let input_preview = raw_input.as_ref().map(compact_json_preview);
                 let output_preview = raw_output.as_ref().map(compact_json_preview);
-                self.upsert_tool_call(
+                if self.upsert_tool_call(
                     tool_call_id,
                     Some(sanitize_single_line(&title)),
                     kind.as_deref().map(sanitize_single_line),
                     Some(status_str),
                     input_preview,
                     output_preview,
-                );
+                ) && !self.auto_scroll
+                {
+                    self.has_unseen_output = true;
+                }
             }
             SessionUpdate::ToolCallUpdate {
                 tool_call_id,
@@ -1521,14 +1549,17 @@ impl AppState {
                 let output_preview = text_content
                     .map(|t| truncate_chars(&sanitize_single_line(&t), 200))
                     .or_else(|| raw_output.as_ref().map(compact_json_preview));
-                self.upsert_tool_call(
+                if self.upsert_tool_call(
                     tool_call_id,
                     title.as_deref().map(sanitize_single_line),
                     kind.as_deref().map(sanitize_single_line),
                     status.as_deref().map(sanitize_single_line),
                     input_preview,
                     output_preview,
-                );
+                ) && !self.auto_scroll
+                {
+                    self.has_unseen_output = true;
+                }
             }
             SessionUpdate::Plan(entries) => {
                 let lines = entries
@@ -1542,6 +1573,9 @@ impl AppState {
                         format!("{mark} {}", sanitize_single_line(&e.content))
                     })
                     .collect();
+                if !self.auto_scroll {
+                    self.has_unseen_output = true;
+                }
                 self.items.push(ChatItem::PlanBlock(lines));
             }
             SessionUpdate::UsageUpdate { used, size } => {
@@ -1591,7 +1625,7 @@ impl AppState {
     }
 
     pub fn apply_prompt_finished(&mut self, result: Result<SessionPromptResult, String>) {
-        self.is_generating = false;
+        self.stop_turn();
         self.reset_stream_sanitizers();
         self.repo.refresh_git_meta();
         match result {
@@ -1682,7 +1716,7 @@ impl AppState {
         mut status: Option<String>,
         input_preview: Option<String>,
         mut output_preview: Option<String>,
-    ) {
+    ) -> bool {
         if title.as_deref().is_some_and(is_sandbox_job_status_title)
             || self.hidden_job_status_calls.contains_key(&id)
         {
@@ -1734,7 +1768,7 @@ impl AppState {
                     if acp_done {
                         self.hidden_job_status_calls.remove(&id);
                     }
-                    return;
+                    return true;
                 }
 
                 if acp_done {
@@ -1764,14 +1798,14 @@ impl AppState {
                             output_preview,
                         });
                     }
-                    return;
+                    return true;
                 }
             }
 
             if acp_done {
                 self.hidden_job_status_calls.remove(&id);
             }
-            return;
+            return false;
         }
 
         // Tool calls are updated while active, so the matching block is almost
@@ -1812,7 +1846,7 @@ impl AppState {
                     output_preview,
                 },
             );
-            return;
+            return true;
         }
 
         if title.as_deref().is_some_and(is_sandbox_exec_title)
@@ -1832,6 +1866,7 @@ impl AppState {
             input_preview,
             output_preview,
         });
+        true
     }
 }
 

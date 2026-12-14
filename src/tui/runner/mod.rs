@@ -492,7 +492,7 @@ async fn event_loop(
                         }
                     }
                     RuntimeChannelEvent::Acp(None) => {
-                        app.is_generating = false;
+                        app.stop_turn();
                         events::flush_unlogged_items(app, logger);
                         app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
                         let old = std::mem::replace(&mut runtime_mgr.state, RuntimeState::Idle);
@@ -595,7 +595,7 @@ async fn handle_key_event(
             {
                 let _ = client.cancel(app.session_id.clone());
             }
-            app.is_generating = false;
+            app.stop_turn();
             app.reset_stream_sanitizers();
             events::flush_unlogged_items(app, logger);
             app.items
