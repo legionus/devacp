@@ -117,7 +117,6 @@ pub fn is_shell_or_interpreter_bin(token: &str) -> bool {
 }
 
 /// Validate `sandbox_allow_commands` prefix entries read from trusted configs.
-#[allow(dead_code)]
 pub fn validate_sandbox_allow_commands(prefixes: &[Vec<String>], context: &str) -> Result<()> {
     for (idx, entry) in prefixes.iter().enumerate() {
         if entry.is_empty() || entry[0].trim().is_empty() {

@@ -1086,3 +1086,95 @@ fn stock_sandbox_presets_in_repo_parse_and_validate() {
     assert!(!vm.allow_sudo);
     assert!(vm.sandbox_prepare.is_empty());
 }
+
+#[test]
+fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&repo_dir).arg("init").output().unwrap().status.success());
+
+    let global_cfg = tmp.path().join("config.toml");
+    let projects_dir = tmp.path().join("projects");
+    let sandboxes_dir = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(&projects_dir).unwrap();
+    std::fs::create_dir_all(&sandboxes_dir).unwrap();
+
+    std::fs::write(
+        &global_cfg,
+        r#"
+sandbox_allow_commands = [["cargo", "check"], ["make"]]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        projects_dir.join("repo.toml"),
+        format!(
+            "name = \"repo\"\npath = \"{}\"\nsandbox_allow_commands = [[\"cargo\", \"check\"], [\"cargo\", \"test\"]]\n",
+            repo_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_presets(
+        Some(&global_cfg),
+        Some(&repo_dir),
+        None,
+        Some(&sandboxes_dir),
+        Some(&projects_dir),
+    )
+    .unwrap();
+    let repo_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let merged = cfg.resolve_effective_sandbox_allow_commands(Some(&repo_ctx));
+    assert_eq!(
+        merged,
+        vec![
+            vec!["cargo".to_string(), "check".to_string()],
+            vec!["make".to_string()],
+            vec!["cargo".to_string(), "test".to_string()],
+        ]
+    );
+
+    // Reject shell/interpreter wrapper in global config and project profile.
+    let bad_global = tmp.path().join("bad.toml");
+    std::fs::write(&bad_global, "sandbox_allow_commands = [[\"bash\", \"-c\"]]\n").unwrap();
+    assert!(AppConfig::from_file(&bad_global).is_err());
+
+    let bad_proj_dir = tmp.path().join("bad_projects");
+    std::fs::create_dir_all(&bad_proj_dir).unwrap();
+    std::fs::write(
+        bad_proj_dir.join("bad.toml"),
+        "name = \"bad\"\npath = \"/tmp\"\nsandbox_allow_commands = [[\"python3\"]]\n",
+    )
+    .unwrap();
+    assert!(
+        AppConfig::load_with_presets(
+            None,
+            Some(&repo_dir),
+            None,
+            Some(&sandboxes_dir),
+            Some(&bad_proj_dir),
+        )
+        .is_err()
+    );
+
+    // Reject sandbox_allow_commands inside repo-local .devacp.toml.
+    let untrusted_repo = tmp.path().join("untrusted");
+    std::fs::create_dir_all(&untrusted_repo).unwrap();
+    std::fs::write(
+        untrusted_repo.join(".devacp.toml"),
+        "sandbox_allow_commands = [[\"cargo\", \"test\"]]\n",
+    )
+    .unwrap();
+    let err = AppConfig::load_with_presets(
+        None,
+        Some(&untrusted_repo),
+        None,
+        Some(&sandboxes_dir),
+        Some(&projects_dir),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("cannot define sandbox_allow_commands"));
+}

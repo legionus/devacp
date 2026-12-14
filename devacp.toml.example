@@ -5,6 +5,9 @@
 default_agent = "agy"
 # Optional default build/test sandbox preset from the discovered sandboxes directories:
 # default_sandbox = "linux-clang"
+# Trusted direct command prefixes auto-approved in non-local sandboxes (Podman/QEMU/SSH);
+# cannot be set inside repo-local .devacp.toml / devacp.toml and rejects shell/interpreter wrappers:
+# sandbox_allow_commands = [["cargo", "check"], ["cargo", "test"], ["make"]]
 message_format = "markdown" # "markdown" or "raw"
 # Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
 # clipboard_command = "wl-copy"

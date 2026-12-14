@@ -552,6 +552,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
             commit_changes: Some(false),
             prepare_timeout_sec: None,
             sandbox_prepare: vec!["dnf install -y flex".into()],
+            sandbox_allow_commands: Vec::new(),
             refs: proj_refs,
         },
     );

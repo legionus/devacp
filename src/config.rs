@@ -4,6 +4,7 @@ use crate::sandbox::{
     SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
 };
 use crate::keybindings::KeyBindings;
+use crate::mcp::gate::validate_sandbox_allow_commands;
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
 use crate::status_bar::StatusBarConfig;
@@ -229,6 +230,8 @@ pub struct ProjectConfig {
     #[serde(default)]
     pub sandbox_prepare: Vec<String>,
     #[serde(default)]
+    pub sandbox_allow_commands: Vec<Vec<String>>,
+    #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
 }
 
@@ -250,6 +253,10 @@ impl ProjectConfig {
         validate_prepare_commands(
             &self.sandbox_prepare,
             &format!("sandbox_prepare of project '{name}'"),
+        )?;
+        validate_sandbox_allow_commands(
+            &self.sandbox_allow_commands,
+            &format!("sandbox_allow_commands of project '{name}'"),
         )?;
         if self.prepare_timeout_sec == Some(0) {
             return Err(anyhow!(
@@ -621,6 +628,8 @@ pub struct AppConfig {
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
     pub default_sandbox: Option<String>,
+    #[serde(default)]
+    pub sandbox_allow_commands: Vec<Vec<String>>,
     /// Sandbox presets discovered from sandboxes directories (not part of the main config).
     #[serde(skip)]
     pub sandboxes: BTreeMap<String, SandboxConfig>,
@@ -688,6 +697,7 @@ impl Default for AppConfig {
             memory: MemoryConfig::default(),
             agents: HashMap::new(),
             default_sandbox: None,
+            sandbox_allow_commands: Vec::new(),
             sandboxes: BTreeMap::new(),
             refs: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -814,6 +824,12 @@ impl AppConfig {
                     path.display()
                 ));
             }
+            if *is_repo_local && table.contains_key("sandbox_allow_commands") {
+                return Err(anyhow!(
+                    "Repo-local config '{}' cannot define sandbox_allow_commands; move allowlists to ~/.config/devacp/config.toml or ~/.config/devacp/projects/*.toml",
+                    path.display()
+                ));
+            }
             resolve_layer_paths(&mut table, path.parent());
             merge_toml_tables(&mut merged, table);
         }
@@ -839,6 +855,7 @@ impl AppConfig {
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
         }
+        validate_sandbox_allow_commands(&parsed.sandbox_allow_commands, "sandbox_allow_commands")?;
         let plain_paths: Vec<&Path> = paths.iter().map(|(p, _)| *p).collect();
         Self::apply_theme_file(&mut parsed, &plain_paths)?;
         Ok(parsed)
@@ -969,6 +986,36 @@ impl AppConfig {
     ) -> Result<RefRepoRegistry> {
         resolve_refs_for_repo(&self.refs, &self.projects, cli_refs, repo)
     }
+
+    pub fn resolve_effective_sandbox_allow_commands(
+        &self,
+        repo: Option<&RepoContext>,
+    ) -> Vec<Vec<String>> {
+        resolve_sandbox_allow_commands_for_repo(&self.sandbox_allow_commands, &self.projects, repo)
+    }
+}
+
+/// Merge global `sandbox_allow_commands` prefixes with any matching project
+/// profile's entries, deduplicating while preserving order.
+pub fn resolve_sandbox_allow_commands_for_repo(
+    base: &[Vec<String>],
+    projects: &BTreeMap<String, ProjectConfig>,
+    repo: Option<&RepoContext>,
+) -> Vec<Vec<String>> {
+    let mut merged = Vec::new();
+    for entry in base {
+        if !merged.contains(entry) {
+            merged.push(entry.clone());
+        }
+    }
+    if let Some((_, proj)) = repo.and_then(|r| match_project_in(projects, r)) {
+        for entry in &proj.sandbox_allow_commands {
+            if !merged.contains(entry) {
+                merged.push(entry.clone());
+            }
+        }
+    }
+    merged
 }
 
 fn normalize_match_path(path: &Path) -> PathBuf {

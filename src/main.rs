@@ -585,6 +585,10 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
             );
         }
     }
+    let allow_cmds = cfg.resolve_effective_sandbox_allow_commands(Some(repo_ctx.as_ref()));
+    if !allow_cmds.is_empty() {
+        println!("Sandbox allow   : {} prefix(es)", allow_cmds.len());
+    }
     println!(
         "Agent preset    : {} ({} {})",
         agent_label,
