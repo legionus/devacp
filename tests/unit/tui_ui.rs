@@ -1621,6 +1621,37 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
 }
 
 #[test]
+fn renders_transcript_search_prompt_and_match_counter() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(1),
+        excluded: false,
+        ts: None,
+        text: "find needle one".into(),
+    });
+    app.items.push(ChatItem::AssistantMessage {
+        seq: Some(2),
+        excluded: false,
+        text: "find needle two".into(),
+    });
+    assert!(app.enter_transcript_focus());
+    app.open_transcript_search();
+    if let Some(buf) = app.transcript_search_prompt.as_mut() {
+        buf.set_text("needle".into());
+    }
+    app.update_transcript_search("needle".into());
+
+    let backend = TestBackend::new(100, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let divider = row_text(terminal.backend().buffer(), 9);
+    let bottom = row_text(terminal.backend().buffer(), 11);
+    assert!(divider.contains("/needle (2/2)"), "got: {divider}");
+    assert!(bottom.contains("/needle"), "got: {bottom}");
+}
+
+#[test]
 fn renders_user_message_timestamp_right_aligned() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();

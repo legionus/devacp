@@ -72,16 +72,22 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
     }
-    if app.chat_focus == ChatFocus::Transcript
-        && let Some(ref buf) = app.pipe_prompt
-    {
+    let prompt_row = if app.chat_focus == ChatFocus::Transcript {
+        app.transcript_search_prompt
+            .as_ref()
+            .map(|b| ("/", b, "search transcript"))
+            .or_else(|| app.pipe_prompt.as_ref().map(|b| ("Pipe to: ", b, "")))
+    } else {
+        None
+    };
+    if let Some((prefix, buf, placeholder)) = prompt_row {
         if let Some((cx, cy)) = render_editor_field_row(
             frame,
             chunks[3],
-            "Pipe to: ",
+            prefix,
             buf,
             app.modal.is_none(),
-            "",
+            placeholder,
             &app.theme,
         ) {
             frame.set_cursor_position((cx, cy));
@@ -109,13 +115,25 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
                 format!(" ↓ New output ({}) ", app.keybindings.scroll_down.display_joined())
             }
         })
+    } else if app.chat_focus == ChatFocus::Transcript && !app.transcript_search_query.trim().is_empty() {
+        let total = app.transcript_search_matches.len();
+        let pos = app
+            .selected_message_index()
+            .and_then(|cur| {
+                app.transcript_search_matches
+                    .iter()
+                    .position(|&idx| idx == cur)
+            })
+            .map_or(0, |p| p + 1);
+        let q = truncate_chars(app.transcript_search_query.trim(), 24);
+        Some(format!(" /{q} ({pos}/{total}) "))
     } else {
         None
     };
 
     let (left_label, left_color) = if app.chat_focus == ChatFocus::Transcript {
         (
-            " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Tab/Esc:input) "
+            " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Enter:view  /:find  n/N  Esc:input) "
                 .to_string(),
             app.theme.selected_gutter.color(),
         )

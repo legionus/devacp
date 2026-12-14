@@ -7,7 +7,9 @@ use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt, parse_tag_list,
 };
-use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome};
+use crate::tui::app::{
+    ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome, TextBuffer,
+};
 use crate::tui::index::IndexMode;
 use crate::tui::markdown::extract_last_code_block;
 use crate::tui::runner::actions::{
@@ -556,6 +558,10 @@ async fn handle_transcript_key(
     sess_cfg: &SessionsConfig,
     initial_mode: Option<&str>,
 ) -> Option<TerminalExternalAction> {
+    if app.transcript_search_prompt.is_some() {
+        handle_transcript_search_key(app, key);
+        return None;
+    }
     if app.pipe_prompt.is_some() {
         handle_pipe_prompt_key(app, runtime_mgr, key);
         return None;
@@ -630,6 +636,25 @@ async fn handle_transcript_key(
         }
         KeyCode::Enter => {
             app.open_selected_item_viewer();
+        }
+        KeyCode::Char('/') => {
+            app.open_transcript_search();
+        }
+        KeyCode::Char('n') => {
+            if !app.transcript_search_query.is_empty() && !app.jump_transcript_search(true) {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "No matches for '{}'.",
+                    app.transcript_search_query
+                )));
+            }
+        }
+        KeyCode::Char('N') => {
+            if !app.transcript_search_query.is_empty() && !app.jump_transcript_search(false) {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "No matches for '{}'.",
+                    app.transcript_search_query
+                )));
+            }
         }
         KeyCode::Up | KeyCode::Char('k') => app.select_prev_message(),
         KeyCode::Down | KeyCode::Char('j') => app.select_next_message(),
@@ -876,48 +901,88 @@ fn handle_pipe_prompt_key(app: &mut AppState, runtime_mgr: &RuntimeManager, key:
                 });
             });
         }
-        KeyCode::Left => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.move_left();
+        _ => {
+            if let Some(buf) = app.pipe_prompt.as_mut()
+                && handle_text_buffer_edit_key(buf, key)
+            {
+                app.pipe_history_idx = None;
             }
+        }
+    }
+}
+
+/// Apply cursor navigation / single-line text edits to a `TextBuffer`.
+/// Returns `true` when the text content itself changed.
+fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Left => {
+            buf.move_left();
+            false
         }
         KeyCode::Right => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.move_right();
-            }
+            buf.move_right();
+            false
         }
         KeyCode::Home => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.move_home();
-            }
+            buf.move_home();
+            false
         }
         KeyCode::End => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.move_end();
-            }
+            buf.move_end();
+            false
         }
         KeyCode::Backspace => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.backspace();
-            }
-            app.pipe_history_idx = None;
+            buf.backspace();
+            true
         }
         KeyCode::Delete => {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.delete_char();
-            }
-            app.pipe_history_idx = None;
+            buf.delete_char();
+            true
         }
         KeyCode::Char(c)
             if !key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT) =>
         {
-            if let Some(buf) = app.pipe_prompt.as_mut() {
-                buf.insert_char(c);
-            }
-            app.pipe_history_idx = None;
+            buf.insert_char(c);
+            true
         }
-        _ => {}
+        _ => false,
+    }
+}
+
+/// Handle a key press while the in-transcript `/` search prompt is active.
+fn handle_transcript_search_key(app: &mut AppState, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.close_transcript_search();
+        }
+        KeyCode::Enter => {
+            let query = app
+                .transcript_search_prompt
+                .as_ref()
+                .map(|b| b.text.clone())
+                .unwrap_or_default();
+            app.close_transcript_search();
+            app.update_transcript_search(query.clone());
+            if !query.trim().is_empty() && app.transcript_search_matches.is_empty() {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "No matches for '{}'.",
+                    query.trim()
+                )));
+            }
+        }
+        _ => {
+            let updated_query = if let Some(buf) = app.transcript_search_prompt.as_mut()
+                && handle_text_buffer_edit_key(buf, key)
+            {
+                Some(buf.text.clone())
+            } else {
+                None
+            };
+            if let Some(q) = updated_query {
+                app.update_transcript_search(q);
+            }
+        }
     }
 }
 

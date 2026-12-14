@@ -990,3 +990,71 @@ fn formats_tool_titles_and_argument_summaries() {
         None
     );
 }
+
+#[test]
+fn transcript_search_matches_and_wraps_forward_and_backward() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items = vec![
+        ChatItem::UserMessage {
+            seq: Some(1),
+            excluded: false,
+            ts: None,
+            text: "check mutex lock".into(),
+        },
+        ChatItem::AssistantMessage {
+            seq: Some(2),
+            excluded: false,
+            text: "nothing here".into(),
+        },
+        ChatItem::ToolCallBlock {
+            seq: Some(3),
+            id: "tc1".into(),
+            title: "repo_search".into(),
+            kind: None,
+            status: "completed".into(),
+            input_preview: Some("MUTEX_GUARD".into()),
+            output_preview: None,
+        },
+        ChatItem::AssistantMessage {
+            seq: Some(4),
+            excluded: false,
+            text: "mutex fixed".into(),
+        },
+    ];
+    assert!(app.enter_transcript_focus());
+    app.select_first_message();
+
+    // Case-insensitive search matches items 0, 2, 3. Item 0 is already selected.
+    app.update_transcript_search("MuTeX".into());
+    assert_eq!(app.transcript_search_matches, vec![0, 2, 3]);
+    assert_eq!(app.selected_message_index(), Some(0));
+
+    // Jump forward (n): 0 -> 2 -> 3 -> wraps to 0.
+    assert!(app.jump_transcript_search(true));
+    assert_eq!(app.selected_message_index(), Some(2));
+    assert!(app.jump_transcript_search(true));
+    assert_eq!(app.selected_message_index(), Some(3));
+    assert!(app.jump_transcript_search(true));
+    assert_eq!(app.selected_message_index(), Some(0));
+
+    // Jump backward (N): 0 wraps to 3 -> 2 -> 0.
+    assert!(app.jump_transcript_search(false));
+    assert_eq!(app.selected_message_index(), Some(3));
+    assert!(app.jump_transcript_search(false));
+    assert_eq!(app.selected_message_index(), Some(2));
+    assert!(app.jump_transcript_search(false));
+    assert_eq!(app.selected_message_index(), Some(0));
+
+    // Clearing the query clears matches.
+    app.update_transcript_search(String::new());
+    assert!(app.transcript_search_matches.is_empty());
+    assert!(!app.jump_transcript_search(true));
+}

@@ -530,6 +530,9 @@ pub struct AppState {
     pub pipe_prompt: Option<TextBuffer>,
     pub pipe_history: Vec<String>,
     pub pipe_history_idx: Option<usize>,
+    pub transcript_search_prompt: Option<TextBuffer>,
+    pub transcript_search_query: String,
+    pub transcript_search_matches: Vec<usize>,
     pub modal: Option<ActiveModal>,
     /// Vertical scroll offset of the full-screen help modal (reset on open).
     pub help_scroll: HelpScroll,
@@ -694,6 +697,9 @@ impl AppState {
             pipe_prompt: None,
             pipe_history: Vec::new(),
             pipe_history_idx: None,
+            transcript_search_prompt: None,
+            transcript_search_query: String::new(),
+            transcript_search_matches: Vec::new(),
             modal: None,
             help_scroll: HelpScroll::default(),
             should_quit: false,
@@ -800,6 +806,9 @@ impl AppState {
             pipe_prompt: None,
             pipe_history: Vec::new(),
             pipe_history_idx: None,
+            transcript_search_prompt: None,
+            transcript_search_query: String::new(),
+            transcript_search_matches: Vec::new(),
             modal: None,
             help_scroll: HelpScroll::default(),
             should_quit: false,
@@ -1044,6 +1053,7 @@ impl AppState {
     }
 
     pub fn open_pipe_prompt(&mut self) {
+        self.transcript_search_prompt = None;
         self.pipe_prompt = Some(TextBuffer::new(String::new()));
         self.pipe_history_idx = None;
     }
@@ -1051,6 +1061,85 @@ impl AppState {
     pub fn close_pipe_prompt(&mut self) {
         self.pipe_prompt = None;
         self.pipe_history_idx = None;
+    }
+
+    pub fn open_transcript_search(&mut self) {
+        self.close_pipe_prompt();
+        self.transcript_search_prompt = Some(TextBuffer::new(self.transcript_search_query.clone()));
+    }
+
+    pub fn close_transcript_search(&mut self) {
+        self.transcript_search_prompt = None;
+    }
+
+    pub fn recompute_transcript_search_matches(&mut self) {
+        self.transcript_search_matches.clear();
+        let needle = self.transcript_search_query.trim().to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        for (idx, item) in self.items.iter().enumerate() {
+            if !item.is_selectable(self.show_thoughts) {
+                continue;
+            }
+            if let Some(text) = item.copyable_text()
+                && text.to_lowercase().contains(&needle)
+            {
+                self.transcript_search_matches.push(idx);
+            }
+        }
+    }
+
+    pub fn update_transcript_search(&mut self, query: String) {
+        self.transcript_search_query = query;
+        self.recompute_transcript_search_matches();
+        if self.transcript_search_matches.is_empty() {
+            return;
+        }
+        let cur = self.selected_message_index();
+        if cur.is_some_and(|c| self.transcript_search_matches.contains(&c)) {
+            return;
+        }
+        let target = cur
+            .and_then(|c| {
+                self.transcript_search_matches
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&idx| idx <= c)
+            })
+            .unwrap_or_else(|| *self.transcript_search_matches.last().unwrap());
+        self.selected_message_key = self.selection_key_at(target);
+        self.selection_pinned = true;
+    }
+
+    pub fn jump_transcript_search(&mut self, forward: bool) -> bool {
+        self.recompute_transcript_search_matches();
+        if self.transcript_search_matches.is_empty() {
+            return false;
+        }
+        let cur = self.selected_message_index();
+        let target = if forward {
+            cur.and_then(|c| {
+                self.transcript_search_matches
+                    .iter()
+                    .copied()
+                    .find(|&idx| idx > c)
+            })
+            .unwrap_or(self.transcript_search_matches[0])
+        } else {
+            cur.and_then(|c| {
+                self.transcript_search_matches
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&idx| idx < c)
+            })
+            .unwrap_or_else(|| *self.transcript_search_matches.last().unwrap())
+        };
+        self.selected_message_key = self.selection_key_at(target);
+        self.selection_pinned = true;
+        true
     }
 
     pub fn pipe_history_up(&mut self) {
@@ -1223,6 +1312,7 @@ impl AppState {
     pub fn exit_transcript_focus(&mut self) {
         self.chat_focus = ChatFocus::Input;
         self.close_pipe_prompt();
+        self.close_transcript_search();
     }
 
     fn shift_selected_message(&mut self, delta: isize) {
