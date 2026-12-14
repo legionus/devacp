@@ -1152,6 +1152,9 @@ impl SandboxSession {
                     self.live_state.store(SandboxLiveState::Idle);
                     return Err(err);
                 }
+                if let Some(task) = inst.spawn_exit_watcher(self.live_state.clone()) {
+                    inst.exit_watcher = Some(task);
+                }
                 self.state = SandboxState::QemuRunning(Box::new(inst));
                 self.live_state.store(SandboxLiveState::Active);
             }

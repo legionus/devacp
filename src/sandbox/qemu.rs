@@ -11,9 +11,9 @@ use crate::sandbox::inspect::{
 use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
-    CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig, SandboxMountMode,
-    SandboxShell, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
-    run_command_with_options,
+    AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig,
+    SandboxLiveState, SandboxMountMode, SandboxShell, prepared_cache_key,
+    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
 use crate::validate::{expand_tilde_path, validate_host_bind_path};
@@ -736,6 +736,9 @@ pub(crate) struct QemuInstance {
     child: Option<tokio::process::Child>,
     virtiofsd_children: Vec<tokio::process::Child>,
     runtime_guard: Option<RuntimeInfoGuard>,
+    /// Background task observing the QEMU child's exit (see
+    /// [`QemuInstance::spawn_exit_watcher`]); aborted on shutdown.
+    pub(crate) exit_watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl QemuInstance {
@@ -784,6 +787,39 @@ impl QemuInstance {
             return false;
         }
         true
+    }
+
+    /// Spawn a background task that observes the QEMU child's exit and flips
+    /// `exited` (and the shared live state) as soon as it happens, so the TUI
+    /// status bar reflects an externally-killed VM (crash, guest-initiated
+    /// poweroff) without waiting for the next exec or shutdown.
+    ///
+    /// The task never touches the `Child` handle: `shutdown()` and
+    /// `wait_clean_exit()` own it, so liveness is polled via `/proc/<pid>`
+    /// instead (mirroring [`inspect::pid_is_alive`]). On non-Linux hosts
+    /// `pid_is_alive` always reports true, so the watcher simply never fires
+    /// and the session is aborted explicitly on shutdown.
+    pub(crate) fn spawn_exit_watcher(
+        &mut self,
+        live_state: AtomicSandboxState,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let pid = self.child.as_ref().and_then(|c| c.id())?;
+        let exited = Arc::clone(&self.exited);
+        Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if inspect::pid_is_alive(pid) {
+                    continue;
+                }
+                // Shutdown already observed the exit; do not race with it.
+                if exited.load(Ordering::Relaxed) {
+                    return;
+                }
+                exited.store(true, Ordering::Relaxed);
+                live_state.store(SandboxLiveState::Idle);
+                return;
+            }
+        }))
     }
 
     pub(crate) async fn start_session(
@@ -983,6 +1019,7 @@ impl QemuInstance {
             child: Some(child),
             virtiofsd_children,
             runtime_guard: None,
+            exit_watcher: None,
         };
         dir_guard.disarm();
         disk_guard.disarm();
@@ -1202,6 +1239,10 @@ impl QemuInstance {
     }
 
     pub(crate) async fn shutdown(&mut self) {
+        if let Some(task) = self.exit_watcher.take() {
+            task.abort();
+            let _ = task.await;
+        }
         self.exited.store(true, Ordering::Relaxed);
         self.runtime_guard = None;
         if let Some(mut child) = self.child.take() {
@@ -1349,6 +1390,7 @@ async fn ensure_prepared_qcow2(
         child: Some(child),
         virtiofsd_children: Vec::new(),
         runtime_guard: None,
+        exit_watcher: None,
     };
     inst.register_runtime(env_name, "preparing", repo_root, None);
 
