@@ -1042,9 +1042,35 @@ impl QemuInstance {
                 self.child = None;
                 Ok(())
             }
-            Ok(Ok(status)) => Err(anyhow!("QEMU exited with status {status}")),
+            Ok(Ok(status)) => {
+                let tail = read_console_tail(&self.console_log_path, 2048);
+                if tail.is_empty() {
+                    Err(anyhow!(
+                        "QEMU exited with status {status} (console log: {})",
+                        self.console_log_path.display()
+                    ))
+                } else {
+                    Err(anyhow!(
+                        "QEMU exited with status {status} (console log: {}):\n{tail}",
+                        self.console_log_path.display()
+                    ))
+                }
+            }
             Ok(Err(e)) => Err(anyhow!("Failed waiting for QEMU exit: {e}")),
-            Err(_) => Err(anyhow!("Timed out waiting for QEMU clean shutdown")),
+            Err(_) => {
+                let tail = read_console_tail(&self.console_log_path, 2048);
+                if tail.is_empty() {
+                    Err(anyhow!(
+                        "Timed out waiting for QEMU clean shutdown (console log: {})",
+                        self.console_log_path.display()
+                    ))
+                } else {
+                    Err(anyhow!(
+                        "Timed out waiting for QEMU clean shutdown (console log: {}):\n{tail}",
+                        self.console_log_path.display()
+                    ))
+                }
+            }
         }
     }
 
@@ -1073,6 +1099,16 @@ impl Drop for QemuInstance {
         }
         let _ = std::fs::remove_dir_all(&self.run_dir);
     }
+}
+
+pub(crate) fn build_prepare_cleanup_argv() -> Vec<String> {
+    vec![
+        "sudo".to_string(),
+        "-n".to_string(),
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        "rm -f /etc/sudoers.d/90-cloud-init-users; cloud-init clean --logs || cloud-init clean || true; sync; poweroff".to_string(),
+    ]
 }
 
 async fn ensure_prepared_qcow2(
@@ -1179,13 +1215,10 @@ async fn ensure_prepared_qcow2(
         return Err(err);
     }
 
-    // Reset cloud-init and remove prepare-time sudoers before caching.
-    let cleanup_argv = vec![
-        "/bin/sh".to_string(),
-        "-c".to_string(),
-        "sudo -n rm -f /etc/sudoers.d/90-cloud-init-users && sudo -n cloud-init clean || true; sync; sudo -n poweroff || poweroff".to_string(),
-    ];
-    let _ = inst
+    // Reset cloud-init and remove prepare-time sudoers inside one root shell
+    // so revoking sudoers does not block `cloud-init clean` or `poweroff`.
+    let cleanup_argv = build_prepare_cleanup_argv();
+    if let Ok(out) = inst
         .exec_with_workdir(
             cfg,
             None,
@@ -1193,13 +1226,27 @@ async fn ensure_prepared_qcow2(
             ExecRequest {
                 argv: &cleanup_argv,
                 rel_cwd: None,
-                timeout: Duration::from_secs(20),
+                timeout: Duration::from_secs(30),
                 max_output_bytes: 4096,
             },
         )
-        .await;
+        .await
+        && let Some(code) = out.exit_code
+        && code != 0
+        && code != 255
+    {
+        let detail = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
+        } else {
+            out.stderr.trim()
+        };
+        inst.shutdown().await;
+        return Err(anyhow!(
+            "Failed to clean up and poweroff prepared QEMU VM (exit {code}): {detail}"
+        ));
+    }
 
-    if let Err(err) = inst.wait_clean_exit(Duration::from_secs(30)).await {
+    if let Err(err) = inst.wait_clean_exit(Duration::from_secs(90)).await {
         inst.shutdown().await;
         return Err(err);
     }

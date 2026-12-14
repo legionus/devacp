@@ -280,3 +280,19 @@ fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
         Some("/overlay.qcow2")
     );
 }
+
+#[test]
+fn prepare_cleanup_runs_inside_single_sudo_shell() {
+    let argv = build_prepare_cleanup_argv();
+    assert_eq!(argv[0], "sudo");
+    assert_eq!(argv[1], "-n");
+    assert_eq!(argv[2], "/bin/sh");
+    assert_eq!(argv[3], "-c");
+    let script = &argv[4];
+    assert!(script.contains("rm -f /etc/sudoers.d/90-cloud-init-users"));
+    assert!(script.contains("cloud-init clean"));
+    assert!(script.contains("sync"));
+    assert!(script.contains("poweroff"));
+    assert!(!script.contains("sudo -n cloud-init"));
+    assert!(!script.contains("sudo -n poweroff"));
+}
