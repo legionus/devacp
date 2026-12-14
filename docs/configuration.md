@@ -199,6 +199,19 @@ workdir = "/src/linux"
   - With `commit_changes = false`, external containers, or `ssh` VMs, commands
     run sequentially on startup in `starting` state via `SandboxShell`.
 
+The top-level `interactive_shell` option selects the shell started by the TUI
+`/shell` command and `devacp sandbox shell`:
+
+```toml
+# ~/.config/devacp/config.toml
+interactive_shell = "/bin/bash"   # optional; may include arguments, e.g. "/usr/bin/zsh -f"
+```
+
+When unset (the default), the guest's `$SHELL` is used, falling back to
+`/bin/sh`. The value is validated at config load time (control characters and
+empty strings are rejected) and is passed to the sandbox as a single quoted
+command word, so it can never inject additional shell syntax.
+
 ## Per-Repository Project Profiles (`[projects.*]` & `projects/*.toml`)
 
 Bind a repository (and its linked `git worktree` checkouts via `common_root`)

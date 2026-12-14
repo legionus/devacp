@@ -195,6 +195,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        interactive_shell: None,
         sandboxes: &sandboxes,
     };
 
@@ -790,6 +791,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        interactive_shell: None,
         sandboxes: &sandboxes,
     };
     let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);

@@ -514,6 +514,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         status_bar: cfg.status_bar,
         default_message_format: cfg.message_format,
         clipboard_command: cfg.clipboard_command,
+        interactive_shell: cfg.interactive_shell,
         agents,
         sandboxes: cfg.sandboxes,
     };
@@ -1243,7 +1244,11 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
         }
         SandboxCommands::Shell { name } => {
             let info = resolve_live_sandbox(name.as_deref())?;
-            let (program, args) = sandbox::inspect::build_interactive_shell_command(&info.endpoint);
+            let cfg = AppConfig::load(None)?;
+            let (program, args) = sandbox::inspect::build_interactive_shell_command(
+                &info.endpoint,
+                cfg.interactive_shell.as_deref(),
+            );
             eprintln!("Connecting to sandbox '{}' ({})...", info.name, info.phase);
             let status = std::process::Command::new(&program)
                 .args(&args)

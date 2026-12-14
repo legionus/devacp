@@ -623,6 +623,11 @@ pub struct AppConfig {
     pub agents: HashMap<String, AgentPreset>,
     #[serde(default)]
     pub default_sandbox: Option<String>,
+    /// Program (absolute path or name) of the shell started by `/shell` in the
+    /// TUI and `devacp sandbox shell`. When unset, the guest's `$SHELL`
+    /// (falling back to `/bin/sh`) is used.
+    #[serde(default)]
+    pub interactive_shell: Option<String>,
     #[serde(default)]
     pub sandbox_allow_commands: Vec<Vec<String>>,
     /// Sandbox presets discovered from sandboxes directories (not part of the main config).
@@ -692,6 +697,7 @@ impl Default for AppConfig {
             memory: MemoryConfig::default(),
             agents: HashMap::new(),
             default_sandbox: None,
+            interactive_shell: None,
             sandbox_allow_commands: Vec::new(),
             sandboxes: BTreeMap::new(),
             refs: BTreeMap::new(),
@@ -849,6 +855,9 @@ impl AppConfig {
 
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
+        }
+        if let Some(shell) = parsed.interactive_shell.as_deref() {
+            parse_command_words(shell, "interactive_shell")?;
         }
         validate_sandbox_allow_commands(&parsed.sandbox_allow_commands, "sandbox_allow_commands")?;
         let plain_paths: Vec<&Path> = paths.iter().map(|(p, _)| *p).collect();

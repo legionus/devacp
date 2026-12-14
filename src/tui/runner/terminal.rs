@@ -63,6 +63,7 @@ pub(crate) async fn run_external_action(
     action: TerminalExternalAction,
     store: &SessionStore,
     mem_cfg: &MemoryConfig,
+    interactive_shell: Option<&str>,
 ) -> Result<()> {
     match action {
         TerminalExternalAction::EditChatInput => {
@@ -197,9 +198,12 @@ pub(crate) async fn run_external_action(
             }
         }
         TerminalExternalAction::OpenSandboxShell(endpoint) => {
+            let shell = interactive_shell.map(str::to_string);
             let outcome = suspend_run_blocking(terminal, move || {
-                let (program, args) =
-                    crate::sandbox::inspect::build_interactive_shell_command(&endpoint);
+                let (program, args) = crate::sandbox::inspect::build_interactive_shell_command(
+                    &endpoint,
+                    shell.as_deref(),
+                );
                 let status = std::process::Command::new(&program)
                     .args(&args)
                     .status()

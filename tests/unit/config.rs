@@ -320,6 +320,33 @@ max_replay_bytes = 4096
 }
 
 #[test]
+fn parses_interactive_shell_with_default_none_and_validation() {
+    let defaults = AppConfig::default();
+    assert!(defaults.interactive_shell.is_none());
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"
+interactive_shell = "/bin/bash"
+"#,
+    )
+    .unwrap();
+    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    assert_eq!(cfg.interactive_shell.as_deref(), Some("/bin/bash"));
+
+    // Control characters in the shell string must be rejected.
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad.path(), "interactive_shell = \"/bin/ba\nsh\"\n").unwrap();
+    assert!(AppConfig::from_file(bad.path()).is_err());
+
+    // An empty shell string must be rejected.
+    let empty = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(empty.path(), "interactive_shell = \"   \"\n").unwrap();
+    assert!(AppConfig::from_file(empty.path()).is_err());
+}
+
+#[test]
 fn parses_memory_config_with_allow_agent_write_default_true() {
     let defaults = AppConfig::default();
     assert!(defaults.memory.enabled);

@@ -71,6 +71,7 @@ pub struct TuiUiConfig {
     pub status_bar: StatusBarConfig,
     pub default_message_format: MessageFormat,
     pub clipboard_command: Option<crate::config::ClipboardCommand>,
+    pub interactive_shell: Option<String>,
     pub agents: BTreeMap<String, AgentPreset>,
     pub sandboxes: BTreeMap<String, SandboxConfig>,
 }
@@ -183,6 +184,7 @@ pub(crate) struct RunnerEnv<'a> {
     pub(crate) sess_cfg: &'a SessionsConfig,
     pub(crate) mem_cfg: &'a MemoryConfig,
     pub(crate) initial_mode: Option<&'a str>,
+    pub(crate) interactive_shell: Option<&'a str>,
     pub(crate) sandboxes: &'a BTreeMap<String, SandboxConfig>,
 }
 
@@ -398,6 +400,7 @@ pub async fn run_tui(
         sess_cfg: &sess_opts.config,
         mem_cfg: &sess_opts.memory,
         initial_mode: sess_opts.initial_mode.as_deref(),
+        interactive_shell: ui_cfg.interactive_shell.as_deref(),
         sandboxes: &ui_cfg.sandboxes,
     };
     let res = event_loop(
@@ -571,7 +574,15 @@ async fn event_loop(
 
         if let Some(action) = pending_ext_action {
             drop(term_events);
-            run_external_action(terminal, app, action, env.store, env.mem_cfg).await?;
+            run_external_action(
+                terminal,
+                app,
+                action,
+                env.store,
+                env.mem_cfg,
+                env.interactive_shell,
+            )
+            .await?;
             runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
         }

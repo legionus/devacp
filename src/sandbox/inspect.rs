@@ -236,9 +236,18 @@ pub fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRuntimeInfo
 }
 
 /// Build `(program, argv)` to open an interactive shell inside a live sandbox
-/// without spawning a host intermediate shell.
-pub fn build_interactive_shell_command(endpoint: &SandboxEndpoint) -> (String, Vec<String>) {
+/// without spawning a host intermediate shell. `shell` is the optional
+/// user-configured guest shell (e.g. `/bin/bash -l`); when unset, the guest's
+/// `$SHELL` (falling back to `/bin/sh`) is used.
+pub fn build_interactive_shell_command(
+    endpoint: &SandboxEndpoint,
+    shell: Option<&str>,
+) -> (String, Vec<String>) {
     use crate::sandbox::ssh::posix_shell_quote;
+    let exec_cmd = match shell.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cmd) => format!("exec {} -l", posix_shell_quote(cmd)),
+        None => "exec \"${SHELL:-/bin/sh}\" -l".to_string(),
+    };
     match endpoint {
         SandboxEndpoint::Qemu {
             ssh_port,
@@ -268,8 +277,9 @@ pub fn build_interactive_shell_command(endpoint: &SandboxEndpoint) -> (String, V
             ];
             if let Some(wd) = workdir.as_deref().filter(|s| !s.trim().is_empty()) {
                 args.push(format!(
-                    "cd -- {} 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l",
-                    posix_shell_quote(wd)
+                    "cd -- {} 2>/dev/null || true; {}",
+                    posix_shell_quote(wd),
+                    exec_cmd
                 ));
             }
             ("ssh".to_string(), args)
@@ -288,15 +298,16 @@ pub fn build_interactive_shell_command(endpoint: &SandboxEndpoint) -> (String, V
                 container_name.clone(),
                 "/bin/sh".to_string(),
                 "-lc".to_string(),
-                "exec \"${SHELL:-/bin/sh}\" -l".to_string(),
+                exec_cmd,
             ],
         ),
         SandboxEndpoint::Ssh { host, workdir } => {
             let mut args = vec!["-t".to_string(), "--".to_string(), host.clone()];
             if let Some(wd) = workdir.as_deref().filter(|s| !s.trim().is_empty()) {
                 args.push(format!(
-                    "cd -- {} 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l",
-                    posix_shell_quote(wd)
+                    "cd -- {} 2>/dev/null || true; {}",
+                    posix_shell_quote(wd),
+                    exec_cmd
                 ));
             }
             ("ssh".to_string(), args)
