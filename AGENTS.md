@@ -105,3 +105,21 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 
   Signed-off-by: Jane Doe <jane@example.com>
   ```
+
+---
+
+## 8. No `clippy::too_many_arguments` Suppressions
+
+- **`#[allow(clippy::too_many_arguments)]` is forbidden across `src/` and `tests/` by default.**
+- Triggering `clippy::too_many_arguments` usually indicates that refactoring is needed — for example, grouping cohesive parameters into an options/context struct or decomposing responsibilities — rather than suppressing the lint.
+- Introducing `#[allow(clippy::too_many_arguments)]` is permitted **only after explicit approval** from the user/project maintainer.
+- Every approved `#[allow(clippy::too_many_arguments)]` attribute **must** be accompanied by an adjacent comment explaining why the exception was approved and why refactoring is not appropriate.
+
+---
+
+## 9. No `dead_code` Suppressions
+
+- **`#[allow(dead_code)]` and `#![allow(dead_code)]` are forbidden across `src/` and `tests/` by default.**
+- Unused items (functions, methods, structs, enum variants, fields) must be deleted — or gated with `#[cfg(test)]` if used solely by unit tests — rather than silenced with `#[allow(dead_code)]`.
+- Introducing `#[allow(dead_code)]` (or `#![allow(dead_code)]`) is permitted **only after explicit approval** from the user/project maintainer.
+- Every approved `#[allow(dead_code)]` attribute **must** be accompanied by an adjacent comment explaining why the exception was approved and why deleting or gating the item is not appropriate.
