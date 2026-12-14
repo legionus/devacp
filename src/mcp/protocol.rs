@@ -110,6 +110,26 @@ pub async fn process_jsonrpc_message(registry: Arc<ToolRegistry>, raw: &str) -> 
     Some(handle_request(registry, id, &req.method, req.params).await)
 }
 
+/// Extract `params._meta.progressToken` from a `tools/call` JSON-RPC request
+/// when present as a string or number (per MCP progress specification).
+pub fn extract_tools_call_progress_token(raw: &str) -> Option<Value> {
+    let req: JsonRpcIncoming = serde_json::from_str(raw).ok()?;
+    req.id.as_ref().filter(|v| !v.is_null())?;
+    if req.method != "tools/call" {
+        return None;
+    }
+    let token = req
+        .params
+        .as_ref()?
+        .get("_meta")?
+        .get("progressToken")?;
+    if token.is_string() || token.is_number() {
+        Some(token.clone())
+    } else {
+        None
+    }
+}
+
 async fn write_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> Result<()> {
     let serialized = serde_json::to_string(value)?;
     writer.write_all(serialized.as_bytes()).await?;

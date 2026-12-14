@@ -1,31 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::io_util::MAX_LINE_BYTES;
-use crate::mcp::protocol::process_jsonrpc_message;
+use crate::mcp::protocol::{extract_tools_call_progress_token, process_jsonrpc_message};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::repo::RepoContext;
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
-use uuid::Uuid;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use uuid::Uuid;
+
+const DEFAULT_SSE_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 struct HttpMcpState {
     registry: Arc<ToolRegistry>,
     expected_auth: String,
     allowed_hosts: HashSet<String>,
+    sse_progress_interval: Duration,
 }
 
 pub struct EmbeddedHttpMcp {
@@ -60,6 +69,41 @@ impl EmbeddedHttpMcp {
         advertise_url: Option<&str>,
         tool_ctx: McpToolContext,
     ) -> Result<Self> {
+        Self::start_inner(
+            repo,
+            bind_addr,
+            advertise_url,
+            tool_ctx,
+            DEFAULT_SSE_PROGRESS_INTERVAL,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub async fn start_with_context_and_sse_interval(
+        repo: Arc<RepoContext>,
+        bind_addr: &str,
+        advertise_url: Option<&str>,
+        tool_ctx: McpToolContext,
+        sse_progress_interval: Duration,
+    ) -> Result<Self> {
+        Self::start_inner(
+            repo,
+            bind_addr,
+            advertise_url,
+            tool_ctx,
+            sse_progress_interval,
+        )
+        .await
+    }
+
+    async fn start_inner(
+        repo: Arc<RepoContext>,
+        bind_addr: &str,
+        advertise_url: Option<&str>,
+        tool_ctx: McpToolContext,
+        sse_progress_interval: Duration,
+    ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr)
             .await
             .with_context(|| format!("Failed to bind embedded HTTP MCP on '{bind_addr}'"))?;
@@ -89,6 +133,7 @@ impl EmbeddedHttpMcp {
             registry,
             expected_auth,
             allowed_hosts,
+            sse_progress_interval,
         };
 
         let app = Router::new()
@@ -200,21 +245,22 @@ fn constant_time_eq_str(a: &str, b: &str) -> bool {
     bool::from(a_bytes.ct_eq(b_bytes))
 }
 
-async fn handle_mcp_post(
-    State(state): State<HttpMcpState>,
-    headers: HeaderMap,
-    body: String,
-) -> Response {
-    if let Err(code) = verify_request_security(&headers, &state) {
-        return code.into_response();
-    }
+fn accepts_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|part| {
+            part.split(';')
+                .next()
+                .map(str::trim)
+                .is_some_and(|mime| mime.eq_ignore_ascii_case("text/event-stream"))
+        })
+}
 
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-
-    match process_jsonrpc_message(Arc::clone(&state.registry), trimmed).await {
+fn json_rpc_response(resp: Option<Value>) -> Response {
+    match resp {
         Some(resp) => {
             let serialized = match serde_json::to_string(&resp) {
                 Ok(s) => s,
@@ -229,6 +275,106 @@ async fn handle_mcp_post(
         }
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+struct ProgressSseState {
+    rpc_fut: Option<Pin<Box<dyn Future<Output = Option<Value>> + Send>>>,
+    token: Value,
+    progress: u64,
+    interval: tokio::time::Interval,
+}
+
+fn build_progress_notification(token: &Value, progress: u64) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+            "progressToken": token,
+            "progress": progress,
+            "message": "Waiting for user approval or tool completion"
+        }
+    })
+    .to_string()
+}
+
+fn build_progress_sse_stream(
+    rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>>,
+    token: Value,
+    interval_dur: Duration,
+) -> impl futures::Stream<Item = std::result::Result<Event, Infallible>> + Send {
+    let mut interval =
+        tokio::time::interval_at(tokio::time::Instant::now() + interval_dur, interval_dur);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let state = ProgressSseState {
+        rpc_fut: Some(rpc_fut),
+        token,
+        progress: 0,
+        interval,
+    };
+
+    futures::stream::unfold(state, |mut st| async move {
+        if st.progress == 0 {
+            st.progress = 1;
+            let ev = Event::default().data(build_progress_notification(&st.token, st.progress));
+            return Some((Ok(ev), st));
+        }
+
+        let fut = st.rpc_fut.as_mut()?;
+        tokio::select! {
+            biased;
+            resp = fut => {
+                st.rpc_fut = None;
+                let value = resp?;
+                let serialized = serde_json::to_string(&value).ok()?;
+                Some((Ok(Event::default().data(serialized)), st))
+            }
+            _ = st.interval.tick() => {
+                st.progress = st.progress.saturating_add(1);
+                let ev = Event::default().data(build_progress_notification(&st.token, st.progress));
+                Some((Ok(ev), st))
+            }
+        }
+    })
+}
+
+async fn handle_mcp_post(
+    State(state): State<HttpMcpState>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(code) = verify_request_security(&headers, &state) {
+        return code.into_response();
+    }
+
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+
+    if accepts_event_stream(&headers)
+        && let Some(progress_token) = extract_tools_call_progress_token(trimmed)
+    {
+        let registry = Arc::clone(&state.registry);
+        let body_owned = trimmed.to_string();
+        let mut rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>> =
+            Box::pin(async move { process_jsonrpc_message(registry, &body_owned).await });
+
+        tokio::select! {
+            res = &mut rpc_fut => return json_rpc_response(res),
+            _ = tokio::time::sleep(state.sse_progress_interval) => {
+                let stream = build_progress_sse_stream(
+                    rpc_fut,
+                    progress_token,
+                    state.sse_progress_interval,
+                );
+                return Sse::new(stream).into_response();
+            }
+        }
+    }
+
+    let res = process_jsonrpc_message(Arc::clone(&state.registry), trimmed).await;
+    json_rpc_response(res)
 }
 
 async fn handle_mcp_get(State(state): State<HttpMcpState>, headers: HeaderMap) -> Response {

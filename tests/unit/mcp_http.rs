@@ -4,13 +4,13 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-async fn send_http(
+async fn send_http_raw(
     addr: SocketAddr,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
     body: &str,
-) -> (u16, String) {
+) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -34,7 +34,44 @@ async fn send_http(
         .unwrap_or("0")
         .parse()
         .unwrap();
-    (status, resp_body.to_string())
+    let decoded = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked_body(resp_body)
+    } else {
+        resp_body.to_string()
+    };
+    (status, head.to_string(), decoded)
+}
+
+fn decode_chunked_body(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some((size_line, after_size)) = rest.split_once("\r\n") {
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            out.push_str(after_size);
+            break;
+        }
+        out.push_str(&after_size[..size]);
+        rest = after_size[size..].strip_prefix("\r\n").unwrap_or(&after_size[size..]);
+    }
+    out
+}
+
+async fn send_http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String) {
+    let (status, _, body) = send_http_raw(addr, method, path, headers, body).await;
+    (status, body)
 }
 
 #[tokio::test]
@@ -642,4 +679,182 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     }
     srv.shutdown().await;
     gate_task.abort();
+}
+
+#[tokio::test]
+async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_drop() {
+    use crate::config::McpAccessMode;
+    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
+    use serde_json::{Value, json};
+    use std::process::Command;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    };
+    run(&["init"]);
+    run(&["config", "user.name", "Test"]);
+    run(&["config", "user.email", "test@example.com"]);
+    std::fs::write(tmp.path().join("README.md"), "init\n").unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "init"]);
+
+    let repo = Arc::new(RepoContext::discover(Some(tmp.path())).unwrap());
+    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let srv = EmbeddedHttpMcp::start_with_context_and_sse_interval(
+        Arc::clone(&repo),
+        "127.0.0.1:0",
+        None,
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            ..Default::default()
+        },
+        Duration::from_millis(200),
+    )
+    .await
+    .unwrap();
+    let host = format!("127.0.0.1:{}", srv.bind_addr.port());
+    let auth = format!("Bearer {}", srv.bearer_token());
+
+    // 1. Fast read-only call with progressToken stays plain application/json.
+    let fast_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "repo_overview",
+            "arguments": {},
+            "_meta": { "progressToken": "fast-1" }
+        }
+    }))
+    .unwrap();
+    let (status, head, body) = send_http_raw(
+        srv.bind_addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &fast_body,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(head.to_ascii_lowercase().contains("content-type: application/json"), "{head}");
+    let fast_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(fast_json["id"], 1);
+
+    // 2. Slow approval on repo_write_file upgrades to text/event-stream and emits progress events.
+    let slow_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "repo_write_file",
+            "arguments": { "path": "notes.txt", "content": "hello sse\n" },
+            "_meta": { "progressToken": "tok-1" }
+        }
+    }))
+    .unwrap();
+
+    let approver = tokio::spawn(async move {
+        let (_req, reply) = approval_rx.recv().await.unwrap();
+        // Wait long enough for upgrade + at least 2 progress notifications.
+        tokio::time::sleep(Duration::from_millis(480)).await;
+        reply.send(McpApprovalDecision::Approved).unwrap();
+        approval_rx
+    });
+
+    let (status, head, sse_body) = send_http_raw(
+        srv.bind_addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &slow_body,
+    )
+    .await;
+    let mut approval_rx = approver.await.unwrap();
+    assert_eq!(status, 200);
+    assert!(
+        head.to_ascii_lowercase().contains("content-type: text/event-stream"),
+        "expected SSE response headers, got:\n{head}"
+    );
+
+    let events: Vec<Value> = sse_body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect();
+    assert!(events.len() >= 3, "expected >=2 progress events + result, got: {events:?}");
+    let progress_nums: Vec<u64> = events[..events.len() - 1]
+        .iter()
+        .map(|ev| {
+            assert_eq!(ev["method"], "notifications/progress");
+            assert_eq!(ev["params"]["progressToken"], "tok-1");
+            ev["params"]["progress"].as_u64().unwrap()
+        })
+        .collect();
+    assert!(
+        progress_nums.windows(2).all(|w| w[0] < w[1]),
+        "non-monotonic progress: {progress_nums:?}"
+    );
+    let final_resp = events.last().unwrap();
+    assert_eq!(final_resp["id"], 2);
+    assert_eq!(final_resp["result"]["isError"], false);
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("notes.txt")).unwrap(),
+        "hello sse\n"
+    );
+
+    // 3. Dropping TCP connection mid-SSE cancels the pending approval channel.
+    let drop_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "repo_write_file",
+            "arguments": { "path": "dropped.txt", "content": "never\n" },
+            "_meta": { "progressToken": "tok-drop" }
+        }
+    }))
+    .unwrap();
+    let mut stream = TcpStream::connect(srv.bind_addr).await.unwrap();
+    let raw_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {auth}\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{drop_body}",
+        drop_body.len()
+    );
+    stream.write_all(raw_req.as_bytes()).await.unwrap();
+
+    let (_req2, mut reply2) = approval_rx.recv().await.unwrap();
+    assert!(!reply2.is_closed());
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(n > 0);
+    drop(stream);
+
+    tokio::time::timeout(Duration::from_secs(2), reply2.closed())
+        .await
+        .expect("SSE disconnect must drop rpc_fut and close approval channel");
+    assert!(!tmp.path().join("dropped.txt").exists());
+
+    srv.shutdown().await;
 }
