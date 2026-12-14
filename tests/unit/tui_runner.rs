@@ -586,7 +586,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
 async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forwards_live_decisions() {
     use super::{build_mcp_permission_modal, dismiss_expired_permission_modal};
     use crate::acp::protocol::PermissionOutcome;
-    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest};
+    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpApprovalTarget};
     use crate::tui::app::ActiveModal;
     use tokio::sync::oneshot;
 
@@ -602,6 +602,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
             tool_name: "sandbox_exec".into(),
             title: "Run make test".into(),
             preview: "make test".into(),
+            target: McpApprovalTarget::Generic,
         },
         mcp_tx,
         expired_tx.clone(),
@@ -633,6 +634,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
             tool_name: "repo_edit".into(),
             title: "Edit src/main.rs".into(),
             preview: "diff".into(),
+            target: McpApprovalTarget::Generic,
         },
         mcp_tx2,
         expired_tx,

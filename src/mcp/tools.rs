@@ -5,17 +5,19 @@ use crate::config::{McpAccessMode, MemoryConfig};
 use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobState};
 use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
 use crate::mcp::edit::{
-    RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
+    PreparedFileOp, RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
     prepare_apply_patch, prepare_edit, prepare_write_file,
 };
-use crate::mcp::gate::{DenyAllGate, McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
+use crate::mcp::gate::{
+    DenyAllGate, McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionGate,
+    format_argv_inline,
+};
 use crate::mcp::symbols::{
     SymbolInfo, extract_file_symbols, find_symbol_in_file, is_supported_symbol_file,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
-use crate::sandbox::ssh::posix_shell_quote;
 use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole, SessionStore};
 use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
 use crate::validate::validate_no_control_chars;
@@ -66,23 +68,14 @@ fn is_shell_c_flag(flag: &str) -> bool {
             .all(|c| matches!(c, 'e' | 'u' | 'x' | 'l' | 'i' | 's' | 'f' | 'v'))
 }
 
-fn format_shell_arg(arg: &str) -> String {
-    if !arg.is_empty()
-        && arg.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '=' | '@' | '+' | ',')
-        })
-    {
-        arg.to_string()
-    } else {
-        posix_shell_quote(arg)
-    }
-}
-
 /// Format a `sandbox_exec` argv for human-readable permission prompts: unwrap
 /// common `sh -c "..."` / `bash -c "..."` wrappers so the actual script stands
 /// out cleanly without nested JSON/shell quoting, while quoting direct argvs.
 fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, String) {
-    let env_base = argv.first().and_then(|s| Path::new(s).file_name()).and_then(|s| s.to_str());
+    let env_base = argv
+        .first()
+        .and_then(|s| Path::new(s).file_name())
+        .and_then(|s| s.to_str());
     let shell_script = if argv.len() == 3 && is_shell_binary(&argv[0]) && is_shell_c_flag(&argv[1]) {
         Some((format!("{} {}", argv[0], argv[1]), argv[2].trim()))
     } else if argv.len() == 4
@@ -110,11 +103,7 @@ fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, Stri
         return (summary, Some(shell_label), display);
     }
 
-    let formatted = argv
-        .iter()
-        .map(|a| format_shell_arg(a))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let formatted = format_argv_inline(argv);
     (formatted.clone(), None, formatted)
 }
 
@@ -820,7 +809,7 @@ impl ToolRegistry {
             // sandbox via Ctrl+S works without restarting the agent.
             list.push(ToolDescriptor {
                 name: "sandbox_exec",
-                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
             });
             list.push(ToolDescriptor {
@@ -900,6 +889,12 @@ impl ToolRegistry {
                 tool_name: "sandbox_exec".to_string(),
                 title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
                 preview,
+                target: McpApprovalTarget::SandboxExec {
+                    sandbox_name: sandbox_name.clone(),
+                    driver: driver_kind,
+                    rel_cwd: cwd_display,
+                    argv: parsed.argv.clone(),
+                },
             };
             let (job_id, decision_rx) = sandbox_jobs
                 .spawn_with_approval(
@@ -1104,12 +1099,23 @@ impl ToolRegistry {
             .await
             .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
 
+            let mut rel_paths = Vec::new();
+            for op in &prepared.ops {
+                let p = match op {
+                    PreparedFileOp::Write { rel_path, .. }
+                    | PreparedFileOp::Delete { rel_path, .. } => rel_path,
+                };
+                if !rel_paths.contains(p) {
+                    rel_paths.push(p.clone());
+                }
+            }
             let decision = self
                 .permission_gate
                 .request_approval(McpApprovalRequest {
                     tool_name: name.to_string(),
                     title: prepared.approval_title.clone(),
                     preview: prepared.diff_preview.clone(),
+                    target: McpApprovalTarget::RepoEdit { rel_paths },
                 })
                 .await;
 

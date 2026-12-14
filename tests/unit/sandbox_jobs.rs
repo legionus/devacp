@@ -285,7 +285,10 @@ async fn cancel_aborts_running_job_records_cancelled_state_and_is_idempotent() {
 
 #[tokio::test]
 async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait_status() {
-    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope, McpApprovalRequest};
+    use crate::mcp::gate::{
+        ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope, McpApprovalRequest,
+        McpApprovalTarget,
+    };
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc;
 
@@ -305,6 +308,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 tool_name: "sandbox_exec".into(),
                 title: "echo ok".into(),
                 preview: "echo ok".into(),
+                target: McpApprovalTarget::Generic,
             },
             vec!["/bin/sh".into(), "-c".into(), "echo approved-run".into()],
             None,
@@ -346,6 +350,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 tool_name: "sandbox_exec".into(),
                 title: "rm".into(),
                 preview: "rm".into(),
+                target: McpApprovalTarget::Generic,
             },
             vec!["true".into()],
             None,
@@ -381,6 +386,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 tool_name: "sandbox_exec".into(),
                 title: "sleep".into(),
                 preview: "sleep".into(),
+                target: McpApprovalTarget::Generic,
             },
             vec!["sleep".into(), "10".into()],
             None,
