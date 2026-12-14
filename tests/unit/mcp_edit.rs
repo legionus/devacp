@@ -644,3 +644,121 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     );
     assert!(!captured[1].preview.contains("shell:"));
 }
+
+#[tokio::test]
+async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long_poll() {
+    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    let (_dir, repo) = init_git_dir();
+    let cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo.clone(),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local".into(),
+                cfg,
+                repo,
+                Arc::new(RefRepoRegistry::default()),
+            ))),
+            sandbox_exec_approval_wait: Duration::from_millis(40),
+            sandbox_job_status_wait: Duration::from_secs(5),
+            ..Default::default()
+        },
+    ));
+
+    // 1. Slow review exceeds initial wait -> returns pending_approval while reply stays live.
+    let res = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "late-ok"] }))
+        .await
+        .unwrap();
+    assert!(res.contains("status=pending_approval"), "got: {res}");
+    let job_id = res
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+
+    let (_req1, reply1) = approval_rx.recv().await.unwrap();
+    assert!(!reply1.is_closed(), "reply channel must remain live");
+
+    // 2. Long-polling sandbox_job_status wakes on approval and finishes the command in one call.
+    let approver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        reply1.send(McpApprovalDecision::Approved).unwrap();
+    });
+    let status_out = reg
+        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    assert!(status_out.contains("status=finished"), "got: {status_out}");
+    assert!(status_out.contains("late-ok"), "got: {status_out}");
+
+    // 3. Slow denial transitions to status=denied on status poll.
+    let deny_res = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "nope"] }))
+        .await
+        .unwrap();
+    let deny_id = deny_res
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+    let (_req2, reply2) = approval_rx.recv().await.unwrap();
+    reply2
+        .send(McpApprovalDecision::Denied("Rejected by user".into()))
+        .unwrap();
+    let deny_status = reg
+        .call_tool_async("sandbox_job_status", json!({ "job_id": deny_id }))
+        .await
+        .unwrap();
+    assert!(deny_status.contains("status=denied"), "got: {deny_status}");
+    assert!(deny_status.contains("Rejected by user"), "got: {deny_status}");
+
+    // 4. Cancelling a pending_approval job closes its approval channel.
+    let cancel_res = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "cancel-me"] }))
+        .await
+        .unwrap();
+    let cancel_id = cancel_res
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string();
+    let (_req3, reply3) = approval_rx.recv().await.unwrap();
+    assert!(!reply3.is_closed());
+    let cancel_out = reg
+        .call_tool_async("sandbox_job_cancel", json!({ "job_id": cancel_id }))
+        .await
+        .unwrap();
+    assert!(cancel_out.contains("status=cancelled"), "got: {cancel_out}");
+    assert!(reply3.is_closed());
+}

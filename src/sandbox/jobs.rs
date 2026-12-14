@@ -8,7 +8,8 @@
 //! mutex; this registry only tracks lightweight job records and join handles
 //! under its own short-lived lock so `sandbox_job_status` polls stay responsive.
 
-use crate::sandbox::{SandboxSession, ExecOutput};
+use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
+use crate::sandbox::{ExecOutput, SandboxSession};
 use crate::util::random_hex;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -16,27 +17,35 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, oneshot};
 
-/// Maximum number of concurrently running jobs accepted by the registry.
+/// Maximum number of concurrently running (or pending-approval) jobs accepted by the registry.
 pub const MAX_RUNNING_JOBS: usize = 4;
 /// Number of finished job records retained before older ones are evicted.
 pub const FINISHED_JOB_HISTORY: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxJobState {
+    PendingApproval,
     Running,
     Finished,
     Cancelled,
+    Denied,
 }
 
 impl SandboxJobState {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::PendingApproval => "pending_approval",
             Self::Running => "running",
             Self::Finished => "finished",
             Self::Cancelled => "cancelled",
+            Self::Denied => "denied",
         }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Finished | Self::Cancelled | Self::Denied)
     }
 }
 
@@ -53,11 +62,12 @@ pub enum CancelJobOutcome {
     NotFound,
 }
 
-/// Outcome of a finished job: either the command output or a spawn error.
+/// Outcome of a finished job: command output, spawn error, or user denial.
 #[derive(Debug, Clone)]
 pub enum SandboxJobOutcome {
     Output(ExecOutput),
     Error(String),
+    Denied(String),
 }
 
 struct JobRecord {
@@ -68,6 +78,7 @@ struct JobRecord {
     argv: Vec<String>,
     outcome: Option<SandboxJobOutcome>,
     started: Arc<AtomicBool>,
+    notify: Arc<Notify>,
     handle: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -87,6 +98,56 @@ struct Inner {
     finished_order: Vec<String>,
 }
 
+impl Inner {
+    fn reserve_slot(
+        &mut self,
+        state: SandboxJobState,
+        argv: Vec<String>,
+    ) -> Result<(String, Arc<AtomicBool>)> {
+        if self.running.len() >= MAX_RUNNING_JOBS {
+            anyhow::bail!(
+                "Too many concurrent sandbox jobs running (limit {MAX_RUNNING_JOBS}); wait for one to finish"
+            );
+        }
+        self.next_seq += 1;
+        let id = format!("job-{}-{}", self.next_seq, random_hex(4)?);
+        let started = Arc::new(AtomicBool::new(false));
+        self.running.insert(
+            id.clone(),
+            JobRecord {
+                state,
+                started_at: Instant::now(),
+                finished_elapsed: None,
+                argv,
+                outcome: None,
+                started: Arc::clone(&started),
+                notify: Arc::new(Notify::new()),
+                handle: None,
+            },
+        );
+        Ok((id, started))
+    }
+
+    fn set_handle(&mut self, id: &str, handle: tokio::task::JoinHandle<()>) {
+        if let Some(rec) = self.running.get_mut(id) {
+            rec.handle = Some(handle);
+        } else {
+            handle.abort();
+        }
+    }
+}
+
+fn snapshot_from_record(record: &JobRecord) -> JobSnapshot {
+    JobSnapshot {
+        state: record.state,
+        elapsed: record
+            .finished_elapsed
+            .unwrap_or_else(|| record.started_at.elapsed()),
+        argv: record.argv.clone(),
+        outcome: record.outcome.clone(),
+    }
+}
+
 impl SandboxJobRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -95,6 +156,7 @@ impl SandboxJobRegistry {
     /// Spawn `session.exec(req)` as a background job and return its id
     /// immediately. The caller must have validated argv/cwd and obtained user
     /// approval before calling this.
+    #[cfg(test)]
     pub async fn spawn(
         self: &Arc<Self>,
         session: Arc<Mutex<SandboxSession>>,
@@ -103,23 +165,14 @@ impl SandboxJobRegistry {
         timeout: Duration,
         max_output_bytes: usize,
     ) -> Result<String> {
-        let argv_display = argv.clone();
         let mut inner = self.inner.lock().await;
-        if inner.running.len() >= MAX_RUNNING_JOBS {
-            anyhow::bail!(
-                "Too many concurrent sandbox jobs running (limit {MAX_RUNNING_JOBS}); wait for one to finish"
-            );
-        }
-        inner.next_seq += 1;
-        let id = format!("job-{}-{}", inner.next_seq, random_hex(4)?);
+        let (id, started) = inner.reserve_slot(SandboxJobState::Running, argv.clone())?;
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
-        let started = Arc::new(AtomicBool::new(false));
-        let started_for_task = Arc::clone(&started);
         let handle = tokio::spawn(async move {
             let outcome = run_job(
                 session,
-                started_for_task,
+                started,
                 argv,
                 rel_cwd,
                 timeout,
@@ -128,53 +181,172 @@ impl SandboxJobRegistry {
             .await;
             registry.complete(job_id_for_task, outcome).await;
         });
-        inner.running.insert(
-            id.clone(),
-            JobRecord {
-                state: SandboxJobState::Running,
-                started_at: Instant::now(),
-                finished_elapsed: None,
-                argv: argv_display.clone(),
-                outcome: None,
-                started,
-                handle: Some(handle),
-            },
-        );
+        inner.set_handle(&id, handle);
         Ok(id)
+    }
+
+    /// Register a job in `PendingApproval` state, request interactive approval
+    /// asynchronously in a background coordinator task, and transition the job to
+    /// `Running` (then `Finished`) on approval or `Denied` on rejection.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_with_approval(
+        self: &Arc<Self>,
+        session: Arc<Mutex<SandboxSession>>,
+        gate: Arc<dyn McpPermissionGate>,
+        approval_req: McpApprovalRequest,
+        argv: Vec<String>,
+        rel_cwd: Option<PathBuf>,
+        timeout: Duration,
+        max_output_bytes: usize,
+    ) -> Result<(String, oneshot::Receiver<McpApprovalDecision>)> {
+        let mut inner = self.inner.lock().await;
+        let (id, started) = inner.reserve_slot(SandboxJobState::PendingApproval, argv.clone())?;
+        let (decision_tx, decision_rx) = oneshot::channel();
+        let registry = Arc::clone(self);
+        let job_id_for_task = id.clone();
+        let handle = tokio::spawn(async move {
+            let decision = gate.request_approval(approval_req).await;
+            match decision {
+                McpApprovalDecision::Approved => {
+                    let transitioned = registry.mark_approved(&job_id_for_task).await;
+                    let _ = decision_tx.send(McpApprovalDecision::Approved);
+                    if transitioned {
+                        let outcome = run_job(
+                            session,
+                            started,
+                            argv,
+                            rel_cwd,
+                            timeout,
+                            max_output_bytes,
+                        )
+                        .await;
+                        registry.complete(job_id_for_task, outcome).await;
+                    }
+                }
+                McpApprovalDecision::Denied(reason) => {
+                    registry.mark_denied(&job_id_for_task, reason.clone()).await;
+                    let _ = decision_tx.send(McpApprovalDecision::Denied(reason));
+                }
+            }
+        });
+        inner.set_handle(&id, handle);
+        Ok((id, decision_rx))
+    }
+
+    async fn snapshot_with_notify(&self, id: &str) -> Option<(JobSnapshot, Arc<Notify>)> {
+        let inner = self.inner.lock().await;
+        let record = inner.running.get(id).or_else(|| inner.finished.get(id))?;
+        Some((snapshot_from_record(record), Arc::clone(&record.notify)))
     }
 
     /// Snapshot of a job record for status reporting.
     async fn snapshot(&self, id: &str) -> Option<JobSnapshot> {
         let inner = self.inner.lock().await;
         let record = inner.running.get(id).or_else(|| inner.finished.get(id))?;
-        Some(JobSnapshot {
-            state: record.state,
-            elapsed: record
-                .finished_elapsed
-                .unwrap_or_else(|| record.started_at.elapsed()),
-            argv: record.argv.clone(),
-            outcome: record.outcome.clone(),
-        })
+        Some(snapshot_from_record(record))
     }
 
     /// Poll a job by id. Returns `None` when the id is unknown or was evicted.
+    #[cfg(test)]
     pub async fn status(&self, id: &str) -> Option<JobSnapshot> {
         self.snapshot(id).await
     }
 
-    /// Cancel a running background job by id. Aborts the task (killing any
-    /// host child via `kill_on_drop`), freezes its elapsed time in history,
-    /// and resets an owned Podman container if the cancelled job had already
-    /// started executing inside it.
+    /// Wait up to `max_wait` for a job to enter a terminal state, returning the
+    /// latest snapshot on completion or timeout (or `None` if unknown/evicted).
+    pub async fn wait_status(&self, id: &str, max_wait: Duration) -> Option<JobSnapshot> {
+        let (initial, notify) = self.snapshot_with_notify(id).await?;
+        if initial.state.is_terminal() || max_wait.is_zero() {
+            return Some(initial);
+        }
+
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            // Register listener before re-checking state so no transition wakes are missed.
+            notified.as_mut().enable();
+
+            let snap = self.snapshot(id).await?;
+            if snap.state.is_terminal() {
+                return Some(snap);
+            }
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Some(snap);
+            }
+
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                return self.snapshot(id).await;
+            }
+        }
+    }
+
+    async fn mark_approved(&self, id: &str) -> bool {
+        let notify = {
+            let mut inner = self.inner.lock().await;
+            let Some(record) = inner.running.get_mut(id) else {
+                return false;
+            };
+            if record.state != SandboxJobState::PendingApproval {
+                return false;
+            }
+            record.state = SandboxJobState::Running;
+            record.started_at = Instant::now();
+            Arc::clone(&record.notify)
+        };
+        notify.notify_waiters();
+        true
+    }
+
+    async fn mark_denied(&self, id: &str, reason: String) {
+        let notify = {
+            let mut inner = self.inner.lock().await;
+            let Some(mut record) = inner.running.remove(id) else {
+                return;
+            };
+            if record.state != SandboxJobState::PendingApproval {
+                inner.running.insert(id.to_string(), record);
+                return;
+            }
+            record.state = SandboxJobState::Denied;
+            record.finished_elapsed = Some(record.started_at.elapsed());
+            record.outcome = Some(SandboxJobOutcome::Denied(reason));
+            let notify = Arc::clone(&record.notify);
+            push_finished(&mut inner, id.to_string(), record);
+            notify
+        };
+        notify.notify_waiters();
+    }
+
+    /// Cancel a running or pending-approval background job by id. Aborts the
+    /// task (dropping any pending approval channel or killing any host child
+    /// via `kill_on_drop`), freezes its elapsed time in history, and resets an
+    /// owned Podman container if the cancelled job had already started executing
+    /// inside it.
     pub async fn cancel(
         &self,
         id: &str,
         session: &Arc<Mutex<SandboxSession>>,
     ) -> CancelJobOutcome {
-        let mut record = {
+        let (handle, started, argv, elapsed, notify) = {
             let mut inner = self.inner.lock().await;
-            if let Some(rec) = inner.running.remove(id) {
-                rec
+            if let Some(rec) = inner.running.get_mut(id) {
+                if rec.state.is_terminal() {
+                    return CancelJobOutcome::AlreadyTerminal { state: rec.state };
+                }
+                let elapsed = rec.started_at.elapsed();
+                rec.state = SandboxJobState::Cancelled;
+                rec.finished_elapsed = Some(elapsed);
+                rec.outcome = None;
+                (
+                    rec.handle.take(),
+                    Arc::clone(&rec.started),
+                    rec.argv.clone(),
+                    elapsed,
+                    Arc::clone(&rec.notify),
+                )
             } else if let Some(done) = inner.finished.get(id) {
                 return CancelJobOutcome::AlreadyTerminal { state: done.state };
             } else {
@@ -182,25 +354,22 @@ impl SandboxJobRegistry {
             }
         };
 
-        if let Some(handle) = record.handle.take() {
+        if let Some(handle) = handle {
             handle.abort();
-            // Wait for the Drop path (`kill_on_drop`) and session mutex release
-            // before resetting or touching the finished table.
+            // Wait for the Drop path (`kill_on_drop` / gate channel close) and
+            // session mutex release before resetting or moving to finished history.
             let _ = handle.await;
         }
 
-        let elapsed = record.started_at.elapsed();
-        let argv = record.argv.clone();
-        let had_started = record.started.load(Ordering::Acquire);
-        record.state = SandboxJobState::Cancelled;
-        record.finished_elapsed = Some(elapsed);
-        record.outcome = None;
-
         {
             let mut inner = self.inner.lock().await;
-            push_finished(&mut inner, id.to_string(), record);
+            if let Some(record) = inner.running.remove(id) {
+                push_finished(&mut inner, id.to_string(), record);
+            }
         }
+        notify.notify_waiters();
 
+        let had_started = started.load(Ordering::Acquire);
         if had_started {
             session.lock().await.reset_after_cancel().await;
         }
@@ -208,35 +377,47 @@ impl SandboxJobRegistry {
         CancelJobOutcome::Cancelled { argv, elapsed }
     }
 
-    /// Abort all running jobs (killing their child processes via
-    /// `kill_on_drop`) and wait for them to settle. Called during runtime
+    /// Abort all running or pending-approval jobs (killing their child processes
+    /// via `kill_on_drop`) and wait for them to settle. Called during runtime
     /// shutdown before the environment session is torn down, so shutdown does
     /// not block on the session mutex for the whole build duration.
     pub async fn abort_all(&self) {
-        let handles: Vec<tokio::task::JoinHandle<()>> = {
+        let records: Vec<JobRecord> = {
             let mut inner = self.inner.lock().await;
             let (_, records): (Vec<_>, Vec<_>) = inner.running.drain().unzip();
-            records.into_iter().filter_map(|r| r.handle).collect()
+            records
         };
-        for handle in handles {
-            handle.abort();
-            // Await the aborted task so its Drop path (kill_on_drop) has run
-            // and the session mutex is released before shutdown continues.
-            let _ = handle.await;
+        for mut record in records {
+            if let Some(handle) = record.handle.take() {
+                handle.abort();
+                // Await the aborted task so its Drop path (kill_on_drop) has run
+                // and the session mutex is released before shutdown continues.
+                let _ = handle.await;
+            }
+            record.notify.notify_waiters();
         }
     }
 
     /// Mark a job finished, moving it into the bounded finished history.
     async fn complete(&self, id: String, outcome: SandboxJobOutcome) {
-        let mut inner = self.inner.lock().await;
-        let Some(mut record) = inner.running.remove(&id) else {
-            // Job was aborted during shutdown or cancel; nothing to record.
-            return;
+        let notify = {
+            let mut inner = self.inner.lock().await;
+            let Some(mut record) = inner.running.remove(&id) else {
+                // Job was aborted during shutdown or cancel; nothing to record.
+                return;
+            };
+            if record.state == SandboxJobState::Cancelled {
+                inner.running.insert(id, record);
+                return;
+            }
+            record.state = SandboxJobState::Finished;
+            record.finished_elapsed = Some(record.started_at.elapsed());
+            record.outcome = Some(outcome);
+            let notify = Arc::clone(&record.notify);
+            push_finished(&mut inner, id, record);
+            notify
         };
-        record.state = SandboxJobState::Finished;
-        record.finished_elapsed = Some(record.started_at.elapsed());
-        record.outcome = Some(outcome);
-        push_finished(&mut inner, id, record);
+        notify.notify_waiters();
     }
 }
 

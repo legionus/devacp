@@ -282,3 +282,123 @@ async fn cancel_aborts_running_job_records_cancelled_state_and_is_idempotent() {
     registry.abort_all().await;
     session.lock().await.shutdown().await;
 }
+
+#[tokio::test]
+async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait_status() {
+    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope, McpApprovalRequest};
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc;
+
+    let (_dir, repo) = init_repo();
+    let session = local_env(&repo);
+    let registry = Arc::new(SandboxJobRegistry::new());
+    let (tx, mut rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let gate: Arc<dyn crate::mcp::gate::McpPermissionGate> =
+        Arc::new(ChannelPermissionGate::new(tx));
+
+    // 1. Approved job transitions PendingApproval -> Running -> Finished and wakes wait_status promptly.
+    let (id_ok, decision_rx_ok) = registry
+        .spawn_with_approval(
+            Arc::clone(&session),
+            Arc::clone(&gate),
+            McpApprovalRequest {
+                tool_name: "sandbox_exec".into(),
+                title: "echo ok".into(),
+                preview: "echo ok".into(),
+            },
+            vec!["/bin/sh".into(), "-c".into(), "echo approved-run".into()],
+            None,
+            Duration::from_secs(10),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        registry.status(&id_ok).await.unwrap().state,
+        SandboxJobState::PendingApproval
+    );
+    let (_req1, reply1) = rx.recv().await.unwrap();
+    let waiter = {
+        let reg = Arc::clone(&registry);
+        let id = id_ok.clone();
+        tokio::spawn(async move { reg.wait_status(&id, Duration::from_secs(10)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let started = Instant::now();
+    reply1.send(McpApprovalDecision::Approved).unwrap();
+    assert_eq!(decision_rx_ok.await.unwrap(), McpApprovalDecision::Approved);
+
+    let snap = waiter.await.unwrap().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(snap.state, SandboxJobState::Finished);
+    assert!(matches!(
+        snap.outcome,
+        Some(SandboxJobOutcome::Output(out)) if out.stdout.contains("approved-run")
+    ));
+
+    // 2. Denied job transitions PendingApproval -> Denied and preserves reason.
+    let (id_deny, decision_rx_deny) = registry
+        .spawn_with_approval(
+            Arc::clone(&session),
+            Arc::clone(&gate),
+            McpApprovalRequest {
+                tool_name: "sandbox_exec".into(),
+                title: "rm".into(),
+                preview: "rm".into(),
+            },
+            vec!["true".into()],
+            None,
+            Duration::from_secs(10),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    let (_req2, reply2) = rx.recv().await.unwrap();
+    reply2
+        .send(McpApprovalDecision::Denied("nope".into()))
+        .unwrap();
+    assert_eq!(
+        decision_rx_deny.await.unwrap(),
+        McpApprovalDecision::Denied("nope".into())
+    );
+    let deny_snap = registry
+        .wait_status(&id_deny, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(deny_snap.state, SandboxJobState::Denied);
+    assert!(matches!(
+        deny_snap.outcome,
+        Some(SandboxJobOutcome::Denied(msg)) if msg == "nope"
+    ));
+
+    // 3. Cancelling a PendingApproval job aborts the gate wait and closes reply_tx.
+    let (id_cancel, _decision_rx_cancel) = registry
+        .spawn_with_approval(
+            Arc::clone(&session),
+            Arc::clone(&gate),
+            McpApprovalRequest {
+                tool_name: "sandbox_exec".into(),
+                title: "sleep".into(),
+                preview: "sleep".into(),
+            },
+            vec!["sleep".into(), "10".into()],
+            None,
+            Duration::from_secs(10),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    let (_req3, reply3) = rx.recv().await.unwrap();
+    assert!(!reply3.is_closed());
+    let cancel_res = registry.cancel(&id_cancel, &session).await;
+    assert!(matches!(cancel_res, CancelJobOutcome::Cancelled { .. }));
+    assert!(reply3.is_closed());
+    assert_eq!(
+        registry.status(&id_cancel).await.unwrap().state,
+        SandboxJobState::Cancelled
+    );
+
+    registry.abort_all().await;
+    session.lock().await.shutdown().await;
+}

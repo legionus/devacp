@@ -927,6 +927,54 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         ChatItem::ToolCallBlock { status, .. } if status == "failed"
     ));
 
+    // Pending approval + denial status transitions on sandbox_exec update cleanly.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "exec-3".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"argv": ["make", "check"]})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-3-cccc | status=pending_approval | sandbox=local (local) | timeout=120s\nWaiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-3-cccc'."
+        )),
+    });
+    assert!(matches!(
+        &app.items[3],
+        ChatItem::ToolCallBlock { status, output_preview, .. }
+            if status == "pending"
+                && output_preview.as_deref() == Some("job_id=job-3-cccc | status=pending_approval | sandbox=local (local) | timeout=120s")
+    ));
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-pending".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-3-cccc"})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-3-cccc | status=pending_approval argv: [\"make\", \"check\"] | elapsed=22s (awaiting user approval in the TUI; poll again)"
+        )),
+    });
+    assert!(matches!(
+        &app.items[3],
+        ChatItem::ToolCallBlock { status, output_preview, .. }
+            if status == "pending"
+                && output_preview.as_deref() == Some("job_id=job-3-cccc | status=pending_approval | elapsed=22s")
+    ));
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-denied".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-3-cccc"})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-3-cccc | status=denied argv: [\"make\", \"check\"] | elapsed=24s | error=User denied sandbox_exec: Rejected"
+        )),
+    });
+    assert!(matches!(
+        &app.items[3],
+        ChatItem::ToolCallBlock { status, .. } if status == "failed"
+    ));
+
     // 5. After flushing and starting a new turn, polling an earlier job does not
     // push on `pending` and falls back to one block only on completion.
     app.flushed_item_count = app.items.len();
@@ -939,7 +987,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
         raw_output: None,
     });
-    assert_eq!(app.items.len(), 4);
+    assert_eq!(app.items.len(), 5);
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
         tool_call_id: "poll-5".into(),
         title: None,
@@ -949,7 +997,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_output: None,
         text_content: Some("job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into()),
     });
-    assert_eq!(app.items.len(), 5);
+    assert_eq!(app.items.len(), 6);
 }
 
 #[test]

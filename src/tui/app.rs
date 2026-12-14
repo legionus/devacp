@@ -1948,11 +1948,16 @@ impl AppState {
                     } = &mut self.items[exec_idx]
                     {
                         match derive_sandbox_job_status(out_text) {
-                            Some("in_progress") => {
-                                *exec_status = "in_progress".to_string();
+                            Some(st @ ("pending" | "in_progress")) => {
+                                let raw_label = if st == "pending" {
+                                    "pending_approval"
+                                } else {
+                                    "running"
+                                };
+                                *exec_status = st.to_string();
                                 *exec_out = Some(match extract_elapsed_token(out_text) {
                                     Some(raw) => {
-                                        format!("job_id={job_id} | status=running | elapsed={raw}")
+                                        format!("job_id={job_id} | status={raw_label} | elapsed={raw}")
                                     }
                                     None => out_text.to_string(),
                                 });
@@ -2034,11 +2039,10 @@ impl AppState {
                 );
             if is_exec
                 && let Some(ref out) = output_preview
-                && out.contains("status=running")
+                && let Some((derived_st, trimmed)) = normalize_sandbox_exec_launch_output(out)
             {
-                let trimmed = trim_sandbox_exec_hint(out).to_string();
                 output_preview = Some(trimmed);
-                status = Some("in_progress".to_string());
+                status = Some(derived_st.to_string());
             }
             self.apply_tool_call_update_at(
                 idx,
@@ -2056,10 +2060,10 @@ impl AppState {
 
         if title.as_deref().is_some_and(is_sandbox_exec_title)
             && let Some(ref out) = output_preview
-            && out.contains("status=running")
+            && let Some((derived_st, trimmed)) = normalize_sandbox_exec_launch_output(out)
         {
-            output_preview = Some(trim_sandbox_exec_hint(out).to_string());
-            status = Some("in_progress".to_string());
+            output_preview = Some(trimmed);
+            status = Some(derived_st.to_string());
         }
 
         self.items.push(ChatItem::ToolCallBlock {
@@ -2191,9 +2195,11 @@ pub(crate) fn extract_elapsed_label(output_preview: Option<&str>) -> Option<Stri
 }
 
 fn derive_sandbox_job_status(output: &str) -> Option<&'static str> {
-    if output.contains("status=running") {
+    if output.contains("status=pending_approval") {
+        Some("pending")
+    } else if output.contains("status=running") {
         Some("in_progress")
-    } else if output.contains("status=cancelled") {
+    } else if output.contains("status=cancelled") || output.contains("status=denied") {
         Some("failed")
     } else if output.contains("status=finished") {
         if output.contains("exit_code=0")
@@ -2211,8 +2217,20 @@ fn derive_sandbox_job_status(output: &str) -> Option<&'static str> {
 
 fn trim_sandbox_exec_hint(output: &str) -> &str {
     output
-        .split_once("Poll sandbox_job_status")
+        .split_once("Waiting for interactive user approval")
+        .or_else(|| output.split_once("Poll sandbox_job_status"))
         .map_or(output, |(head, _)| head.trim_end())
+}
+
+fn normalize_sandbox_exec_launch_output(out: &str) -> Option<(&'static str, String)> {
+    let status = if out.contains("status=pending_approval") {
+        "pending"
+    } else if out.contains("status=running") {
+        "in_progress"
+    } else {
+        return None;
+    };
+    Some((status, trim_sandbox_exec_hint(out).to_string()))
 }
 
 fn extract_sandbox_job_id(

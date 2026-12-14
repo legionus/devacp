@@ -32,6 +32,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
@@ -39,6 +40,12 @@ const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
 /// long compilations are expected to run as background jobs polled via
 /// `sandbox_job_status`, so this cap only guards against runaway processes.
 const MAX_SANDBOX_EXEC_TIMEOUT_SEC: u64 = 3600;
+/// Bounded initial wait inside `sandbox_exec` for user approval before
+/// returning `status=pending_approval` well below typical 60s MCP client timeouts.
+pub const DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT: Duration = Duration::from_secs(20);
+/// Default server-side long-poll duration inside `sandbox_job_status`.
+pub const DEFAULT_SANDBOX_JOB_STATUS_WAIT: Duration = Duration::from_secs(25);
+const MAX_SANDBOX_JOB_STATUS_WAIT_SEC: u64 = 25;
 
 fn is_shell_binary(token: &str) -> bool {
     let base = Path::new(token)
@@ -468,16 +475,43 @@ pub struct SandboxJobIdArgs {
     pub job_id: String,
 }
 
-fn parse_sandbox_job_id(args: Value, tool_name: &str) -> Result<String, ToolError> {
-    let normalized = if args.is_null() { json!({}) } else { args };
-    let parsed: SandboxJobIdArgs = parse_args(normalized)?;
-    let job_id = parsed.job_id.trim();
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SandboxJobStatusArgs {
+    /// Job id returned by sandbox_exec.
+    pub job_id: String,
+    /// Optional server-side long-poll wait in seconds while pending_approval or running (default: 25, max: 25, 0 for immediate snapshot).
+    #[serde(default)]
+    pub wait_sec: Option<u64>,
+}
+
+fn validate_sandbox_job_id(raw: &str, tool_name: &str) -> Result<String, ToolError> {
+    let job_id = raw.trim();
     if job_id.is_empty() {
         return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
     }
     validate_no_control_chars(job_id, &format!("{tool_name} job_id"))
         .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
     Ok(job_id.to_string())
+}
+
+fn parse_sandbox_job_id(args: Value, tool_name: &str) -> Result<String, ToolError> {
+    let normalized = if args.is_null() { json!({}) } else { args };
+    let parsed: SandboxJobIdArgs = parse_args(normalized)?;
+    validate_sandbox_job_id(&parsed.job_id, tool_name)
+}
+
+fn parse_sandbox_job_status_args(
+    args: Value,
+    default_wait: Duration,
+) -> Result<(String, Duration), ToolError> {
+    let normalized = if args.is_null() { json!({}) } else { args };
+    let parsed: SandboxJobStatusArgs = parse_args(normalized)?;
+    let job_id = validate_sandbox_job_id(&parsed.job_id, "sandbox_job_status")?;
+    let wait = parsed
+        .wait_sec
+        .map(|s| Duration::from_secs(s.min(MAX_SANDBOX_JOB_STATUS_WAIT_SEC)))
+        .unwrap_or(default_wait);
+    Ok((job_id, wait))
 }
 
 #[derive(Clone)]
@@ -525,6 +559,8 @@ pub struct McpToolContext {
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     pub sandbox: SharedSandbox,
+    pub sandbox_exec_approval_wait: Duration,
+    pub sandbox_job_status_wait: Duration,
 }
 
 impl Default for McpToolContext {
@@ -536,6 +572,8 @@ impl Default for McpToolContext {
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
             sandbox: new_shared_sandbox(None),
+            sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
+            sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
         }
     }
 }
@@ -548,6 +586,8 @@ pub struct ToolRegistry {
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     sandbox: SharedSandbox,
+    sandbox_exec_approval_wait: Duration,
+    sandbox_job_status_wait: Duration,
     call_count: Arc<AtomicU64>,
 }
 
@@ -577,6 +617,8 @@ impl ToolRegistry {
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
             sandbox: ctx.sandbox,
+            sandbox_exec_approval_wait: ctx.sandbox_exec_approval_wait,
+            sandbox_job_status_wait: ctx.sandbox_job_status_wait,
             call_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -778,17 +820,17 @@ impl ToolRegistry {
             // sandbox via Ctrl+S works without restarting the agent.
             list.push(ToolDescriptor {
                 name: "sandbox_exec",
-                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id immediately; poll sandbox_job_status for exit code and bounded output or abort with sandbox_job_cancel.",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_status",
-                description: "Poll the state, exit code, and bounded stdout/stderr of a background job started with sandbox_exec. No additional approval is required for polling.",
-                input_schema: schema_json::<SandboxJobIdArgs>(),
+                description: "Wait up to wait_sec (default 25s) via server-side long-poll for a sandbox_exec job to transition, returning its state (pending_approval, running, finished, cancelled, or denied), exit code, and bounded stdout/stderr. Keep polling while pending_approval or running. No additional approval is required.",
+                input_schema: schema_json::<SandboxJobStatusArgs>(),
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_cancel",
-                description: "Cancel a running background job started with sandbox_exec by job_id. No additional approval is required.",
+                description: "Cancel a running or pending_approval background job started with sandbox_exec by job_id. No additional approval is required.",
                 input_schema: schema_json::<SandboxJobIdArgs>(),
             });
         }
@@ -854,27 +896,26 @@ impl ToolRegistry {
                 ),
             };
 
-            let decision = self
-                .permission_gate
-                .request_approval(McpApprovalRequest {
-                    tool_name: "sandbox_exec".to_string(),
-                    title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
-                    preview,
-                })
-                .await;
+            let approval_req = McpApprovalRequest {
+                tool_name: "sandbox_exec".to_string(),
+                title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
+                preview,
+            };
+            let (job_id, decision_rx) = sandbox_jobs
+                .spawn_with_approval(
+                    sandbox_session,
+                    Arc::clone(&self.permission_gate),
+                    approval_req,
+                    parsed.argv.clone(),
+                    rel_cwd,
+                    Duration::from_secs(timeout_sec),
+                    MAX_SANDBOX_EXEC_OUTPUT_BYTES,
+                )
+                .await
+                .map_err(|e| ToolError::Execution(e.to_string()))?;
 
-            match decision {
-                McpApprovalDecision::Approved => {
-                    let job_id = sandbox_jobs
-                        .spawn(
-                            sandbox_session,
-                            parsed.argv.clone(),
-                            rel_cwd,
-                            std::time::Duration::from_secs(timeout_sec),
-                            MAX_SANDBOX_EXEC_OUTPUT_BYTES,
-                        )
-                        .await
-                        .map_err(|e| ToolError::Execution(e.to_string()))?;
+            match tokio::time::timeout(self.sandbox_exec_approval_wait, decision_rx).await {
+                Ok(Ok(McpApprovalDecision::Approved)) => {
                     let mut resp = String::new();
                     writeln!(
                         resp,
@@ -888,10 +929,29 @@ impl ToolRegistry {
                     .unwrap();
                     return Ok(resp);
                 }
-                McpApprovalDecision::Denied(reason) => {
+                Ok(Ok(McpApprovalDecision::Denied(reason))) => {
                     return Err(ToolError::Execution(format!(
                         "User denied sandbox_exec: {reason}"
                     )));
+                }
+                Ok(Err(_)) => {
+                    return Err(ToolError::Execution(
+                        "sandbox_exec was cancelled before approval".to_string(),
+                    ));
+                }
+                Err(_) => {
+                    let mut resp = String::new();
+                    writeln!(
+                        resp,
+                        "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
+                    )
+                    .unwrap();
+                    writeln!(
+                        resp,
+                        "Waiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                    )
+                    .unwrap();
+                    return Ok(resp);
                 }
             }
         }
@@ -901,10 +961,11 @@ impl ToolRegistry {
                 return Err(ToolError::UnknownTool(name.to_string()));
             }
             self.call_count.fetch_add(1, Ordering::Relaxed);
-            let job_id = parse_sandbox_job_id(args, "sandbox_job_status")?;
+            let (job_id, wait_dur) =
+                parse_sandbox_job_status_args(args, self.sandbox_job_status_wait)?;
 
             let (_, _, _, sandbox_jobs) = self.read_active_sandbox().await?;
-            let Some(snap) = sandbox_jobs.status(&job_id).await else {
+            let Some(snap) = sandbox_jobs.wait_status(&job_id, wait_dur).await else {
                 return Err(ToolError::Execution(format!(
                     "Unknown or evicted job id '{job_id}'"
                 )));
@@ -914,6 +975,14 @@ impl ToolRegistry {
             writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
             let elapsed_str = format_duration_compact(snap.elapsed);
             match snap.state {
+                SandboxJobState::PendingApproval => {
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={elapsed_str} (awaiting user approval in the TUI; poll again)",
+                        snap.argv
+                    )
+                    .unwrap();
+                }
                 SandboxJobState::Running => {
                     writeln!(
                         resp,
@@ -927,6 +996,19 @@ impl ToolRegistry {
                         resp,
                         "argv: {:?} | elapsed={elapsed_str} (cancelled)",
                         snap.argv
+                    )
+                    .unwrap();
+                }
+                SandboxJobState::Denied => {
+                    let reason = match snap.outcome {
+                        Some(crate::sandbox::jobs::SandboxJobOutcome::Denied(msg)) => msg,
+                        _ => "Denied by user".to_string(),
+                    };
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={elapsed_str} | error=User denied sandbox_exec: {}",
+                        snap.argv,
+                        sanitize_terminal_text(&reason)
                     )
                     .unwrap();
                 }
@@ -952,7 +1034,10 @@ impl ToolRegistry {
                             writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
                         }
                     }
-                    Some(crate::sandbox::jobs::SandboxJobOutcome::Error(msg)) => {
+                    Some(
+                        crate::sandbox::jobs::SandboxJobOutcome::Error(msg)
+                        | crate::sandbox::jobs::SandboxJobOutcome::Denied(msg),
+                    ) => {
                         writeln!(
                             resp,
                             "argv: {:?} | elapsed={elapsed_str} | error={}",
