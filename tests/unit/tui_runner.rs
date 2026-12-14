@@ -581,3 +581,74 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
     let (_, sb_b) = runtime_mgr.sandbox_cfg.as_ref().unwrap();
     assert!(sb_b.sandbox_prepare.is_empty());
 }
+
+#[tokio::test]
+async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forwards_live_decisions() {
+    use super::{build_mcp_permission_modal, dismiss_expired_permission_modal};
+    use crate::acp::protocol::PermissionOutcome;
+    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest};
+    use crate::tui::app::ActiveModal;
+    use tokio::sync::oneshot;
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+
+    let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
+    let (mcp_tx, mcp_rx) = oneshot::channel();
+    app.modal = Some(build_mcp_permission_modal(
+        "sess-1",
+        McpApprovalRequest {
+            tool_name: "sandbox_exec".into(),
+            title: "Run make test".into(),
+            preview: "make test".into(),
+        },
+        mcp_tx,
+        expired_tx.clone(),
+    ));
+
+    // Live modal is not dismissed.
+    assert!(!dismiss_expired_permission_modal(&mut app));
+    assert!(app.modal.is_some());
+
+    // Simulate HTTP client timeout / request cancellation dropping `mcp_rx`.
+    drop(mcp_rx);
+    tokio::time::timeout(std::time::Duration::from_secs(1), expired_rx.recv())
+        .await
+        .expect("expiry notification arrived")
+        .expect("expiry channel open");
+
+    assert!(dismiss_expired_permission_modal(&mut app));
+    assert!(app.modal.is_none());
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Permission request expired") && msg.contains("Run make test")
+    )));
+
+    // A live modal approved/denied before disconnect delivers its decision cleanly.
+    let (mcp_tx2, mcp_rx2) = oneshot::channel();
+    let modal2 = build_mcp_permission_modal(
+        "sess-1",
+        McpApprovalRequest {
+            tool_name: "repo_edit".into(),
+            title: "Edit src/main.rs".into(),
+            preview: "diff".into(),
+        },
+        mcp_tx2,
+        expired_tx,
+    );
+    if let ActiveModal::Permission { mut reply, .. } = modal2 {
+        reply
+            .take()
+            .unwrap()
+            .send(PermissionOutcome::Selected("allow".into()))
+            .unwrap();
+    } else {
+        panic!("expected permission modal");
+    }
+    let decision = tokio::time::timeout(std::time::Duration::from_secs(1), mcp_rx2)
+        .await
+        .expect("decision arrived")
+        .unwrap();
+    assert_eq!(decision, McpApprovalDecision::Approved);
+}

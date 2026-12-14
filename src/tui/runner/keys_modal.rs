@@ -29,6 +29,9 @@ pub(crate) async fn handle_modal_key(
     initial_mode: Option<&str>,
     sandboxes: &BTreeMap<String, SandboxConfig>,
 ) -> Option<TerminalExternalAction> {
+    if crate::tui::runner::dismiss_expired_permission_modal(app) {
+        return None;
+    }
     let mut modal = app.modal.take()?;
     let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
 

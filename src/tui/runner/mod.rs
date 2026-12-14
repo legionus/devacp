@@ -422,6 +422,7 @@ async fn event_loop(
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
     let mut sigterm = crate::util::SigtermWatcher::new();
+    let (perm_expired_tx, mut perm_expired_rx) = mpsc::unbounded_channel::<()>();
 
     loop {
         terminal.draw(|frame| {
@@ -443,6 +444,10 @@ async fn event_loop(
                 if app.is_generating {
                     app.tick = app.tick.wrapping_add(1);
                 }
+                dismiss_expired_permission_modal(app);
+            }
+            Some(()) = perm_expired_rx.recv() => {
+                dismiss_expired_permission_modal(app);
             }
             maybe_boot = boot_rx.recv() => {
                 if let Some(msg) = maybe_boot {
@@ -477,11 +482,20 @@ async fn event_loop(
             runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {
                 match runtime_ev {
                     RuntimeChannelEvent::McpApproval((mcp_req, mcp_reply)) => {
-                        app.modal = Some(build_mcp_permission_modal(
-                            &app.session_id,
-                            mcp_req,
-                            mcp_reply,
-                        ));
+                        if mcp_reply.is_closed() {
+                            push_permission_notice(
+                                app,
+                                "Permission request expired before display",
+                                &sanitize_single_line(&mcp_req.title),
+                            );
+                        } else {
+                            app.modal = Some(build_mcp_permission_modal(
+                                &app.session_id,
+                                mcp_req,
+                                mcp_reply,
+                                perm_expired_tx.clone(),
+                            ));
+                        }
                     }
                     RuntimeChannelEvent::Acp(Some(ev)) => {
                         let turn_finished = matches!(ev, AcpEvent::PromptFinished(_));
@@ -652,21 +666,67 @@ async fn handle_key_event(
     }
 }
 
+fn push_permission_notice(app: &mut AppState, prefix: &str, tool_title: &str) {
+    let msg = format!("{prefix}: {}", sanitize_single_line(tool_title));
+    if app.view == AppView::Index {
+        app.index.status_flash = Some(msg);
+    } else {
+        app.items.push(ChatItem::SystemNotice(msg));
+    }
+}
+
+/// Auto-dismiss an open `ActiveModal::Permission` whose reply receiver has been
+/// dropped (e.g., due to MCP HTTP client timeout/disconnect or job cancel).
+pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
+    let expired = matches!(
+        &app.modal,
+        Some(ActiveModal::Permission {
+            reply: Some(tx),
+            ..
+        }) if tx.is_closed()
+    );
+    if !expired {
+        return false;
+    }
+    if let Some(ActiveModal::Permission { req, .. }) = app.modal.take() {
+        let title = req
+            .tool_call
+            .title
+            .unwrap_or_else(|| "tool".to_string());
+        push_permission_notice(
+            app,
+            "Permission request expired (cancelled or timed out)",
+            &title,
+        );
+    }
+    true
+}
+
 fn build_mcp_permission_modal(
     session_id: &str,
     mcp_req: McpApprovalRequest,
-    mcp_reply: oneshot::Sender<McpApprovalDecision>,
+    mut mcp_reply: oneshot::Sender<McpApprovalDecision>,
+    expired_tx: mpsc::UnboundedSender<()>,
 ) -> ActiveModal {
     let (ui_reply_tx, ui_reply_rx) = oneshot::channel::<PermissionOutcome>();
     tokio::spawn(async move {
-        let decision = match ui_reply_rx.await {
-            Ok(PermissionOutcome::Selected(id)) if id == "allow" => McpApprovalDecision::Approved,
-            Ok(PermissionOutcome::Selected(_)) => {
-                McpApprovalDecision::Denied("Rejected by user".to_string())
+        tokio::select! {
+            res = ui_reply_rx => {
+                let decision = match res {
+                    Ok(PermissionOutcome::Selected(id)) if id == "allow" => {
+                        McpApprovalDecision::Approved
+                    }
+                    Ok(PermissionOutcome::Selected(_)) => {
+                        McpApprovalDecision::Denied("Rejected by user".to_string())
+                    }
+                    _ => McpApprovalDecision::Denied("Cancelled by user".to_string()),
+                };
+                let _ = mcp_reply.send(decision);
             }
-            _ => McpApprovalDecision::Denied("Cancelled by user".to_string()),
-        };
-        let _ = mcp_reply.send(decision);
+            _ = mcp_reply.closed() => {
+                let _ = expired_tx.send(());
+            }
+        }
     });
 
     let req = PermissionRequest {
