@@ -475,8 +475,10 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
     let backend = TestBackend::new(120, 48);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
+    let divider = row_text(terminal.backend().buffer(), 45);
     let status = row_text(terminal.backend().buffer(), 47);
-    assert!(status.contains("Ctrl+G:stop"), "got: {status}");
+    assert!(divider.contains("Ctrl+G: cancel"), "got: {divider}");
+    assert!(!status.contains("Ctrl+G:stop"), "got: {status}");
     assert!(status.contains("F2:help"), "got: {status}");
 
     app.modal = Some(ActiveModal::Help);
