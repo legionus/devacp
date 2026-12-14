@@ -315,6 +315,27 @@ pub(crate) fn prepared_qcow2_path(
     dir.join(format!("prepared-{key}.qcow2"))
 }
 
+pub(crate) fn qemu_runs_dir() -> PathBuf {
+    xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "qemu", "runs"])
+        .unwrap_or_else(|| std::env::temp_dir().join("devacp-qemu-runs"))
+}
+
+pub(crate) fn ephemeral_disk_path(env_name: &str, run_id: Uuid) -> PathBuf {
+    let safe_name: String = env_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = safe_name.trim_matches('.');
+    let prefix = if trimmed.is_empty() { "vm" } else { trimmed };
+    qemu_runs_dir().join(format!("{prefix}-{run_id}.qcow2"))
+}
+
 pub(crate) struct QemuLaunchSpec<'a> {
     pub disk_path: &'a Path,
     pub seed_iso_path: &'a Path,
@@ -704,6 +725,7 @@ fn prepare_qemu_logs(env_name: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {
 /// credentials, temporary `run_dir`, and process-exit watcher.
 pub(crate) struct QemuInstance {
     run_dir: PathBuf,
+    ephemeral_disk_path: Option<PathBuf>,
     state_dir: PathBuf,
     ssh_port: u16,
     ssh_user: String,
@@ -814,11 +836,15 @@ impl QemuInstance {
         let accel = cfg.accel.unwrap_or_default();
         check_accel_available(accel)?;
 
-        let run_dir = std::env::temp_dir().join(format!("devacp-qemu-{}", Uuid::new_v4()));
+        let run_id = Uuid::new_v4();
+        let run_dir = std::env::temp_dir().join(format!("devacp-qemu-{run_id}"));
         inspect::ensure_private_dir(&run_dir)?;
         let mut dir_guard = TempPathGuard::new(run_dir.clone());
 
-        let disk_path = run_dir.join("disk.qcow2");
+        let runs_dir = qemu_runs_dir();
+        inspect::ensure_private_dir(&runs_dir)?;
+        let disk_path = ephemeral_disk_path(env_name, run_id);
+        let mut disk_guard = TempPathGuard::new(disk_path.clone());
         let min_disk_gb = cfg.disk_size_gb.unwrap_or(DEFAULT_QEMU_DISK_SIZE_GB);
         create_qcow2_overlay(backing_disk, &disk_path, min_disk_gb).await?;
 
@@ -946,6 +972,7 @@ impl QemuInstance {
 
         let mut instance = Self {
             run_dir,
+            ephemeral_disk_path: Some(disk_path),
             state_dir,
             ssh_port,
             ssh_user,
@@ -958,6 +985,7 @@ impl QemuInstance {
             runtime_guard: None,
         };
         dir_guard.disarm();
+        disk_guard.disarm();
         instance.register_runtime(env_name, "running", repo_root, Some(GUEST_WORKDIR));
 
         let boot_timeout = cfg.bounded_infra_timeout(60, 600, 300);
@@ -1185,6 +1213,9 @@ impl QemuInstance {
             let _ = vfs.wait().await;
         }
         let _ = std::fs::remove_dir_all(&self.run_dir);
+        if let Some(disk_path) = self.ephemeral_disk_path.take() {
+            let _ = std::fs::remove_file(disk_path);
+        }
     }
 }
 
@@ -1198,6 +1229,9 @@ impl Drop for QemuInstance {
             let _ = vfs.start_kill();
         }
         let _ = std::fs::remove_dir_all(&self.run_dir);
+        if let Some(disk_path) = self.ephemeral_disk_path.take() {
+            let _ = std::fs::remove_file(disk_path);
+        }
     }
 }
 
@@ -1304,6 +1338,7 @@ async fn ensure_prepared_qcow2(
 
     let mut inst = QemuInstance {
         run_dir,
+        ephemeral_disk_path: None,
         state_dir,
         ssh_port,
         ssh_user,

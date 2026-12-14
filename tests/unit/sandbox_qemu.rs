@@ -296,3 +296,25 @@ fn prepare_cleanup_runs_inside_single_sudo_shell() {
     assert!(!script.contains("sudo -n cloud-init"));
     assert!(!script.contains("sudo -n poweroff"));
 }
+
+#[test]
+fn ephemeral_disk_path_lives_under_qemu_runs_cache_dir() {
+    let run_id = Uuid::nil();
+    let runs_dir = qemu_runs_dir();
+    if std::env::var_os("XDG_CACHE_HOME").is_some() || std::env::var_os("HOME").is_some() {
+        assert!(runs_dir.ends_with(Path::new("devacp").join("qemu").join("runs")));
+    }
+
+    let path = ephemeral_disk_path("ubuntu-vm", run_id);
+    assert_eq!(path.parent(), Some(runs_dir.as_path()));
+    assert_eq!(
+        path.file_name().and_then(|s| s.to_str()),
+        Some("ubuntu-vm-00000000-0000-0000-0000-000000000000.qcow2")
+    );
+
+    let sanitized = ephemeral_disk_path("../evil/vm", run_id);
+    assert_eq!(sanitized.parent(), Some(runs_dir.as_path()));
+    let file_name = sanitized.file_name().and_then(|s| s.to_str()).unwrap();
+    assert!(!file_name.contains('/'));
+    assert!(!file_name.starts_with('.'));
+}
