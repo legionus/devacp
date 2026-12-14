@@ -311,7 +311,7 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
     app.open_agent_picker();
     assert!(matches!(
         app.modal,
-        Some(ActiveModal::AgentPicker { selected: 1 })
+        Some(ActiveModal::AgentPicker { ref filter }) if filter.selected == 1
     ));
 
     assert!(matches!(

@@ -8,6 +8,7 @@ pub mod file_complete;
 pub mod index;
 pub mod markdown;
 pub mod pipe;
+pub mod picker_filter;
 pub mod render_pipeline;
 pub mod runner;
 pub mod slash_complete;

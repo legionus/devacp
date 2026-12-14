@@ -28,6 +28,7 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
+use crate::tui::picker_filter::PickerFilter;
 use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
@@ -210,22 +211,22 @@ pub enum ActiveModal {
         reason_input: Option<TextBuffer>,
     },
     ModePicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     ModelPicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     AgentPicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     SandboxPicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     RefsPicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     FolderPicker {
-        selected: usize,
+        filter: PickerFilter,
     },
     MemoryViewer {
         entry: MemoryEntry,
@@ -741,9 +742,10 @@ impl AppState {
     }
 
     pub fn open_folder_picker(&mut self) {
-        self.modal = Some(ActiveModal::FolderPicker {
-            selected: self.index.selected_folder,
-        });
+        let total = self.index.folder_count();
+        let mut filter = PickerFilter::new(total);
+        filter.selected = self.index.selected_folder.min(total.saturating_sub(1));
+        self.modal = Some(ActiveModal::FolderPicker { filter });
     }
 
     pub fn current_sandbox_state(&self) -> SandboxLiveState {
@@ -1490,7 +1492,9 @@ impl AppState {
             .iter()
             .position(|m| m.id == self.current_mode)
             .unwrap_or(0);
-        self.modal = Some(ActiveModal::ModePicker { selected });
+        let mut filter = PickerFilter::new(self.available_modes.len());
+        filter.selected = selected;
+        self.modal = Some(ActiveModal::ModePicker { filter });
     }
 
     pub fn open_model_picker(&mut self) {
@@ -1505,7 +1509,9 @@ impl AppState {
             .iter()
             .position(|m| m.model_id == self.current_model)
             .unwrap_or(0);
-        self.modal = Some(ActiveModal::ModelPicker { selected });
+        let mut filter = PickerFilter::new(self.available_models.len());
+        filter.selected = selected;
+        self.modal = Some(ActiveModal::ModelPicker { filter });
     }
 
     pub fn open_agent_picker(&mut self) {
@@ -1518,7 +1524,9 @@ impl AppState {
             .iter()
             .position(|a| a.name == self.agent_label)
             .unwrap_or(0);
-        self.modal = Some(ActiveModal::AgentPicker { selected });
+        let mut filter = PickerFilter::new(self.available_agents.len());
+        filter.selected = selected;
+        self.modal = Some(ActiveModal::AgentPicker { filter });
     }
 
     pub fn open_sandbox_picker(&mut self) {
@@ -1531,7 +1539,9 @@ impl AppState {
             .iter()
             .position(|s| s.name.as_deref() == self.sandbox_name.as_deref())
             .unwrap_or(0);
-        self.modal = Some(ActiveModal::SandboxPicker { selected });
+        let mut filter = PickerFilter::new(self.available_sandboxes.len());
+        filter.selected = selected;
+        self.modal = Some(ActiveModal::SandboxPicker { filter });
     }
 
     /// Open the read-only reference-repositories popup. The caller snapshots
@@ -1541,7 +1551,9 @@ impl AppState {
             self.push_notice("No reference repositories attached.".to_string());
             return;
         }
-        self.modal = Some(ActiveModal::RefsPicker { selected: 0 });
+        self.modal = Some(ActiveModal::RefsPicker {
+            filter: PickerFilter::new(self.ref_options.len()),
+        });
     }
 
     pub fn apply_session_update(&mut self, update: SessionUpdate) {

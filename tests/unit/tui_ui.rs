@@ -1432,7 +1432,10 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         },
     ];
     app.open_sandbox_picker();
-    assert!(matches!(app.modal, Some(ActiveModal::SandboxPicker { selected: 0 })));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::SandboxPicker { ref filter }) if filter.selected == 0
+    ));
 
     let backend = TestBackend::new(80, 20);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -1444,6 +1447,18 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
     assert!(rendered.contains("* (none)"));
     assert!(rendered.contains("Disable sandbox"));
     assert!(rendered.contains("  rust"));
+
+    // Activating the filter must show the overlay window even with an empty
+    // query, so keystrokes visibly go to the filter instead of shortcuts.
+    if let Some(ActiveModal::SandboxPicker { ref mut filter }) = app.modal {
+        filter.active = true;
+    }
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let rendered: String = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Filter: "), "got:\n{rendered}");
 }
 
 #[test]
@@ -1474,7 +1489,10 @@ fn refs_picker_renders_rows_and_empty_registry_notices() {
         },
     ];
     app.open_refs_picker();
-    assert!(matches!(app.modal, Some(ActiveModal::RefsPicker { selected: 0 })));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::RefsPicker { ref filter }) if filter.selected == 0
+    ));
 
     let backend = TestBackend::new(120, 20);
     let mut terminal = Terminal::new(backend).unwrap();

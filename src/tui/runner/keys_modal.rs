@@ -7,6 +7,7 @@ use crate::sessions::{
 };
 use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState, TextBuffer};
 use crate::tui::index::IndexMode;
+use crate::tui::picker_filter::PickerFilter;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
@@ -131,18 +132,21 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::ModePicker { selected } => {
+        ActiveModal::ModePicker { filter } => {
             if is_cancel {
                 return None;
             }
             let count = app.available_modes.len();
-            if handle_list_nav(key.code, selected, count) {
+            if handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                app.available_modes.get(idx).map(|m| m.name.clone())
+            }) {
                 app.modal = Some(modal);
                 return None;
             }
+            let orig_idx = filter.selected_original().unwrap_or(0);
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(mode) = app.available_modes.get(*selected).cloned()
+                    if let Some(mode) = app.available_modes.get(orig_idx).cloned()
                         && let Some(client) = runtime_mgr.ready_client()
                         && !app.session_id.is_empty()
                     {
@@ -154,18 +158,21 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::ModelPicker { selected } => {
+        ActiveModal::ModelPicker { filter } => {
             if is_cancel {
                 return None;
             }
             let count = app.available_models.len();
-            if handle_list_nav(key.code, selected, count) {
+            if handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                app.available_models.get(idx).map(|m| m.name.clone())
+            }) {
                 app.modal = Some(modal);
                 return None;
             }
+            let orig_idx = filter.selected_original().unwrap_or(0);
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(model) = app.available_models.get(*selected).cloned()
+                    if let Some(model) = app.available_models.get(orig_idx).cloned()
                         && let Some(client) = runtime_mgr.ready_client()
                         && !app.session_id.is_empty()
                     {
@@ -177,18 +184,21 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::AgentPicker { selected } => {
+        ActiveModal::AgentPicker { filter } => {
             if is_cancel {
                 return None;
             }
             let count = app.available_agents.len();
-            if handle_list_nav(key.code, selected, count) {
+            if handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                app.available_agents.get(idx).map(|a| a.name.clone())
+            }) {
                 app.modal = Some(modal);
                 return None;
             }
+            let orig_idx = filter.selected_original().unwrap_or(0);
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(agent) = app.available_agents.get(*selected).cloned() {
+                    if let Some(agent) = app.available_agents.get(orig_idx).cloned() {
                         crate::tui::runner::events::switch_agent_preset(
                             &agent.name,
                             app,
@@ -204,18 +214,21 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::SandboxPicker { selected } => {
+        ActiveModal::SandboxPicker { filter } => {
             if is_cancel {
                 return None;
             }
             let count = app.available_sandboxes.len();
-            if handle_list_nav(key.code, selected, count) {
+            if handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                app.available_sandboxes.get(idx).map(|s| s.name.clone().unwrap_or_else(|| "(none)".to_string()))
+            }) {
                 app.modal = Some(modal);
                 return None;
             }
+            let orig_idx = filter.selected_original().unwrap_or(0);
             match key.code {
                 KeyCode::Enter => {
-                    if let Some(sandbox) = app.available_sandboxes.get(*selected).cloned() {
+                    if let Some(sandbox) = app.available_sandboxes.get(orig_idx).cloned() {
                         crate::tui::runner::events::switch_sandbox_preset(
                             sandbox.name.as_deref(),
                             app,
@@ -230,31 +243,40 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::RefsPicker { selected } => {
+        ActiveModal::RefsPicker { filter } => {
             // Informational popup: navigation is allowed, but there is no
             // selection action — Esc/Enter/q close it.
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
                 return None;
             }
-            handle_list_nav(key.code, selected, app.ref_options.len());
+            let count = app.ref_options.len();
+            handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                app.ref_options.get(idx).map(|r| r.name.clone())
+            });
             app.modal = Some(modal);
         }
-        ActiveModal::FolderPicker { selected } => {
+        ActiveModal::FolderPicker { filter } => {
             if is_cancel {
                 return None;
             }
             let count = app.index.folder_count();
-            if handle_list_nav(key.code, selected, count) {
+            if handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                if idx == 0 {
+                    Some("All repositories".to_string())
+                } else {
+                    app.index.folders.get(idx - 1).map(|f| f.repo_name.clone())
+                }
+            }) {
                 app.modal = Some(modal);
                 return None;
             }
+            let orig_idx = filter.selected_original().unwrap_or(0);
             match key.code {
                 KeyCode::Enter => {
-                    let chosen = *selected;
                     switch_folder_and_runtime(
                         app,
                         runtime_mgr,
-                        chosen,
+                        orig_idx,
                         env.store,
                         logger,
                         env.sess_cfg,
@@ -520,4 +542,62 @@ fn handle_list_nav(code: KeyCode, selected: &mut usize, count: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Handle `/` filter mode and navigation for a list picker. Returns `true` when
+/// the key was consumed (filter active or navigation happened), `false` otherwise.
+fn handle_picker_filter_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    filter: &mut PickerFilter,
+    count: usize,
+    label_at: impl Fn(&AppState, usize) -> Option<String>,
+) -> bool {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+
+    // `/` toggles filter mode: pressing it while filtering clears the query
+    // and exits filter mode (restoring the full list).
+    if key.code == KeyCode::Char('/') && plain {
+        if filter.active {
+            filter.clear(count);
+        } else {
+            filter.active = true;
+        }
+        return true;
+    }
+
+    // While filtering, typed chars go to the query; Up/Down/j/k navigate the
+    // filtered list and Backspace edits the query. Enter/Esc stay special and
+    // are handled by the caller.
+    if filter.active {
+        match key.code {
+            KeyCode::Char(c) if plain => {
+                filter.push_char(c, count, &|idx| label_at(app, idx));
+                return true;
+            }
+            KeyCode::Backspace => {
+                // Deleting the last character exits filter mode and restores
+                // the full list.
+                if filter.query.is_empty() {
+                    filter.clear(count);
+                } else {
+                    filter.pop_char(count, &|idx| label_at(app, idx));
+                }
+                return true;
+            }
+            KeyCode::Up | KeyCode::Char('k') if plain => {
+                filter.prev();
+                return true;
+            }
+            KeyCode::Down | KeyCode::Char('j') if plain => {
+                filter.next();
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    // Otherwise fall back to plain list navigation.
+    handle_list_nav(key.code, &mut filter.selected, count)
 }

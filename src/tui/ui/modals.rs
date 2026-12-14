@@ -92,11 +92,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
                 .split(inner);
 
-            let title = req
-                .tool_call
-                .title
-                .as_deref()
-                .unwrap_or("Tool execution");
+            let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
             let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
 
             let mut info_lines = vec![
@@ -205,11 +201,13 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 frame.render_widget(List::new(list_items), chunks[1]);
             }
         }
-        ActiveModal::ModePicker { selected } => {
+        ActiveModal::ModePicker { filter } => {
             let rows: Vec<String> = app
                 .available_modes
                 .iter()
-                .map(|m| {
+                .enumerate()
+                .filter(|(i, _)| filter.matches.contains(i))
+                .map(|(_, m)| {
                     let mark = if m.id == app.current_mode { "*" } else { " " };
                     let desc = m.description.as_deref().unwrap_or("");
                     format!("{mark} {} — {}", m.name, desc)
@@ -220,19 +218,23 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (55, 45),
-                    title: " Select Mode (Enter=apply, Esc=close) ",
+                    title: " Select Mode (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_mode.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 theme,
             );
         }
-        ActiveModal::ModelPicker { selected } => {
+        ActiveModal::ModelPicker { filter } => {
             let rows: Vec<String> = app
                 .available_models
                 .iter()
-                .map(|m| {
+                .enumerate()
+                .filter(|(i, _)| filter.matches.contains(i))
+                .map(|(_, m)| {
                     let mark = if m.model_id == app.current_model {
                         "*"
                     } else {
@@ -246,15 +248,17 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (60, 60),
-                    title: " Select Model (Enter=apply, Esc=close) ",
+                    title: " Select Model (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_model.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 theme,
             );
         }
-        ActiveModal::AgentPicker { selected } => {
+        ActiveModal::AgentPicker { filter } => {
             let popup = centered_rect(60, 50, area);
             // Content width inside the panel: two columns are consumed by the
             // accent bar and its spacer (see `render_panel`).
@@ -266,24 +270,27 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
+            // The selected *original* index, derived from the filter mapping.
+            let sel_orig = filter.selected_original().unwrap_or(0);
             let rows: Vec<Row> = app
                 .available_agents
                 .iter()
                 .enumerate()
-                .map(|(i, a)| {
+                .filter(|(i, _)| filter.matches.contains(i))
+                .map(|(orig_i, a)| {
                     // Cell styles are applied over the row style during
                     // rendering, so the selected row must use the selection
                     // foreground for its cells to stay readable on the accent
                     // background.
-                    let selected = i == *selected;
-                    let name_style = if selected {
+                    let is_sel = orig_i == sel_orig;
+                    let name_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_mode.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
                         fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
                     };
-                    let desc_style = if selected {
+                    let desc_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color()).bg(theme.modal_mode.color())
                     } else {
                         fg_style(theme.agent_text.color())
@@ -291,8 +298,10 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     let mark = if a.name == app.agent_label { "*" } else { " " };
                     Row::new(vec![
                         // Right-align the name column via cell-level alignment.
-                        Cell::from(Line::from(format!("{mark} {}", a.name)).alignment(Alignment::Right))
-                            .style(name_style),
+                        Cell::from(
+                            Line::from(format!("{mark} {}", a.name)).alignment(Alignment::Right),
+                        )
+                        .style(name_style),
                         Cell::from(a.description.as_deref().unwrap_or(&a.command_summary))
                             .style(desc_style),
                     ])
@@ -303,16 +312,18 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (60, 50),
-                    title: " Select Agent (Enter=switch, Esc=close) ",
+                    title: " Select Agent (/=filter, Enter=switch, Esc=close) ",
                     accent: theme.modal_mode.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
                 theme,
             );
         }
-        ActiveModal::SandboxPicker { selected } => {
+        ActiveModal::SandboxPicker { filter } => {
             let popup = centered_rect(60, 50, area);
             // Content width inside the panel: two columns are consumed by the
             // accent bar and its spacer (see `render_panel`).
@@ -324,24 +335,27 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
+            // The selected *original* index, derived from the filter mapping.
+            let sel_orig = filter.selected_original().unwrap_or(0);
             let rows: Vec<Row> = app
                 .available_sandboxes
                 .iter()
                 .enumerate()
-                .map(|(i, s)| {
+                .filter(|(i, _)| filter.matches.contains(i))
+                .map(|(orig_i, s)| {
                     // Cell styles are applied over the row style during
                     // rendering, so the selected row must use the selection
                     // foreground for its cells to stay readable on the accent
                     // background.
-                    let selected = i == *selected;
-                    let name_style = if selected {
+                    let is_sel = orig_i == sel_orig;
+                    let name_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_model.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
                         fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
                     };
-                    let desc_style = if selected {
+                    let desc_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
                     } else {
                         fg_style(theme.agent_text.color())
@@ -354,8 +368,10 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     let label = s.name.as_deref().unwrap_or("(none)");
                     Row::new(vec![
                         // Right-align the name column via cell-level alignment.
-                        Cell::from(Line::from(format!("{mark} {label}")).alignment(Alignment::Right))
-                            .style(name_style),
+                        Cell::from(
+                            Line::from(format!("{mark} {label}")).alignment(Alignment::Right),
+                        )
+                        .style(name_style),
                         Cell::from(s.description.as_deref().unwrap_or("")).style(desc_style),
                     ])
                 })
@@ -365,16 +381,18 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (60, 50),
-                    title: " Select Sandbox (Enter=switch, Esc=close) ",
+                    title: " Select Sandbox (/=filter, Enter=switch, Esc=close) ",
                     accent: theme.modal_model.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
                 theme,
             );
         }
-        ActiveModal::RefsPicker { selected } => {
+        ActiveModal::RefsPicker { filter } => {
             let popup = centered_rect(70, 50, area);
             // Content width inside the panel: two columns are consumed by the
             // accent bar and its spacer (see `render_panel`).
@@ -386,24 +404,27 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
+            // The selected *original* index, derived from the filter mapping.
+            let sel_orig = filter.selected_original().unwrap_or(0);
             let rows: Vec<Row> = app
                 .ref_options
                 .iter()
                 .enumerate()
-                .map(|(i, r)| {
+                .filter(|(i, _)| filter.matches.contains(i))
+                .map(|(orig_i, r)| {
                     // Cell styles are applied over the row style during
                     // rendering, so the selected row must use the selection
                     // foreground for its cells to stay readable on the accent
                     // background.
-                    let selected = i == *selected;
-                    let name_style = if selected {
+                    let is_sel = orig_i == sel_orig;
+                    let name_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_model.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
                         fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
                     };
-                    let desc_style = if selected {
+                    let desc_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
                     } else {
                         fg_style(theme.agent_text.color())
@@ -428,29 +449,50 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (70, 50),
-                    title: " Reference Repositories (read-only, Esc=close) ",
+                    title: " Reference Repositories (/=filter, read-only, Esc=close) ",
                     accent: theme.modal_model.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
                 theme,
             );
         }
-        ActiveModal::FolderPicker { selected } => {
+        ActiveModal::FolderPicker { filter } => {
             let is_mem = app.index.mode == IndexMode::Memories;
             let total: usize = app
                 .index
                 .folders
                 .iter()
-                .map(|f| if is_mem { f.memory_count } else { f.session_count })
+                .map(|f| {
+                    if is_mem {
+                        f.memory_count
+                    } else {
+                        f.session_count
+                    }
+                })
                 .sum();
-            let mut rows = vec![format!(
-                "{} All repositories ({total})",
-                if app.index.selected_folder == 0 { "*" } else { " " }
-            )];
+            // The selected *original* index, derived from the filter mapping.
+            let _sel_orig = filter.selected_original().unwrap_or(0);
+            let mut rows: Vec<String> = Vec::new();
+            if filter.matches.contains(&0) {
+                rows.push(format!(
+                    "{} All repositories ({total})",
+                    if app.index.selected_folder == 0 {
+                        "*"
+                    } else {
+                        " "
+                    }
+                ));
+            }
             for (i, folder) in app.index.folders.iter().enumerate() {
-                let mark = if app.index.selected_folder == i + 1 {
+                let orig_idx = i + 1;
+                if !filter.matches.contains(&orig_idx) {
+                    continue;
+                }
+                let mark = if app.index.selected_folder == orig_idx {
                     "*"
                 } else {
                     " "
@@ -470,9 +512,11 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 area,
                 PickerSpec {
                     size_pct: (65, 60),
-                    title: " Change Repository Folder (Enter=select, Esc=close) ",
+                    title: " Change Repository Folder (/=filter, Enter=select, Esc=close) ",
                     accent: theme.modal_mode.color(),
-                    selected: *selected,
+                    selected: filter.selected,
+                    filter_active: filter.active,
+                    filter_query: &filter.query,
                 },
                 rows,
                 theme,
@@ -585,60 +629,93 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
-            // Full-screen help: a floating panel would blend into the
-            // bg_panel-colored index sidebar, so cover the whole screen.
-            let popup = area;
-            let help_color = theme.modal_help.color();
-            let help_key = app
-                .keybindings
-                .help
-                .primary_label()
-                .unwrap_or_else(|| "Enter".to_string());
-            let cancel_key = app
-                .keybindings
-                .cancel
-                .primary_label()
-                .unwrap_or_else(|| "Esc".to_string());
-            let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
-            let inner = render_panel(frame, popup, theme, &title, help_color);
+    // Full-screen help: a floating panel would blend into the
+    // bg_panel-colored index sidebar, so cover the whole screen.
+    let popup = area;
+    let help_color = theme.modal_help.color();
+    let help_key = app
+        .keybindings
+        .help
+        .primary_label()
+        .unwrap_or_else(|| "Enter".to_string());
+    let cancel_key = app
+        .keybindings
+        .cancel
+        .primary_label()
+        .unwrap_or_else(|| "Esc".to_string());
+    let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
+    let inner = render_panel(frame, popup, theme, &title, help_color);
 
-            let kb = &app.keybindings;
-            let scroll_label = format!(
-                "{} / {} / Wheel",
-                kb.scroll_up.display_joined(),
-                kb.scroll_down.display_joined()
-            );
-            let history_label = format!(
-                "{} / {}",
-                kb.history_prev.display_joined(),
-                kb.history_next.display_joined()
-            );
+    let kb = &app.keybindings;
+    let scroll_label = format!(
+        "{} / {} / Wheel",
+        kb.scroll_up.display_joined(),
+        kb.scroll_down.display_joined()
+    );
+    let history_label = format!(
+        "{} / {}",
+        kb.history_prev.display_joined(),
+        kb.history_next.display_joined()
+    );
 
-            // Build a list of sections, each with a title and rows. Each section
-            // is rendered as a two-column table (key/command on the left, description
-            // on the right). The whole content scrolls vertically if it exceeds the panel.
-            let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    // Build a list of sections, each with a title and rows. Each section
+    // is rendered as a two-column table (key/command on the left, description
+    // on the right). The whole content scrolls vertically if it exceeds the panel.
+    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
 
-            if app.view == AppView::Index {
-                sections.push((
-                    "Sessions & Memories Index Keybindings (mutt-style):".to_string(),
-                    vec![
-                        ("j/k, Up/Down, g/G".to_string(), "Move cursor (PgUp/PgDn to page)".to_string()),
-                        ("1 / 2 / M".to_string(), "Switch view: Sessions / Memories / Toggle".to_string()),
-                        ("Enter".to_string(), "Open session or memory / switch folder".to_string()),
-                        ("m / n / e / f".to_string(), "New session or memory / Edit memory / Fork session".to_string()),
-                        ("T".to_string(), "Edit tags on selected session or memory".to_string()),
-                        ("d / u / $".to_string(), "Mark delete / unmark / expunge marked".to_string()),
-                        ("l or /".to_string(), "Filter (~a ~r ~m ~t ~k ~s ~b, free text)".to_string()),
-                        ("o".to_string(), "Cycle sort order".to_string()),
-                        ("c / Tab / b".to_string(), "Change folder / focus sidebar / toggle sidebar".to_string()),
-                        (format!("a / {}", kb.agent_picker.display_joined()), "Switch ACP agent preset".to_string()),
-                        (kb.sessions_index.display_joined(), "Return to active chat session".to_string()),
-                        (kb.quit_or_cancel.display_joined(), "Quit devacp".to_string()),
-                    ],
-                ));
-            } else {
-                sections.push((
+    if app.view == AppView::Index {
+        sections.push((
+            "Sessions & Memories Index Keybindings (mutt-style):".to_string(),
+            vec![
+                (
+                    "j/k, Up/Down, g/G".to_string(),
+                    "Move cursor (PgUp/PgDn to page)".to_string(),
+                ),
+                (
+                    "1 / 2 / M".to_string(),
+                    "Switch view: Sessions / Memories / Toggle".to_string(),
+                ),
+                (
+                    "Enter".to_string(),
+                    "Open session or memory / switch folder".to_string(),
+                ),
+                (
+                    "m / n / e / f".to_string(),
+                    "New session or memory / Edit memory / Fork session".to_string(),
+                ),
+                (
+                    "T".to_string(),
+                    "Edit tags on selected session or memory".to_string(),
+                ),
+                (
+                    "d / u / $".to_string(),
+                    "Mark delete / unmark / expunge marked".to_string(),
+                ),
+                (
+                    "l or /".to_string(),
+                    "Filter (~a ~r ~m ~t ~k ~s ~b, free text)".to_string(),
+                ),
+                ("o".to_string(), "Cycle sort order".to_string()),
+                (
+                    "c / Tab / b".to_string(),
+                    "Change folder / focus sidebar / toggle sidebar".to_string(),
+                ),
+                (
+                    format!("a / {}", kb.agent_picker.display_joined()),
+                    "Switch ACP agent preset".to_string(),
+                ),
+                (
+                    kb.sessions_index.display_joined(),
+                    "Return to active chat session".to_string(),
+                ),
+                (
+                    kb.quit_or_cancel.display_joined(),
+                    "Quit devacp".to_string(),
+                ),
+            ],
+        ));
+    } else {
+        sections.push((
                     "Keybindings:".to_string(),
                     vec![
                         (kb.help.display_joined(), "Toggle this help popup".to_string()),
@@ -652,7 +729,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                         (kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle".to_string()),
                         (history_label, "Navigate prompt input history".to_string()),
                         (scroll_label, "Scroll transcript".to_string()),
-                        (format!("{} / {}", kb.mode_picker.display_joined(), kb.model_picker.display_joined()), "Open mode / model selector".to_string()),
+                        (format!("{} / {}", kb.mode_picker.display_joined(), kb.model_picker.display_joined()), "Open mode / model selector (/ filters inside)".to_string()),
                         (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
                         (kb.refs_picker.display_joined(), "Show reference repositories popup".to_string()),
                         (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
@@ -663,188 +740,227 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     ],
                 ));
 
-                sections.push((
-                    "Local Slash Commands:".to_string(),
-                    vec![
-                        ("/help".to_string(), "Show this help".to_string()),
-                        ("/agent [name]".to_string(), "Switch ACP agent (or open picker)".to_string()),
-                        ("/mode /model [id]".to_string(), "Switch mode or model (or open picker)".to_string()),
-                        ("/thoughts".to_string(), "Toggle reasoning block visibility".to_string()),
-                        ("/message_format [f]".to_string(), "Set message rendering ('markdown' or 'raw')".to_string()),
-                        ("/repo".to_string(), "Show current git repo summary".to_string()),
-                        ("/refs".to_string(), "List attached reference repositories".to_string()),
-                        ("/diff | /brief | /shell".to_string(), "View git diff, edit task-brief, or open sandbox shell".to_string()),
-                        ("/rollback [force]".to_string(), "Revert working tree to last checkpoint".to_string()),
-                        ("/permissions [reset|remove <N>]".to_string(), "Inspect or revoke MCP permission rules".to_string()),
-                        ("/title <text>".to_string(), "Set title for current session".to_string()),
-                        ("/tag [+|-tag ...]".to_string(), "Show or update tags for current session".to_string()),
-                        ("/fork".to_string(), "Branch current session into a child thread".to_string()),
-                        ("/sessions /memory".to_string(), "Switch to Sessions or Memories Index".to_string()),
-                        ("/copy [code]".to_string(), "Copy last reply (or its last code block)".to_string()),
-                        ("/clear | /quit".to_string(), "Clear chat transcript or exit devacp".to_string()),
-                    ],
-                ));
-            }
+        sections.push((
+            "Local Slash Commands:".to_string(),
+            vec![
+                ("/help".to_string(), "Show this help".to_string()),
+                (
+                    "/agent [name]".to_string(),
+                    "Switch ACP agent (or open picker)".to_string(),
+                ),
+                (
+                    "/mode /model [id]".to_string(),
+                    "Switch mode or model (or open picker)".to_string(),
+                ),
+                (
+                    "/thoughts".to_string(),
+                    "Toggle reasoning block visibility".to_string(),
+                ),
+                (
+                    "/message_format [f]".to_string(),
+                    "Set message rendering ('markdown' or 'raw')".to_string(),
+                ),
+                (
+                    "/repo".to_string(),
+                    "Show current git repo summary".to_string(),
+                ),
+                (
+                    "/refs".to_string(),
+                    "List attached reference repositories".to_string(),
+                ),
+                (
+                    "/diff | /brief | /shell".to_string(),
+                    "View git diff, edit task-brief, or open sandbox shell".to_string(),
+                ),
+                (
+                    "/rollback [force]".to_string(),
+                    "Revert working tree to last checkpoint".to_string(),
+                ),
+                (
+                    "/permissions [reset|remove <N>]".to_string(),
+                    "Inspect or revoke MCP permission rules".to_string(),
+                ),
+                (
+                    "/title <text>".to_string(),
+                    "Set title for current session".to_string(),
+                ),
+                (
+                    "/tag [+|-tag ...]".to_string(),
+                    "Show or update tags for current session".to_string(),
+                ),
+                (
+                    "/fork".to_string(),
+                    "Branch current session into a child thread".to_string(),
+                ),
+                (
+                    "/sessions /memory".to_string(),
+                    "Switch to Sessions or Memories Index".to_string(),
+                ),
+                (
+                    "/copy [code]".to_string(),
+                    "Copy last reply (or its last code block)".to_string(),
+                ),
+                (
+                    "/clear | /quit".to_string(),
+                    "Clear chat transcript or exit devacp".to_string(),
+                ),
+            ],
+        ));
+    }
 
-            if !app.available_commands.is_empty() {
-                let agent_cmds: Vec<(String, String)> = app
-                    .available_commands
-                    .iter()
-                    .take(10)
-                    .map(|cmd| (format!("/{}", cmd.name), cmd.description.clone()))
-                    .collect();
-                sections.push((
-                    "Agent Slash Commands (forwarded to ACP agent):".to_string(),
-                    agent_cmds,
-                ));
-            }
+    if !app.available_commands.is_empty() {
+        let agent_cmds: Vec<(String, String)> = app
+            .available_commands
+            .iter()
+            .take(10)
+            .map(|cmd| (format!("/{}", cmd.name), cmd.description.clone()))
+            .collect();
+        sections.push((
+            "Agent Slash Commands (forwarded to ACP agent):".to_string(),
+            agent_cmds,
+        ));
+    }
 
-            // Pre-wrap every entry into (key_lines, desc_lines) so long
-            // descriptions wrap onto additional lines instead of being
-            // truncated by the table cell. `Table` renders each content line
-            // of a cell on its own row, so joining wrapped lines with '\n'
-            // and setting `Row::height` gives real word wrapping.
-            type WrappedEntry = (Vec<String>, Vec<String>);
-            let mut sections_wrapped: Vec<(String, usize, Vec<WrappedEntry>)> =
-                Vec::with_capacity(sections.len());
-            for (title, rows) in &sections {
-                // Column widths depend on the longest key in this section, so
-                // compute them before wrapping: the description column gets
-                // everything left after the key column, its 2-column gap, and
-                // a small safety margin. Wrapping at a guessed width would
-                // desync from the actual table columns and truncate text.
-                let key_col_width = rows
-                    .iter()
-                    .map(|(key, _)| display_width(key))
-                    .max()
-                    .unwrap_or(0)
-                    .min(inner.width.saturating_sub(12) as usize);
-                let desc_col_width = inner
-                    .width
-                    .saturating_sub(key_col_width as u16 + 4)
-                    .max(8) as usize;
-                let wrapped_rows: Vec<WrappedEntry> = rows
-                    .iter()
-                    .map(|(key, desc)| {
-                        (
-                            wrap_plain_lines(key, key_col_width.max(8)),
-                            wrap_plain_lines(desc, desc_col_width),
-                        )
-                    })
-                    .collect();
-                let rendered_key_col = wrapped_rows
-                    .iter()
-                    .flat_map(|(k, _)| k.iter())
-                    .map(|l| display_width(l))
-                    .max()
-                    .unwrap_or(0)
-                    .min(inner.width.saturating_sub(12) as usize);
-                sections_wrapped.push((title.clone(), rendered_key_col, wrapped_rows));
-            }
+    // Pre-wrap every entry into (key_lines, desc_lines) so long
+    // descriptions wrap onto additional lines instead of being
+    // truncated by the table cell. `Table` renders each content line
+    // of a cell on its own row, so joining wrapped lines with '\n'
+    // and setting `Row::height` gives real word wrapping.
+    type WrappedEntry = (Vec<String>, Vec<String>);
+    let mut sections_wrapped: Vec<(String, usize, Vec<WrappedEntry>)> =
+        Vec::with_capacity(sections.len());
+    for (title, rows) in &sections {
+        // Column widths depend on the longest key in this section, so
+        // compute them before wrapping: the description column gets
+        // everything left after the key column, its 2-column gap, and
+        // a small safety margin. Wrapping at a guessed width would
+        // desync from the actual table columns and truncate text.
+        let key_col_width = rows
+            .iter()
+            .map(|(key, _)| display_width(key))
+            .max()
+            .unwrap_or(0)
+            .min(inner.width.saturating_sub(12) as usize);
+        let desc_col_width = inner.width.saturating_sub(key_col_width as u16 + 4).max(8) as usize;
+        let wrapped_rows: Vec<WrappedEntry> = rows
+            .iter()
+            .map(|(key, desc)| {
+                (
+                    wrap_plain_lines(key, key_col_width.max(8)),
+                    wrap_plain_lines(desc, desc_col_width),
+                )
+            })
+            .collect();
+        let rendered_key_col = wrapped_rows
+            .iter()
+            .flat_map(|(k, _)| k.iter())
+            .map(|l| display_width(l))
+            .max()
+            .unwrap_or(0)
+            .min(inner.width.saturating_sub(12) as usize);
+        sections_wrapped.push((title.clone(), rendered_key_col, wrapped_rows));
+    }
 
-            if inner.height > 0 {
-                // Total content height in terminal lines: title + one line per
-                // wrapped row line (max of key/desc line counts) + blank separators.
-                let total_lines: usize = sections_wrapped
+    if inner.height > 0 {
+        // Total content height in terminal lines: title + one line per
+        // wrapped row line (max of key/desc line counts) + blank separators.
+        let total_lines: usize = sections_wrapped
+            .iter()
+            .map(|(_, _, rows)| {
+                1 + rows
                     .iter()
-                    .map(|(_, _, rows)| {
-                        1 + rows
-                            .iter()
-                            .map(|(k, d)| k.len().max(d.len()).max(1))
-                            .sum::<usize>()
-                    })
+                    .map(|(k, d)| k.len().max(d.len()).max(1))
                     .sum::<usize>()
-                    .saturating_add(sections_wrapped.len().saturating_sub(1));
+            })
+            .sum::<usize>()
+            .saturating_add(sections_wrapped.len().saturating_sub(1));
 
-                // Clamp the scroll offset to the rendered content height so the
-                // End key (usize::MAX sentinel) lands on the last line.
-                let max_scroll = total_lines.saturating_sub(inner.height as usize);
-                let scroll_y = app.help_scroll.offset.min(max_scroll);
-                let view_end = scroll_y.saturating_add(inner.height as usize);
+        // Clamp the scroll offset to the rendered content height so the
+        // End key (usize::MAX sentinel) lands on the last line.
+        let max_scroll = total_lines.saturating_sub(inner.height as usize);
+        let scroll_y = app.help_scroll.offset.min(max_scroll);
+        let view_end = scroll_y.saturating_add(inner.height as usize);
 
-                // Render each section sequentially in document coordinates (`doc_y`),
-                // clipping against `[scroll_y, view_end)` so scrolling moves across
-                // sections as one continuous document.
-                let mut doc_y = 0usize;
-                for (idx, (section_title, key_col_width, rows)) in
-                    sections_wrapped.iter().enumerate()
-                {
-                    if idx > 0 {
-                        doc_y += 1;
-                    }
-
-                    if doc_y >= scroll_y && doc_y < view_end {
-                        let title_rect = Rect {
-                            x: inner.x,
-                            y: inner.y + (doc_y - scroll_y) as u16,
-                            width: inner.width,
-                            height: 1,
-                        };
-                        frame.render_widget(
-                            Paragraph::new(Line::from(Span::styled(
-                                section_title.clone(),
-                                fg_style(help_color).add_modifier(Modifier::BOLD),
-                            ))),
-                            title_rect,
-                        );
-                    }
-                    doc_y += 1;
-
-                    let mut table_start_y: Option<u16> = None;
-                    let mut table_height = 0u16;
-                    let mut table_rows: Vec<Row> = Vec::new();
-                    for (key_lines, desc_lines) in rows {
-                        let full_h = key_lines.len().max(desc_lines.len()).max(1);
-                        let row_start = doc_y;
-                        let row_end = doc_y + full_h;
-                        doc_y = row_end;
-
-                        let vis_start = row_start.max(scroll_y);
-                        let vis_end = row_end.min(view_end);
-                        if vis_start >= vis_end {
-                            continue;
-                        }
-
-                        if table_start_y.is_none() {
-                            table_start_y = Some(inner.y + (vis_start - scroll_y) as u16);
-                        }
-                        let skip_top = vis_start - row_start;
-                        let take_len = vis_end - vis_start;
-                        let key_slice = key_lines
-                            .get(skip_top..(skip_top + take_len).min(key_lines.len()))
-                            .unwrap_or(&[])
-                            .join("\n");
-                        let desc_slice = desc_lines
-                            .get(skip_top..(skip_top + take_len).min(desc_lines.len()))
-                            .unwrap_or(&[])
-                            .join("\n");
-                        let vis_h = take_len as u16;
-                        table_height += vis_h;
-                        table_rows.push(
-                            Row::new(vec![Cell::from(key_slice), Cell::from(desc_slice)])
-                                .height(vis_h),
-                        );
-                    }
-
-                    if let Some(start_y) = table_start_y {
-                        let table_rect = Rect {
-                            x: inner.x,
-                            y: start_y,
-                            width: inner.width,
-                            height: table_height,
-                        };
-                        let table = Table::new(
-                            table_rows,
-                            [
-                                Constraint::Length(*key_col_width as u16 + 2),
-                                Constraint::Min(0),
-                            ],
-                        )
-                        .column_spacing(2);
-                        frame.render_widget(table, table_rect);
-                    }
-                }
+        // Render each section sequentially in document coordinates (`doc_y`),
+        // clipping against `[scroll_y, view_end)` so scrolling moves across
+        // sections as one continuous document.
+        let mut doc_y = 0usize;
+        for (idx, (section_title, key_col_width, rows)) in sections_wrapped.iter().enumerate() {
+            if idx > 0 {
+                doc_y += 1;
             }
+
+            if doc_y >= scroll_y && doc_y < view_end {
+                let title_rect = Rect {
+                    x: inner.x,
+                    y: inner.y + (doc_y - scroll_y) as u16,
+                    width: inner.width,
+                    height: 1,
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        section_title.clone(),
+                        fg_style(help_color).add_modifier(Modifier::BOLD),
+                    ))),
+                    title_rect,
+                );
+            }
+            doc_y += 1;
+
+            let mut table_start_y: Option<u16> = None;
+            let mut table_height = 0u16;
+            let mut table_rows: Vec<Row> = Vec::new();
+            for (key_lines, desc_lines) in rows {
+                let full_h = key_lines.len().max(desc_lines.len()).max(1);
+                let row_start = doc_y;
+                let row_end = doc_y + full_h;
+                doc_y = row_end;
+
+                let vis_start = row_start.max(scroll_y);
+                let vis_end = row_end.min(view_end);
+                if vis_start >= vis_end {
+                    continue;
+                }
+
+                if table_start_y.is_none() {
+                    table_start_y = Some(inner.y + (vis_start - scroll_y) as u16);
+                }
+                let skip_top = vis_start - row_start;
+                let take_len = vis_end - vis_start;
+                let key_slice = key_lines
+                    .get(skip_top..(skip_top + take_len).min(key_lines.len()))
+                    .unwrap_or(&[])
+                    .join("\n");
+                let desc_slice = desc_lines
+                    .get(skip_top..(skip_top + take_len).min(desc_lines.len()))
+                    .unwrap_or(&[])
+                    .join("\n");
+                let vis_h = take_len as u16;
+                table_height += vis_h;
+                table_rows.push(
+                    Row::new(vec![Cell::from(key_slice), Cell::from(desc_slice)]).height(vis_h),
+                );
+            }
+
+            if let Some(start_y) = table_start_y {
+                let table_rect = Rect {
+                    x: inner.x,
+                    y: start_y,
+                    width: inner.width,
+                    height: table_height,
+                };
+                let table = Table::new(
+                    table_rows,
+                    [
+                        Constraint::Length(*key_col_width as u16 + 2),
+                        Constraint::Min(0),
+                    ],
+                )
+                .column_spacing(2);
+                frame.render_widget(table, table_rect);
+            }
+        }
+    }
 }
 
 fn render_memory_editor(
@@ -892,9 +1008,27 @@ fn render_memory_editor(
 
     let mut cursor_pos: Option<(u16, u16)> = None;
     let fields = [
-        (0usize, "Key:   ", &ed.key, MemoryEditorField::Key, "e.g. build-quirks"),
-        (1usize, "Title: ", &ed.title, MemoryEditorField::Title, "short summary"),
-        (2usize, "Tags:  ", &ed.tags, MemoryEditorField::Tags, "comma-separated"),
+        (
+            0usize,
+            "Key:   ",
+            &ed.key,
+            MemoryEditorField::Key,
+            "e.g. build-quirks",
+        ),
+        (
+            1usize,
+            "Title: ",
+            &ed.title,
+            MemoryEditorField::Title,
+            "short summary",
+        ),
+        (
+            2usize,
+            "Tags:  ",
+            &ed.tags,
+            MemoryEditorField::Tags,
+            "comma-separated",
+        ),
     ];
     for (row_idx, label, buf, field_id, placeholder) in fields {
         if let Some(pos) = render_editor_field_row(
@@ -935,8 +1069,7 @@ fn render_memory_editor(
     let scroll_y = cy.saturating_sub(content_area.height.saturating_sub(1) as usize);
     if ed.content.text.is_empty() && ed.focus != MemoryEditorField::Content {
         frame.render_widget(
-            Paragraph::new("(Markdown note content)")
-                .style(fg_style(theme.system_text.color())),
+            Paragraph::new("(Markdown note content)").style(fg_style(theme.system_text.color())),
             content_area,
         );
     } else {
@@ -948,8 +1081,7 @@ fn render_memory_editor(
             content_area,
         );
     }
-    if ed.focus == MemoryEditorField::Content && content_area.width > 0 && content_area.height > 0
-    {
+    if ed.focus == MemoryEditorField::Content && content_area.width > 0 && content_area.height > 0 {
         let cur_x = content_area.x + (cx as u16).min(content_area.width.saturating_sub(1));
         let cur_y = content_area.y
             + (cy.saturating_sub(scroll_y) as u16).min(content_area.height.saturating_sub(1));
@@ -1025,6 +1157,43 @@ struct PickerSpec<'a> {
     title: &'a str,
     accent: Color,
     selected: usize,
+    /// Whether `/` filter mode is active; when true a small overlay window in
+    /// the bottom-right corner shows the live query.
+    filter_active: bool,
+    filter_query: &'a str,
+}
+
+/// Render the picker's filter overlay: a small one-line window anchored to the
+/// bottom-right corner of the picker panel, drawn on top of it. It is shown as
+/// soon as `/` activates filter mode (even with an empty query) so the user
+/// always gets feedback that keystrokes go to the filter instead of shortcuts.
+fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, theme: &Theme) {
+    if !spec.filter_active || popup.width < 6 || popup.height < 2 {
+        return;
+    }
+    // Yellow marker column first, then the filter text in white.
+    let text = format!(" Filter: {}", spec.filter_query);
+    // One border column on each side plus the text and the marker column.
+    let width = (text.chars().count() as u16 + 3).min(popup.width);
+    let height = 1.min(popup.height);
+    let overlay = Rect {
+        x: popup.right().saturating_sub(width),
+        y: popup.bottom().saturating_sub(height),
+        width,
+        height,
+    };
+    frame.render_widget(Clear, overlay);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" ", Style::default().bg(Color::Yellow)),
+            Span::styled(
+                truncate_chars(&text, width.saturating_sub(1) as usize),
+                fg_style(Color::White).add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .style(Style::default().bg(theme.bg_popup.color())),
+        overlay,
+    );
 }
 
 fn render_picker_modal(
@@ -1060,7 +1229,9 @@ fn render_picker_list(
     // Scroll the list so the selected row stays visible (same windowing as
     // the slash popup): rows above the viewport are skipped, and once the
     // selection passes the bottom edge the window follows it down.
-    let scroll = spec.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let scroll = spec
+        .selected
+        .saturating_sub(inner.height.saturating_sub(1) as usize);
     let visible: Vec<ListItem> = list_items
         .into_iter()
         .enumerate()
@@ -1081,6 +1252,7 @@ fn render_picker_list(
         })
         .collect();
     frame.render_widget(List::new(visible), inner);
+    render_filter_overlay(frame, popup, spec, theme);
 }
 
 /// Render a picker modal backed by a real [`Table`] with the given column
@@ -1104,7 +1276,9 @@ fn render_picker_table(
     // the list picker): rows above the viewport are skipped, and once the
     // selection passes the bottom edge the window follows it down. Callers
     // bake the selection highlight into the cell styles of the selected row.
-    let scroll = spec.selected.saturating_sub(inner.height.saturating_sub(1) as usize);
+    let scroll = spec
+        .selected
+        .saturating_sub(inner.height.saturating_sub(1) as usize);
     let table_rows: Vec<Row> = rows
         .into_iter()
         .skip(scroll)
@@ -1112,4 +1286,5 @@ fn render_picker_table(
         .collect();
     let table = Table::new(table_rows, widths).column_spacing(2);
     frame.render_widget(table, inner);
+    render_filter_overlay(frame, popup, spec, theme);
 }
