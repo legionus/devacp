@@ -2,11 +2,12 @@
 
 use crate::config::{MemoryConfig, SessionsConfig};
 use crate::sandbox::SandboxConfig;
+use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
     parse_tag_list, unix_now, validate_memory_key,
 };
-use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState};
+use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState, TextBuffer};
 use crate::tui::index::IndexMode;
 use crate::tui::runner::actions::{apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
@@ -40,23 +41,45 @@ pub(crate) async fn handle_modal_key(
             req,
             reply,
             selected,
+            reason_input,
         } => {
             let tool_title = req
                 .tool_call
                 .title
                 .clone()
                 .unwrap_or_else(|| "tool".to_string());
-            if is_cancel {
-                if let Some(log) = logger.as_mut() {
-                    let _ = log.append(&SessionRecord::PermissionDecision {
-                        ts: unix_now(),
+            if let Some(buf) = reason_input {
+                if is_cancel {
+                    *reason_input = None;
+                    app.modal = Some(modal);
+                    return None;
+                }
+                if key.code == KeyCode::Enter {
+                    let clean = sanitize_single_line(&buf.text);
+                    let opt_id = if clean.is_empty() {
+                        "deny".to_string()
+                    } else {
+                        format!("deny:{clean}")
+                    };
+                    submit_permission_outcome(
+                        reply,
+                        logger,
                         tool_title,
-                        outcome: "cancelled".to_string(),
-                    });
+                        crate::acp::protocol::PermissionOutcome::Selected(opt_id),
+                    );
+                    return None;
                 }
-                if let Some(tx) = reply.take() {
-                    let _ = tx.send(crate::acp::protocol::PermissionOutcome::Cancelled);
-                }
+                let _ = edit_single_line_buffer(buf, key);
+                app.modal = Some(modal);
+                return None;
+            }
+            if is_cancel {
+                submit_permission_outcome(
+                    reply,
+                    logger,
+                    tool_title,
+                    crate::acp::protocol::PermissionOutcome::Cancelled,
+                );
                 return None;
             }
             let count = req.options.len();
@@ -67,46 +90,46 @@ pub(crate) async fn handle_modal_key(
             match key.code {
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let idx = (c as usize) - ('1' as usize);
-                    if let Some(opt) = req.options.get(idx) {
-                        if let Some(log) = logger.as_mut() {
-                            let _ = log.append(&SessionRecord::PermissionDecision {
-                                ts: unix_now(),
-                                tool_title,
-                                outcome: opt.option_id.clone(),
-                            });
-                        }
-                        if let Some(tx) = reply.take() {
-                            let _ = tx.send(crate::acp::protocol::PermissionOutcome::Selected(
-                                opt.option_id.clone(),
-                            ));
+                    if let Some(opt_id) = req.options.get(idx).map(|o| o.option_id.clone()) {
+                        if !activate_permission_option(
+                            opt_id,
+                            reply,
+                            reason_input,
+                            logger,
+                            tool_title,
+                        ) {
+                            app.modal = Some(modal);
                         }
                     } else {
                         app.modal = Some(modal);
                     }
                 }
+                KeyCode::Char('r')
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT)
+                        && req.options.iter().any(|o| o.option_id == "deny_reason") =>
+                {
+                    *reason_input = Some(TextBuffer::new(String::new()));
+                    app.modal = Some(modal);
+                }
                 KeyCode::Enter => {
-                    let outcome = req
-                        .options
-                        .get(*selected)
-                        .map(|o| {
-                            crate::acp::protocol::PermissionOutcome::Selected(o.option_id.clone())
-                        })
-                        .unwrap_or(crate::acp::protocol::PermissionOutcome::Cancelled);
-                    if let Some(log) = logger.as_mut() {
-                        let outcome_label = match &outcome {
-                            crate::acp::protocol::PermissionOutcome::Selected(id) => id.clone(),
-                            crate::acp::protocol::PermissionOutcome::Cancelled => {
-                                "cancelled".to_string()
-                            }
-                        };
-                        let _ = log.append(&SessionRecord::PermissionDecision {
-                            ts: unix_now(),
+                    if let Some(opt_id) = req.options.get(*selected).map(|o| o.option_id.clone()) {
+                        if !activate_permission_option(
+                            opt_id,
+                            reply,
+                            reason_input,
+                            logger,
                             tool_title,
-                            outcome: outcome_label,
-                        });
-                    }
-                    if let Some(tx) = reply.take() {
-                        let _ = tx.send(outcome);
+                        ) {
+                            app.modal = Some(modal);
+                        }
+                    } else {
+                        submit_permission_outcome(
+                            reply,
+                            logger,
+                            tool_title,
+                            crate::acp::protocol::PermissionOutcome::Cancelled,
+                        );
                     }
                 }
                 _ => {
@@ -441,6 +464,87 @@ fn save_memory_from_editor(
         let _ = store.delete_memory(&ed.repo_root, orig);
     }
     Ok(saved)
+}
+
+fn submit_permission_outcome(
+    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::protocol::PermissionOutcome>>,
+    logger: &mut Option<SessionLogger>,
+    tool_title: String,
+    outcome: crate::acp::protocol::PermissionOutcome,
+) {
+    if let Some(log) = logger.as_mut() {
+        let outcome_label = match &outcome {
+            crate::acp::protocol::PermissionOutcome::Selected(id) => id.clone(),
+            crate::acp::protocol::PermissionOutcome::Cancelled => "cancelled".to_string(),
+        };
+        let _ = log.append(&SessionRecord::PermissionDecision {
+            ts: unix_now(),
+            tool_title,
+            outcome: outcome_label,
+        });
+    }
+    if let Some(tx) = reply.take() {
+        let _ = tx.send(outcome);
+    }
+}
+
+/// Returns `true` when the modal finished and should close, or `false` when it
+/// transitioned into inline rejection-reason input mode.
+fn activate_permission_option(
+    option_id: String,
+    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::protocol::PermissionOutcome>>,
+    reason_input: &mut Option<TextBuffer>,
+    logger: &mut Option<SessionLogger>,
+    tool_title: String,
+) -> bool {
+    if option_id == "deny_reason" {
+        *reason_input = Some(TextBuffer::new(String::new()));
+        return false;
+    }
+    submit_permission_outcome(
+        reply,
+        logger,
+        tool_title,
+        crate::acp::protocol::PermissionOutcome::Selected(option_id),
+    );
+    true
+}
+
+fn edit_single_line_buffer(buf: &mut TextBuffer, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Left => {
+            buf.move_left();
+            true
+        }
+        KeyCode::Right => {
+            buf.move_right();
+            true
+        }
+        KeyCode::Home => {
+            buf.move_home();
+            true
+        }
+        KeyCode::End => {
+            buf.move_end();
+            true
+        }
+        KeyCode::Backspace => {
+            buf.backspace();
+            true
+        }
+        KeyCode::Delete => {
+            buf.delete_char();
+            true
+        }
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            buf.insert_char(c);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Navigate a list selection with arrow keys or j/k.

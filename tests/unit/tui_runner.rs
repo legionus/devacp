@@ -93,7 +93,10 @@ fn test_runtime_and_app(
         store_ctx,
         Arc::new(RefRepoRegistry::default()),
         None,
-        ProjectRuntimeDefaults::default(),
+        ProjectRuntimeDefaults {
+            base_sandbox_allow_commands: Vec::new(),
+            ..Default::default()
+        },
         None,
         boot_tx,
         pipe_tx,
@@ -375,11 +378,15 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         Arc::new(RefRepoRegistry::default()),
     )));
     let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    let mcp_policy = Arc::new(std::sync::RwLock::new(
+        crate::mcp::gate::McpPermissionPolicy::default(),
+    ));
 
     let preserved = PreservedRepoInfra {
         mcp_server: None,
         mcp_approval_rx,
         approval_tx,
+        mcp_policy,
         checkpoints: Arc::clone(&checkpoints),
         sandbox: Arc::clone(&sandbox),
         sandbox_state: None,
@@ -454,7 +461,10 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         None,
         Arc::new(RefRepoRegistry::default()),
         None,
-        ProjectRuntimeDefaults::default(),
+        ProjectRuntimeDefaults {
+            base_sandbox_allow_commands: Vec::new(),
+            ..Default::default()
+        },
         None,
         boot_tx2,
         pipe_tx2,
@@ -566,6 +576,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
         cli_sandbox: None,
         base_refs: BTreeMap::new(),
         cli_refs: Vec::new(),
+        base_sandbox_allow_commands: Vec::new(),
     };
 
     runtime_mgr.apply_project_for_repo(&repo_a, &mut app).await;
@@ -587,14 +598,18 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
 async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forwards_live_decisions() {
     use super::{build_mcp_permission_modal, dismiss_expired_permission_modal};
     use crate::acp::protocol::PermissionOutcome;
-    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpApprovalTarget};
+    use crate::mcp::gate::{
+        McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
+    };
     use crate::tui::app::ActiveModal;
+    use std::sync::RwLock;
     use tokio::sync::oneshot;
 
     let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
         test_runtime_and_app(MessageFormat::Markdown);
     app.view = AppView::Chat;
 
+    let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
     let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
     let (mcp_tx, mcp_rx) = oneshot::channel();
     app.modal = Some(build_mcp_permission_modal(
@@ -606,6 +621,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
             target: McpApprovalTarget::Generic,
         },
         mcp_tx,
+        Arc::clone(&policy),
         expired_tx.clone(),
     ));
 
@@ -638,6 +654,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
             target: McpApprovalTarget::Generic,
         },
         mcp_tx2,
+        policy,
         expired_tx,
     );
     if let ActiveModal::Permission { mut reply, .. } = modal2 {
@@ -654,4 +671,240 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
         .expect("decision arrived")
         .unwrap();
     assert_eq!(decision, McpApprovalDecision::Approved);
+}
+
+#[tokio::test]
+async fn mcp_permission_modal_builds_context_options_records_session_rules_and_handles_reason() {
+    use super::build_mcp_permission_modal;
+    use super::keys_modal::handle_modal_key;
+    use crate::acp::protocol::PermissionOutcome;
+    use crate::config::McpAccessMode;
+    use crate::mcp::gate::{
+        McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
+    };
+    use crate::sandbox::SandboxDriverKind;
+    use crate::tui::app::ActiveModal;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::sync::RwLock;
+    use tokio::sync::oneshot;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
+    let (expired_tx, _expired_rx) = mpsc::unbounded_channel();
+
+    // 1. Direct non-shell command in Podman offers once, exact, prefix, all-in-sandbox, deny, deny_reason.
+    let (tx1, rx1) = oneshot::channel();
+    let modal1 = build_mcp_permission_modal(
+        "s1",
+        McpApprovalRequest {
+            tool_name: "sandbox_exec".into(),
+            title: "Run cargo test".into(),
+            preview: "cargo test --locked".into(),
+            target: McpApprovalTarget::SandboxExec {
+                sandbox_name: "fedora".into(),
+                driver: SandboxDriverKind::Podman,
+                rel_cwd: ".".into(),
+                argv: vec!["cargo".into(), "test".into(), "--locked".into()],
+            },
+        },
+        tx1,
+        Arc::clone(&policy),
+        expired_tx.clone(),
+    );
+    let ActiveModal::Permission {
+        req: req1,
+        reply: Some(reply1),
+        ..
+    } = modal1
+    else {
+        panic!("expected permission modal");
+    };
+    let ids1: Vec<&str> = req1.options.iter().map(|o| o.option_id.as_str()).collect();
+    assert_eq!(
+        ids1,
+        vec![
+            "allow",
+            "allow_exact",
+            "allow_prefix",
+            "allow_sandbox_all",
+            "deny",
+            "deny_reason",
+        ]
+    );
+    // Select `allow_prefix` and confirm subsequent `cargo test foo` is pre-approved.
+    reply1
+        .send(PermissionOutcome::Selected("allow_prefix".into()))
+        .unwrap();
+    assert_eq!(rx1.await.unwrap(), McpApprovalDecision::Approved);
+    assert!(
+        policy
+            .read()
+            .unwrap()
+            .check(&McpApprovalTarget::SandboxExec {
+                sandbox_name: "fedora".into(),
+                driver: SandboxDriverKind::Podman,
+                rel_cwd: "sub".into(),
+                argv: vec!["cargo".into(), "test".into(), "foo".into()],
+            })
+            .is_some()
+    );
+
+    // 2. Shell command on Local driver omits both prefix and allow_sandbox_all.
+    let (tx2, _rx2) = oneshot::channel();
+    let modal2 = build_mcp_permission_modal(
+        "s1",
+        McpApprovalRequest {
+            tool_name: "sandbox_exec".into(),
+            title: "Run sh".into(),
+            preview: "make".into(),
+            target: McpApprovalTarget::SandboxExec {
+                sandbox_name: "host".into(),
+                driver: SandboxDriverKind::Local,
+                rel_cwd: ".".into(),
+                argv: vec!["/bin/sh".into(), "-c".into(), "make".into()],
+            },
+        },
+        tx2,
+        Arc::clone(&policy),
+        expired_tx.clone(),
+    );
+    let ActiveModal::Permission { req: req2, .. } = modal2 else {
+        panic!("expected permission modal");
+    };
+    let ids2: Vec<&str> = req2.options.iter().map(|o| o.option_id.as_str()).collect();
+    assert_eq!(ids2, vec!["allow", "allow_exact", "deny", "deny_reason"]);
+
+    // 3. Single-file RepoEdit offers per-file + all repo edits + reject-with-reason.
+    let (tx3, _rx3) = oneshot::channel();
+    let modal3 = build_mcp_permission_modal(
+        "s1",
+        McpApprovalRequest {
+            tool_name: "repo_edit".into(),
+            title: "Edit src/lib.rs".into(),
+            preview: "diff".into(),
+            target: McpApprovalTarget::RepoEdit {
+                rel_paths: vec!["src/lib.rs".into()],
+            },
+        },
+        tx3,
+        Arc::clone(&policy),
+        expired_tx.clone(),
+    );
+    let ActiveModal::Permission { req: req3, .. } = modal3 else {
+        panic!("expected permission modal");
+    };
+    let ids3: Vec<&str> = req3.options.iter().map(|o| o.option_id.as_str()).collect();
+    assert_eq!(
+        ids3,
+        vec![
+            "allow",
+            "allow_file",
+            "allow_edit_all",
+            "deny",
+            "deny_reason",
+        ]
+    );
+
+    // 4. Reject with reason via key handler (`r` -> Esc back -> `r` -> type -> Enter).
+    let (tx4, rx4) = oneshot::channel();
+    app.mcp_access = McpAccessMode::Edit;
+    app.modal = Some(build_mcp_permission_modal(
+        "s1",
+        McpApprovalRequest {
+            tool_name: "sandbox_exec".into(),
+            title: "Run gcc".into(),
+            preview: "gcc".into(),
+            target: McpApprovalTarget::Generic,
+        },
+        tx4,
+        policy,
+        expired_tx,
+    ));
+    use std::collections::BTreeMap;
+    let sandboxes = BTreeMap::new();
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Char('r')),
+        &store,
+        &mut logger,
+        &SessionsConfig::default(),
+        &MemoryConfig::default(),
+        None,
+        &sandboxes,
+    )
+    .await;
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Permission {
+            reason_input: Some(_),
+            ..
+        })
+    ));
+    // Esc inside reason mode goes back to option list without closing modal.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Esc),
+        &store,
+        &mut logger,
+        &SessionsConfig::default(),
+        &MemoryConfig::default(),
+        None,
+        &sandboxes,
+    )
+    .await;
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Permission {
+            reason_input: None,
+            ..
+        })
+    ));
+
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Char('r')),
+        &store,
+        &mut logger,
+        &SessionsConfig::default(),
+        &MemoryConfig::default(),
+        None,
+        &sandboxes,
+    )
+    .await;
+    for ch in "use clang".chars() {
+        handle_modal_key(
+            &mut app,
+            &mut runtime_mgr,
+            key(KeyCode::Char(ch)),
+            &store,
+            &mut logger,
+            &SessionsConfig::default(),
+            &MemoryConfig::default(),
+            None,
+            &sandboxes,
+        )
+        .await;
+    }
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Enter),
+        &store,
+        &mut logger,
+        &SessionsConfig::default(),
+        &MemoryConfig::default(),
+        None,
+        &sandboxes,
+    )
+    .await;
+    assert!(app.modal.is_none());
+    assert_eq!(
+        rx4.await.unwrap(),
+        McpApprovalDecision::Denied("use clang".into())
+    );
 }

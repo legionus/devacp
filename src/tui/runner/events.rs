@@ -131,6 +131,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
                 req,
                 reply: Some(reply),
                 selected: 0,
+                reason_input: None,
             });
         }
         AcpEvent::PromptFinished(res) => {

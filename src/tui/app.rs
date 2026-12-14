@@ -193,6 +193,7 @@ pub enum ActiveModal {
         req: PermissionRequest,
         reply: Option<oneshot::Sender<PermissionOutcome>>,
         selected: usize,
+        reason_input: Option<TextBuffer>,
     },
     ModePicker {
         selected: usize,

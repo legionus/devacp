@@ -1118,23 +1118,37 @@ fn render_text_viewer_modal(
 fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
     let Some(modal) = &app.modal else { return };
+    let mut modal_cursor: Option<(u16, u16)> = None;
     match modal {
-        ActiveModal::Permission { req, selected, .. } => {
+        ActiveModal::Permission {
+            req,
+            selected,
+            reason_input,
+            ..
+        } => {
             let has_multiline_preview = matches!(
                 req.tool_call.raw_input.as_ref(),
                 Some(serde_json::Value::String(s)) if s.contains('\n')
             );
-            let popup = centered_rect(76, if has_multiline_preview { 72 } else { 55 }, area);
+            let popup = centered_rect(76, if has_multiline_preview { 76 } else { 58 }, area);
             let perm_color = theme.modal_permission.color();
-            let inner = render_panel(
-                frame,
-                popup,
-                theme,
-                " Permission Request ",
-                perm_color,
-            );
+            let is_mcp = req
+                .tool_call
+                .kind
+                .as_deref()
+                .is_some_and(|k| k.starts_with("mcp:"));
+            let modal_title = if is_mcp {
+                " MCP Permission Request "
+            } else {
+                " ACP Permission Request "
+            };
+            let inner = render_panel(frame, popup, theme, modal_title, perm_color);
 
-            let opts_height = (req.options.len() as u16).clamp(2, 6);
+            let opts_height = if reason_input.is_some() {
+                3
+            } else {
+                (req.options.len() as u16).clamp(2, 7)
+            };
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
@@ -1194,33 +1208,64 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 }
             }
             info_lines.push(Line::default());
-            info_lines.push(Line::from(Span::styled(
-                "Choose with Up/Down + Enter (or 1..9, Esc=cancel):",
-                fg_style(theme.system_text.color()),
-            )));
+            if reason_input.is_some() {
+                info_lines.push(Line::from(Span::styled(
+                    "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):",
+                    fg_style(theme.system_text.color()),
+                )));
+            } else {
+                let hint = if req.options.iter().any(|o| o.option_id == "deny_reason") {
+                    "Choose with Up/Down + Enter (or 1..9, r=reject with reason, Esc=cancel):"
+                } else {
+                    "Choose with Up/Down + Enter (or 1..9, Esc=cancel):"
+                };
+                info_lines.push(Line::from(Span::styled(
+                    hint,
+                    fg_style(theme.system_text.color()),
+                )));
+            }
 
             let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
             frame.render_widget(info, chunks[0]);
 
-            let list_items: Vec<ListItem> = req
-                .options
-                .iter()
-                .enumerate()
-                .skip(selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
-                .take(chunks[1].height as usize)
-                .map(|(i, opt)| {
-                    let prefix = if i == *selected { "▶ " } else { "  " };
-                    let style = if i == *selected {
-                        fg_style(theme.modal_selected_fg.color())
-                            .bg(perm_color)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.user_text.color())
-                    };
-                    ListItem::new(format!("{prefix}{}. {}", i + 1, opt.name)).style(style)
-                })
-                .collect();
-            frame.render_widget(List::new(list_items), chunks[1]);
+            if let Some(buf) = reason_input {
+                let prompt_lines = vec![
+                    Line::from(Span::styled(
+                        "Reason:",
+                        fg_style(perm_color).add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(vec![
+                        Span::styled("> ", fg_style(perm_color).add_modifier(Modifier::BOLD)),
+                        Span::styled(buf.text.clone(), fg_style(theme.user_text.color())),
+                    ]),
+                ];
+                frame.render_widget(Paragraph::new(prompt_lines), chunks[1]);
+                let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
+                let max_x = chunks[1].x + chunks[1].width.saturating_sub(1);
+                let cx = (chunks[1].x + 2 + display_width(&before_cursor) as u16).min(max_x);
+                let cy = (chunks[1].y + 1).min(chunks[1].y + chunks[1].height.saturating_sub(1));
+                modal_cursor = Some((cx, cy));
+            } else {
+                let list_items: Vec<ListItem> = req
+                    .options
+                    .iter()
+                    .enumerate()
+                    .skip(selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
+                    .take(chunks[1].height as usize)
+                    .map(|(i, opt)| {
+                        let prefix = if i == *selected { "▶ " } else { "  " };
+                        let style = if i == *selected {
+                            fg_style(theme.modal_selected_fg.color())
+                                .bg(perm_color)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            fg_style(theme.user_text.color())
+                        };
+                        ListItem::new(format!("{prefix}{}. {}", i + 1, opt.name)).style(style)
+                    })
+                    .collect();
+                frame.render_widget(List::new(list_items), chunks[1]);
+            }
         }
         ActiveModal::ModePicker { selected } => {
             let rows: Vec<String> = app
@@ -1787,6 +1832,10 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 }
             }
         }
+    }
+    if let Some(pos) = modal_cursor {
+        frame.set_cursor_position(pos);
+        app.cursor_pos = Some(pos);
     }
 }
 

@@ -1527,6 +1527,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         },
         reply: None,
         selected: 0,
+        reason_input: None,
     });
 
     let backend = TestBackend::new(90, 24);
@@ -1536,11 +1537,25 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect();
     let full = lines.join("\n");
+    assert!(full.contains("MCP Permission Request"), "got:\n{full}");
     assert!(full.contains("sandbox: fedora (podman)"), "got:\n{full}");
     assert!(full.contains("shell: /bin/sh -c"), "got:\n{full}");
     assert!(lines.iter().any(|l| l.contains("make -j4")), "got:\n{full}");
     assert!(lines.iter().any(|l| l.contains("cargo test")), "got:\n{full}");
     assert!(full.contains("1. Allow once"), "got:\n{full}");
+
+    // Inline rejection-reason mode renders the input box and places the cursor.
+    if let Some(ActiveModal::Permission { reason_input, .. }) = &mut app.modal {
+        *reason_input = Some(crate::tui::app::TextBuffer::new("use clang".into()));
+    }
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full_reason = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full_reason.contains("Reason:"), "got:\n{full_reason}");
+    assert!(full_reason.contains("> use clang"), "got:\n{full_reason}");
+    assert!(app.cursor_pos.is_some());
 }
 
 #[test]

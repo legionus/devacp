@@ -465,6 +465,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         cli_sandbox: args.common.sandbox,
         base_refs: cfg.refs,
         cli_refs,
+        base_sandbox_allow_commands: cfg.sandbox_allow_commands,
     };
     let ui_cfg = TuiUiConfig {
         keybindings: cfg.keybindings,

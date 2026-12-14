@@ -5,13 +5,14 @@ use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
     AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
-    ProjectConfig, resolve_refs_for_repo, resolve_sandbox_for_repo,
+    ProjectConfig, resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo,
+    resolve_sandbox_for_repo,
 };
 use crate::sandbox::{
     ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SharedSandbox,
     new_shared_sandbox,
 };
-use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope};
+use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope, McpPermissionPolicy};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoConfig, RefRepoRegistry};
@@ -43,12 +44,14 @@ pub(crate) struct RepoRuntime {
     pub(crate) sandbox: SharedSandbox,
     pub(crate) sandbox_state: Option<AtomicSandboxState>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
+    pub(crate) mcp_policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
 }
 
 pub(crate) struct PreservedRepoInfra {
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
     pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
+    pub(crate) mcp_policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) sandbox: SharedSandbox,
     pub(crate) sandbox_state: Option<AtomicSandboxState>,
@@ -126,6 +129,7 @@ pub struct ProjectRuntimeDefaults {
     pub cli_sandbox: Option<String>,
     pub base_refs: BTreeMap<String, RefRepoConfig>,
     pub cli_refs: Vec<(String, PathBuf)>,
+    pub base_sandbox_allow_commands: Vec<Vec<String>>,
 }
 
 pub(crate) struct RuntimeManager {
@@ -140,6 +144,7 @@ pub(crate) struct RuntimeManager {
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
     pub(crate) project_defaults: ProjectRuntimeDefaults,
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
@@ -166,6 +171,7 @@ impl RuntimeManager {
         pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
         sandbox_err_tx: mpsc::UnboundedSender<String>,
     ) -> Self {
+        let sandbox_allow_commands = project_defaults.base_sandbox_allow_commands.clone();
         Self {
             state: RuntimeState::Idle,
             generation: 0,
@@ -178,6 +184,7 @@ impl RuntimeManager {
             store_ctx,
             refs,
             sandbox_cfg,
+            sandbox_allow_commands,
             project_defaults,
             config_path,
             boot_tx,
@@ -266,6 +273,13 @@ impl RuntimeManager {
     pub(crate) fn ready_client(&self) -> Option<Arc<AcpClient>> {
         match &self.state {
             RuntimeState::Ready(rt) => Some(Arc::clone(&rt.client)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_mcp_policy(&self) -> Option<Arc<std::sync::RwLock<McpPermissionPolicy>>> {
+        match &self.state {
+            RuntimeState::Ready(rt) => Some(Arc::clone(&rt.mcp_policy)),
             _ => None,
         }
     }
@@ -403,6 +417,7 @@ impl RuntimeManager {
             mcp_server: rt.mcp_server,
             mcp_approval_rx: rt.mcp_approval_rx,
             approval_tx: rt.approval_tx,
+            mcp_policy: rt.mcp_policy,
             checkpoints: rt.checkpoints,
             sandbox: rt.sandbox,
             sandbox_state: rt.sandbox_state,
@@ -487,6 +502,11 @@ impl RuntimeManager {
                     }
                 }
             }
+            self.sandbox_allow_commands = resolve_sandbox_allow_commands_for_repo(
+                &self.project_defaults.base_sandbox_allow_commands,
+                &self.project_defaults.projects,
+                Some(repo),
+            );
             self.sync_cockpit_status(app).await;
         }
     }
@@ -538,6 +558,7 @@ impl RuntimeManager {
             ..Default::default()
         };
         let sandbox_cfg = self.sandbox_cfg.clone();
+        let sandbox_allow_commands = self.sandbox_allow_commands.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
         let sandbox_err_tx = self.sandbox_err_tx.clone();
@@ -553,6 +574,7 @@ impl RuntimeManager {
                 advertise_url.as_deref(),
                 tool_ctx,
                 sandbox_cfg,
+                sandbox_allow_commands,
                 sandbox_err_tx,
                 config_path.as_deref(),
                 preserved,
@@ -603,43 +625,71 @@ pub(crate) async fn boot_repo_runtime(
     mcp_advertise_url: Option<&str>,
     mut tool_ctx: McpToolContext,
     sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    sandbox_allow_commands: Vec<Vec<String>>,
     sandbox_err_tx: mpsc::UnboundedSender<String>,
     config_path: Option<&std::path::Path>,
     preserved: Option<PreservedRepoInfra>,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
     let repo_arc = Arc::new(repo.clone());
-    let (existing_mcp, mcp_approval_rx, approval_tx, checkpoints, sandbox, sandbox_state) =
-        match preserved {
-            Some(p) => (
+    let (
+        existing_mcp,
+        mcp_approval_rx,
+        approval_tx,
+        mcp_policy,
+        checkpoints,
+        sandbox,
+        sandbox_state,
+    ) = match preserved {
+        Some(p) => {
+            if let Ok(mut guard) = p.mcp_policy.write() {
+                guard.set_configured_prefixes(sandbox_allow_commands);
+            }
+            (
                 p.mcp_server,
                 p.mcp_approval_rx,
                 p.approval_tx,
+                p.mcp_policy,
                 p.checkpoints,
                 p.sandbox,
                 p.sandbox_state,
-            ),
-            None => {
-                let checkpoints =
-                    Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-                let active = sandbox_cfg.map(|(sandbox_name, cfg)| {
-                    let mut active = ActiveSandbox::new(
-                        sandbox_name,
-                        cfg,
-                        Arc::clone(&repo_arc),
-                        Arc::clone(&tool_ctx.refs),
-                    );
-                    if tool_ctx.access_mode == McpAccessMode::Edit {
-                        active.spawn_eager_start(Some(sandbox_err_tx));
-                    }
-                    active
-                });
-                let state = active.as_ref().map(|a| a.live_state.clone());
-                let sandbox = new_shared_sandbox(active);
-                let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-                (None, mcp_approval_rx, approval_tx, checkpoints, sandbox, state)
-            }
-        };
-    tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::new(approval_tx.clone()));
+            )
+        }
+        None => {
+            let checkpoints =
+                Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+            let active = sandbox_cfg.map(|(sandbox_name, cfg)| {
+                let mut active = ActiveSandbox::new(
+                    sandbox_name,
+                    cfg,
+                    Arc::clone(&repo_arc),
+                    Arc::clone(&tool_ctx.refs),
+                );
+                if tool_ctx.access_mode == McpAccessMode::Edit {
+                    active.spawn_eager_start(Some(sandbox_err_tx));
+                }
+                active
+            });
+            let state = active.as_ref().map(|a| a.live_state.clone());
+            let sandbox = new_shared_sandbox(active);
+            let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+            let mcp_policy = Arc::new(std::sync::RwLock::new(McpPermissionPolicy::new(
+                sandbox_allow_commands,
+            )));
+            (
+                None,
+                mcp_approval_rx,
+                approval_tx,
+                mcp_policy,
+                checkpoints,
+                sandbox,
+                state,
+            )
+        }
+    };
+    tool_ctx.permission_gate = Arc::new(ChannelPermissionGate::with_policy(
+        approval_tx.clone(),
+        Arc::clone(&mcp_policy),
+    ));
     tool_ctx.checkpoints = Some(Arc::clone(&checkpoints));
     tool_ctx.sandbox = Arc::clone(&sandbox);
 
@@ -674,6 +724,7 @@ pub(crate) async fn boot_repo_runtime(
         sandbox,
         sandbox_state,
         approval_tx,
+        mcp_policy,
     })
 }
 

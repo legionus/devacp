@@ -139,7 +139,6 @@ pub fn validate_sandbox_allow_commands(prefixes: &[Vec<String>], context: &str) 
 
 /// Suggest a safe non-shell command prefix for session-scoped prefix approval.
 /// Returns `None` when the command invokes a shell/wrapper/interpreter.
-#[allow(dead_code)]
 pub fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>> {
     let first = argv.first()?;
     if first.trim().is_empty() || is_shell_or_interpreter_bin(first) {
@@ -188,7 +187,6 @@ pub fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>> {
     Some(vec![first.clone()])
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionPermissionRule {
     SandboxExact {
@@ -259,7 +257,6 @@ pub struct McpPermissionPolicy {
     session_rules: Vec<SessionPermissionRule>,
 }
 
-#[allow(dead_code)]
 impl McpPermissionPolicy {
     pub fn new(configured_sandbox_prefixes: Vec<Vec<String>>) -> Self {
         Self {
@@ -272,10 +269,12 @@ impl McpPermissionPolicy {
         self.configured_sandbox_prefixes = prefixes;
     }
 
+#[allow(dead_code)]
     pub fn configured_prefixes(&self) -> &[Vec<String>] {
         &self.configured_sandbox_prefixes
     }
 
+    #[allow(dead_code)]
     pub fn session_rules(&self) -> &[SessionPermissionRule] {
         &self.session_rules
     }
@@ -286,12 +285,14 @@ impl McpPermissionPolicy {
         }
     }
 
+    #[allow(dead_code)]
     pub fn clear_session_rules(&mut self) -> usize {
         let count = self.session_rules.len();
         self.session_rules.clear();
         count
     }
 
+    #[allow(dead_code)]
     pub fn remove_session_rule(&mut self, one_based_index: usize) -> Option<SessionPermissionRule> {
         let idx = one_based_index.checked_sub(1)?;
         if idx < self.session_rules.len() {
@@ -419,6 +420,7 @@ pub struct ChannelPermissionGate {
 }
 
 impl ChannelPermissionGate {
+    #[cfg(test)]
     pub fn new(tx: mpsc::UnboundedSender<McpApprovalEnvelope>) -> Self {
         Self::with_policy(tx, Arc::new(RwLock::new(McpPermissionPolicy::default())))
     }

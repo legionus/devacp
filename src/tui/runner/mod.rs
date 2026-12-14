@@ -15,11 +15,14 @@ use crate::acp::protocol::{
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
 };
-use crate::sandbox::SandboxConfig;
-use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest};
+use crate::mcp::gate::{
+    McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
+    SessionPermissionRule, format_argv_inline, suggest_safe_command_prefix,
+};
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::sandbox::{SandboxConfig, SandboxDriverKind};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
@@ -27,6 +30,7 @@ use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::index::AppView;
 use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
+use crate::util::truncate_chars;
 
 pub(crate) use actions::build_agent_catalog;
 pub use runtime::ProjectRuntimeDefaults;
@@ -489,12 +493,25 @@ async fn event_loop(
                                 &sanitize_single_line(&mcp_req.title),
                             );
                         } else {
-                            app.modal = Some(build_mcp_permission_modal(
-                                &app.session_id,
-                                mcp_req,
-                                mcp_reply,
-                                perm_expired_tx.clone(),
-                            ));
+                            let policy = runtime_mgr.active_mcp_policy().unwrap_or_else(|| {
+                                Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default()))
+                            });
+                            let pre_approved = policy
+                                .read()
+                                .ok()
+                                .and_then(|p| p.check(&mcp_req.target))
+                                .is_some();
+                            if pre_approved {
+                                let _ = mcp_reply.send(McpApprovalDecision::Approved);
+                            } else {
+                                app.modal = Some(build_mcp_permission_modal(
+                                    &app.session_id,
+                                    mcp_req,
+                                    mcp_reply,
+                                    policy,
+                                    perm_expired_tx.clone(),
+                                ));
+                            }
                         }
                     }
                     RuntimeChannelEvent::Acp(Some(ev)) => {
@@ -702,12 +719,127 @@ pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
     true
 }
 
+fn build_mcp_permission_options(
+    target: &McpApprovalTarget,
+) -> (Vec<PermissionOption>, Vec<(String, SessionPermissionRule)>) {
+    let mut options = vec![PermissionOption {
+        option_id: "allow".to_string(),
+        name: "Allow once".to_string(),
+        kind: Some("allow_once".to_string()),
+    }];
+    let mut rules: Vec<(String, SessionPermissionRule)> = Vec::new();
+
+    match target {
+        McpApprovalTarget::SandboxExec {
+            sandbox_name,
+            driver,
+            rel_cwd,
+            argv,
+        } => {
+            let exact_label = truncate_chars(&sanitize_single_line(&format_argv_inline(argv)), 44);
+            options.push(PermissionOption {
+                option_id: "allow_exact".to_string(),
+                name: format!("Allow exact command for session ({exact_label})"),
+                kind: Some("allow_always".to_string()),
+            });
+            rules.push((
+                "allow_exact".to_string(),
+                SessionPermissionRule::SandboxExact {
+                    sandbox_name: sandbox_name.clone(),
+                    driver: *driver,
+                    rel_cwd: rel_cwd.clone(),
+                    argv: argv.clone(),
+                },
+            ));
+
+            if let Some(prefix) = suggest_safe_command_prefix(argv) {
+                let prefix_label =
+                    truncate_chars(&sanitize_single_line(&format_argv_inline(&prefix)), 36);
+                options.push(PermissionOption {
+                    option_id: "allow_prefix".to_string(),
+                    name: format!(
+                        "Allow '{} *' in '{}' for session",
+                        prefix_label,
+                        sanitize_single_line(sandbox_name)
+                    ),
+                    kind: Some("allow_always".to_string()),
+                });
+                rules.push((
+                    "allow_prefix".to_string(),
+                    SessionPermissionRule::SandboxPrefix {
+                        sandbox_name: sandbox_name.clone(),
+                        driver: *driver,
+                        prefix,
+                    },
+                ));
+            }
+
+            if *driver != SandboxDriverKind::Local {
+                options.push(PermissionOption {
+                    option_id: "allow_sandbox_all".to_string(),
+                    name: format!(
+                        "Allow all sandbox_exec in '{}' ({}) for session",
+                        sanitize_single_line(sandbox_name),
+                        driver.as_str()
+                    ),
+                    kind: Some("allow_always".to_string()),
+                });
+                rules.push((
+                    "allow_sandbox_all".to_string(),
+                    SessionPermissionRule::SandboxAll {
+                        sandbox_name: sandbox_name.clone(),
+                        driver: *driver,
+                    },
+                ));
+            }
+        }
+        McpApprovalTarget::RepoEdit { rel_paths } => {
+            if let [single] = rel_paths.as_slice() {
+                let path_label = truncate_chars(&sanitize_single_line(single), 44);
+                options.push(PermissionOption {
+                    option_id: "allow_file".to_string(),
+                    name: format!("Allow edits to '{path_label}' for session"),
+                    kind: Some("allow_always".to_string()),
+                });
+                rules.push((
+                    "allow_file".to_string(),
+                    SessionPermissionRule::RepoEditPath {
+                        rel_path: single.clone(),
+                    },
+                ));
+            }
+            options.push(PermissionOption {
+                option_id: "allow_edit_all".to_string(),
+                name: "Allow all repo edits for session".to_string(),
+                kind: Some("allow_always".to_string()),
+            });
+            rules.push(("allow_edit_all".to_string(), SessionPermissionRule::RepoEditAll));
+        }
+        McpApprovalTarget::Generic => {}
+    }
+
+    options.push(PermissionOption {
+        option_id: "deny".to_string(),
+        name: "Reject".to_string(),
+        kind: Some("reject_once".to_string()),
+    });
+    options.push(PermissionOption {
+        option_id: "deny_reason".to_string(),
+        name: "Reject with reason...".to_string(),
+        kind: Some("reject_once".to_string()),
+    });
+
+    (options, rules)
+}
+
 fn build_mcp_permission_modal(
     session_id: &str,
     mcp_req: McpApprovalRequest,
     mut mcp_reply: oneshot::Sender<McpApprovalDecision>,
+    policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
     expired_tx: mpsc::UnboundedSender<()>,
 ) -> ActiveModal {
+    let (options, option_rules) = build_mcp_permission_options(&mcp_req.target);
     let (ui_reply_tx, ui_reply_rx) = oneshot::channel::<PermissionOutcome>();
     tokio::spawn(async move {
         tokio::select! {
@@ -716,8 +848,22 @@ fn build_mcp_permission_modal(
                     Ok(PermissionOutcome::Selected(id)) if id == "allow" => {
                         McpApprovalDecision::Approved
                     }
-                    Ok(PermissionOutcome::Selected(_)) => {
-                        McpApprovalDecision::Denied("Rejected by user".to_string())
+                    Ok(PermissionOutcome::Selected(id)) => {
+                        if let Some((_, rule)) = option_rules.into_iter().find(|(opt_id, _)| opt_id == &id) {
+                            if let Ok(mut guard) = policy.write() {
+                                guard.add_session_rule(rule);
+                            }
+                            McpApprovalDecision::Approved
+                        } else if let Some(reason) = id.strip_prefix("deny:") {
+                            let clean = sanitize_single_line(reason);
+                            if clean.is_empty() {
+                                McpApprovalDecision::Denied("Rejected by user".to_string())
+                            } else {
+                                McpApprovalDecision::Denied(clean)
+                            }
+                        } else {
+                            McpApprovalDecision::Denied("Rejected by user".to_string())
+                        }
                     }
                     _ => McpApprovalDecision::Denied("Cancelled by user".to_string()),
                 };
@@ -740,24 +886,14 @@ fn build_mcp_permission_modal(
                 &mcp_req.preview,
             ))),
         },
-        options: vec![
-            PermissionOption {
-                option_id: "allow".to_string(),
-                name: "Allow once".to_string(),
-                kind: Some("allow_once".to_string()),
-            },
-            PermissionOption {
-                option_id: "deny".to_string(),
-                name: "Reject".to_string(),
-                kind: Some("reject_once".to_string()),
-            },
-        ],
+        options,
     };
 
     ActiveModal::Permission {
         req,
         reply: Some(ui_reply_tx),
         selected: 0,
+        reason_input: None,
     }
 }
 
