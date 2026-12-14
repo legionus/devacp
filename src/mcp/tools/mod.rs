@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Embedded MCP tool registry dispatching read-only navigation, git, storage,
+//! edit, and sandbox execution requests.
+
+mod git;
+mod repo;
+mod sandbox;
+mod store;
+
+pub use git::{RepoGitDiffArgs, RepoGitLogArgs, RepoGitShowArgs, RepoGitStatusArgs};
+pub use repo::{
+    RepoOverviewArgs, RepoReadContextArgs, RepoRefsListArgs, RepoRelatedFilesArgs,
+    RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
+};
+pub use sandbox::{
+    DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs,
+    SandboxJobIdArgs, SandboxJobStatusArgs,
+};
+pub use store::{
+    RepoMemoryDeleteArgs, RepoMemoryListArgs, RepoMemorySaveArgs, RepoMemorySearchArgs,
+    RepoSessionReadArgs, RepoSessionSearchArgs,
+};
+use crate::mcp::edit::{RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs};
+use crate::checkpoint::CheckpointManager;
+use crate::config::{McpAccessMode, MemoryConfig};
+use crate::mcp::gate::{DenyAllGate, McpPermissionGate};
+use crate::refs::RefRepoRegistry;
+use crate::repo::RepoContext;
+use crate::sanitize::sanitize_single_line;
+use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
+use crate::sessions::SessionStore;
+use crate::util::truncate_chars;
+use schemars::{JsonSchema, schema_for};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct ToolDescriptor {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+}
+
+#[derive(Debug)]
+pub enum ToolError {
+    UnknownTool(String),
+    InvalidArgs(String),
+    Execution(String),
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ToolError::UnknownTool(n) => write!(f, "Unknown tool: {n}"),
+            ToolError::InvalidArgs(msg) => write!(f, "Invalid arguments: {msg}"),
+            ToolError::Execution(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+
+#[derive(Clone)]
+pub struct McpStoreContext {
+    pub store: SessionStore,
+    pub sessions_enabled: bool,
+    pub memory: MemoryConfig,
+    pub agent_label: Arc<std::sync::RwLock<String>>,
+}
+
+impl McpStoreContext {
+    pub fn with_agent_label(
+        store: SessionStore,
+        sessions_enabled: bool,
+        memory: MemoryConfig,
+        agent_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            store,
+            sessions_enabled,
+            memory,
+            agent_label: Arc::new(std::sync::RwLock::new(agent_label.into())),
+        }
+    }
+
+    pub fn current_agent_label(&self) -> String {
+        self.agent_label
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_agent_label(&self, label: &str) {
+        if let Ok(mut g) = self.agent_label.write() {
+            *g = label.to_string();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct McpToolContext {
+    pub store: Option<McpStoreContext>,
+    pub refs: Arc<RefRepoRegistry>,
+    pub access_mode: McpAccessMode,
+    pub permission_gate: Arc<dyn McpPermissionGate>,
+    pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
+    pub sandbox: SharedSandbox,
+    pub sandbox_exec_approval_wait: Duration,
+    pub sandbox_job_status_wait: Duration,
+}
+
+impl Default for McpToolContext {
+    fn default() -> Self {
+        Self {
+            store: None,
+            refs: Arc::new(RefRepoRegistry::default()),
+            access_mode: McpAccessMode::ReadOnly,
+            permission_gate: Arc::new(DenyAllGate),
+            checkpoints: None,
+            sandbox: new_shared_sandbox(None),
+            sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
+            sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
+        }
+    }
+}
+
+pub struct ToolRegistry {
+    repo: Arc<RepoContext>,
+    refs: Arc<RefRepoRegistry>,
+    store_ctx: Option<McpStoreContext>,
+    access_mode: McpAccessMode,
+    permission_gate: Arc<dyn McpPermissionGate>,
+    checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
+    sandbox: SharedSandbox,
+    sandbox_exec_approval_wait: Duration,
+    sandbox_job_status_wait: Duration,
+    call_count: Arc<AtomicU64>,
+}
+
+impl ToolRegistry {
+    #[cfg(test)]
+    pub fn new(repo: RepoContext) -> Self {
+        Self::with_context(repo, None)
+    }
+
+    #[cfg(test)]
+    pub fn with_context(repo: RepoContext, store_ctx: Option<McpStoreContext>) -> Self {
+        Self::with_tool_context(
+            Arc::new(repo),
+            McpToolContext {
+                store: store_ctx,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn with_tool_context(repo: Arc<RepoContext>, ctx: McpToolContext) -> Self {
+        Self {
+            repo,
+            refs: ctx.refs,
+            store_ctx: ctx.store,
+            access_mode: ctx.access_mode,
+            permission_gate: ctx.permission_gate,
+            checkpoints: ctx.checkpoints,
+            sandbox: ctx.sandbox,
+            sandbox_exec_approval_wait: ctx.sandbox_exec_approval_wait,
+            sandbox_job_status_wait: ctx.sandbox_job_status_wait,
+            call_count: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    async fn read_active_sandbox(
+        &self,
+    ) -> Result<
+        (
+            String,
+            SandboxDriverKind,
+            Arc<tokio::sync::Mutex<crate::sandbox::SandboxSession>>,
+            Arc<crate::sandbox::jobs::SandboxJobRegistry>,
+        ),
+        ToolError,
+    > {
+        let guard = self.sandbox.read().await;
+        let Some(active) = guard.as_ref() else {
+            return Err(ToolError::Execution(
+                "No sandbox is currently selected; pick one with Ctrl+S or pass --sandbox"
+                    .to_string(),
+            ));
+        };
+        Ok((
+            active.name.clone(),
+            active.driver,
+            Arc::clone(&active.session),
+            Arc::clone(&active.jobs),
+        ))
+    }
+
+    fn resolve_read_repo(&self, selector: Option<&str>) -> Result<&RepoContext, ToolError> {
+        let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(&self.repo);
+        };
+        if raw.eq_ignore_ascii_case("primary") {
+            return Ok(&self.repo);
+        }
+        self.refs
+            .get(raw)
+            .map(|entry| entry.context().as_ref())
+            .ok_or_else(|| {
+                let available: Vec<&str> = self.refs.iter().map(|(k, _)| k).collect();
+                if available.is_empty() {
+                    ToolError::InvalidArgs(format!(
+                        "Unknown reference repository '{raw}'. No reference repositories are attached"
+                    ))
+                } else {
+                    ToolError::InvalidArgs(format!(
+                        "Unknown reference repository '{raw}'. Available: {}",
+                        available.join(", ")
+                    ))
+                }
+            })
+    }
+
+    fn session_store_enabled(&self) -> Option<&SessionStore> {
+        self.store_ctx
+            .as_ref()
+            .filter(|c| c.sessions_enabled)
+            .map(|c| &c.store)
+    }
+
+    fn memory_ctx_enabled(&self) -> Option<&McpStoreContext> {
+        self.store_ctx.as_ref().filter(|c| c.memory.enabled)
+    }
+
+    fn memory_ctx_writable(&self) -> Option<&McpStoreContext> {
+        self.store_ctx
+            .as_ref()
+            .filter(|c| c.memory.enabled && c.memory.allow_agent_write)
+    }
+
+    pub fn call_count_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.call_count)
+    }
+
+    #[cfg(test)]
+    pub fn call_count(&self) -> u64 {
+        self.call_count.load(Ordering::Relaxed)
+    }
+
+    pub fn descriptors(&self) -> Vec<ToolDescriptor> {
+        let mut list = vec![
+            ToolDescriptor {
+                name: "repo_overview",
+                description: "Get a concise overview of the repository: git root, branch, HEAD, dirty summary, language/extension breakdown, key manifest files, and top-level directory structure.",
+                input_schema: schema_json::<RepoOverviewArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_tree",
+                description: "List files and directories respecting .gitignore with depth, glob, and entry limits.",
+                input_schema: schema_json::<RepoTreeArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_search",
+                description: "Fast .gitignore-aware ripgrep search across the repository with optional regex, glob, context lines, and files_only mode.",
+                input_schema: schema_json::<RepoSearchArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_symbols",
+                description: "Extract structural code symbols (functions, structs, classes, traits, methods, headings) with line ranges from a file or directory using tree-sitter.",
+                input_schema: schema_json::<RepoSymbolsArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_read_context",
+                description: "Read a targeted line range or symbol definition from a file with line numbers, avoiding loading whole large files into context.",
+                input_schema: schema_json::<RepoReadContextArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_status",
+                description: "Show current git branch, ahead/behind tracking status, staged/unstaged/untracked files, and optional diff stat.",
+                input_schema: schema_json::<RepoGitStatusArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_diff",
+                description: "Show unified git diff for unstaged, staged, or revision-compared changes (use repo_git_show to inspect a single commit), optionally filtered by path and capped in lines.",
+                input_schema: schema_json::<RepoGitDiffArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_show",
+                description: "Show a specific git commit's metadata, message, --stat summary, and unified diff (works on root commits too; default rev: HEAD).",
+                input_schema: schema_json::<RepoGitShowArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_git_log",
+                description: "Show recent git commit history, optionally filtered by file path or commit message.",
+                input_schema: schema_json::<RepoGitLogArgs>(),
+            },
+            ToolDescriptor {
+                name: "repo_related_files",
+                description: "Find files related to a given file via local imports/modules, reverse references in the repo, and git co-change history.",
+                input_schema: schema_json::<RepoRelatedFilesArgs>(),
+            },
+        ];
+
+        if !self.refs.is_empty() {
+            list.push(ToolDescriptor {
+                name: "repo_refs_list",
+                description: "List read-only reference repositories attached to this session. Pass any returned name as the `repo` parameter to read-only repo_* tools.",
+                input_schema: schema_json::<RepoRefsListArgs>(),
+            });
+        }
+
+        if self.session_store_enabled().is_some() {
+            list.push(ToolDescriptor {
+                name: "repo_session_search",
+                description: "Search past devacp conversation sessions belonging to this repository using full-text search (FTS5) and/or tags.",
+                input_schema: schema_json::<RepoSessionSearchArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_session_read",
+                description: "Read user/assistant conversation turns from a past devacp session belonging to this repository (bounded excerpt).",
+                input_schema: schema_json::<RepoSessionReadArgs>(),
+            });
+        }
+
+        if let Some(mctx) = self.memory_ctx_enabled() {
+            list.push(ToolDescriptor {
+                name: "repo_memory_list",
+                description: "List saved memory note keys, titles, sources, and tags for this repository.",
+                input_schema: schema_json::<RepoMemoryListArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_memory_search",
+                description: "Search persistent notes/memories for this repository using FTS5 full-text search and/or tags.",
+                input_schema: schema_json::<RepoMemorySearchArgs>(),
+            });
+            if mctx.memory.allow_agent_write {
+                list.push(ToolDescriptor {
+                    name: "repo_memory_save",
+                    description: "Create or update a persistent repository-scoped memory note identified by a stable key.",
+                    input_schema: schema_json::<RepoMemorySaveArgs>(),
+                });
+                list.push(ToolDescriptor {
+                    name: "repo_memory_delete",
+                    description: "Delete a persistent memory note belonging to this repository by key.",
+                    input_schema: schema_json::<RepoMemoryDeleteArgs>(),
+                });
+            }
+        }
+
+        if self.access_mode == McpAccessMode::Edit {
+            list.push(ToolDescriptor {
+                name: "repo_write_file",
+                description: "Create or overwrite a file strictly inside the primary repository (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoWriteFileArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_edit",
+                description: "Replace an exact text snippet inside a primary repository file (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoEditArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_apply_patch",
+                description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoApplyPatchArgs>(),
+            });
+            // Always advertise sandbox tools in Edit mode so hot-swapping a
+            // sandbox via Ctrl+S works without restarting the agent.
+            list.push(ToolDescriptor {
+                name: "sandbox_exec",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
+                input_schema: schema_json::<SandboxExecArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "sandbox_job_status",
+                description: "Wait up to wait_sec (default 25s) via server-side long-poll for a sandbox_exec job to transition, returning its state (pending_approval, running, finished, cancelled, or denied), exit code, and bounded stdout/stderr. Keep polling while pending_approval or running. No additional approval is required.",
+                input_schema: schema_json::<SandboxJobStatusArgs>(),
+            });
+            list.push(ToolDescriptor {
+                name: "sandbox_job_cancel",
+                description: "Cancel a running or pending_approval background job started with sandbox_exec by job_id. No additional approval is required.",
+                input_schema: schema_json::<SandboxJobIdArgs>(),
+            });
+        }
+
+        list
+    }
+
+    /// Execute a tool asynchronously, gating mutating operations behind user approval.
+    /// Execute a tool asynchronously, gating mutating operations behind user approval.
+    pub async fn call_tool_async(
+        self: &Arc<Self>,
+        name: &str,
+        args: Value,
+    ) -> Result<String, ToolError> {
+        if name == "sandbox_exec" {
+            return self.call_sandbox_exec(args).await;
+        }
+        if name == "sandbox_job_status" {
+            return self.call_sandbox_job_status(args).await;
+        }
+        if name == "sandbox_job_cancel" {
+            return self.call_sandbox_job_cancel(args).await;
+        }
+        if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
+            return self.call_gated_repo_write(name, args).await;
+        }
+
+        let reg = Arc::clone(self);
+        let name_owned = name.to_string();
+        tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, args))
+            .await
+            .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
+    }
+
+    pub fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
+        let normalized_args = if args.is_null() { json!({}) } else { args };
+        let known_refs_list = !self.refs.is_empty() && name == "repo_refs_list";
+        let known_session_tool = self.session_store_enabled().is_some()
+            && matches!(name, "repo_session_search" | "repo_session_read");
+        let known_memory_read = self.memory_ctx_enabled().is_some()
+            && matches!(name, "repo_memory_list" | "repo_memory_search");
+        let known_memory_write = self.memory_ctx_writable().is_some()
+            && matches!(name, "repo_memory_save" | "repo_memory_delete");
+        if !known_refs_list
+            && !known_session_tool
+            && !known_memory_read
+            && !known_memory_write
+            && !matches!(
+                name,
+                "repo_overview"
+                    | "repo_tree"
+                    | "repo_search"
+                    | "repo_symbols"
+                    | "repo_read_context"
+                    | "repo_git_status"
+                    | "repo_git_diff"
+                    | "repo_git_show"
+                    | "repo_git_log"
+                    | "repo_related_files"
+            )
+        {
+            return Err(ToolError::UnknownTool(name.to_string()));
+        }
+        self.call_count.fetch_add(1, Ordering::Relaxed);
+        match name {
+            "repo_refs_list" => {
+                let parsed: RepoRefsListArgs = parse_args(normalized_args)?;
+                self.repo_refs_list(parsed)
+            }
+            "repo_overview" => {
+                let parsed: RepoOverviewArgs = parse_args(normalized_args)?;
+                self.repo_overview(parsed)
+            }
+            "repo_tree" => {
+                let parsed: RepoTreeArgs = parse_args(normalized_args)?;
+                self.repo_tree(parsed)
+            }
+            "repo_search" => {
+                let parsed: RepoSearchArgs = parse_args(normalized_args)?;
+                self.repo_search(parsed)
+            }
+            "repo_symbols" => {
+                let parsed: RepoSymbolsArgs = parse_args(normalized_args)?;
+                self.repo_symbols(parsed)
+            }
+            "repo_read_context" => {
+                let parsed: RepoReadContextArgs = parse_args(normalized_args)?;
+                self.repo_read_context(parsed)
+            }
+            "repo_git_status" => {
+                let parsed: RepoGitStatusArgs = parse_args(normalized_args)?;
+                self.repo_git_status(parsed)
+            }
+            "repo_git_diff" => {
+                let parsed: RepoGitDiffArgs = parse_args(normalized_args)?;
+                self.repo_git_diff(parsed)
+            }
+            "repo_git_show" => {
+                let parsed: RepoGitShowArgs = parse_args(normalized_args)?;
+                self.repo_git_show(parsed)
+            }
+            "repo_git_log" => {
+                let parsed: RepoGitLogArgs = parse_args(normalized_args)?;
+                self.repo_git_log(parsed)
+            }
+            "repo_related_files" => {
+                let parsed: RepoRelatedFilesArgs = parse_args(normalized_args)?;
+                self.repo_related_files(parsed)
+            }
+            "repo_session_search" => {
+                let parsed: RepoSessionSearchArgs = parse_args(normalized_args)?;
+                self.repo_session_search(parsed)
+            }
+            "repo_session_read" => {
+                let parsed: RepoSessionReadArgs = parse_args(normalized_args)?;
+                self.repo_session_read(parsed)
+            }
+            "repo_memory_list" => {
+                let parsed: RepoMemoryListArgs = parse_args(normalized_args)?;
+                self.repo_memory_list(parsed)
+            }
+            "repo_memory_search" => {
+                let parsed: RepoMemorySearchArgs = parse_args(normalized_args)?;
+                self.repo_memory_search(parsed)
+            }
+            "repo_memory_save" => {
+                let parsed: RepoMemorySaveArgs = parse_args(normalized_args)?;
+                self.repo_memory_save(parsed)
+            }
+            "repo_memory_delete" => {
+                let parsed: RepoMemoryDeleteArgs = parse_args(normalized_args)?;
+                self.repo_memory_delete(parsed)
+            }
+            _ => unreachable!("tool name validated above"),
+        }
+    }
+}
+
+fn truncate_output_lines(output: String, max_lines: usize, label: &str, hint: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= max_lines {
+        return output;
+    }
+    let mut out = lines[..max_lines].join("\n");
+    writeln!(
+        out,
+        "\n\n... {label} truncated at {max_lines} of {} lines ({hint})",
+        lines.len()
+    )
+    .unwrap();
+    out
+}
+
+pub(crate) fn resolve_public_repo_path(
+    repo: &RepoContext,
+    raw: &str,
+) -> Result<PathBuf, ToolError> {
+    let resolved = repo
+        .resolve_safe_path(raw)
+        .map_err(|e| ToolError::Execution(e.to_string()))?;
+    if repo.is_git_internal_path(&resolved) {
+        return Err(ToolError::Execution(
+            "Access to .git internals is not permitted".to_string(),
+        ));
+    }
+    Ok(resolved)
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
+    serde_json::from_value(value).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+}
+
+fn schema_json<T: JsonSchema>() -> Value {
+    let mut v = serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| json!({ "type": "object" }));
+    if let Value::Object(ref mut map) = v {
+        map.entry("type".to_string())
+            .or_insert_with(|| json!("object"));
+        map.entry("properties".to_string())
+            .or_insert_with(|| json!({}));
+    }
+    v
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/mcp_tools.rs"]
+mod tests;
