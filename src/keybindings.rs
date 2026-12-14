@@ -292,6 +292,7 @@ pub enum KeyAction {
     ModelPicker,
     AgentPicker,
     SandboxPicker,
+    RefsPicker,
     ToggleThoughts,
     SessionsIndex,
     ExternalEditor,
@@ -328,6 +329,8 @@ pub struct KeyBindings {
     pub agent_picker: KeyBindingList,
     #[serde(default = "default_sandbox_picker")]
     pub sandbox_picker: KeyBindingList,
+    #[serde(default = "default_refs_picker")]
+    pub refs_picker: KeyBindingList,
     #[serde(default = "default_toggle_thoughts")]
     pub toggle_thoughts: KeyBindingList,
     #[serde(default = "default_sessions_index")]
@@ -402,6 +405,10 @@ fn default_sandbox_picker() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('s'), KeyModifiers::CONTROL)])
 }
 
+fn default_refs_picker() -> KeyBindingList {
+    KeyBindingList(vec![combo(KeyCode::Char('r'), KeyModifiers::CONTROL)])
+}
+
 fn default_toggle_thoughts() -> KeyBindingList {
     KeyBindingList(vec![combo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
 }
@@ -442,6 +449,7 @@ impl Default for KeyBindings {
             model_picker: default_model_picker(),
             agent_picker: default_agent_picker(),
             sandbox_picker: default_sandbox_picker(),
+            refs_picker: default_refs_picker(),
             toggle_thoughts: default_toggle_thoughts(),
             sessions_index: default_sessions_index(),
             external_editor: default_external_editor(),
@@ -453,7 +461,7 @@ impl Default for KeyBindings {
 }
 
 impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 19] {
+    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 20] {
         [
             ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
             ("cancel", KeyAction::Cancel, &self.cancel),
@@ -468,6 +476,7 @@ impl KeyBindings {
             ("model_picker", KeyAction::ModelPicker, &self.model_picker),
             ("agent_picker", KeyAction::AgentPicker, &self.agent_picker),
             ("sandbox_picker", KeyAction::SandboxPicker, &self.sandbox_picker),
+            ("refs_picker", KeyAction::RefsPicker, &self.refs_picker),
             ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
             ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
             ("external_editor", KeyAction::ExternalEditor, &self.external_editor),

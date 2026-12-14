@@ -221,6 +221,9 @@ pub enum ActiveModal {
     SandboxPicker {
         selected: usize,
     },
+    RefsPicker {
+        selected: usize,
+    },
     FolderPicker {
         selected: usize,
     },
@@ -344,6 +347,19 @@ pub struct SandboxOption {
     pub description: Option<String>,
 }
 
+/// One row of the read-only reference-repositories popup (`/refs`, Ctrl+R).
+/// Snapshotted from the `RefRepoRegistry` when the picker opens so rendering
+/// never touches the registry lock and all strings are pre-sanitized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefOption {
+    pub name: String,
+    pub description: Option<String>,
+    /// Git summary line, e.g. `git branch=main HEAD=abc1234` or `not a git repo`.
+    pub git_summary: String,
+    /// Sandbox mount path when `mount_in_sandbox` is set, otherwise empty.
+    pub mount: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionsCommand {
     List,
@@ -385,6 +401,8 @@ pub struct AppState {
     pub agent_version: String,
     pub available_agents: Vec<AgentOption>,
     pub available_sandboxes: Vec<SandboxOption>,
+    /// Snapshot of the reference-repository registry for the `/refs` popup.
+    pub ref_options: Vec<RefOption>,
     pub session_id: String,
     pub devacp_session_id: Option<String>,
     pub session_title: Option<String>,
@@ -604,6 +622,7 @@ impl AppState {
             agent_version: String::new(),
             available_agents: Vec::new(),
             available_sandboxes: Vec::new(),
+            ref_options: Vec::new(),
             session_id: String::new(),
             devacp_session_id: None,
             session_title: None,
@@ -1411,6 +1430,10 @@ impl AppState {
                 self.items.push(ChatItem::SystemNotice(info));
                 LocalCommandOutcome::Handled
             }
+            "/refs" => {
+                self.open_refs_picker();
+                LocalCommandOutcome::Handled
+            }
             "/diff" => LocalCommandOutcome::ViewDiff,
             "/brief" => LocalCommandOutcome::EditBrief,
             "/rollback" => {
@@ -1507,6 +1530,16 @@ impl AppState {
             .position(|s| s.name.as_deref() == self.sandbox_name.as_deref())
             .unwrap_or(0);
         self.modal = Some(ActiveModal::SandboxPicker { selected });
+    }
+
+    /// Open the read-only reference-repositories popup. The caller snapshots
+    /// the registry into `ref_options` first (see `RuntimeManager::sync_refs_snapshot`).
+    pub fn open_refs_picker(&mut self) {
+        if self.ref_options.is_empty() {
+            self.push_notice("No reference repositories attached.".to_string());
+            return;
+        }
+        self.modal = Some(ActiveModal::RefsPicker { selected: 0 });
     }
 
     pub fn apply_session_update(&mut self, update: SessionUpdate) {

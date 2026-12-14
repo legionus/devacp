@@ -37,6 +37,7 @@ pub fn local_commands() -> Vec<SlashCommand> {
         SlashCommand { name: "/thoughts".into(), description: "Toggle reasoning visibility".into(), args_hint: "" },
         SlashCommand { name: "/message_format".into(), description: "Get or set message format".into(), args_hint: "markdown|raw" },
         SlashCommand { name: "/repo".into(), description: "Show repository info".into(), args_hint: "" },
+        SlashCommand { name: "/refs".into(), description: "List reference repositories".into(), args_hint: "" },
         SlashCommand { name: "/diff".into(), description: "View current git diff in $PAGER".into(), args_hint: "" },
         SlashCommand { name: "/rollback".into(), description: "Roll back last agent checkpoint".into(), args_hint: "[force]" },
         SlashCommand { name: "/permissions".into(), description: "List or revoke MCP permission rules".into(), args_hint: "[reset|remove <N>]" },

@@ -33,6 +33,7 @@ same normalized key combination.
 | `model_picker` | `"Ctrl+O"` | Open ACP model selector popup |
 | `agent_picker` | `"Ctrl+G"` | Open ACP agent preset selector popup (seamless handoff) |
 | `sandbox_picker` | `"Ctrl+S"` | Open sandbox preset selector popup (hot-swap or disable) |
+| `refs_picker` | `"Ctrl+R"` | Show read-only reference repositories popup (`/refs`) |
 | `toggle_thoughts` | `"Ctrl+T"` | Show/hide agent thinking blocks |
 | `sessions_index` | `"Ctrl+B"` | Toggle between Chat view and the Sessions & Memories Index |
 | `external_editor` | `"Ctrl+E"` | Edit current prompt or Memory content in `$VISUAL` / `$EDITOR` |
@@ -123,12 +124,17 @@ focus the conversation transcript and select individual user/assistant messages:
   `1..9`, or `cancel` (`Esc`) to reject.
 - **Mode / Model / Agent / Sandbox / Folder picker:** `Up`/`Down` (or `k`/`j`) + `Enter` to
   apply, or `cancel` (`Esc`) to close.
+- **Refs popup:** `refs_picker` (default `Ctrl+R`) or `/refs` opens a read-only
+  table of attached reference repositories (name, git state, sandbox mount,
+  description); `Up`/`Down` (or `k`/`j`) move the highlight, and `Esc`, `Enter`,
+  or `q` close it. When no reference repositories are attached, a notice is
+  printed in the chat instead.
 - **Memory viewer:** `Up`/`Down`/`j`/`k`/`PgUp`/`PgDn` to scroll,
   `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
 - **Local slash commands:** `/help`, `/agent [name]`, `/mode [id]`,
   `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/copy [code]`,
-  `/repo`, `/diff`, `/rollback [force]`, `/brief`, `/title <text>`,
+  `/repo`, `/refs`, `/diff`, `/rollback [force]`, `/brief`, `/title <text>`,
   `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`, `/clear`, `/quit`
   (`/exit`). Any other `/command` (such as `/plan` or `/compact`) is forwarded
   to the ACP agent.

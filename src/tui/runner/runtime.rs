@@ -19,7 +19,7 @@ use crate::refs::{RefRepoConfig, RefRepoRegistry};
 use crate::repo::RepoContext;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger};
-use crate::tui::app::{AppState, ChatFocus};
+use crate::tui::app::{AppState, ChatFocus, RefOption};
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::TuiMcpOptions;
 use std::collections::BTreeMap;
@@ -325,6 +325,32 @@ impl RuntimeManager {
             .and_then(|s| s.format_compact());
         app.mcp_access = self.mcp_opts.access;
         app.refs_count = self.refs.len();
+        app.ref_options = self
+            .refs
+            .iter()
+            .map(|(_, entry)| {
+                let ctx = entry.context();
+                RefOption {
+                    name: sanitize_single_line(&entry.name),
+                    description: entry
+                        .description
+                        .as_deref()
+                        .map(sanitize_single_line),
+                    git_summary: if ctx.is_git {
+                        format!(
+                            "git branch={} HEAD={}",
+                            ctx.branch.as_deref().unwrap_or("?"),
+                            ctx.head_short.as_deref().unwrap_or("?")
+                        )
+                    } else {
+                        "not a git repo".to_string()
+                    },
+                    mount: entry.mount_in_sandbox.then(|| {
+                        format!("/refs/{}", sanitize_single_line(&entry.name))
+                    }),
+                }
+            })
+            .collect();
         app.sandbox_name = self.sandbox_cfg.as_ref().map(|(n, _)| n.clone());
 
         if let RuntimeState::Ready(rt) = &self.state {

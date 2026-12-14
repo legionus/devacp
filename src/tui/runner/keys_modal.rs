@@ -230,6 +230,15 @@ pub(crate) async fn handle_modal_key(
                 }
             }
         }
+        ActiveModal::RefsPicker { selected } => {
+            // Informational popup: navigation is allowed, but there is no
+            // selection action — Esc/Enter/q close it.
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            handle_list_nav(key.code, selected, app.ref_options.len());
+            app.modal = Some(modal);
+        }
         ActiveModal::FolderPicker { selected } => {
             if is_cancel {
                 return None;

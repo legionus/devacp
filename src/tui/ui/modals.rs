@@ -374,6 +374,69 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 theme,
             );
         }
+        ActiveModal::RefsPicker { selected } => {
+            let popup = centered_rect(70, 50, area);
+            // Content width inside the panel: two columns are consumed by the
+            // accent bar and its spacer (see `render_panel`).
+            let inner_width = popup.width.saturating_sub(2) as usize;
+            let name_col = app
+                .ref_options
+                .iter()
+                .map(|r| r.name.chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(inner_width.saturating_sub(12));
+            let rows: Vec<Row> = app
+                .ref_options
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    // Cell styles are applied over the row style during
+                    // rendering, so the selected row must use the selection
+                    // foreground for its cells to stay readable on the accent
+                    // background.
+                    let selected = i == *selected;
+                    let name_style = if selected {
+                        fg_style(theme.modal_selected_fg.color())
+                            .bg(theme.modal_model.color())
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                    };
+                    let desc_style = if selected {
+                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
+                    } else {
+                        fg_style(theme.agent_text.color())
+                    };
+                    let mut detail = r.git_summary.clone();
+                    if let Some(mount) = &r.mount {
+                        detail.push_str(&format!(" | env_mount={mount}"));
+                    }
+                    if let Some(desc) = &r.description {
+                        detail.push_str(&format!(" | {desc}"));
+                    }
+                    Row::new(vec![
+                        // Right-align the name column via cell-level alignment.
+                        Cell::from(Line::from(format!("  {}", r.name)).alignment(Alignment::Right))
+                            .style(name_style),
+                        Cell::from(detail).style(desc_style),
+                    ])
+                })
+                .collect();
+            render_picker_table(
+                frame,
+                area,
+                PickerSpec {
+                    size_pct: (70, 50),
+                    title: " Reference Repositories (read-only, Esc=close) ",
+                    accent: theme.modal_model.color(),
+                    selected: *selected,
+                },
+                rows,
+                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                theme,
+            );
+        }
         ActiveModal::FolderPicker { selected } => {
             let is_mem = app.index.mode == IndexMode::Memories;
             let total: usize = app
@@ -591,6 +654,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                         (scroll_label, "Scroll transcript".to_string()),
                         (format!("{} / {}", kb.mode_picker.display_joined(), kb.model_picker.display_joined()), "Open mode / model selector".to_string()),
                         (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
+                        (kb.refs_picker.display_joined(), "Show reference repositories popup".to_string()),
                         (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
                         (kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index".to_string()),
                         ("Tab".to_string(), "Focus transcript (j/k, Enter:view, /:find, n/N, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
@@ -608,6 +672,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                         ("/thoughts".to_string(), "Toggle reasoning block visibility".to_string()),
                         ("/message_format [f]".to_string(), "Set message rendering ('markdown' or 'raw')".to_string()),
                         ("/repo".to_string(), "Show current git repo summary".to_string()),
+                        ("/refs".to_string(), "List attached reference repositories".to_string()),
                         ("/diff | /brief".to_string(), "View git diff in $PAGER or edit task-brief".to_string()),
                         ("/rollback [force]".to_string(), "Revert working tree to last checkpoint".to_string()),
                         ("/permissions [reset|remove <N>]".to_string(), "Inspect or revoke MCP permission rules".to_string()),

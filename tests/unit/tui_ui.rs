@@ -1451,6 +1451,52 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
 }
 
 #[test]
+fn refs_picker_renders_rows_and_empty_registry_notices() {
+    use crate::tui::app::RefOption;
+
+    let (_tmp, mut app) = make_test_app();
+    // Empty registry: the picker must not open and must push a notice instead.
+    app.open_refs_picker();
+    assert!(app.modal.is_none());
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(msg)) if msg.contains("No reference repositories")
+    ));
+
+    app.ref_options = vec![
+        RefOption {
+            name: "kernel".into(),
+            description: Some("Linux tree".into()),
+            git_summary: "git branch=master HEAD=abc1234".into(),
+            mount: Some("/refs/kernel".into()),
+        },
+        RefOption {
+            name: "docs".into(),
+            description: None,
+            git_summary: "not a git repo".into(),
+            mount: None,
+        },
+    ];
+    app.open_refs_picker();
+    assert!(matches!(app.modal, Some(ActiveModal::RefsPicker { selected: 0 })));
+
+    let backend = TestBackend::new(120, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let rendered: String = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Reference Repositories"));
+    assert!(rendered.contains("kernel"));
+    assert!(rendered.contains("git branch=master HEAD=abc1234"));
+    assert!(rendered.contains("env_mount=/refs/kernel"));
+    assert!(rendered.contains("Linux tree"));
+    assert!(rendered.contains("docs"));
+    assert!(rendered.contains("not a git repo"));
+}
+
+#[test]
 fn help_modal_renders_tables_and_scrolls_across_sections() {
     let (_tmp, mut app) = make_test_app();
     app.view = AppView::Chat;

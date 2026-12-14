@@ -270,6 +270,9 @@ pub(crate) async fn handle_chat_key(
             KeyAction::SandboxPicker => {
                 app.open_sandbox_picker();
             }
+            KeyAction::RefsPicker => {
+                app.open_refs_picker();
+            }
             KeyAction::ScrollUp => {
                 app.scroll_up(10);
                 if app.scroll_offset == 0 {
@@ -716,6 +719,10 @@ async fn handle_transcript_key(
             }
             KeyAction::SandboxPicker => {
                 app.open_sandbox_picker();
+                return None;
+            }
+            KeyAction::RefsPicker => {
+                app.open_refs_picker();
                 return None;
             }
             KeyAction::ScrollUp => {
