@@ -8,8 +8,9 @@ use crate::repo::RepoContext;
 use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
-    ExecOutput, ExecRequest, QemuAccel, SandboxConfig, SandboxMountMode, SandboxShell,
-    prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
+    CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig, SandboxMountMode,
+    SandboxShell, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
+    run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
 use crate::validate::{expand_tilde_path, validate_host_bind_path};
@@ -471,7 +472,8 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
 
         let tmp = dest.with_file_name(format!(".download-{}.part", Uuid::new_v4()));
         let mut guard = TempPathGuard::new(tmp.clone());
-        let timeout_sec = cfg.prepare_timeout_sec.clamp(300, 3600);
+        let timeout = cfg.bounded_infra_timeout(300, 3600, 1800);
+        let timeout_sec = timeout.as_secs();
         let mut cmd = Command::new("curl");
         cmd.args([
             "--fail",
@@ -483,7 +485,7 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
             "--",
             url,
         ]);
-        let out = run_command_bounded(&mut cmd, Duration::from_secs(timeout_sec), 64 * 1024)
+        let out = run_command_bounded(&mut cmd, timeout, 64 * 1024)
             .await
             .context("Failed to spawn curl to download QEMU image")?;
         if out.timed_out {
@@ -896,7 +898,7 @@ impl QemuInstance {
         };
         dir_guard.disarm();
 
-        let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
+        let boot_timeout = cfg.bounded_infra_timeout(60, 600, 300);
         if let Err(err) = instance.wait_for_ssh(boot_timeout).await {
             instance.shutdown().await;
             return Err(err);
@@ -962,7 +964,7 @@ impl QemuInstance {
             return Ok(());
         }
         let shell = cfg.effective_shell();
-        let step_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(1, 3600));
+        let step_timeout = cfg.prepare_step_timeout();
         let workdir = if in_workspace {
             Some(GUEST_WORKDIR)
         } else {
@@ -971,15 +973,15 @@ impl QemuInstance {
         for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
             let argv = shell.argv_for_command(cmd_str);
             let out = self
-                .exec_with_workdir(
+                .exec_with_workdir_opt(
                     cfg,
                     workdir,
                     None,
-                    ExecRequest {
-                        argv: &argv,
-                        rel_cwd: None,
+                    &argv,
+                    CommandRunOptions {
                         timeout: step_timeout,
                         max_output_bytes: 64 * 1024,
+                        log_file: None,
                     },
                 )
                 .await?;
@@ -988,7 +990,7 @@ impl QemuInstance {
                     "sandbox_prepare step {} in QEMU '{}' timed out after {}s",
                     idx + 1,
                     env_name,
-                    step_timeout.as_secs()
+                    step_timeout.map_or(0, |d| d.as_secs())
                 ));
             }
             if out.exit_code != Some(0) {
@@ -1015,6 +1017,28 @@ impl QemuInstance {
         rel_cwd: Option<&Path>,
         req: ExecRequest<'_>,
     ) -> Result<ExecOutput> {
+        self.exec_with_workdir_opt(
+            cfg,
+            workdir,
+            rel_cwd,
+            req.argv,
+            CommandRunOptions {
+                timeout: Some(req.timeout),
+                max_output_bytes: req.max_output_bytes,
+                log_file: None,
+            },
+        )
+        .await
+    }
+
+    async fn exec_with_workdir_opt(
+        &self,
+        cfg: &SandboxConfig,
+        workdir: Option<&str>,
+        rel_cwd: Option<&Path>,
+        argv: &[String],
+        opts: CommandRunOptions<'_>,
+    ) -> Result<ExecOutput> {
         let args = build_qemu_ssh_args(
             &QemuSshEndpoint {
                 port: self.ssh_port,
@@ -1025,11 +1049,11 @@ impl QemuInstance {
             &cfg.env,
             workdir,
             rel_cwd,
-            req.argv,
+            argv,
         );
         let mut cmd = Command::new("ssh");
         cmd.args(&args);
-        run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
+        run_command_with_options(&mut cmd, opts).await
     }
 
     async fn wait_clean_exit(&mut self, timeout: Duration) -> Result<()> {

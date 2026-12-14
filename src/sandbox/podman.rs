@@ -3,8 +3,8 @@
 //! Podman container build and test environment driver.
 
 use crate::sandbox::{
-    ExecOutput, ExecRequest, SandboxConfig, SandboxShell, prepared_cache_key,
-    resolve_effective_build_dir, run_command_bounded,
+    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, prepared_cache_key,
+    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -120,7 +120,7 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         .ok_or_else(|| anyhow!("Podman environment requires an image"))?;
     if !image_exists(base_image).await {
         if cfg.auto_pull {
-            let pull_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 3600));
+            let pull_timeout = cfg.bounded_infra_timeout(60, 3600, 1800);
             pull_image(base_image, pull_timeout).await?;
         } else {
             return Err(anyhow!(
@@ -152,11 +152,9 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         )
     })?;
 
-    let total_timeout_sec = cfg
-        .prepare_timeout_sec
-        .clamp(1, 3600)
-        .saturating_mul(cfg.sandbox_prepare.len().max(1) as u64)
-        .min(3600);
+    let total_timeout = cfg
+        .prepare_step_timeout()
+        .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
     let mut cmd = Command::new("podman");
     cmd.args([
         "build",
@@ -167,11 +165,19 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         &containerfile_path.to_string_lossy(),
         &build_dir.to_string_lossy(),
     ]);
-    let out = run_command_bounded(&mut cmd, Duration::from_secs(total_timeout_sec), 64 * 1024)
-        .await?;
+    let out = run_command_with_options(
+        &mut cmd,
+        CommandRunOptions {
+            timeout: total_timeout,
+            max_output_bytes: 64 * 1024,
+            log_file: None,
+        },
+    )
+    .await?;
     if out.timed_out {
         return Err(anyhow!(
-            "Timed out after {total_timeout_sec}s preparing Podman image '{tag}' from '{base_image}'"
+            "Timed out after {}s preparing Podman image '{tag}' from '{base_image}'",
+            total_timeout.map_or(0, |d| d.as_secs())
         ));
     }
     if out.exit_code != Some(0) {
@@ -363,6 +369,18 @@ pub(crate) async fn exec(
     let mut cmd = Command::new("podman");
     cmd.args(&args);
     run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
+}
+
+pub(crate) async fn exec_prepare(
+    container_name: &str,
+    cfg: &SandboxConfig,
+    argv: &[String],
+    opts: CommandRunOptions<'_>,
+) -> Result<ExecOutput> {
+    let args = build_exec_args(container_name, cfg, None, argv);
+    let mut cmd = Command::new("podman");
+    cmd.args(&args);
+    run_command_with_options(&mut cmd, opts).await
 }
 
 pub(crate) async fn stop_container(container_name: &str) {

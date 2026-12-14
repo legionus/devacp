@@ -9,7 +9,7 @@ pub mod podman;
 pub mod qemu;
 pub mod ssh;
 
-use crate::io_util::read_bounded_stream;
+use crate::io_util::read_bounded_stream_to_log;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::validate::{
@@ -211,8 +211,8 @@ pub struct SandboxCacheMount {
     pub read_only: bool,
 }
 
-/// Default per-step timeout for `sandbox_prepare` commands (seconds).
-pub const DEFAULT_PREPARE_TIMEOUT_SEC: u64 = 300;
+/// Default per-step timeout for `sandbox_prepare` commands (`0` = no timeout).
+pub const DEFAULT_PREPARE_TIMEOUT_SEC: u64 = 0;
 
 fn default_commit_changes() -> bool {
     true
@@ -441,6 +441,22 @@ impl Default for SandboxConfig {
 }
 
 impl SandboxConfig {
+    /// Optional per-step timeout for `sandbox_prepare` commands (`None` when `0`).
+    pub fn prepare_step_timeout(&self) -> Option<Duration> {
+        (self.prepare_timeout_sec > 0).then(|| Duration::from_secs(self.prepare_timeout_sec))
+    }
+
+    /// Finite timeout for non-prepare infrastructure waits (image pulls, VM boot),
+    /// clamping `prepare_timeout_sec` when set or falling back to `default_secs`.
+    pub(crate) fn bounded_infra_timeout(&self, min: u64, max: u64, default_secs: u64) -> Duration {
+        let secs = if self.prepare_timeout_sec > 0 {
+            self.prepare_timeout_sec.clamp(min, max)
+        } else {
+            default_secs
+        };
+        Duration::from_secs(secs)
+    }
+
     /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
     pub fn effective_shell(&self) -> SandboxShell {
         self.sandbox_shell
@@ -516,11 +532,6 @@ impl SandboxConfig {
             &self.sandbox_prepare,
             &format!("sandbox_prepare of environment '{name}'"),
         )?;
-        if self.prepare_timeout_sec == 0 {
-            return Err(anyhow!(
-                "prepare_timeout_sec of environment '{name}' must be positive"
-            ));
-        }
 
         match self.driver {
             SandboxDriverKind::Podman => {
@@ -963,20 +974,21 @@ impl SandboxSession {
             return Ok(());
         }
         let shell = self.config.effective_shell();
-        let timeout = Duration::from_secs(self.config.prepare_timeout_sec.clamp(1, 3600));
+        let timeout = self.config.prepare_step_timeout();
         for (idx, cmd_str) in self.config.sandbox_prepare.iter().enumerate() {
             let argv = shell.argv_for_command(cmd_str);
-            let req = ExecRequest {
-                argv: &argv,
-                rel_cwd: None,
+            let opts = CommandRunOptions {
                 timeout,
                 max_output_bytes: 64 * 1024,
+                log_file: None,
             };
             let out = match (self.config.driver, container_name) {
                 (SandboxDriverKind::Podman, Some(cname)) => {
-                    podman::exec(cname, &self.config, None, req).await?
+                    podman::exec_prepare(cname, &self.config, &argv, opts).await?
                 }
-                (SandboxDriverKind::Ssh, _) => ssh::exec(&self.config, None, req).await?,
+                (SandboxDriverKind::Ssh, _) => {
+                    ssh::exec_prepare(&self.config, &argv, opts).await?
+                }
                 (SandboxDriverKind::Qemu, _) => {
                     return Err(anyhow!(
                         "QEMU prepare commands are handled during session startup for '{}'",
@@ -1001,7 +1013,7 @@ impl SandboxSession {
                     "sandbox_prepare step {} in '{}' timed out after {}s",
                     idx + 1,
                     self.name,
-                    timeout.as_secs()
+                    timeout.map_or(0, |d| d.as_secs())
                 ));
             }
             if out.exit_code != Some(0) {
@@ -1236,6 +1248,12 @@ fn validate_rel_cwd(repo: &RepoContext, cwd: &Path) -> Result<PathBuf> {
     Ok(rel)
 }
 
+pub(crate) struct CommandRunOptions<'a> {
+    pub timeout: Option<Duration>,
+    pub max_output_bytes: usize,
+    pub log_file: Option<&'a Path>,
+}
+
 /// Spawn `cmd` with null stdin and bounded concurrent stdout/stderr capture,
 /// enforcing `timeout` and killing the child on timeout or drop.
 pub(crate) async fn run_command_bounded(
@@ -1243,10 +1261,38 @@ pub(crate) async fn run_command_bounded(
     timeout: Duration,
     max_output_bytes: usize,
 ) -> Result<ExecOutput> {
+    run_command_with_options(
+        cmd,
+        CommandRunOptions {
+            timeout: Some(timeout),
+            max_output_bytes,
+            log_file: None,
+        },
+    )
+    .await
+}
+
+/// Spawn `cmd` with null stdin, optional execution deadline, bounded in-memory
+/// capture, and optional live teeing into a log file.
+pub(crate) async fn run_command_with_options(
+    cmd: &mut Command,
+    opts: CommandRunOptions<'_>,
+) -> Result<ExecOutput> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+
+    let log_sink = opts
+        .log_file
+        .and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        })
+        .map(|f| Arc::new(std::sync::Mutex::new(f)));
 
     let mut child = cmd.spawn().context("Failed to spawn environment command")?;
     let mut stdout = child
@@ -1258,18 +1304,32 @@ pub(crate) async fn run_command_bounded(
         .take()
         .ok_or_else(|| anyhow!("Command stderr pipe unavailable"))?;
 
-    let stdout_task = tokio::spawn(async move { read_bounded_stream(&mut stdout, max_output_bytes).await });
-    let stderr_task = tokio::spawn(async move { read_bounded_stream(&mut stderr, max_output_bytes).await });
+    let out_log = log_sink.as_ref().map(Arc::clone);
+    let err_log = log_sink;
+    let max_bytes = opts.max_output_bytes;
+    let stdout_task =
+        tokio::spawn(async move { read_bounded_stream_to_log(&mut stdout, max_bytes, out_log).await });
+    let stderr_task =
+        tokio::spawn(async move { read_bounded_stream_to_log(&mut stderr, max_bytes, err_log).await });
 
-    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(res) => {
-            let status = res.context("Failed waiting for environment command")?;
+    let (exit_code, timed_out) = match opts.timeout {
+        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+            Ok(res) => {
+                let status = res.context("Failed waiting for environment command")?;
+                (status.code(), false)
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                (None, true)
+            }
+        },
+        None => {
+            let status = child
+                .wait()
+                .await
+                .context("Failed waiting for environment command")?;
             (status.code(), false)
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            (None, true)
         }
     };
 

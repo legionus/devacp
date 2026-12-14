@@ -124,18 +124,37 @@ pub fn read_bounded_line_sync<R: std::io::BufRead>(
 
 /// Read an entire `AsyncRead` stream into memory, keeping at most `max_bytes`
 /// and draining any remaining bytes without buffering them. Returns `(bytes, truncated)`.
+#[cfg(test)]
 pub async fn read_bounded_stream<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
 ) -> std::io::Result<(Vec<u8>, bool)> {
+    read_bounded_stream_to_log(reader, max_bytes, None).await
+}
+
+/// Read an entire `AsyncRead` stream into memory capped at `max_bytes` while
+/// streaming every raw chunk live into an optional log file.
+pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::Write;
+
     let mut out = Vec::new();
     let mut truncated = false;
-    let mut chunk = [0u8; 8192];
+    let mut chunk = [0u8; 4096];
 
     loop {
         let n = reader.read(&mut chunk).await?;
         if n == 0 {
             return Ok((out, truncated));
+        }
+        if let Some(ref log_file) = log
+            && let Ok(mut guard) = log_file.lock()
+        {
+            let _ = guard.write_all(&chunk[..n]);
+            let _ = guard.flush();
         }
         let remaining = max_bytes.saturating_sub(out.len());
         let take = n.min(remaining);

@@ -2,7 +2,10 @@
 
 //! Remote SSH build and test environment driver.
 
-use crate::sandbox::{SandboxConfig, ExecOutput, ExecRequest, run_command_bounded};
+use crate::sandbox::{
+    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, run_command_bounded,
+    run_command_with_options,
+};
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Component, Path};
@@ -109,4 +112,15 @@ pub(crate) async fn exec(
     let mut cmd = Command::new("ssh");
     cmd.args(&args);
     run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
+}
+
+pub(crate) async fn exec_prepare(
+    cfg: &SandboxConfig,
+    argv: &[String],
+    opts: CommandRunOptions<'_>,
+) -> Result<ExecOutput> {
+    let args = build_ssh_args(cfg, None, argv)?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args);
+    run_command_with_options(&mut cmd, opts).await
 }

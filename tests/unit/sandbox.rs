@@ -485,7 +485,7 @@ fn sandbox_prepare_shell_deserializes_and_validates() {
     assert!(toml::from_str::<ShellHolder>(r#"shell = """#).is_err());
     assert!(toml::from_str::<ShellHolder>(r#"shell = []"#).is_err());
 
-    // Default commit_changes is true; default prepare_timeout_sec is 300.
+    // Default commit_changes is true; default prepare_timeout_sec is 0 (no timeout).
     let podman: SandboxConfig = toml::from_str(
         r#"
 driver = "podman"
@@ -497,7 +497,14 @@ sandbox_prepare = ["dnf install -y flex"]
     assert!(podman.commit_changes);
     assert!(podman.auto_pull);
     assert_eq!(podman.prepare_timeout_sec, DEFAULT_PREPARE_TIMEOUT_SEC);
+    assert_eq!(podman.prepare_timeout_sec, 0);
+    assert_eq!(podman.prepare_step_timeout(), None);
     assert!(podman.validate("fedora").is_ok());
+
+    let explicit_zero = podman
+        .with_prepare_overrides("fedora", &[], None, None, Some(0))
+        .unwrap();
+    assert_eq!(explicit_zero.prepare_step_timeout(), None);
 
     let no_pull: SandboxConfig = toml::from_str(
         r#"

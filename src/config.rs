@@ -258,11 +258,6 @@ impl ProjectConfig {
             &self.sandbox_allow_commands,
             &format!("sandbox_allow_commands of project '{name}'"),
         )?;
-        if self.prepare_timeout_sec == Some(0) {
-            return Err(anyhow!(
-                "prepare_timeout_sec of project '{name}' must be positive"
-            ));
-        }
         for (ref_name, ref_cfg) in &self.refs {
             validate_ref_name(ref_name)?;
             if let Some(desc) = ref_cfg.description.as_deref() {
