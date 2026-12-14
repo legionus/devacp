@@ -1139,3 +1139,37 @@ fn builds_sandbox_changed_notice_and_combines_prefixes() {
         Some("A\n\nB")
     );
 }
+
+#[test]
+fn user_message_timestamp_persists_and_reloads() {
+    let (_tmp, store) = open_temp_store();
+    let mut logger = create_basic_session(
+        &store,
+        "1000-ts",
+        None,
+        Path::new("/tmp/repo"),
+        "repo",
+        "opencode",
+        "m",
+        1000,
+    );
+    let ts = 1_796_657_040;
+    let seq = logger
+        .append(&SessionRecord::UserMessage {
+            ts,
+            text: "check timestamps".into(),
+        })
+        .unwrap()
+        .unwrap();
+
+    let loaded = store.load_session("1000-ts").unwrap();
+    assert!(loaded.items.iter().any(|item| matches!(
+        item,
+        ChatItem::UserMessage {
+            seq: Some(s),
+            ts: Some(loaded_ts),
+            text,
+            ..
+        } if *s == seq && *loaded_ts == ts && text == "check timestamps"
+    )));
+}

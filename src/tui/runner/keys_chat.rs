@@ -451,7 +451,10 @@ pub(crate) async fn handle_chat_key(
                             return None;
                         };
                         let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
-                        app.items.push(ChatItem::user(prompt_text.clone()));
+                        app.items.push(ChatItem::user_with_ts(
+                            prompt_text.clone(),
+                            crate::sessions::unix_now(),
+                        ));
                         flush_unlogged_items(app, logger);
                         if !was_persisted && logger.as_ref().is_some_and(|l| l.is_persisted()) {
                             let _ = app.index.refresh(store);

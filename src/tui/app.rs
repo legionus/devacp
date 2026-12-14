@@ -35,6 +35,7 @@ pub enum ChatItem {
     UserMessage {
         seq: Option<i64>,
         excluded: bool,
+        ts: Option<u64>,
         text: String,
     },
     AssistantMessage {
@@ -60,10 +61,21 @@ pub enum ChatItem {
 }
 
 impl ChatItem {
+    #[cfg(test)]
     pub fn user(text: String) -> Self {
         Self::UserMessage {
             seq: None,
             excluded: false,
+            ts: None,
+            text,
+        }
+    }
+
+    pub fn user_with_ts(text: String, ts: u64) -> Self {
+        Self::UserMessage {
+            seq: None,
+            excluded: false,
+            ts: Some(ts),
             text,
         }
     }

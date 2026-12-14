@@ -25,8 +25,10 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
     let ts = unix_now();
     for item in &mut app.items[start..] {
         let rec = match item {
-            ChatItem::UserMessage { text, .. } => Some(SessionRecord::UserMessage {
-                ts,
+            ChatItem::UserMessage {
+                ts: msg_ts, text, ..
+            } => Some(SessionRecord::UserMessage {
+                ts: msg_ts.unwrap_or(ts),
                 text: text.clone(),
             }),
             ChatItem::AssistantMessage { text, .. } => Some(SessionRecord::AssistantMessage {

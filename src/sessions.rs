@@ -450,9 +450,10 @@ impl std::fmt::Debug for SessionStore {
 fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatItem> {
     let rec = serde_json::from_str::<SessionRecord>(payload).ok()?;
     match rec {
-        SessionRecord::UserMessage { text, .. } => Some(ChatItem::UserMessage {
+        SessionRecord::UserMessage { ts, text } => Some(ChatItem::UserMessage {
             seq: Some(seq),
             excluded,
+            ts: (ts > 0).then_some(ts),
             text: sanitize_terminal_text(&text),
         }),
         SessionRecord::AssistantMessage { text, .. } => Some(ChatItem::AssistantMessage {
@@ -1875,7 +1876,7 @@ impl SessionStore {
                         resolved_title = sanitize_single_line(&t);
                     }
                 }
-                SessionRecord::UserMessage { text, .. } => {
+                SessionRecord::UserMessage { ts, text } => {
                     let clean = sanitize_terminal_text(&text);
                     if !excluded {
                         replay_turns.push(ReplayTurn {
@@ -1886,6 +1887,7 @@ impl SessionStore {
                     items.push(ChatItem::UserMessage {
                         seq: Some(seq),
                         excluded,
+                        ts: (ts > 0).then_some(ts),
                         text: clean,
                     });
                 }

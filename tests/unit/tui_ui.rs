@@ -846,6 +846,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.items.push(ChatItem::UserMessage {
         seq: Some(1),
         excluded: false,
+        ts: None,
         text: "first question".into(),
     });
     app.items.push(ChatItem::AssistantMessage {
@@ -1571,4 +1572,37 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
     let col = header_line[..byte_idx].chars().count();
     // Transcript gutter = 2 cols, content width = 77 -> ends at column 2 + 77 = 79 ("45ms" starts at 75).
     assert_eq!(col, 75, "expected right-aligned 45ms at col 75 in: {header_line:?}");
+}
+
+#[test]
+fn renders_user_message_timestamp_right_aligned() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::user_with_ts(
+        "short prompt".into(),
+        1_796_657_040,
+    ));
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let row0 = row_text(buf, 0);
+    assert!(row0.contains("short prompt"), "got: {row0}");
+    assert!(row0.trim_end().ends_with("2026-12-07 15:24"), "got: {row0}");
+
+    // When the prompt wraps past line 0, the timestamp moves to a top header row
+    // so it never overlaps or truncates the prompt body.
+    app.items.clear();
+    app.items.push(ChatItem::user_with_ts(
+        "this is a much longer prompt line that will definitely wrap across multiple columns in the viewport".into(),
+        1_796_657_040,
+    ));
+    app.transcript_cache.invalidate_all();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf2 = terminal.backend().buffer();
+    let header = row_text(buf2, 0);
+    let body = row_text(buf2, 1);
+    assert!(header.trim_end().ends_with("2026-12-07 15:24"), "got: {header}");
+    assert!(body.contains("this is a much longer prompt"), "got: {body}");
 }

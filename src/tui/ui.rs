@@ -414,6 +414,19 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 }
 
+fn append_right_aligned_span(
+    spans: &mut Vec<Span<'static>>,
+    left_width: usize,
+    width: usize,
+    label: String,
+    color: Color,
+) {
+    let right_width = display_width(&label);
+    let gap = width.saturating_sub(left_width + right_width).max(1);
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(label, fg_style(color)));
+}
+
 /// Render a single `ChatItem` into a self-contained block of lines including
 /// its leading separator (if needed). Returns the block with msg_start/msg_end
 /// for selection highlighting.
@@ -429,32 +442,103 @@ fn render_item_block(
     let mut msg_end = 0usize;
 
     match item {
-        ChatItem::UserMessage { excluded, text, .. } => {
+        ChatItem::UserMessage {
+            excluded, ts, text, ..
+        } => {
             msg_start = lines.len();
             let gutter = if *excluded {
                 theme.system_gutter.color()
             } else {
                 theme.prompt_gutter.color()
             };
-            if *excluded {
-                lines.push(gutter_line(
-                    Some(gutter),
-                    vec![Span::styled(
-                        "[excluded from context]",
-                        fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
-                    )],
-                ));
-            }
             let text_color = if *excluded {
                 theme.system_text.color()
             } else {
                 theme.user_text.color()
             };
-            for l in wrap_plain_lines(text, width) {
-                lines.push(gutter_line(
-                    Some(gutter),
-                    vec![Span::styled(l, fg_style(text_color))],
-                ));
+            let ts_label = ts.map(format_unix_datetime);
+            let wrapped = wrap_plain_lines(text, width);
+            if *excluded {
+                let badge = "[excluded from context]";
+                let mut header = vec![Span::styled(
+                    badge,
+                    fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                )];
+                if let Some(label) = ts_label {
+                    if display_width(badge) + 1 + display_width(&label) <= width {
+                        append_right_aligned_span(
+                            &mut header,
+                            display_width(badge),
+                            width,
+                            label,
+                            theme.system_text.color(),
+                        );
+                    } else {
+                        let mut ts_spans = Vec::new();
+                        append_right_aligned_span(
+                            &mut ts_spans,
+                            0,
+                            width,
+                            label,
+                            theme.system_text.color(),
+                        );
+                        lines.push(gutter_line(Some(gutter), ts_spans));
+                    }
+                }
+                lines.push(gutter_line(Some(gutter), header));
+                for l in wrapped {
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(l, fg_style(text_color))],
+                    ));
+                }
+            } else if let Some(label) = ts_label {
+                let fits_first_line = wrapped
+                    .first()
+                    .is_some_and(|first| display_width(first) + 2 + display_width(&label) <= width);
+                if fits_first_line {
+                    let mut iter = wrapped.into_iter();
+                    let first = iter.next().unwrap_or_default();
+                    let left_w = display_width(&first);
+                    let mut spans = vec![Span::styled(first, fg_style(text_color))];
+                    append_right_aligned_span(
+                        &mut spans,
+                        left_w,
+                        width,
+                        label,
+                        theme.system_text.color(),
+                    );
+                    lines.push(gutter_line(Some(gutter), spans));
+                    for l in iter {
+                        lines.push(gutter_line(
+                            Some(gutter),
+                            vec![Span::styled(l, fg_style(text_color))],
+                        ));
+                    }
+                } else {
+                    let mut ts_spans = Vec::new();
+                    append_right_aligned_span(
+                        &mut ts_spans,
+                        0,
+                        width,
+                        label,
+                        theme.system_text.color(),
+                    );
+                    lines.push(gutter_line(Some(gutter), ts_spans));
+                    for l in wrapped {
+                        lines.push(gutter_line(
+                            Some(gutter),
+                            vec![Span::styled(l, fg_style(text_color))],
+                        ));
+                    }
+                }
+            } else {
+                for l in wrapped {
+                    lines.push(gutter_line(
+                        Some(gutter),
+                        vec![Span::styled(l, fg_style(text_color))],
+                    ));
+                }
             }
             if lines.len() == msg_start {
                 lines.push(gutter_line(Some(gutter), Vec::new()));
@@ -525,10 +609,7 @@ fn render_item_block(
                     + display_width(title)
                     + display_width(&kind_badge)
                     + display_width(&status_suffix);
-                let right_width = display_width(&elapsed);
-                let gap = width.saturating_sub(left_width + right_width).max(1);
-                header_spans.push(Span::raw(" ".repeat(gap)));
-                header_spans.push(Span::styled(elapsed, fg_style(color)));
+                append_right_aligned_span(&mut header_spans, left_width, width, elapsed, color);
             }
             lines.push(gutter_line(Some(color), header_spans));
             if let Some(inp) = input_preview {

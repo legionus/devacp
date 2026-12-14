@@ -117,6 +117,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
         ChatItem::UserMessage {
             seq: Some(10),
             excluded: false,
+            ts: None,
             text: "q1".into(),
         },
         ChatItem::ThoughtBlock {
@@ -140,6 +141,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
         ChatItem::UserMessage {
             seq: Some(12),
             excluded: false,
+            ts: None,
             text: "q2".into(),
         },
     ];
@@ -434,6 +436,7 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
     app.items.push(ChatItem::UserMessage {
         seq: Some(1),
         excluded: false,
+        ts: None,
         text: "keep me".into(),
     });
 
@@ -475,6 +478,7 @@ fn prepend_window_items_inserts_at_front_and_reports_count() {
     app.items.push(ChatItem::UserMessage {
         seq: Some(10),
         excluded: false,
+        ts: None,
         text: "newer".into(),
     });
 
@@ -482,11 +486,13 @@ fn prepend_window_items_inserts_at_front_and_reports_count() {
         ChatItem::UserMessage {
             seq: Some(8),
             excluded: false,
+            ts: None,
             text: "older 1".into(),
         },
         ChatItem::UserMessage {
             seq: Some(9),
             excluded: false,
+            ts: None,
             text: "older 2".into(),
         },
     ];
@@ -516,6 +522,7 @@ fn selection_key_survives_window_prepend() {
     app.items.push(ChatItem::UserMessage {
         seq: Some(10),
         excluded: false,
+        ts: None,
         text: "q1".into(),
     });
     app.items.push(ChatItem::AssistantMessage {
@@ -531,6 +538,7 @@ fn selection_key_survives_window_prepend() {
     let older = vec![ChatItem::UserMessage {
         seq: Some(8),
         excluded: false,
+        ts: None,
         text: "q0".into(),
     }];
     app.prepend_window_items(older);
