@@ -243,6 +243,28 @@ pub fn format_unix_date(ts: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Format an elapsed duration concisely without collapsing sub-second runs to `0s`.
+pub fn format_duration_compact(d: std::time::Duration) -> String {
+    if d.is_zero() {
+        return "0ms".to_string();
+    }
+    if d.as_millis() == 0 {
+        return format!("{}us", d.as_micros().max(1));
+    }
+    let secs = d.as_secs();
+    if secs == 0 {
+        return format!("{}ms", d.as_millis());
+    }
+    if secs < 60 {
+        let tenths = d.as_millis() / 100;
+        return format!("{}.{}s", tenths / 10, tenths % 10);
+    }
+    if secs < 3600 {
+        return format!("{}m{:02}s", secs / 60, secs % 60);
+    }
+    format!("{}h{:02}m{:02}s", secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
 fn unix_to_utc_parts(ts: u64) -> (i64, u32, u32, u64, u64) {
     // Howard Hinnant's civil-from-days algorithm in UTC.
     let days = (ts / 86_400) as i64;

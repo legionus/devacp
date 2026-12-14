@@ -708,7 +708,7 @@ fn slash_matcher_rebuild_includes_agent_modes_and_models() {
 }
 
 #[test]
-fn coalesces_sandbox_job_status_polls_per_job_in_place() {
+fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
     let init = InitializeResult {
@@ -734,138 +734,212 @@ fn coalesces_sandbox_job_status_polls_per_job_in_place() {
         Theme::default(),
     );
 
-    // Poll 1 completes with running status output.
+    // 1. Agent launches sandbox_exec; ACP reports completed once the job_id is
+    // returned, but because status=running we flip it to in_progress and trim the hint.
     app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "tc-1".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("mcp".into()),
+        tool_call_id: "exec-1".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("other".into()),
         status: Some("in_progress".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_input: Some(serde_json::json!({"argv": ["make", "-j4"]})),
         raw_output: None,
     });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
-        tool_call_id: "tc-1".into(),
+        tool_call_id: "exec-1".into(),
         title: None,
         kind: None,
         status: Some("completed".into()),
         raw_input: None,
         raw_output: None,
-        text_content: Some("job_id=job-1-aaaa | status=running".into()),
+        text_content: Some(
+            "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-1-aaaa'."
+                .into(),
+        ),
     });
-
-    // Intervening thought block does not break coalescing within the same turn.
-    app.apply_session_update(SessionUpdate::AgentThoughtChunk("waiting...".into()));
-
-    // Poll 2 arrives as pending (no output yet): coalesces into poll 1 and preserves
-    // previous output until poll 2 produces new output.
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "tc-2".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("mcp".into()),
-        status: Some("pending".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
-        raw_output: None,
-    });
-    assert_eq!(app.items.len(), 2);
+    assert_eq!(app.items.len(), 1);
     match &app.items[0] {
         ChatItem::ToolCallBlock {
-            id,
-            title,
             status,
             output_preview,
             ..
         } => {
-            assert_eq!(id, "tc-2");
-            assert_eq!(title, "devacp-repo_sandbox_job_status (×2)");
-            assert_eq!(status, "pending");
+            assert_eq!(status, "in_progress");
             assert_eq!(
                 output_preview.as_deref(),
-                Some("job_id=job-1-aaaa | status=running")
+                Some("job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s")
             );
         }
         other => panic!("expected ToolCallBlock, got {other:?}"),
     }
 
-    // Poll 2 finishes and writes new output.
-    app.apply_session_update(SessionUpdate::ToolCallUpdate {
-        tool_call_id: "tc-2".into(),
-        title: Some("devacp-repo_sandbox_job_status".into()),
-        kind: None,
-        status: Some("completed".into()),
+    // 2. Poll 1 arrives as pending WITHOUT raw_input: must not push any item (no flicker).
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-1".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("pending".into()),
         raw_input: None,
         raw_output: None,
-        text_content: Some("job_id=job-1-aaaa | status=finished | exit_code=0".into()),
     });
-    assert_eq!(app.items.len(), 2);
+    assert_eq!(app.items.len(), 1);
+
+    // Poll 1 finishes with status=running, elapsed=45ms -> updates exec-1 in place.
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "poll-1".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+        text_content: Some(
+            "job_id=job-1-aaaa | status=running argv: [\"make\", \"-j4\"] | elapsed=45ms (still running; poll again)"
+                .into(),
+        ),
+    });
+    assert_eq!(app.items.len(), 1);
     match &app.items[0] {
         ChatItem::ToolCallBlock {
-            title,
             status,
             output_preview,
             ..
         } => {
-            assert_eq!(title, "devacp-repo_sandbox_job_status (×2)");
+            assert_eq!(status, "in_progress");
+            assert_eq!(
+                output_preview.as_deref(),
+                Some("job_id=job-1-aaaa | status=running | elapsed=45ms")
+            );
+            assert_eq!(
+                extract_elapsed_label(output_preview.as_deref()).as_deref(),
+                Some("45ms")
+            );
+        }
+        other => panic!("expected ToolCallBlock, got {other:?}"),
+    }
+
+    // Intermediate poll with decimal seconds preserves fractional precision.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-1b".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-1-aaaa | status=running argv: [\"make\", \"-j4\"] | elapsed=1.4s (still running; poll again)"
+        )),
+    });
+    assert!(matches!(
+        &app.items[0],
+        ChatItem::ToolCallBlock { output_preview, .. }
+            if extract_elapsed_label(output_preview.as_deref()).as_deref() == Some("1.4s")
+    ));
+
+    // 3. Intervening ThoughtBlock + finished poll (elapsed=1m15s, exit_code=0).
+    app.apply_session_update(SessionUpdate::AgentThoughtChunk("waiting...".into()));
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-2".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("pending".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_output: None,
+    });
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "poll-2".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some(
+            "job_id=job-1-aaaa | status=finished argv: [\"make\", \"-j4\"] | elapsed=1m15s | exit_code=0 | timed_out=false"
+                .into(),
+        ),
+    });
+    assert_eq!(app.items.len(), 2);
+    match &app.items[0] {
+        ChatItem::ToolCallBlock {
+            status,
+            output_preview,
+            ..
+        } => {
             assert_eq!(status, "completed");
             assert_eq!(
-                output_preview.as_deref(),
-                Some("job_id=job-1-aaaa | status=finished | exit_code=0")
+                extract_elapsed_label(output_preview.as_deref()).as_deref(),
+                Some("1m15s")
             );
         }
         other => panic!("expected ToolCallBlock, got {other:?}"),
     }
+    // Legacy integer seconds >= 60 also format cleanly.
+    assert_eq!(
+        extract_elapsed_label(Some("elapsed=75s")).as_deref(),
+        Some("1m15s")
+    );
 
-    // Poll 3 starts without raw_input (delayed input delivered in ToolCallUpdate),
-    // and is currently selected before being merged away.
+    // 4. Non-zero exit and cancelled status flip sandbox_exec to failed.
     app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "tc-3".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: None,
-        status: Some("pending".into()),
-        raw_input: None,
-        raw_output: None,
-    });
-    assert_eq!(app.items.len(), 3);
-    app.selected_message_key = Some(-3); // points at tc-3 (index 2)
-
-    app.apply_session_update(SessionUpdate::ToolCallUpdate {
-        tool_call_id: "tc-3".into(),
-        title: None,
-        kind: None,
+        tool_call_id: "exec-2".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("other".into()),
         status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
-        raw_output: None,
-        text_content: Some("job_id=job-1-aaaa | status=finished | exit_code=0".into()),
+        raw_input: Some(serde_json::json!({"argv": ["false"]})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-2-bbbb | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s"
+        )),
     });
-    assert_eq!(app.items.len(), 2);
-    assert_eq!(app.selected_message_key, Some(-1)); // re-mapped to index 0
-    match &app.items[0] {
-        ChatItem::ToolCallBlock { title, .. } => {
-            assert_eq!(title, "devacp-repo_sandbox_job_status (×3)");
-        }
-        other => panic!("expected ToolCallBlock, got {other:?}"),
-    }
-
-    // A different job_id gets its own ToolCallBlock.
     app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "tc-4".into(),
+        tool_call_id: "poll-3".into(),
         title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("mcp".into()),
+        kind: Some("other".into()),
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({"job_id": "job-2-bbbb"})),
-        raw_output: None,
+        raw_output: Some(serde_json::json!(
+            "job_id=job-2-bbbb | status=finished argv: [\"false\"] | elapsed=3s | exit_code=2"
+        )),
     });
     assert_eq!(app.items.len(), 3);
+    assert!(matches!(
+        &app.items[2],
+        ChatItem::ToolCallBlock { status, .. } if status == "failed"
+    ));
 
-    // Flushing + starting a new turn must NOT coalesce into the previous turn's block.
+    // Cancelled status on exec-2 also yields failed.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "poll-4".into(),
+        title: "devacp-repo_sandbox_job_status".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"job_id": "job-2-bbbb"})),
+        raw_output: Some(serde_json::json!(
+            "job_id=job-2-bbbb | status=cancelled argv: [\"false\"] | elapsed=4s (cancelled)"
+        )),
+    });
+    assert!(matches!(
+        &app.items[2],
+        ChatItem::ToolCallBlock { status, .. } if status == "failed"
+    ));
+
+    // 5. After flushing and starting a new turn, polling an earlier job does not
+    // push on `pending` and falls back to one block only on completion.
     app.flushed_item_count = app.items.len();
     app.items.push(ChatItem::user("next turn".into()));
     app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "tc-5".into(),
+        tool_call_id: "poll-5".into(),
         title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("mcp".into()),
-        status: Some("completed".into()),
+        kind: Some("other".into()),
+        status: Some("pending".into()),
         raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
         raw_output: None,
+    });
+    assert_eq!(app.items.len(), 4);
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "poll-5".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into()),
     });
     assert_eq!(app.items.len(), 5);
 }

@@ -8,7 +8,8 @@ pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
-    compact_json_preview,
+    compact_json_preview, extract_elapsed_label, is_sandbox_exec_title,
+    is_sandbox_job_status_title,
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::markdown::render_markdown_lines;
@@ -503,21 +504,33 @@ fn render_item_block(
                 .as_deref()
                 .map(|k| format!(" [{k}]"))
                 .unwrap_or_default();
-            lines.push(gutter_line(
-                Some(color),
-                vec![
-                    Span::styled(
-                        format!("{icon} "),
-                        fg_style(color).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        title.clone(),
-                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(kind_badge, fg_style(theme.tool_input.color())),
-                    Span::styled(format!(" ({status})"), fg_style(color)),
-                ],
-            ));
+            let icon_prefix = format!("{icon} ");
+            let status_suffix = format!(" ({status})");
+            let mut header_spans = vec![
+                Span::styled(
+                    icon_prefix.clone(),
+                    fg_style(color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    title.clone(),
+                    fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(kind_badge.clone(), fg_style(theme.tool_input.color())),
+                Span::styled(status_suffix.clone(), fg_style(color)),
+            ];
+            if (is_sandbox_exec_title(title) || is_sandbox_job_status_title(title))
+                && let Some(elapsed) = extract_elapsed_label(output_preview.as_deref())
+            {
+                let left_width = display_width(&icon_prefix)
+                    + display_width(title)
+                    + display_width(&kind_badge)
+                    + display_width(&status_suffix);
+                let right_width = display_width(&elapsed);
+                let gap = width.saturating_sub(left_width + right_width).max(1);
+                header_spans.push(Span::raw(" ".repeat(gap)));
+                header_spans.push(Span::styled(elapsed, fg_style(color)));
+            }
+            lines.push(gutter_line(Some(color), header_spans));
             if let Some(inp) = input_preview {
                 for l in wrap_plain_lines(inp, width.saturating_sub(4)) {
                     lines.push(gutter_line(

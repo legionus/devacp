@@ -1539,3 +1539,36 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     assert!(lines.iter().any(|l| l.contains("cargo test")), "got:\n{full}");
     assert!(full.contains("1. Allow once"), "got:\n{full}");
 }
+
+#[test]
+fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "exec-1".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("other".into()),
+        status: "in_progress".into(),
+        input_preview: Some("{\"argv\":[\"make\"]}".into()),
+        output_preview: Some("job_id=job-1-aaaa | status=running | elapsed=45ms".into()),
+    });
+
+    // Terminal width = 80 -> transcript content width = 80 - 3 = 77 columns,
+    // plus 2-col gutter + space = column index 79 is the last content cell before scrollbar.
+    let backend = TestBackend::new(80, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+
+    let header_y = (0..7)
+        .find(|&y| row_text(buf, y).contains("devacp-repo_sandbox_exec"))
+        .expect("missing sandbox_exec header row");
+    let header_line = row_text(buf, header_y);
+    assert!(header_line.contains("(in_progress)"), "got: {header_line}");
+    assert!(header_line.trim_end().ends_with("45ms"), "got: {header_line}");
+    let byte_idx = header_line.rfind("45ms").unwrap();
+    let col = header_line[..byte_idx].chars().count();
+    // Transcript gutter = 2 cols, content width = 77 -> ends at column 2 + 77 = 79 ("45ms" starts at 75).
+    assert_eq!(col, 75, "expected right-aligned 45ms at col 75 in: {header_line:?}");
+}

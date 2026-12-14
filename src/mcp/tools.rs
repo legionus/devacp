@@ -17,7 +17,7 @@ use crate::repo::RepoContext;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sandbox::ssh::posix_shell_quote;
 use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole, SessionStore};
-use crate::util::{format_unix_datetime, truncate_chars};
+use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
 use crate::validate::validate_no_control_chars;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
@@ -912,22 +912,21 @@ impl ToolRegistry {
 
             let mut resp = String::new();
             writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
+            let elapsed_str = format_duration_compact(snap.elapsed);
             match snap.state {
                 SandboxJobState::Running => {
                     writeln!(
                         resp,
-                        "argv: {:?} | elapsed={}s (still running; poll again)",
-                        snap.argv,
-                        snap.elapsed.as_secs()
+                        "argv: {:?} | elapsed={elapsed_str} (still running; poll again)",
+                        snap.argv
                     )
                     .unwrap();
                 }
                 SandboxJobState::Cancelled => {
                     writeln!(
                         resp,
-                        "argv: {:?} | elapsed={}s (cancelled)",
-                        snap.argv,
-                        snap.elapsed.as_secs()
+                        "argv: {:?} | elapsed={elapsed_str} (cancelled)",
+                        snap.argv
                     )
                     .unwrap();
                 }
@@ -935,9 +934,8 @@ impl ToolRegistry {
                     Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
                         writeln!(
                             resp,
-                            "argv: {:?} | elapsed={}s | exit_code={} | timed_out={} | truncated={}",
+                            "argv: {:?} | elapsed={elapsed_str} | exit_code={} | timed_out={} | truncated={}",
                             snap.argv,
-                            snap.elapsed.as_secs(),
                             out.exit_code
                                 .map(|c| c.to_string())
                                 .unwrap_or_else(|| "-".to_string()),
@@ -957,9 +955,8 @@ impl ToolRegistry {
                     Some(crate::sandbox::jobs::SandboxJobOutcome::Error(msg)) => {
                         writeln!(
                             resp,
-                            "argv: {:?} | elapsed={}s | error={}",
+                            "argv: {:?} | elapsed={elapsed_str} | error={}",
                             snap.argv,
-                            snap.elapsed.as_secs(),
                             sanitize_terminal_text(&msg)
                         )
                         .unwrap();
@@ -982,8 +979,8 @@ impl ToolRegistry {
             let (_, _, sandbox_session, sandbox_jobs) = self.read_active_sandbox().await?;
             return match sandbox_jobs.cancel(&job_id, &sandbox_session).await {
                 CancelJobOutcome::Cancelled { argv, elapsed } => Ok(format!(
-                    "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={}s (cancelled)\n",
-                    elapsed.as_secs()
+                    "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={} (cancelled)\n",
+                    format_duration_compact(elapsed)
                 )),
                 CancelJobOutcome::AlreadyTerminal { state } => Ok(format!(
                     "job_id={job_id} | status={} (already {}; nothing to cancel)\n",

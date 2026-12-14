@@ -83,3 +83,50 @@ fn sha256_streaming_and_file_match_one_shot() {
     std::fs::write(f.path(), &payload).unwrap();
     assert_eq!(sha256_file_hex(f.path()).unwrap(), one_shot);
 }
+
+#[test]
+fn formats_compact_durations_with_subsecond_precision() {
+    use std::time::Duration;
+
+    assert_eq!(format_duration_compact(Duration::ZERO), "0ms");
+    assert_eq!(
+        format_duration_compact(Duration::from_nanos(500)),
+        "1us"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_micros(250)),
+        "250us"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_millis(45)),
+        "45ms"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_millis(999)),
+        "999ms"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_millis(1_000)),
+        "1.0s"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_millis(1_240)),
+        "1.2s"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_millis(59_990)),
+        "59.9s"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_secs(60)),
+        "1m00s"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_secs(75)),
+        "1m15s"
+    );
+    assert_eq!(
+        format_duration_compact(Duration::from_secs(3723)),
+        "1h02m03s"
+    );
+}
