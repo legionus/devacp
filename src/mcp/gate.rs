@@ -269,12 +269,10 @@ impl McpPermissionPolicy {
         self.configured_sandbox_prefixes = prefixes;
     }
 
-#[allow(dead_code)]
     pub fn configured_prefixes(&self) -> &[Vec<String>] {
         &self.configured_sandbox_prefixes
     }
 
-    #[allow(dead_code)]
     pub fn session_rules(&self) -> &[SessionPermissionRule] {
         &self.session_rules
     }
@@ -285,14 +283,12 @@ impl McpPermissionPolicy {
         }
     }
 
-    #[allow(dead_code)]
     pub fn clear_session_rules(&mut self) -> usize {
         let count = self.session_rules.len();
         self.session_rules.clear();
         count
     }
 
-    #[allow(dead_code)]
     pub fn remove_session_rule(&mut self, one_based_index: usize) -> Option<SessionPermissionRule> {
         let idx = one_based_index.checked_sub(1)?;
         if idx < self.session_rules.len() {

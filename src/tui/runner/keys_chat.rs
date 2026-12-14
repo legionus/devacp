@@ -3,12 +3,15 @@
 use crate::checkpoint::RollbackError;
 use crate::config::{ClipboardCommand, SessionsConfig};
 use crate::keybindings::KeyAction;
+use crate::mcp::gate::{McpPermissionPolicy, format_argv_inline};
+use std::sync::{Arc, RwLock};
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt, parse_tag_list,
 };
 use crate::tui::app::{
-    ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome, TextBuffer,
+    ActiveModal, AppState, ChatFocus, ChatItem, LocalCommandOutcome, PermissionsCommand,
+    TextBuffer,
 };
 use crate::tui::index::IndexMode;
 use crate::tui::markdown::extract_last_code_block;
@@ -89,6 +92,113 @@ fn guard_external_action(
 
 /// Handle a key press while the chat input is focused.
 #[allow(clippy::too_many_arguments)]
+fn handle_permissions_command(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    cmd: PermissionsCommand,
+) {
+    let policy_opt = runtime_mgr.active_mcp_policy();
+    apply_permissions_command(
+        app,
+        &runtime_mgr.sandbox_allow_commands,
+        policy_opt.as_ref(),
+        cmd,
+    );
+}
+
+pub(crate) fn apply_permissions_command(
+    app: &mut AppState,
+    fallback_configured: &[Vec<String>],
+    policy_opt: Option<&Arc<RwLock<McpPermissionPolicy>>>,
+    cmd: PermissionsCommand,
+) {
+    match cmd {
+        PermissionsCommand::List => {
+            let configured: Vec<Vec<String>> = policy_opt
+                .and_then(|p| p.read().ok().map(|g| g.configured_prefixes().to_vec()))
+                .unwrap_or_else(|| fallback_configured.to_vec());
+            let session_lines: Vec<String> = policy_opt
+                .and_then(|p| {
+                    p.read().ok().map(|g| {
+                        g.session_rules()
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, r)| format!("  [{}] {}", idx + 1, r.describe()))
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+
+            if configured.is_empty() && session_lines.is_empty() {
+                app.items.push(ChatItem::SystemNotice(
+                    "No active MCP permission rules (all mutating tools and sandbox commands require approval)."
+                        .to_string(),
+                ));
+                return;
+            }
+            let mut lines = Vec::new();
+            if !configured.is_empty() {
+                lines.push("Configured sandbox_allow_commands (non-local sandboxes only):".to_string());
+                for prefix in &configured {
+                    lines.push(format!("  [cfg] {} *", format_argv_inline(prefix)));
+                }
+            }
+            if !session_lines.is_empty() {
+                lines.push(
+                    "Session MCP rules (/permissions remove <N> or /permissions reset):".to_string(),
+                );
+                lines.extend(session_lines);
+            }
+            app.items.push(ChatItem::SystemNotice(lines.join("\n")));
+        }
+        PermissionsCommand::Reset => {
+            let Some(policy) = policy_opt else {
+                app.items.push(ChatItem::SystemNotice(
+                    "No active runtime session rules to clear.".to_string(),
+                ));
+                return;
+            };
+            let cleared = policy
+                .write()
+                .map(|mut g| g.clear_session_rules())
+                .unwrap_or(0);
+            let cfg_count = policy
+                .read()
+                .map(|g| g.configured_prefixes().len())
+                .unwrap_or(0);
+            let suffix = if cfg_count > 0 {
+                format!(" ({cfg_count} configured sandbox_allow_commands rule(s) remain active)")
+            } else {
+                String::new()
+            };
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Cleared {cleared} session MCP permission rule(s).{suffix}"
+            )));
+        }
+        PermissionsCommand::Remove(n) => {
+            let Some(policy) = policy_opt else {
+                app.items.push(ChatItem::SystemNotice(
+                    "No active runtime session rules to modify.".to_string(),
+                ));
+                return;
+            };
+            let removed = policy
+                .write()
+                .ok()
+                .and_then(|mut g| g.remove_session_rule(n));
+            match removed {
+                Some(rule) => app.items.push(ChatItem::SystemNotice(format!(
+                    "Removed session rule #{n}: {}",
+                    rule.describe()
+                ))),
+                None => app.items.push(ChatItem::SystemNotice(format!(
+                    "No session permission rule #{n}. Run /permissions to list active indices."
+                ))),
+            }
+        }
+    }
+}
+
 pub(crate) async fn handle_chat_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -327,6 +437,9 @@ pub(crate) async fn handle_chat_key(
                     }
                     LocalCommandOutcome::RollbackCheckpoint { force } => {
                         perform_rollback_checkpoint(app, runtime_mgr, force).await;
+                    }
+                    LocalCommandOutcome::Permissions(cmd) => {
+                        handle_permissions_command(app, runtime_mgr, cmd);
                     }
                     LocalCommandOutcome::EditBrief => {
                         return guard_external_action(app, TerminalExternalAction::EditTaskBrief);

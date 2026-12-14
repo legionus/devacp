@@ -908,3 +908,52 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         McpApprovalDecision::Denied("use clang".into())
     );
 }
+
+#[test]
+fn permissions_slash_command_lists_removes_and_resets_session_rules() {
+    use super::keys_chat::apply_permissions_command;
+    use crate::mcp::gate::{McpPermissionPolicy, SessionPermissionRule};
+    use crate::sandbox::SandboxDriverKind;
+    use crate::tui::app::PermissionsCommand;
+    use std::sync::RwLock;
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+
+    // Idle runtime displays configured sandbox_allow_commands when present.
+    let fallback_cfg = vec![vec!["cargo".into(), "check".into()]];
+    apply_permissions_command(&mut app, &fallback_cfg, None, PermissionsCommand::List);
+    let idle_notice = match app.items.last().unwrap() {
+        ChatItem::SystemNotice(s) => s.clone(),
+        other => panic!("expected notice, got {other:?}"),
+    };
+    assert!(idle_notice.contains("cargo check *"));
+
+    // Active McpPermissionPolicy lists configured + session rules, removes by 1-based index, and resets.
+    let mut policy = McpPermissionPolicy::new(vec![vec!["cargo".into(), "check".into()]]);
+    policy.add_session_rule(SessionPermissionRule::RepoEditPath {
+        rel_path: "src/main.rs".into(),
+    });
+    policy.add_session_rule(SessionPermissionRule::SandboxPrefix {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        prefix: vec!["make".into()],
+    });
+    let policy_arc = Arc::new(RwLock::new(policy));
+
+    apply_permissions_command(&mut app, &[], Some(&policy_arc), PermissionsCommand::List);
+    let listed = match app.items.last().unwrap() {
+        ChatItem::SystemNotice(s) => s.clone(),
+        other => panic!("expected notice, got {other:?}"),
+    };
+    assert!(listed.contains("[cfg] cargo check *"), "{listed}");
+    assert!(listed.contains("[1] repo_edit/write file: src/main.rs"), "{listed}");
+    assert!(listed.contains("[2] sandbox_exec prefix in 'fedora'"), "{listed}");
+
+    apply_permissions_command(&mut app, &[], Some(&policy_arc), PermissionsCommand::Remove(1));
+    assert_eq!(policy_arc.read().unwrap().session_rules().len(), 1);
+
+    apply_permissions_command(&mut app, &[], Some(&policy_arc), PermissionsCommand::Reset);
+    assert!(policy_arc.read().unwrap().session_rules().is_empty());
+    assert_eq!(policy_arc.read().unwrap().configured_prefixes().len(), 1);
+}

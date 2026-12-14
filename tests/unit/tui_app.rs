@@ -1147,3 +1147,50 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
     assert_eq!(app.input, "check src/tui/app.rs ");
     assert_eq!(app.cursor_chars, app.input.chars().count());
 }
+
+#[test]
+fn parses_permissions_and_perms_slash_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let mut app = AppState::new_standalone(
+        Some(repo),
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/permissions"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::List)
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/perms list"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::List)
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/permissions reset"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::Reset)
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/perms clear"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::Reset)
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/permissions remove 2"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::Remove(2))
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/perms rm 1"),
+        LocalCommandOutcome::Permissions(PermissionsCommand::Remove(1))
+    ));
+
+    let prev = app.items.len();
+    assert!(matches!(
+        app.handle_slash_or_prompt("/permissions remove 0"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(app.items.len() > prev);
+}

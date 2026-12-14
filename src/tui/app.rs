@@ -438,6 +438,13 @@ pub struct SandboxOption {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionsCommand {
+    List,
+    Reset,
+    Remove(usize),
+}
+
 pub enum LocalCommandOutcome {
     Handled,
     Clear,
@@ -453,6 +460,7 @@ pub enum LocalCommandOutcome {
     ForkSession,
     ViewDiff,
     RollbackCheckpoint { force: bool },
+    Permissions(PermissionsCommand),
     EditBrief,
     Quit,
 }
@@ -1600,6 +1608,7 @@ impl AppState {
                     LocalCommandOutcome::SwitchAgent(rest.to_string())
                 }
             }
+            "/permissions" | "/perms" => parse_permissions_command(rest, &mut self.items),
             _ => LocalCommandOutcome::ForwardToAgent(raw.to_string()),
         }
     }
@@ -2476,6 +2485,33 @@ fn buf_delete_char(text: &mut String, cursor_chars: usize) {
     let start_byte = char_to_byte(text, cursor_chars);
     let end_byte = char_to_byte(text, cursor_chars + 1);
     text.drain(start_byte..end_byte);
+}
+
+fn parse_permissions_command(rest: &str, items: &mut Vec<ChatItem>) -> LocalCommandOutcome {
+    let mut parts = rest.split_whitespace();
+    let Some(sub) = parts.next() else {
+        return LocalCommandOutcome::Permissions(PermissionsCommand::List);
+    };
+    if sub.eq_ignore_ascii_case("list") && parts.next().is_none() {
+        return LocalCommandOutcome::Permissions(PermissionsCommand::List);
+    }
+    if (sub.eq_ignore_ascii_case("reset") || sub.eq_ignore_ascii_case("clear"))
+        && parts.next().is_none()
+    {
+        return LocalCommandOutcome::Permissions(PermissionsCommand::Reset);
+    }
+    if (sub.eq_ignore_ascii_case("remove") || sub.eq_ignore_ascii_case("rm"))
+        && let Some(num_raw) = parts.next()
+        && parts.next().is_none()
+        && let Ok(n) = num_raw.parse::<usize>()
+        && n >= 1
+    {
+        return LocalCommandOutcome::Permissions(PermissionsCommand::Remove(n));
+    }
+    items.push(ChatItem::SystemNotice(
+        "Usage: /permissions [list | reset | remove <N>]".to_string(),
+    ));
+    LocalCommandOutcome::Handled
 }
 
 #[cfg(test)]

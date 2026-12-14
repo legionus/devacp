@@ -1662,6 +1662,7 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         ("/repo".to_string(), "Show current git repo summary".to_string()),
                         ("/diff | /brief".to_string(), "View git diff in $PAGER or edit task-brief".to_string()),
                         ("/rollback [force]".to_string(), "Revert working tree to last checkpoint".to_string()),
+                        ("/permissions [reset|remove <N>]".to_string(), "Inspect or revoke MCP permission rules".to_string()),
                         ("/title <text>".to_string(), "Set title for current session".to_string()),
                         ("/tag [+|-tag ...]".to_string(), "Show or update tags for current session".to_string()),
                         ("/fork".to_string(), "Branch current session into a child thread".to_string()),
