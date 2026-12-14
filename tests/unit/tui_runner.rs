@@ -6,8 +6,8 @@ use super::actions::{
 };
 use super::events::{switch_agent_preset, switch_sandbox_preset};
 use super::runtime::{
-    ProjectRuntimeDefaults, RuntimeBootMsg, RuntimeManager, SavedAgentResolution,
-    resolve_saved_session_agent,
+    ProjectRuntimeDefaults, RuntimeBootMsg, RuntimeManager, RuntimeManagerConfig,
+    SavedAgentResolution, resolve_saved_session_agent,
 };
 use super::{ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode};
 use crate::repo::RepoContext;
@@ -77,13 +77,13 @@ fn test_runtime_and_app(
         MemoryConfig::default(),
         "opencode",
     ));
-    let runtime_mgr = RuntimeManager::new(
-        "opencode".into(),
-        active_preset,
-        catalog,
-        default_format,
-        None,
-        TuiMcpOptions {
+    let runtime_mgr = RuntimeManager::new(RuntimeManagerConfig {
+        agent_label: "opencode".into(),
+        preset: active_preset,
+        presets: catalog,
+        default_message_format: default_format,
+        clipboard_command: None,
+        mcp_opts: TuiMcpOptions {
             enabled: false,
             transport: McpTransportMode::Auto,
             access: McpAccessMode::ReadOnly,
@@ -91,17 +91,17 @@ fn test_runtime_and_app(
             advertise_url: None,
         },
         store_ctx,
-        Arc::new(RefRepoRegistry::default()),
-        None,
-        ProjectRuntimeDefaults {
+        refs: Arc::new(RefRepoRegistry::default()),
+        sandbox_cfg: None,
+        project_defaults: ProjectRuntimeDefaults {
             base_sandbox_allow_commands: Vec::new(),
             ..Default::default()
         },
-        None,
+        config_path: None,
         boot_tx,
         pipe_tx,
         sandbox_err_tx,
-    );
+    });
 
     (tmp, store, app, runtime_mgr, None, boot_rx)
 }
@@ -410,31 +410,31 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
     let (boot_tx2, mut boot_rx2) = mpsc::unbounded_channel();
     let (pipe_tx2, _pipe_rx2) = mpsc::unbounded_channel();
     let (sandbox_err_tx2, _err_rx2) = mpsc::unbounded_channel();
-    let mut edit_mgr = RuntimeManager::new(
-        "opencode".into(),
-        runtime_mgr.presets["opencode"].clone(),
-        runtime_mgr.presets.clone(),
-        MessageFormat::Markdown,
-        None,
-        TuiMcpOptions {
+    let mut edit_mgr = RuntimeManager::new(RuntimeManagerConfig {
+        agent_label: "opencode".into(),
+        preset: runtime_mgr.presets["opencode"].clone(),
+        presets: runtime_mgr.presets.clone(),
+        default_message_format: MessageFormat::Markdown,
+        clipboard_command: None,
+        mcp_opts: TuiMcpOptions {
             enabled: true,
             transport: McpTransportMode::Auto,
             access: McpAccessMode::Edit,
             bind: "127.0.0.1:0".into(),
             advertise_url: None,
         },
-        None,
-        Arc::new(RefRepoRegistry::default()),
-        None,
-        ProjectRuntimeDefaults {
+        store_ctx: None,
+        refs: Arc::new(RefRepoRegistry::default()),
+        sandbox_cfg: None,
+        project_defaults: ProjectRuntimeDefaults {
             base_sandbox_allow_commands: Vec::new(),
             ..Default::default()
         },
-        None,
-        boot_tx2,
-        pipe_tx2,
-        sandbox_err_tx2,
-    );
+        config_path: None,
+        boot_tx: boot_tx2,
+        pipe_tx: pipe_tx2,
+        sandbox_err_tx: sandbox_err_tx2,
+    });
 
     let mut sandboxes = BTreeMap::new();
     sandboxes.insert(
@@ -578,7 +578,6 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
     let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
     let (mcp_tx, mcp_rx) = oneshot::channel();
     app.modal = Some(build_mcp_permission_modal(
-        "sess-1",
         McpApprovalRequest {
             tool_name: "sandbox_exec".into(),
             title: "Run make test".into(),
@@ -611,7 +610,6 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
     // A live modal approved/denied before disconnect delivers its decision cleanly.
     let (mcp_tx2, mcp_rx2) = oneshot::channel();
     let modal2 = build_mcp_permission_modal(
-        "sess-1",
         McpApprovalRequest {
             tool_name: "repo_edit".into(),
             title: "Edit src/main.rs".into(),
@@ -661,7 +659,6 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
     // 1. Direct non-shell command in Podman offers once, exact, prefix, all-in-sandbox, deny, deny_reason.
     let (tx1, rx1) = oneshot::channel();
     let modal1 = build_mcp_permission_modal(
-        "s1",
         McpApprovalRequest {
             tool_name: "sandbox_exec".into(),
             title: "Run cargo test".into(),
@@ -718,7 +715,6 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
     // 2. Shell command on Local driver omits both prefix and allow_sandbox_all.
     let (tx2, _rx2) = oneshot::channel();
     let modal2 = build_mcp_permission_modal(
-        "s1",
         McpApprovalRequest {
             tool_name: "sandbox_exec".into(),
             title: "Run sh".into(),
@@ -743,7 +739,6 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
     // 3. Single-file RepoEdit offers per-file + all repo edits + reject-with-reason.
     let (tx3, _rx3) = oneshot::channel();
     let modal3 = build_mcp_permission_modal(
-        "s1",
         McpApprovalRequest {
             tool_name: "repo_edit".into(),
             title: "Edit src/lib.rs".into(),
@@ -775,7 +770,6 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
     let (tx4, rx4) = oneshot::channel();
     app.mcp_access = McpAccessMode::Edit;
     app.modal = Some(build_mcp_permission_modal(
-        "s1",
         McpApprovalRequest {
             tool_name: "sandbox_exec".into(),
             title: "Run gcc".into(),

@@ -236,13 +236,6 @@ pub fn format_unix_datetime(ts: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}")
 }
 
-/// Format a UNIX timestamp (seconds) in UTC as `"YYYY-MM-DD"`.
-#[allow(dead_code)]
-pub fn format_unix_date(ts: u64) -> String {
-    let (year, month, day, _, _) = unix_to_utc_parts(ts);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
 /// Format an elapsed duration concisely without collapsing sub-second runs to `0s`.
 pub fn format_duration_compact(d: std::time::Duration) -> String {
     if d.is_zero() {

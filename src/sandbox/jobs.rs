@@ -62,6 +62,15 @@ pub enum CancelJobOutcome {
     NotFound,
 }
 
+/// Owned execution specification for a background sandbox job.
+#[derive(Debug, Clone)]
+pub struct SandboxJobSpec {
+    pub argv: Vec<String>,
+    pub rel_cwd: Option<PathBuf>,
+    pub timeout: Duration,
+    pub max_output_bytes: usize,
+}
+
 /// Outcome of a finished job: command output, spawn error, or user denial.
 #[derive(Debug, Clone)]
 pub enum SandboxJobOutcome {
@@ -169,16 +178,14 @@ impl SandboxJobRegistry {
         let (id, started) = inner.reserve_slot(SandboxJobState::Running, argv.clone())?;
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
+        let spec = SandboxJobSpec {
+            argv,
+            rel_cwd,
+            timeout,
+            max_output_bytes,
+        };
         let handle = tokio::spawn(async move {
-            let outcome = run_job(
-                session,
-                started,
-                argv,
-                rel_cwd,
-                timeout,
-                max_output_bytes,
-            )
-            .await;
+            let outcome = run_job(session, started, spec).await;
             registry.complete(job_id_for_task, outcome).await;
         });
         inner.set_handle(&id, handle);
@@ -188,19 +195,16 @@ impl SandboxJobRegistry {
     /// Register a job in `PendingApproval` state, request interactive approval
     /// asynchronously in a background coordinator task, and transition the job to
     /// `Running` (then `Finished`) on approval or `Denied` on rejection.
-    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_with_approval(
         self: &Arc<Self>,
         session: Arc<Mutex<SandboxSession>>,
         gate: Arc<dyn McpPermissionGate>,
         approval_req: McpApprovalRequest,
-        argv: Vec<String>,
-        rel_cwd: Option<PathBuf>,
-        timeout: Duration,
-        max_output_bytes: usize,
+        spec: SandboxJobSpec,
     ) -> Result<(String, oneshot::Receiver<McpApprovalDecision>)> {
         let mut inner = self.inner.lock().await;
-        let (id, started) = inner.reserve_slot(SandboxJobState::PendingApproval, argv.clone())?;
+        let (id, started) =
+            inner.reserve_slot(SandboxJobState::PendingApproval, spec.argv.clone())?;
         let (decision_tx, decision_rx) = oneshot::channel();
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
@@ -211,15 +215,7 @@ impl SandboxJobRegistry {
                     let transitioned = registry.mark_approved(&job_id_for_task).await;
                     let _ = decision_tx.send(McpApprovalDecision::Approved);
                     if transitioned {
-                        let outcome = run_job(
-                            session,
-                            started,
-                            argv,
-                            rel_cwd,
-                            timeout,
-                            max_output_bytes,
-                        )
-                        .await;
+                        let outcome = run_job(session, started, spec).await;
                         registry.complete(job_id_for_task, outcome).await;
                     }
                 }
@@ -444,16 +440,13 @@ pub struct JobSnapshot {
 async fn run_job(
     session: Arc<Mutex<SandboxSession>>,
     started: Arc<AtomicBool>,
-    argv: Vec<String>,
-    rel_cwd: Option<PathBuf>,
-    timeout: Duration,
-    max_output_bytes: usize,
+    spec: SandboxJobSpec,
 ) -> SandboxJobOutcome {
     let req = crate::sandbox::ExecRequest {
-        argv: &argv,
-        rel_cwd: rel_cwd.as_deref(),
-        timeout,
-        max_output_bytes,
+        argv: &spec.argv,
+        rel_cwd: spec.rel_cwd.as_deref(),
+        timeout: spec.timeout,
+        max_output_bytes: spec.max_output_bytes,
     };
     let mut guard = session.lock().await;
     started.store(true, Ordering::Release);

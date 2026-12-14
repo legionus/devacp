@@ -179,7 +179,6 @@ pub struct SessionSummary {
     pub message_count: usize,
     pub last_acp_session_id: String,
     pub agent_session_deleted: bool,
-    #[allow(dead_code)]
     pub tags: Vec<String>,
 }
 
@@ -274,26 +273,17 @@ pub struct ReplayTurn {
 #[derive(Debug, Clone)]
 pub struct LoadedSession {
     pub id: String,
-    #[allow(dead_code)]
     pub parent_session_id: Option<String>,
     pub fork_from_seq: Option<i64>,
     pub repo_root: String,
-    #[allow(dead_code)]
-    pub repo_name: String,
-    #[allow(dead_code)]
-    pub git_branch: String,
     pub title: String,
     pub items: Vec<ChatItem>,
     pub replay_turns: Vec<ReplayTurn>,
     pub last_acp_session_id: Option<String>,
     pub last_agent: Option<String>,
-    #[allow(dead_code)]
     pub last_model: Option<String>,
-    #[allow(dead_code)]
     pub last_mode: Option<String>,
     pub agent_session_deleted: bool,
-    #[allow(dead_code)]
-    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

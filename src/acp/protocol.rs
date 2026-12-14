@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,8 +40,6 @@ pub struct InitializeResult {
     pub agent_info: Option<AgentInfo>,
     #[serde(default)]
     pub agent_capabilities: Value,
-    #[serde(default)]
-    pub auth_methods: Vec<AuthMethod>,
 }
 
 impl InitializeResult {
@@ -80,22 +76,6 @@ pub struct AgentInfo {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthMethod {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpEnvVar {
-    pub name: String,
-    pub value: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerStdio {
@@ -103,7 +83,7 @@ pub struct McpServerStdio {
     pub command: String,
     pub args: Vec<String>,
     /// ACP requires `env` as an array of `{name, value}` objects.
-    pub env: Vec<McpEnvVar>,
+    pub env: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,8 +141,6 @@ pub struct SessionNewResult {
     pub modes: Option<SessionModesState>,
     #[serde(default)]
     pub config_options: Vec<SessionConfigOption>,
-    #[serde(rename = "_meta", default)]
-    pub meta: Option<Value>,
 }
 
 impl SessionNewResult {
@@ -272,11 +250,8 @@ pub struct ModeInfo {
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigOption {
     pub id: String,
-    pub name: String,
     #[serde(default)]
     pub category: Option<String>,
-    #[serde(rename = "type", default)]
-    pub option_type: Option<String>,
     #[serde(default)]
     pub current_value: Option<String>,
     #[serde(default)]
@@ -320,23 +295,6 @@ pub struct SessionPromptParams {
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptResult {
     pub stop_reason: String,
-    #[serde(default)]
-    pub usage: Option<PromptUsage>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PromptUsage {
-    #[serde(default)]
-    pub input_tokens: u64,
-    #[serde(default)]
-    pub output_tokens: u64,
-    #[serde(default)]
-    pub cached_read_tokens: u64,
-    #[serde(default)]
-    pub thought_tokens: u64,
-    #[serde(default)]
-    pub total_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -374,15 +332,13 @@ pub struct PlanEntry {
     pub content: String,
     #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
-    pub priority: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     AgentMessageChunk(String),
     AgentThoughtChunk(String),
-    UserMessageChunk(String),
+    UserMessageChunk,
     ToolCall {
         tool_call_id: String,
         title: String,
@@ -413,7 +369,7 @@ pub enum SessionUpdate {
         current_mode_id: String,
     },
     ConfigOptionUpdate(Vec<SessionConfigOption>),
-    Unknown(String),
+    Unknown,
 }
 
 impl SessionUpdate {
@@ -432,10 +388,7 @@ impl SessionUpdate {
                 let text = extract_chunk_text(update);
                 SessionUpdate::AgentThoughtChunk(text)
             }
-            "user_message_chunk" => {
-                let text = extract_chunk_text(update);
-                SessionUpdate::UserMessageChunk(text)
-            }
+            "user_message_chunk" => SessionUpdate::UserMessageChunk,
             "tool_call" => SessionUpdate::ToolCall {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
                 title: str_field(update, "title").unwrap_or_else(|| "tool".to_string()),
@@ -486,7 +439,7 @@ impl SessionUpdate {
                     .unwrap_or_default();
                 SessionUpdate::ConfigOptionUpdate(opts)
             }
-            other => SessionUpdate::Unknown(other.to_string()),
+            _ => SessionUpdate::Unknown,
         }
     }
 }
@@ -533,15 +486,11 @@ fn extract_tool_content_text(content: Option<&Value>) -> Option<String> {
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
-    #[serde(default)]
-    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionToolCall {
-    #[serde(default)]
-    pub tool_call_id: String,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -553,7 +502,6 @@ pub struct PermissionToolCall {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequestParams {
-    pub session_id: String,
     pub tool_call: PermissionToolCall,
     #[serde(default)]
     pub options: Vec<PermissionOption>,
@@ -561,8 +509,6 @@ pub struct PermissionRequestParams {
 
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {
-    pub rpc_id: Value,
-    pub session_id: String,
     pub tool_call: PermissionToolCall,
     pub options: Vec<PermissionOption>,
 }

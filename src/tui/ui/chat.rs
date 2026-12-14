@@ -211,7 +211,7 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         }
     };
 
-    let content_rows = state.matches.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
+    let content_rows = state.visible_count();
     let popup = render_popup_anchor(frame, area, content_rows, &app.theme);
 
     // Scroll the list so the selected row stays visible, pinned to the bottom

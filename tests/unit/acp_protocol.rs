@@ -70,7 +70,8 @@ fn parses_session_updates_and_permission_request() {
         "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}]
     }"#;
     let perm: PermissionRequestParams = serde_json::from_str(perm_json).unwrap();
-    assert_eq!(perm.tool_call.tool_call_id, "tc1");
+    assert_eq!(perm.tool_call.title.as_deref(), Some("Run shell command"));
+    assert_eq!(perm.tool_call.kind.as_deref(), Some("execute"));
     assert_eq!(perm.options[0].option_id, "allow-once");
 }
 

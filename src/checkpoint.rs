@@ -237,7 +237,6 @@ impl CheckpointManager {
         })
     }
 
-    #[allow(dead_code)]
     pub fn list(&self) -> &VecDeque<Checkpoint> {
         &self.entries
     }
@@ -330,7 +329,6 @@ fn run_git_raw(root: &Path, args: &[&str], git_index_file: Option<&Path>) -> Res
     Ok(output.stdout)
 }
 
-#[allow(dead_code)]
 fn prune_empty_parents(root: &Path, mut dir: Option<&Path>) {
     while let Some(cur) = dir {
         if cur == root || !cur.starts_with(root) {

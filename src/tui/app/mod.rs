@@ -1580,7 +1580,7 @@ impl AppState {
                     self.items.push(ChatItem::thought(clean));
                 }
             }
-            SessionUpdate::UserMessageChunk(_) => {}
+            SessionUpdate::UserMessageChunk => {}
             SessionUpdate::ToolCall {
                 tool_call_id,
                 title,
@@ -1698,7 +1698,7 @@ impl AppState {
                     }
                 }
             }
-            SessionUpdate::Unknown(_) => {}
+            SessionUpdate::Unknown => {}
         }
     }
 

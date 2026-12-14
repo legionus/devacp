@@ -10,7 +10,7 @@ use crate::mcp::edit::{
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };
-use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobState};
+use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobSpec, SandboxJobState};
 use crate::sanitize::sanitize_terminal_text;
 use crate::util::format_duration_compact;
 use crate::validate::validate_no_control_chars;
@@ -215,10 +215,12 @@ impl ToolRegistry {
                     sandbox_session,
                     Arc::clone(&self.permission_gate),
                     approval_req,
-                    parsed.argv.clone(),
-                    rel_cwd,
-                    Duration::from_secs(timeout_sec),
-                    MAX_SANDBOX_EXEC_OUTPUT_BYTES,
+                    SandboxJobSpec {
+                        argv: parsed.argv.clone(),
+                        rel_cwd,
+                        timeout: Duration::from_secs(timeout_sec),
+                        max_output_bytes: MAX_SANDBOX_EXEC_OUTPUT_BYTES,
+                    },
                 )
                 .await
                 .map_err(|e| ToolError::Execution(e.to_string()))?;

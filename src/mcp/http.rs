@@ -38,7 +38,6 @@ struct HttpMcpState {
 }
 
 pub struct EmbeddedHttpMcp {
-    #[allow(dead_code)]
     pub bind_addr: SocketAddr,
     pub url: String,
     bearer_token: String,

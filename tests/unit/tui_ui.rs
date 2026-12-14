@@ -20,7 +20,6 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = crate::acp::protocol::SessionNewResult {
         session_id: "ses_1".into(),
@@ -41,7 +40,6 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
             }],
         }),
         config_options: vec![],
-        meta: None,
     };
     let app = AppState::new(
         repo,
@@ -444,14 +442,12 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = crate::acp::protocol::SessionNewResult {
         session_id: "ses_1".into(),
         models: None,
         modes: None,
         config_options: vec![],
-        meta: None,
     };
     let custom_kb: KeyBindings = toml::from_str(
         r#"
@@ -1548,10 +1544,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     let (_tmp, mut app) = make_test_app();
     app.modal = Some(ActiveModal::Permission {
         req: PermissionRequest {
-            rpc_id: json!(1),
-            session_id: "sess-1".into(),
             tool_call: PermissionToolCall {
-                tool_call_id: String::new(),
                 title: Some("Run in sandbox 'fedora' (podman): make -j4".into()),
                 kind: Some("mcp:sandbox_exec".into()),
                 raw_input: Some(json!(
@@ -1562,12 +1555,10 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
                 PermissionOption {
                     option_id: "allow".into(),
                     name: "Allow once".into(),
-                    kind: Some("allow_once".into()),
                 },
                 PermissionOption {
                     option_id: "deny".into(),
                     name: "Reject".into(),
-                    kind: Some("reject_once".into()),
                 },
             ],
         },

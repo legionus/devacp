@@ -120,7 +120,7 @@ impl SessionStore {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn db_path(&self) -> &Path {
         &self.db_path
     }
@@ -1019,8 +1019,6 @@ impl SessionStore {
             parent_session_id: Option<String>,
             fork_from_seq: Option<i64>,
             repo_root: String,
-            repo_name: String,
-            git_branch: String,
             agent: String,
             model: String,
             mode: String,
@@ -1031,8 +1029,8 @@ impl SessionStore {
 
         let meta = conn
             .query_row(
-                "SELECT parent_session_id, fork_from_seq, repo_root, repo_name, git_branch,
-                        agent, model, mode, title, last_acp_session_id, agent_session_deleted
+                "SELECT parent_session_id, fork_from_seq, repo_root, agent, model, mode, title,
+                        last_acp_session_id, agent_session_deleted
                  FROM sessions WHERE id = ?1",
                 params![session_id],
                 |r| {
@@ -1040,14 +1038,12 @@ impl SessionStore {
                         parent_session_id: r.get(0)?,
                         fork_from_seq: r.get(1)?,
                         repo_root: r.get(2)?,
-                        repo_name: r.get(3)?,
-                        git_branch: r.get(4)?,
-                        agent: r.get(5)?,
-                        model: r.get(6)?,
-                        mode: r.get(7)?,
-                        title: r.get(8)?,
-                        last_acp_sid: r.get(9)?,
-                        deleted_col: r.get(10)?,
+                        agent: r.get(3)?,
+                        model: r.get(4)?,
+                        mode: r.get(5)?,
+                        title: r.get(6)?,
+                        last_acp_sid: r.get(7)?,
+                        deleted_col: r.get(8)?,
                     })
                 },
             )
@@ -1057,8 +1053,6 @@ impl SessionStore {
             parent_session_id,
             fork_from_seq,
             repo_root,
-            repo_name,
-            git_branch,
             agent,
             model,
             mode,
@@ -1209,15 +1203,11 @@ impl SessionStore {
             }
         }
 
-        let tags = query_session_tags(&conn, session_id)?;
-
         Ok(LoadedSession {
             id: session_id.to_string(),
             parent_session_id,
             fork_from_seq,
             repo_root,
-            repo_name: sanitize_single_line(&repo_name),
-            git_branch: sanitize_single_line(&git_branch),
             title: resolved_title,
             items,
             replay_turns,
@@ -1226,7 +1216,6 @@ impl SessionStore {
             last_model,
             last_mode,
             agent_session_deleted: deleted_col != 0,
-            tags,
         })
     }
 

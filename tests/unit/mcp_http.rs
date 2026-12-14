@@ -247,7 +247,7 @@ async fn http_mcp_substitutes_port_in_advertise_url_and_allows_its_host() {
 #[ignore = "requires opencode binary and network access"]
 #[tokio::test]
 async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() {
-    use crate::acp::client::{AcpClient, AcpEvent, attach_embedded_mcp};
+    use crate::acp::client::{AcpClient, AcpEvent, McpAttachOptions, attach_embedded_mcp};
     use crate::acp::protocol::SessionUpdate;
     use crate::config::{AgentPreset, McpTransportMode};
     use crate::mcp::tools::McpToolContext;
@@ -261,12 +261,14 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     let attached = attach_embedded_mcp(
         Arc::clone(&repo),
         &init,
-        true,
-        McpTransportMode::Auto,
-        "127.0.0.1:0",
-        None,
-        McpToolContext::default(),
-        None,
+        McpAttachOptions {
+            enabled: true,
+            transport: McpTransportMode::Auto,
+            bind: "127.0.0.1:0",
+            advertise_url: None,
+            tool_ctx: McpToolContext::default(),
+            config_path: None,
+        },
     )
     .await
     .unwrap();

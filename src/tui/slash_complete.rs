@@ -162,7 +162,7 @@ impl SlashMatcher {
     }
 
     /// Number of commands in the list.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.commands.len()
     }
@@ -186,7 +186,6 @@ pub struct SlashCompleteState {
 
 impl SlashCompleteState {
     /// Number of visible rows in the popup (capped for layout).
-    #[allow(dead_code)]
     pub fn visible_count(&self) -> usize {
         self.matches.len().min(MAX_POPUP_ROWS)
     }

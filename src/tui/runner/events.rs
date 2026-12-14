@@ -177,7 +177,6 @@ pub(crate) async fn handle_runtime_boot_msg(
         Err(boot_err) => {
             runtime_mgr.state = RuntimeState::Error {
                 repo_root: msg.repo_root,
-                message: boot_err.summary.clone(),
             };
             runtime_mgr.pending_action = None;
             app.agent_status = format!("error: {}", truncate_chars(&boot_err.summary, 36));

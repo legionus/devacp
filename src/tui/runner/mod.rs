@@ -38,8 +38,8 @@ use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
 use crate::tui::runner::keys_index::handle_index_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
 use crate::tui::runner::runtime::{
-    PipeDoneMsg, RuntimeBootMsg, RuntimeChannelEvent, RuntimeManager, RuntimeState,
-    recv_runtime_event,
+    PipeDoneMsg, RuntimeBootMsg, RuntimeChannelEvent, RuntimeManager, RuntimeManagerConfig,
+    RuntimeState, recv_runtime_event,
 };
 use crate::tui::runner::terminal::{
     TerminalExternalAction, enter_tui_terminal, restore_terminal, run_external_action,
@@ -56,6 +56,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+#[derive(Clone)]
 pub struct TuiMcpOptions {
     pub enabled: bool,
     pub transport: McpTransportMode,
@@ -282,10 +283,12 @@ pub async fn run_tui(
         } => {
             let (app, loaded, target_repo_ctx) = prepare_resumed_app(
                 &store,
-                session_id,
-                fallback_repo.as_ref(),
-                sess_opts.cwd_repo.as_ref(),
-                *explicit_agent_override,
+                ResumeSpec {
+                    session_id,
+                    fallback_repo: fallback_repo.as_ref(),
+                    cwd_repo: sess_opts.cwd_repo.as_ref(),
+                    explicit_agent_override: *explicit_agent_override,
+                },
                 &mut agent_label,
                 &mut preset,
                 mcp_label_hint(&mcp_opts),
@@ -313,22 +316,22 @@ pub async fn run_tui(
     } else {
         None
     };
-    let mut runtime_mgr = RuntimeManager::new(
+    let mut runtime_mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label,
         preset,
-        ui_cfg.agents,
-        ui_cfg.default_message_format,
-        ui_cfg.clipboard_command,
+        presets: ui_cfg.agents,
+        default_message_format: ui_cfg.default_message_format,
+        clipboard_command: ui_cfg.clipboard_command,
         mcp_opts,
-        mcp_store_ctx,
-        Arc::clone(&sess_opts.refs),
-        sess_opts.sandbox,
-        sess_opts.project_defaults,
-        sess_opts.config_path.clone(),
+        store_ctx: mcp_store_ctx,
+        refs: Arc::clone(&sess_opts.refs),
+        sandbox_cfg: sess_opts.sandbox,
+        project_defaults: sess_opts.project_defaults,
+        config_path: sess_opts.config_path.clone(),
         boot_tx,
         pipe_tx,
         sandbox_err_tx,
-    );
+    });
     runtime_mgr.sync_cockpit_status(&mut initial_app).await;
     let mut logger: Option<SessionLogger> = None;
 
@@ -500,7 +503,6 @@ async fn event_loop(
                                 let _ = mcp_reply.send(McpApprovalDecision::Approved);
                             } else {
                                 app.modal = Some(build_mcp_permission_modal(
-                                    &app.session_id,
                                     mcp_req,
                                     mcp_reply,
                                     policy,
@@ -525,10 +527,7 @@ async fn event_loop(
                         if let RuntimeState::Ready(rt) = old {
                             let root = rt.repo.root.clone();
                             rt.shutdown().await;
-                            runtime_mgr.state = RuntimeState::Error {
-                                repo_root: root,
-                                message: "disconnected".to_string(),
-                            };
+                            runtime_mgr.state = RuntimeState::Error { repo_root: root };
                         }
                         app.detach_agent_runtime("disconnected".to_string());
                     }
@@ -669,7 +668,6 @@ fn build_mcp_permission_options(
     let mut options = vec![PermissionOption {
         option_id: "allow".to_string(),
         name: "Allow once".to_string(),
-        kind: Some("allow_once".to_string()),
     }];
     let mut rules: Vec<(String, SessionPermissionRule)> = Vec::new();
 
@@ -684,7 +682,6 @@ fn build_mcp_permission_options(
             options.push(PermissionOption {
                 option_id: "allow_exact".to_string(),
                 name: format!("Allow exact command for session ({exact_label})"),
-                kind: Some("allow_always".to_string()),
             });
             rules.push((
                 "allow_exact".to_string(),
@@ -706,7 +703,6 @@ fn build_mcp_permission_options(
                         prefix_label,
                         sanitize_single_line(sandbox_name)
                     ),
-                    kind: Some("allow_always".to_string()),
                 });
                 rules.push((
                     "allow_prefix".to_string(),
@@ -726,7 +722,6 @@ fn build_mcp_permission_options(
                         sanitize_single_line(sandbox_name),
                         driver.as_str()
                     ),
-                    kind: Some("allow_always".to_string()),
                 });
                 rules.push((
                     "allow_sandbox_all".to_string(),
@@ -743,7 +738,6 @@ fn build_mcp_permission_options(
                 options.push(PermissionOption {
                     option_id: "allow_file".to_string(),
                     name: format!("Allow edits to '{path_label}' for session"),
-                    kind: Some("allow_always".to_string()),
                 });
                 rules.push((
                     "allow_file".to_string(),
@@ -755,7 +749,6 @@ fn build_mcp_permission_options(
             options.push(PermissionOption {
                 option_id: "allow_edit_all".to_string(),
                 name: "Allow all repo edits for session".to_string(),
-                kind: Some("allow_always".to_string()),
             });
             rules.push(("allow_edit_all".to_string(), SessionPermissionRule::RepoEditAll));
         }
@@ -765,19 +758,16 @@ fn build_mcp_permission_options(
     options.push(PermissionOption {
         option_id: "deny".to_string(),
         name: "Reject".to_string(),
-        kind: Some("reject_once".to_string()),
     });
     options.push(PermissionOption {
         option_id: "deny_reason".to_string(),
         name: "Reject with reason...".to_string(),
-        kind: Some("reject_once".to_string()),
     });
 
     (options, rules)
 }
 
 fn build_mcp_permission_modal(
-    session_id: &str,
     mcp_req: McpApprovalRequest,
     mut mcp_reply: oneshot::Sender<McpApprovalDecision>,
     policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
@@ -820,10 +810,7 @@ fn build_mcp_permission_modal(
     });
 
     let req = PermissionRequest {
-        rpc_id: serde_json::Value::Null,
-        session_id: session_id.to_string(),
         tool_call: PermissionToolCall {
-            tool_call_id: String::new(),
             title: Some(sanitize_single_line(&mcp_req.title)),
             kind: Some(sanitize_single_line(&format!("mcp:{}", mcp_req.tool_name))),
             raw_input: Some(serde_json::Value::String(sanitize_terminal_text(
@@ -855,24 +842,27 @@ enum ResolvedStartKind {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ResumeSpec<'a> {
+    session_id: &'a str,
+    fallback_repo: Option<&'a RepoContext>,
+    cwd_repo: Option<&'a RepoContext>,
+    explicit_agent_override: bool,
+}
+
 fn prepare_resumed_app(
     store: &SessionStore,
-    session_id: &str,
-    fallback_repo: Option<&RepoContext>,
-    cwd_repo: Option<&RepoContext>,
-    explicit_agent_override: bool,
+    resume: ResumeSpec<'_>,
     agent_label: &mut String,
     preset: &mut AgentPreset,
     mcp_label: String,
     ui_cfg: &TuiUiConfig,
 ) -> Result<(AppState, LoadedSession, Option<RepoContext>)> {
-    let loaded = store.load_session(session_id)?;
+    let loaded = store.load_session(resume.session_id)?;
     let target_repo_ctx =
         RepoContext::discover(Some(PathBuf::from(&loaded.repo_root).as_path())).ok();
     let mut missing_agent_notice: Option<String> = None;
 
-    if !explicit_agent_override && target_repo_ctx.is_some() {
+    if !resume.explicit_agent_override && target_repo_ctx.is_some() {
         match runtime::resolve_saved_session_agent(
             loaded.last_agent.as_deref(),
             agent_label,
@@ -892,8 +882,10 @@ fn prepare_resumed_app(
     }
 
     let mut app = AppState::new_standalone(
-        target_repo_ctx.clone().or_else(|| fallback_repo.cloned()),
-        cwd_repo.cloned(),
+        target_repo_ctx
+            .clone()
+            .or_else(|| resume.fallback_repo.cloned()),
+        resume.cwd_repo.cloned(),
         agent_label.clone(),
         mcp_label,
         ui_cfg.keybindings.clone(),

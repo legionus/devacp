@@ -8,31 +8,31 @@ fn open_temp_store() -> (tempfile::TempDir, SessionStore) {
     (tmp, store)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create_basic_session(
-    store: &SessionStore,
-    id: &str,
-    parent_session_id: Option<&str>,
-    repo_root: &Path,
-    repo_name: &str,
-    agent: &str,
-    model: &str,
+struct BasicSession<'a> {
+    id: &'a str,
+    parent_session_id: Option<&'a str>,
+    repo_root: &'a Path,
+    repo_name: &'a str,
+    agent: &'a str,
+    model: &'a str,
     ts: u64,
-) -> SessionLogger {
+}
+
+fn create_basic_session(store: &SessionStore, spec: BasicSession<'_>) -> SessionLogger {
     SessionLogger::create_new(
         store,
         &CreateSessionParams {
-            id: id.to_string(),
-            parent_session_id: parent_session_id.map(str::to_string),
-            repo_root: repo_root.to_string_lossy().into_owned(),
-            repo_name: repo_name.to_string(),
+            id: spec.id.to_string(),
+            parent_session_id: spec.parent_session_id.map(str::to_string),
+            repo_root: spec.repo_root.to_string_lossy().into_owned(),
+            repo_name: spec.repo_name.to_string(),
             git_branch: "main".to_string(),
-            agent: agent.to_string(),
-            model: model.to_string(),
+            agent: spec.agent.to_string(),
+            model: spec.model.to_string(),
             mode: "build".to_string(),
-            acp_session_id: format!("acp_{id}"),
+            acp_session_id: format!("acp_{}", spec.id),
             title: String::new(),
-            ts,
+            ts: spec.ts,
         },
     )
     .unwrap()
@@ -62,13 +62,15 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
 
     let mut logger1 = create_basic_session(
         &store,
-        "1000-aaaa1111",
-        None,
-        repo_a,
-        "repo-alpha",
-        "opencode",
-        "opencode/big-pickle",
-        1000,
+        BasicSession {
+            id: "1000-aaaa1111",
+            parent_session_id: None,
+            repo_root: repo_a,
+            repo_name: "repo-alpha",
+            agent: "opencode",
+            model: "opencode/big-pickle",
+            ts: 1000,
+        },
     );
     logger1
         .append(&SessionRecord::UserMessage {
@@ -144,13 +146,15 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
 
     let mut logger2 = create_basic_session(
         &store,
-        "2000-bbbb2222",
-        Some("1000-aaaa1111"),
-        repo_a,
-        "repo-alpha",
-        "agy",
-        "gemini",
-        2000,
+        BasicSession {
+            id: "2000-bbbb2222",
+            parent_session_id: Some("1000-aaaa1111"),
+            repo_root: repo_a,
+            repo_name: "repo-alpha",
+            agent: "agy",
+            model: "gemini",
+            ts: 2000,
+        },
     );
     logger2
         .append(&SessionRecord::UserMessage {
@@ -161,13 +165,15 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
 
     create_basic_session(
         &store,
-        "3000-cccc3333",
-        None,
-        repo_b,
-        "repo-beta",
-        "opencode",
-        "big",
-        3000,
+        BasicSession {
+            id: "3000-cccc3333",
+            parent_session_id: None,
+            repo_root: repo_b,
+            repo_name: "repo-beta",
+            agent: "opencode",
+            model: "big",
+            ts: 3000,
+        },
     );
 
     let repos = store.list_all_repos().unwrap();
@@ -179,6 +185,7 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
     assert_eq!(list_a[0].parent_session_id.as_deref(), Some("1000-aaaa1111"));
     assert_eq!(list_a[1].id, "1000-aaaa1111");
     assert_eq!(list_a[1].model, "opencode/alt");
+    assert_eq!(list_a[1].mode, "plan");
     assert_eq!(list_a[1].title, "Audit io_uring ring");
     assert_eq!(list_a[1].message_count, 2);
     assert_eq!(list_a[1].preview, "Hello world");
@@ -222,13 +229,15 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
 
     let mut l1 = create_basic_session(
         &store,
-        "1000-aaaa",
-        None,
-        repo_a,
-        "devacp",
-        "opencode",
-        "claude-4",
-        1000,
+        BasicSession {
+            id: "1000-aaaa",
+            parent_session_id: None,
+            repo_root: repo_a,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "claude-4",
+            ts: 1000,
+        },
     );
     l1.append(&SessionRecord::UserMessage {
         ts: 1001,
@@ -238,13 +247,15 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
 
     let mut l2 = create_basic_session(
         &store,
-        "2000-bbbb",
-        None,
-        repo_b,
-        "linux",
-        "agy",
-        "gemini-2.5",
-        2000,
+        BasicSession {
+            id: "2000-bbbb",
+            parent_session_id: None,
+            repo_root: repo_b,
+            repo_name: "linux",
+            agent: "agy",
+            model: "gemini-2.5",
+            ts: 2000,
+        },
     );
     l2.append(&SessionRecord::AssistantMessage {
         ts: 2001,
@@ -275,13 +286,15 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
 
     let mut root_old = create_basic_session(
         &store,
-        "1000-root1",
-        None,
-        repo,
-        "devacp",
-        "opencode",
-        "m1",
-        1000,
+        BasicSession {
+            id: "1000-root1",
+            parent_session_id: None,
+            repo_root: repo,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "m1",
+            ts: 1000,
+        },
     );
     root_old
         .append(&SessionRecord::UserMessage {
@@ -292,13 +305,15 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
 
     let mut root_other = create_basic_session(
         &store,
-        "1500-root2",
-        None,
-        repo,
-        "devacp",
-        "opencode",
-        "m1",
-        1500,
+        BasicSession {
+            id: "1500-root2",
+            parent_session_id: None,
+            repo_root: repo,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "m1",
+            ts: 1500,
+        },
     );
     root_other
         .append(&SessionRecord::UserMessage {
@@ -310,13 +325,15 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
     // Child of root_old updated later (ts=3000) pulls root_old's thread to the top!
     let mut child_1 = create_basic_session(
         &store,
-        "2000-child1",
-        Some("1000-root1"),
-        repo,
-        "devacp",
-        "opencode",
-        "m1",
-        2000,
+        BasicSession {
+            id: "2000-child1",
+            parent_session_id: Some("1000-root1"),
+            repo_root: repo,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "m1",
+            ts: 2000,
+        },
     );
     child_1
         .append(&SessionRecord::UserMessage {
@@ -327,24 +344,28 @@ fn builds_mutt_threads_and_promotes_children_on_parent_delete() {
 
     create_basic_session(
         &store,
-        "2100-child2",
-        Some("1000-root1"),
-        repo,
-        "devacp",
-        "opencode",
-        "m1",
-        2100,
+        BasicSession {
+            id: "2100-child2",
+            parent_session_id: Some("1000-root1"),
+            repo_root: repo,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "m1",
+            ts: 2100,
+        },
     );
 
     let grandchild = create_basic_session(
         &store,
-        "2500-grand",
-        Some("2000-child1"),
-        repo,
-        "devacp",
-        "opencode",
-        "m1",
-        2500,
+        BasicSession {
+            id: "2500-grand",
+            parent_session_id: Some("2000-child1"),
+            repo_root: repo,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "m1",
+            ts: 2500,
+        },
     );
     let _ = grandchild;
 
@@ -418,13 +439,15 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
 
     let mut s1 = create_basic_session(
         &store,
-        "1000-sesa",
-        None,
-        repo_a,
-        "devacp",
-        "opencode",
-        "claude-4",
-        1000,
+        BasicSession {
+            id: "1000-sesa",
+            parent_session_id: None,
+            repo_root: repo_a,
+            repo_name: "devacp",
+            agent: "opencode",
+            model: "claude-4",
+            ts: 1000,
+        },
     );
     s1.append(&SessionRecord::UserMessage {
         ts: 1001,
@@ -446,13 +469,15 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
     // Session in another repo must NEVER leak through repo-scoped search or read!
     let mut s_other = create_basic_session(
         &store,
-        "2000-sesb",
-        None,
-        repo_b,
-        "other",
-        "agy",
-        "gemini",
-        2000,
+        BasicSession {
+            id: "2000-sesb",
+            parent_session_id: None,
+            repo_root: repo_b,
+            repo_name: "other",
+            agent: "agy",
+            model: "gemini",
+            ts: 2000,
+        },
     );
     s_other
         .append(&SessionRecord::UserMessage {
@@ -935,7 +960,18 @@ fn session_exists_and_deferred_pending_tags_track_persistence() {
 fn load_session_window_pages_recent_items_below_boundary() {
     let (_tmp, store) = open_temp_store();
     let repo = Path::new("/tmp/repo-window");
-    let mut logger = create_basic_session(&store, "4000-win", None, repo, "repo-window", "agent", "model", 1000);
+    let mut logger = create_basic_session(
+        &store,
+        BasicSession {
+            id: "4000-win",
+            parent_session_id: None,
+            repo_root: repo,
+            repo_name: "repo-window",
+            agent: "agent",
+            model: "model",
+            ts: 1000,
+        },
+    );
 
     // Append 10 user messages.
     for i in 0..10 {
@@ -1145,13 +1181,15 @@ fn user_message_timestamp_persists_and_reloads() {
     let (_tmp, store) = open_temp_store();
     let mut logger = create_basic_session(
         &store,
-        "1000-ts",
-        None,
-        Path::new("/tmp/repo"),
-        "repo",
-        "opencode",
-        "m",
-        1000,
+        BasicSession {
+            id: "1000-ts",
+            parent_session_id: None,
+            repo_root: Path::new("/tmp/repo"),
+            repo_name: "repo",
+            agent: "opencode",
+            model: "m",
+            ts: 1000,
+        },
     );
     let ts = 1_796_657_040;
     let seq = logger

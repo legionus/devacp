@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::{AcpClient, AcpEvent, boot_agent_reusing_mcp};
+use crate::acp::client::{AcpClient, AcpEvent, McpAttachOptions, boot_agent_reusing_mcp};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
-    AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
-    ProjectConfig, resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo,
-    resolve_sandbox_for_repo,
+    AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, MessageFormat, ProjectConfig,
+    resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo, resolve_sandbox_for_repo,
 };
 use crate::sandbox::{
     ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SharedSandbox,
@@ -84,8 +83,6 @@ pub(crate) enum RuntimeState {
     Ready(Box<RepoRuntime>),
     Error {
         repo_root: PathBuf,
-        #[allow(dead_code)]
-        message: String,
     },
 }
 
@@ -153,43 +150,45 @@ pub(crate) struct RuntimeManager {
     pub(crate) pending_action: Option<PendingChatAction>,
 }
 
+/// Configuration required to initialize [`RuntimeManager`].
+pub(crate) struct RuntimeManagerConfig {
+    pub(crate) agent_label: String,
+    pub(crate) preset: AgentPreset,
+    pub(crate) presets: BTreeMap<String, AgentPreset>,
+    pub(crate) default_message_format: MessageFormat,
+    pub(crate) clipboard_command: Option<ClipboardCommand>,
+    pub(crate) mcp_opts: TuiMcpOptions,
+    pub(crate) store_ctx: Option<McpStoreContext>,
+    pub(crate) refs: Arc<RefRepoRegistry>,
+    pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    pub(crate) project_defaults: ProjectRuntimeDefaults,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
+    pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<String>,
+}
+
 impl RuntimeManager {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        agent_label: String,
-        preset: AgentPreset,
-        presets: BTreeMap<String, AgentPreset>,
-        default_message_format: MessageFormat,
-        clipboard_command: Option<ClipboardCommand>,
-        mcp_opts: TuiMcpOptions,
-        store_ctx: Option<McpStoreContext>,
-        refs: Arc<RefRepoRegistry>,
-        sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
-        project_defaults: ProjectRuntimeDefaults,
-        config_path: Option<PathBuf>,
-        boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
-        pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
-        sandbox_err_tx: mpsc::UnboundedSender<String>,
-    ) -> Self {
-        let sandbox_allow_commands = project_defaults.base_sandbox_allow_commands.clone();
+    pub(crate) fn new(cfg: RuntimeManagerConfig) -> Self {
+        let sandbox_allow_commands = cfg.project_defaults.base_sandbox_allow_commands.clone();
         Self {
             state: RuntimeState::Idle,
             generation: 0,
-            agent_label,
-            preset,
-            presets,
-            default_message_format,
-            clipboard_command,
-            mcp_opts,
-            store_ctx,
-            refs,
-            sandbox_cfg,
+            agent_label: cfg.agent_label,
+            preset: cfg.preset,
+            presets: cfg.presets,
+            default_message_format: cfg.default_message_format,
+            clipboard_command: cfg.clipboard_command,
+            mcp_opts: cfg.mcp_opts,
+            store_ctx: cfg.store_ctx,
+            refs: cfg.refs,
+            sandbox_cfg: cfg.sandbox_cfg,
             sandbox_allow_commands,
-            project_defaults,
-            config_path,
-            boot_tx,
-            pipe_tx,
-            sandbox_err_tx,
+            project_defaults: cfg.project_defaults,
+            config_path: cfg.config_path,
+            boot_tx: cfg.boot_tx,
+            pipe_tx: cfg.pipe_tx,
+            sandbox_err_tx: cfg.sandbox_err_tx,
             pending_action: None,
         }
     }
@@ -249,7 +248,7 @@ impl RuntimeManager {
         match &self.state {
             RuntimeState::Ready(rt) => Some(rt.repo.root.clone()),
             RuntimeState::Connecting { repo_root, .. }
-            | RuntimeState::Error { repo_root, .. } => Some(repo_root.clone()),
+            | RuntimeState::Error { repo_root } => Some(repo_root.clone()),
             RuntimeState::Idle => None,
         }
     }
@@ -573,10 +572,7 @@ impl RuntimeManager {
         app.agent_status = "connecting...".to_string();
 
         let preset = self.preset.clone();
-        let enabled = self.mcp_opts.enabled;
-        let transport = self.mcp_opts.transport;
-        let bind = self.mcp_opts.bind.clone();
-        let advertise_url = self.mcp_opts.advertise_url.clone();
+        let mcp_opts = self.mcp_opts.clone();
         let tool_ctx = McpToolContext {
             store: self.store_ctx.clone(),
             refs: Arc::clone(&self.refs),
@@ -590,21 +586,18 @@ impl RuntimeManager {
         let sandbox_err_tx = self.sandbox_err_tx.clone();
 
         tokio::spawn(async move {
-            let result = boot_repo_runtime(
+            let result = boot_repo_runtime(RepoBootParams {
                 repo,
                 agent_label,
-                &preset,
-                enabled,
-                transport,
-                &bind,
-                advertise_url.as_deref(),
+                preset,
+                mcp_opts,
                 tool_ctx,
                 sandbox_cfg,
                 sandbox_allow_commands,
                 sandbox_err_tx,
-                config_path.as_deref(),
+                config_path,
                 preserved,
-            )
+            })
             .await;
             let _ = tx.send(RuntimeBootMsg {
                 generation,
@@ -640,22 +633,35 @@ pub(crate) async fn recv_runtime_event(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Owned parameters for booting a [`RepoRuntime`] inside a background task.
+pub(crate) struct RepoBootParams {
+    pub(crate) repo: RepoContext,
+    pub(crate) agent_label: String,
+    pub(crate) preset: AgentPreset,
+    pub(crate) mcp_opts: TuiMcpOptions,
+    pub(crate) tool_ctx: McpToolContext,
+    pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
+    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<String>,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) preserved: Option<PreservedRepoInfra>,
+}
+
 pub(crate) async fn boot_repo_runtime(
-    repo: RepoContext,
-    agent_label: String,
-    preset: &AgentPreset,
-    mcp_enabled: bool,
-    mcp_transport: McpTransportMode,
-    mcp_bind: &str,
-    mcp_advertise_url: Option<&str>,
-    mut tool_ctx: McpToolContext,
-    sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
-    sandbox_allow_commands: Vec<Vec<String>>,
-    sandbox_err_tx: mpsc::UnboundedSender<String>,
-    config_path: Option<&std::path::Path>,
-    preserved: Option<PreservedRepoInfra>,
+    params: RepoBootParams,
 ) -> std::result::Result<RepoRuntime, RuntimeBootError> {
+    let RepoBootParams {
+        repo,
+        agent_label,
+        preset,
+        mcp_opts,
+        mut tool_ctx,
+        sandbox_cfg,
+        sandbox_allow_commands,
+        sandbox_err_tx,
+        config_path,
+        preserved,
+    } = params;
     let repo_arc = Arc::new(repo.clone());
     let (
         existing_mcp,
@@ -722,13 +728,15 @@ pub(crate) async fn boot_repo_runtime(
     let booted = boot_agent_reusing_mcp(
         repo_arc,
         &agent_label,
-        preset,
-        mcp_enabled,
-        mcp_transport,
-        mcp_bind,
-        mcp_advertise_url,
-        tool_ctx,
-        config_path,
+        &preset,
+        McpAttachOptions {
+            enabled: mcp_opts.enabled,
+            transport: mcp_opts.transport,
+            bind: &mcp_opts.bind,
+            advertise_url: mcp_opts.advertise_url.as_deref(),
+            tool_ctx,
+            config_path: config_path.as_deref(),
+        },
         existing_mcp,
     )
     .await

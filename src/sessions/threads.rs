@@ -77,21 +77,16 @@ pub fn build_threaded_rows(
         });
     }
 
-    let mut rows = Vec::with_capacity(by_id.len());
-    let mut emitted = HashSet::with_capacity(by_id.len());
+    let mut emitter = ThreadEmitter {
+        by_id: &by_id,
+        children_map: &children_map,
+        emitted: HashSet::with_capacity(by_id.len()),
+        rows: Vec::with_capacity(by_id.len()),
+    };
     for root_id in &roots {
-        emit_thread_node(
-            root_id,
-            0,
-            "",
-            "",
-            &by_id,
-            &children_map,
-            &mut emitted,
-            &mut rows,
-        );
+        emitter.emit(root_id, 0, "", "");
     }
-    rows
+    emitter.rows
 }
 
 fn mark_reachable(
@@ -133,47 +128,37 @@ fn compute_thread_max_ts(
     best
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_thread_node(
-    id: &str,
-    depth: usize,
-    own_prefix: &str,
-    child_ancestor_prefix: &str,
-    by_id: &HashMap<String, SessionSummary>,
-    children_map: &HashMap<String, Vec<String>>,
-    emitted: &mut HashSet<String>,
-    rows: &mut Vec<ThreadedSessionRow>,
-) {
-    if !emitted.insert(id.to_string()) {
-        return;
-    }
-    let Some(summary) = by_id.get(id) else {
-        return;
-    };
-    rows.push(ThreadedSessionRow {
-        summary: summary.clone(),
-        depth,
-        tree_prefix: own_prefix.to_string(),
-    });
+struct ThreadEmitter<'a> {
+    by_id: &'a HashMap<String, SessionSummary>,
+    children_map: &'a HashMap<String, Vec<String>>,
+    emitted: HashSet<String>,
+    rows: Vec<ThreadedSessionRow>,
+}
 
-    if let Some(children) = children_map.get(id) {
-        let len = children.len();
-        for (i, child_id) in children.iter().enumerate() {
-            let is_last = i + 1 == len;
-            let branch = if is_last { "└─> " } else { "├─> " };
-            let next_ancestor = if is_last { "    " } else { "│   " };
-            let child_own = format!("{child_ancestor_prefix}{branch}");
-            let next_child_anc = format!("{child_ancestor_prefix}{next_ancestor}");
-            emit_thread_node(
-                child_id,
-                depth + 1,
-                &child_own,
-                &next_child_anc,
-                by_id,
-                children_map,
-                emitted,
-                rows,
-            );
+impl ThreadEmitter<'_> {
+    fn emit(&mut self, id: &str, depth: usize, own_prefix: &str, child_ancestor_prefix: &str) {
+        if !self.emitted.insert(id.to_string()) {
+            return;
+        }
+        let Some(summary) = self.by_id.get(id) else {
+            return;
+        };
+        self.rows.push(ThreadedSessionRow {
+            summary: summary.clone(),
+            depth,
+            tree_prefix: own_prefix.to_string(),
+        });
+
+        if let Some(children) = self.children_map.get(id) {
+            let len = children.len();
+            for (i, child_id) in children.iter().enumerate() {
+                let is_last = i + 1 == len;
+                let branch = if is_last { "└─> " } else { "├─> " };
+                let next_ancestor = if is_last { "    " } else { "│   " };
+                let child_own = format!("{child_ancestor_prefix}{branch}");
+                let next_child_anc = format!("{child_ancestor_prefix}{next_ancestor}");
+                self.emit(child_id, depth + 1, &child_own, &next_child_anc);
+            }
         }
     }
 }

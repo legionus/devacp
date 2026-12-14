@@ -22,7 +22,7 @@ mod util;
 mod validate;
 mod worktree;
 
-use crate::acp::client::{AcpEvent, boot_agent_with_mcp};
+use crate::acp::client::{AcpEvent, McpAttachOptions, boot_agent_with_mcp};
 use crate::config::{AppConfig, McpAccessMode, McpConfig, McpTransportMode};
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
@@ -609,12 +609,14 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
             Arc::clone(&repo_ctx),
             &agent_label,
             &preset,
-            mcp_opts.enabled,
-            mcp_opts.transport,
-            &mcp_opts.bind,
-            mcp_opts.advertise_url.as_deref(),
-            tool_ctx,
-            common.config.as_deref(),
+            McpAttachOptions {
+                enabled: mcp_opts.enabled,
+                transport: mcp_opts.transport,
+                bind: &mcp_opts.bind,
+                advertise_url: mcp_opts.advertise_url.as_deref(),
+                tool_ctx,
+                config_path: common.config.as_deref(),
+            },
         ) => res?,
         _ = wait_shutdown_signal() => {
             return Err(anyhow!("Interrupted by signal during ACP check"));

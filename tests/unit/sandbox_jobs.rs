@@ -310,10 +310,12 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 preview: "echo ok".into(),
                 target: McpApprovalTarget::Generic,
             },
-            vec!["/bin/sh".into(), "-c".into(), "echo approved-run".into()],
-            None,
-            Duration::from_secs(10),
-            64 * 1024,
+            SandboxJobSpec {
+                argv: vec!["/bin/sh".into(), "-c".into(), "echo approved-run".into()],
+                rel_cwd: None,
+                timeout: Duration::from_secs(10),
+                max_output_bytes: 64 * 1024,
+            },
         )
         .await
         .unwrap();
@@ -352,10 +354,12 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 preview: "rm".into(),
                 target: McpApprovalTarget::Generic,
             },
-            vec!["true".into()],
-            None,
-            Duration::from_secs(10),
-            64 * 1024,
+            SandboxJobSpec {
+                argv: vec!["true".into()],
+                rel_cwd: None,
+                timeout: Duration::from_secs(10),
+                max_output_bytes: 64 * 1024,
+            },
         )
         .await
         .unwrap();
@@ -388,10 +392,12 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 preview: "sleep".into(),
                 target: McpApprovalTarget::Generic,
             },
-            vec!["sleep".into(), "10".into()],
-            None,
-            Duration::from_secs(10),
-            64 * 1024,
+            SandboxJobSpec {
+                argv: vec!["sleep".into(), "10".into()],
+                rel_cwd: None,
+                timeout: Duration::from_secs(10),
+                max_output_bytes: 64 * 1024,
+            },
         )
         .await
         .unwrap();

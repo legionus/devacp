@@ -17,8 +17,6 @@ pub use crate::io_util::MAX_LINE_BYTES as MAX_RPC_LINE_BYTES;
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcIncoming {
-    #[allow(dead_code)]
-    jsonrpc: Option<String>,
     #[serde(default)]
     id: Option<Value>,
     method: String,

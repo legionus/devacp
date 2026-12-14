@@ -15,14 +15,12 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
             version: None,
         }),
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
         models: None,
         modes: None,
         config_options: vec![],
-        meta: None,
     };
     let _ = ClientCapabilities {
         fs: crate::acp::protocol::FsCapabilities {
@@ -64,14 +62,12 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
             version: None,
         }),
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
         models: None,
         modes: None,
         config_options: vec![],
-        meta: None,
     };
 
     let mut app = AppState::new(
@@ -723,14 +719,12 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         protocol_version: 1,
         agent_info: None,
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
         models: None,
         modes: None,
         config_options: vec![],
-        meta: None,
     };
     let mut app = AppState::new(
         repo,
@@ -1119,14 +1113,12 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
         protocol_version: 1,
         agent_info: None,
         agent_capabilities: Value::Null,
-        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
         models: None,
         modes: None,
         config_options: vec![],
-        meta: None,
     };
     let mut app = AppState::new(
         repo,
