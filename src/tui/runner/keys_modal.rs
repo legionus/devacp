@@ -378,7 +378,7 @@ pub(crate) async fn handle_modal_key(
             }
             app.modal = Some(modal);
         }
-        ActiveModal::ErrorDialog { scroll, .. } => {
+        ActiveModal::ErrorDialog { scroll, .. } | ActiveModal::DetailViewer { scroll, .. } => {
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
                 return None;
             }

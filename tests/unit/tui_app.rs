@@ -951,3 +951,42 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     });
     assert_eq!(app.items.len(), 5);
 }
+
+#[test]
+fn formats_tool_titles_and_argument_summaries() {
+    assert_eq!(display_tool_title("devacp-repo_sandbox_exec"), "sandbox_exec");
+    assert_eq!(
+        display_tool_title("mcp__devacp-repo__repo_read_context"),
+        "repo_read_context"
+    );
+    assert_eq!(display_tool_title("repo_search"), "repo_search");
+
+    assert_eq!(
+        format_tool_arg_summary(
+            "devacp-repo_sandbox_exec",
+            Some(r#"{"argv":["/bin/sh","-c","cargo test --locked"],"cwd":"crates/foo"}"#)
+        )
+        .as_deref(),
+        Some("cargo test --locked (crates/foo)")
+    );
+    assert_eq!(
+        format_tool_arg_summary(
+            "devacp-repo_repo_read_context",
+            Some(r#"{"repo":"linux","path":"kernel/sched/core.c","start_line":10,"end_line":40}"#)
+        )
+        .as_deref(),
+        Some("linux:kernel/sched/core.c:10-40")
+    );
+    assert_eq!(
+        format_tool_arg_summary(
+            "devacp-repo_repo_search",
+            Some(r#"{"query":"upsert_tool_call","path":"src/tui"}"#)
+        )
+        .as_deref(),
+        Some("\"upsert_tool_call\" (src/tui)")
+    );
+    assert_eq!(
+        format_tool_arg_summary("repo_search", Some("q=alpha")),
+        None
+    );
+}

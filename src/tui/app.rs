@@ -219,6 +219,12 @@ pub enum ActiveModal {
         details: String,
         scroll: usize,
     },
+    DetailViewer {
+        title: String,
+        subtitle: String,
+        body: String,
+        scroll: usize,
+    },
     Help,
 }
 
@@ -1522,8 +1528,12 @@ impl AppState {
                 raw_output,
             } => {
                 let status_str = sanitize_single_line(status.as_deref().unwrap_or("pending"));
-                let input_preview = raw_input.as_ref().map(compact_json_preview);
-                let output_preview = raw_output.as_ref().map(compact_json_preview);
+                let input_preview = raw_input
+                    .as_ref()
+                    .map(|v| compact_json_preview_bounded(v, 512, false));
+                let output_preview = raw_output
+                    .as_ref()
+                    .map(|v| compact_json_preview_bounded(v, 4096, true));
                 if self.upsert_tool_call(
                     tool_call_id,
                     Some(sanitize_single_line(&title)),
@@ -1545,10 +1555,16 @@ impl AppState {
                 raw_output,
                 text_content,
             } => {
-                let input_preview = raw_input.as_ref().map(compact_json_preview);
+                let input_preview = raw_input
+                    .as_ref()
+                    .map(|v| compact_json_preview_bounded(v, 512, false));
                 let output_preview = text_content
-                    .map(|t| truncate_chars(&sanitize_single_line(&t), 200))
-                    .or_else(|| raw_output.as_ref().map(compact_json_preview));
+                    .map(|t| truncate_chars(&sanitize_terminal_text(&t), 4096))
+                    .or_else(|| {
+                        raw_output
+                            .as_ref()
+                            .map(|v| compact_json_preview_bounded(v, 4096, true))
+                    });
                 if self.upsert_tool_call(
                     tool_call_id,
                     title.as_deref().map(sanitize_single_line),
@@ -1868,6 +1884,64 @@ impl AppState {
         });
         true
     }
+
+    pub fn open_selected_item_viewer(&mut self) -> bool {
+        let Some(idx) = self.selected_message_index() else {
+            return false;
+        };
+        match &self.items[idx] {
+            ChatItem::ToolCallBlock {
+                title,
+                kind,
+                status,
+                input_preview,
+                output_preview,
+                ..
+            } => {
+                let short_title = display_tool_title(title).to_string();
+                let mut subtitle = format!("status: {status}");
+                if let Some(k) = kind.as_deref().filter(|k| *k != "other") {
+                    subtitle.push_str(&format!(" | kind: {k}"));
+                }
+                let mut body = String::new();
+                if let Some(inp) = input_preview {
+                    let pretty = serde_json::from_str::<Value>(inp)
+                        .ok()
+                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                        .unwrap_or_else(|| inp.clone());
+                    body.push_str("[input]\n");
+                    body.push_str(&pretty);
+                }
+                if let Some(out) = output_preview {
+                    if !body.is_empty() {
+                        body.push_str("\n\n");
+                    }
+                    body.push_str("[output]\n");
+                    body.push_str(out);
+                }
+                if body.is_empty() {
+                    body.push_str("(no input/output captured)");
+                }
+                self.modal = Some(ActiveModal::DetailViewer {
+                    title: short_title,
+                    subtitle,
+                    body,
+                    scroll: 0,
+                });
+                true
+            }
+            ChatItem::ThoughtBlock { text, .. } => {
+                self.modal = Some(ActiveModal::DetailViewer {
+                    title: "Thinking".to_string(),
+                    subtitle: String::new(),
+                    body: text.clone(),
+                    scroll: 0,
+                });
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 struct ToolCallPatch {
@@ -1978,12 +2052,189 @@ fn extract_sandbox_job_id(
     None
 }
 
-pub fn compact_json_preview(val: &Value) -> String {
-    let raw = match val {
-        Value::String(s) => s.clone(),
-        _ => serde_json::to_string(val).unwrap_or_default(),
+pub(crate) fn display_tool_title(title: &str) -> &str {
+    let trimmed = title.trim();
+    for prefix in [
+        "mcp__devacp-repo__",
+        "devacp-repo_",
+        "devacp-repo/",
+        "devacp-repo:",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
+pub(crate) fn is_compact_readonly_mcp_tool(title: &str) -> bool {
+    matches!(
+        display_tool_title(title),
+        "repo_overview"
+            | "repo_tree"
+            | "repo_search"
+            | "repo_symbols"
+            | "repo_read_context"
+            | "repo_git_status"
+            | "repo_git_diff"
+            | "repo_git_show"
+            | "repo_git_log"
+            | "repo_related_files"
+            | "repo_refs_list"
+            | "repo_session_search"
+            | "repo_session_read"
+            | "repo_memory_list"
+            | "repo_memory_search"
+    )
+}
+
+pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) -> Option<String> {
+    fn str_field<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+        map.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    let raw = input_preview?;
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
     };
-    truncate_chars(&sanitize_single_line(&raw), 160)
+    let tool = display_tool_title(title);
+
+    let summary = match tool {
+        "sandbox_exec" => {
+            let argv: Vec<&str> = map
+                .get("argv")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            if argv.is_empty() {
+                return None;
+            }
+            let cmd = if argv.len() >= 3
+                && matches!(argv[0], "sh" | "/bin/sh" | "bash" | "/bin/bash")
+                && matches!(argv[1], "-c" | "-lc" | "-ec" | "-euc" | "-ce")
+            {
+                argv[2].trim().to_string()
+            } else {
+                argv.join(" ")
+            };
+            match str_field(&map, "cwd") {
+                Some(cwd) => format!("{cmd} ({cwd})"),
+                None => cmd,
+            }
+        }
+        "repo_read_context" => {
+            let path = str_field(&map, "path")?;
+            let mut out = match str_field(&map, "repo") {
+                Some(repo) => format!("{repo}:{path}"),
+                None => path.to_string(),
+            };
+            let start = map.get("start_line").and_then(Value::as_u64);
+            let end = map.get("end_line").and_then(Value::as_u64);
+            match (start, end) {
+                (Some(s), Some(e)) => out.push_str(&format!(":{s}-{e}")),
+                (Some(s), None) => out.push_str(&format!(":{s}")),
+                _ => {
+                    if let Some(sym) = str_field(&map, "symbol") {
+                        out.push_str(&format!("::{sym}"));
+                    }
+                }
+            }
+            out
+        }
+        "repo_search" => {
+            let query = str_field(&map, "query")?;
+            let mut filters = Vec::new();
+            if let Some(repo) = str_field(&map, "repo") {
+                filters.push(format!("repo:{repo}"));
+            }
+            if let Some(path) = str_field(&map, "path") {
+                filters.push(path.to_string());
+            }
+            if let Some(glob) = str_field(&map, "glob") {
+                filters.push(glob.to_string());
+            }
+            if filters.is_empty() {
+                format!("\"{query}\"")
+            } else {
+                format!("\"{query}\" ({})", filters.join(" "))
+            }
+        }
+        "repo_tree" => {
+            let path = str_field(&map, "path").unwrap_or(".");
+            let mut out = match str_field(&map, "repo") {
+                Some(repo) => format!("{repo}:{path}"),
+                None => path.to_string(),
+            };
+            if let Some(depth) = map.get("max_depth").and_then(Value::as_u64) {
+                out.push_str(&format!(" depth={depth}"));
+            }
+            out
+        }
+        "repo_symbols" | "repo_related_files" | "repo_write_file" | "repo_edit" => {
+            let path = str_field(&map, "path")?;
+            match str_field(&map, "repo") {
+                Some(repo) => format!("{repo}:{path}"),
+                None => path.to_string(),
+            }
+        }
+        "repo_git_diff" | "repo_git_show" | "repo_git_log" => {
+            let mut parts = Vec::new();
+            if let Some(repo) = str_field(&map, "repo") {
+                parts.push(format!("repo:{repo}"));
+            }
+            if let Some(rev) = str_field(&map, "rev").or_else(|| str_field(&map, "base")) {
+                parts.push(rev.to_string());
+            }
+            if let Some(path) = str_field(&map, "path") {
+                parts.push(path.to_string());
+            }
+            if let Some(grep) = str_field(&map, "grep") {
+                parts.push(format!("grep=\"{grep}\""));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            parts.join(" ")
+        }
+        "repo_overview" | "repo_git_status" => {
+            let repo = str_field(&map, "repo")?;
+            format!("repo={repo}")
+        }
+        "repo_session_search" | "repo_memory_search" => {
+            let q = str_field(&map, "query")?;
+            format!("\"{q}\"")
+        }
+        "repo_session_read" => str_field(&map, "session_id")?.to_string(),
+        "repo_memory_save" | "repo_memory_delete" => str_field(&map, "key")?.to_string(),
+        _ => return None,
+    };
+
+    Some(truncate_chars(&sanitize_single_line(&summary), 180))
+}
+
+pub(crate) fn compact_json_preview_bounded(
+    val: &Value,
+    max_chars: usize,
+    multiline_strings: bool,
+) -> String {
+    match val {
+        Value::String(s) if multiline_strings => {
+            truncate_chars(&sanitize_terminal_text(s), max_chars)
+        }
+        Value::String(s) => truncate_chars(&sanitize_single_line(s), max_chars),
+        _ => {
+            let raw = serde_json::to_string(val).unwrap_or_default();
+            truncate_chars(&sanitize_single_line(&raw), max_chars)
+        }
+    }
+}
+
+pub fn compact_json_preview(val: &Value) -> String {
+    compact_json_preview_bounded(val, 160, false)
 }
 
 fn char_to_byte(text: &str, char_idx: usize) -> usize {

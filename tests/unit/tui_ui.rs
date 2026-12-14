@@ -1563,15 +1563,61 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
     let buf = terminal.backend().buffer();
 
     let header_y = (0..7)
-        .find(|&y| row_text(buf, y).contains("devacp-repo_sandbox_exec"))
+        .find(|&y| row_text(buf, y).contains("sandbox_exec"))
         .expect("missing sandbox_exec header row");
     let header_line = row_text(buf, header_y);
+    assert!(!header_line.contains("devacp-repo_"), "got: {header_line}");
+    assert!(!header_line.contains("[other]"), "got: {header_line}");
     assert!(header_line.contains("(in_progress)"), "got: {header_line}");
     assert!(header_line.trim_end().ends_with("45ms"), "got: {header_line}");
     let byte_idx = header_line.rfind("45ms").unwrap();
     let col = header_line[..byte_idx].chars().count();
     // Transcript gutter = 2 cols, content width = 77 -> ends at column 2 + 77 = 79 ("45ms" starts at 75).
     assert_eq!(col, 75, "expected right-aligned 45ms at col 75 in: {header_line:?}");
+}
+
+#[test]
+fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
+    use crate::tui::app::ChatFocus;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "rc-1".into(),
+        title: "devacp-repo_repo_read_context".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"path":"src/main.rs","start_line":10,"end_line":40}"#.into()),
+        output_preview: Some("line 10: fn main()\nline 11: let x = 1;".into()),
+    });
+
+    let backend = TestBackend::new(90, 22);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..19)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("✓ repo_read_context src/main.rs:10-40"), "got:\n{full}");
+    assert!(!full.contains("devacp-repo_"), "got:\n{full}");
+    assert!(!full.contains("in: "), "got:\n{full}");
+    assert!(!full.contains("out: "), "got:\n{full}");
+
+    // Selecting the block and pressing Enter opens the scrollable DetailViewer
+    // showing full formatted input JSON and multiline output.
+    app.chat_focus = ChatFocus::Transcript;
+    app.selected_message_key = Some(1);
+    assert!(app.open_selected_item_viewer());
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let modal_text: String = (0..22)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(modal_text.contains("repo_read_context"), "got:\n{modal_text}");
+    assert!(modal_text.contains("status: completed"), "got:\n{modal_text}");
+    assert!(modal_text.contains("line 10: fn main()"), "got:\n{modal_text}");
+    assert!(modal_text.contains("line 11: let x = 1;"), "got:\n{modal_text}");
 }
 
 #[test]

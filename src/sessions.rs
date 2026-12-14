@@ -480,7 +480,7 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
             kind: kind.as_deref().map(sanitize_single_line),
             status: sanitize_single_line(&status),
             input_preview: input.as_deref().map(sanitize_single_line),
-            output_preview: output.as_deref().map(sanitize_single_line),
+            output_preview: output.as_deref().map(sanitize_terminal_text),
         }),
         SessionRecord::Meta { .. }
         | SessionRecord::PermissionDecision { .. }
@@ -1927,7 +1927,7 @@ impl SessionStore {
                         kind: kind.as_deref().map(sanitize_single_line),
                         status: sanitize_single_line(&status),
                         input_preview: input.as_deref().map(sanitize_single_line),
-                        output_preview: output.as_deref().map(sanitize_single_line),
+                        output_preview: output.as_deref().map(sanitize_terminal_text),
                     });
                 }
                 SessionRecord::ModeChange { mode: md, .. } => {

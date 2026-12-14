@@ -628,6 +628,9 @@ async fn handle_transcript_key(
         KeyCode::Tab | KeyCode::Char('i') => {
             app.exit_transcript_focus();
         }
+        KeyCode::Enter => {
+            app.open_selected_item_viewer();
+        }
         KeyCode::Up | KeyCode::Char('k') => app.select_prev_message(),
         KeyCode::Down | KeyCode::Char('j') => app.select_next_message(),
         KeyCode::Home | KeyCode::Char('g') => app.select_first_message(),

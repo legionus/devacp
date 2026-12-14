@@ -8,8 +8,8 @@ pub use crate::status_bar::format_compact_tokens;
 use crate::theme::Theme;
 use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
-    compact_json_preview, extract_elapsed_label, is_sandbox_exec_title,
-    is_sandbox_job_status_title,
+    compact_json_preview, display_tool_title, extract_elapsed_label, format_tool_arg_summary,
+    is_compact_readonly_mcp_tool, is_sandbox_exec_title, is_sandbox_job_status_title,
 };
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
 use crate::tui::markdown::render_markdown_lines;
@@ -653,57 +653,92 @@ fn render_item_block(
                 "in_progress" => ("⚙", theme.tool_running.color()),
                 _ => ("⏳", theme.tool_running.color()),
             };
+            let short_title = display_tool_title(title);
             let kind_badge = kind
                 .as_deref()
+                .filter(|k| *k != "other")
                 .map(|k| format!(" [{k}]"))
                 .unwrap_or_default();
-            let icon_prefix = format!("{icon} ");
-            let status_suffix = format!(" ({status})");
-            let mut header_spans = vec![
-                Span::styled(
-                    icon_prefix.clone(),
-                    fg_style(color).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    title.clone(),
-                    fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(kind_badge.clone(), fg_style(theme.tool_input.color())),
-                Span::styled(status_suffix.clone(), fg_style(color)),
-            ];
-            if (is_sandbox_exec_title(title) || is_sandbox_job_status_title(title))
-                && let Some(elapsed) = extract_elapsed_label(output_preview.as_deref())
-            {
-                let left_width = display_width(&icon_prefix)
-                    + display_width(title)
-                    + display_width(&kind_badge)
-                    + display_width(&status_suffix);
-                append_right_aligned_span(&mut header_spans, left_width, width, elapsed, color);
-            }
-            lines.push(gutter_line(Some(color), header_spans));
-            if let Some(inp) = input_preview {
-                for l in wrap_plain_lines(inp, width.saturating_sub(4)) {
-                    lines.push(gutter_line(
-                        Some(color),
-                        vec![Span::styled(
-                            format!("  in: {l}"),
+            let arg_summary = format_tool_arg_summary(title, input_preview.as_deref());
+            let compact_readonly = status == "completed"
+                && is_compact_readonly_mcp_tool(title)
+                && (arg_summary.is_some() || input_preview.is_none());
+
+            if compact_readonly {
+                let icon_prefix = format!("{icon} ");
+                let mut header_spans = vec![
+                    Span::styled(
+                        icon_prefix.clone(),
+                        fg_style(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        short_title.to_string(),
+                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if let Some(summary) = arg_summary {
+                    let used = display_width(&icon_prefix) + display_width(short_title) + 1;
+                    let avail = width.saturating_sub(used);
+                    if avail > 0 {
+                        header_spans.push(Span::styled(
+                            format!(" {}", truncate_chars(&summary, avail)),
                             fg_style(theme.tool_input.color()),
-                        )],
-                    ));
+                        ));
+                    }
                 }
-            }
-            if let Some(out) = output_preview {
-                for l in wrap_plain_lines(out, width.saturating_sub(4)) {
-                    lines.push(gutter_line(
-                        Some(color),
-                        vec![Span::styled(
-                            format!(" out: {l}"),
-                            fg_style(theme.tool_output.color()),
-                        )],
-                    ));
+                lines.push(gutter_line(Some(color), header_spans));
+                msg_end = lines.len();
+            } else {
+                let icon_prefix = format!("{icon} ");
+                let status_suffix = format!(" ({status})");
+                let mut header_spans = vec![
+                    Span::styled(
+                        icon_prefix.clone(),
+                        fg_style(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        short_title.to_string(),
+                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(kind_badge.clone(), fg_style(theme.tool_input.color())),
+                    Span::styled(status_suffix.clone(), fg_style(color)),
+                ];
+                if (is_sandbox_exec_title(title) || is_sandbox_job_status_title(title))
+                    && let Some(elapsed) = extract_elapsed_label(output_preview.as_deref())
+                {
+                    let left_width = display_width(&icon_prefix)
+                        + display_width(short_title)
+                        + display_width(&kind_badge)
+                        + display_width(&status_suffix);
+                    append_right_aligned_span(&mut header_spans, left_width, width, elapsed, color);
                 }
+                lines.push(gutter_line(Some(color), header_spans));
+                if let Some(inp_line) = arg_summary.as_deref().or(input_preview.as_deref()) {
+                    let single = truncate_chars(&sanitize_single_line(inp_line), 200);
+                    for l in wrap_plain_lines(&single, width.saturating_sub(4)) {
+                        lines.push(gutter_line(
+                            Some(color),
+                            vec![Span::styled(
+                                format!("  in: {l}"),
+                                fg_style(theme.tool_input.color()),
+                            )],
+                        ));
+                    }
+                }
+                if let Some(out) = output_preview {
+                    let single = truncate_chars(&sanitize_single_line(out), 200);
+                    for l in wrap_plain_lines(&single, width.saturating_sub(4)) {
+                        lines.push(gutter_line(
+                            Some(color),
+                            vec![Span::styled(
+                                format!(" out: {l}"),
+                                fg_style(theme.tool_output.color()),
+                            )],
+                        ));
+                    }
+                }
+                msg_end = lines.len();
             }
-            msg_end = lines.len();
         }
         ChatItem::PlanBlock(entries) => {
             let plan_gutter = theme.plan_gutter.color();
@@ -974,6 +1009,54 @@ fn render_status_sections(
             }
         }
     }
+}
+
+struct TextViewerSpec<'a> {
+    size_pct: (u16, u16),
+    title: &'a str,
+    accent: Color,
+    header: &'a str,
+    header_style: Style,
+    body: &'a str,
+    scroll: usize,
+}
+
+fn render_text_viewer_modal(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    spec: TextViewerSpec<'_>,
+) {
+    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let panel_title = format!(
+        " {} (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
+        sanitize_single_line(spec.title)
+    );
+    let inner = render_panel(frame, popup, theme, &panel_title, spec.accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let wrap_w = inner.width as usize;
+    let mut view_lines: Vec<Line<'static>> = Vec::new();
+    if !spec.header.is_empty() {
+        for line in wrap_plain_lines(spec.header, wrap_w) {
+            view_lines.push(Line::from(Span::styled(line, spec.header_style)));
+        }
+        view_lines.push(Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            fg_style(theme.divider.color()),
+        )));
+    }
+    let body_style = fg_style(theme.tool_output.color());
+    for line in wrap_plain_lines(spec.body, wrap_w) {
+        view_lines.push(Line::from(Span::styled(line, body_style)));
+    }
+    let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
+    let clamped = spec.scroll.min(max_scroll);
+    frame.render_widget(
+        Paragraph::new(view_lines).scroll((clamped as u16, 0)),
+        inner,
+    );
 }
 
 fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
@@ -1353,35 +1436,40 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             details,
             scroll,
         } => {
-            let popup = centered_rect(82, 75, area);
-            let err_color = theme.tool_failed.color();
-            let panel_title = format!(
-                " {} (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
-                sanitize_single_line(title)
+            render_text_viewer_modal(
+                frame,
+                area,
+                theme,
+                TextViewerSpec {
+                    size_pct: (82, 75),
+                    title,
+                    accent: theme.tool_failed.color(),
+                    header: summary,
+                    header_style: fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+                    body: details,
+                    scroll: *scroll,
+                },
             );
-            let inner = render_panel(frame, popup, theme, &panel_title, err_color);
-            if inner.width == 0 || inner.height == 0 {
-                return;
-            }
-            let wrap_w = inner.width as usize;
-            let mut view_lines: Vec<Line<'static>> = Vec::new();
-            let summary_style = fg_style(err_color).add_modifier(Modifier::BOLD);
-            for line in wrap_plain_lines(summary, wrap_w) {
-                view_lines.push(Line::from(Span::styled(line, summary_style)));
-            }
-            view_lines.push(Line::from(Span::styled(
-                "─".repeat(inner.width as usize),
-                fg_style(theme.divider.color()),
-            )));
-            let detail_style = fg_style(theme.tool_output.color());
-            for line in wrap_plain_lines(details, wrap_w) {
-                view_lines.push(Line::from(Span::styled(line, detail_style)));
-            }
-            let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
-            let clamped = (*scroll).min(max_scroll);
-            frame.render_widget(
-                Paragraph::new(view_lines).scroll((clamped as u16, 0)),
-                inner,
+        }
+        ActiveModal::DetailViewer {
+            title,
+            subtitle,
+            body,
+            scroll,
+        } => {
+            render_text_viewer_modal(
+                frame,
+                area,
+                theme,
+                TextViewerSpec {
+                    size_pct: (82, 78),
+                    title,
+                    accent: theme.modal_model.color(),
+                    header: subtitle,
+                    header_style: fg_style(theme.system_text.color()),
+                    body,
+                    scroll: *scroll,
+                },
             );
         }
         ActiveModal::Help => {
