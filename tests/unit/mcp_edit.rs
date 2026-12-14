@@ -20,6 +20,20 @@ impl McpPermissionGate for ApproveAllGate {
     }
 }
 
+fn extract_job_id(output: &str) -> String {
+    output
+        .lines()
+        .next()
+        .unwrap()
+        .split("job_id=")
+        .nth(1)
+        .unwrap()
+        .split(" |")
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 fn init_git_dir() -> (tempfile::TempDir, Arc<RepoContext>) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -373,17 +387,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         .await
         .unwrap();
     assert!(res.contains("status=running"));
-    let job_id = res
-        .lines()
-        .next()
-        .unwrap()
-        .split("job_id=")
-        .nth(1)
-        .unwrap()
-        .split(" |")
-        .next()
-        .unwrap()
-        .to_string();
+    let job_id = extract_job_id(&res);
 
     // Poll until the job finishes, then verify sanitized output and relative cwd.
     let mut status = String::new();
@@ -527,17 +531,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
         .call_tool_async("sandbox_exec", json!({ "argv": ["/bin/sh", "-c", "sleep 30"] }))
         .await
         .unwrap();
-    let job_id = res
-        .lines()
-        .next()
-        .unwrap()
-        .split("job_id=")
-        .nth(1)
-        .unwrap()
-        .split(" |")
-        .next()
-        .unwrap()
-        .to_string();
+    let job_id = extract_job_id(&res);
 
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     let cancel_out = reg
@@ -682,17 +676,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         .await
         .unwrap();
     assert!(res.contains("status=pending_approval"), "got: {res}");
-    let job_id = res
-        .lines()
-        .next()
-        .unwrap()
-        .split("job_id=")
-        .nth(1)
-        .unwrap()
-        .split(" |")
-        .next()
-        .unwrap()
-        .to_string();
+    let job_id = extract_job_id(&res);
 
     let (_req1, reply1) = approval_rx.recv().await.unwrap();
     assert!(!reply1.is_closed(), "reply channel must remain live");
@@ -715,17 +699,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "nope"] }))
         .await
         .unwrap();
-    let deny_id = deny_res
-        .lines()
-        .next()
-        .unwrap()
-        .split("job_id=")
-        .nth(1)
-        .unwrap()
-        .split(" |")
-        .next()
-        .unwrap()
-        .to_string();
+    let deny_id = extract_job_id(&deny_res);
     let (_req2, reply2) = approval_rx.recv().await.unwrap();
     reply2
         .send(McpApprovalDecision::Denied("Rejected by user".into()))
@@ -742,17 +716,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "cancel-me"] }))
         .await
         .unwrap();
-    let cancel_id = cancel_res
-        .lines()
-        .next()
-        .unwrap()
-        .split("job_id=")
-        .nth(1)
-        .unwrap()
-        .split(" |")
-        .next()
-        .unwrap()
-        .to_string();
+    let cancel_id = extract_job_id(&cancel_res);
     let (_req3, reply3) = approval_rx.recv().await.unwrap();
     assert!(!reply3.is_closed());
     let cancel_out = reg

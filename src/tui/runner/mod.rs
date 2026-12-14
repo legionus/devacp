@@ -475,12 +475,7 @@ async fn event_loop(
             }
             maybe_err = sandbox_err_rx.recv() => {
                 if let Some(msg) = maybe_err {
-                    let clean = sanitize_single_line(&msg);
-                    if app.view == AppView::Index {
-                        app.index.status_flash = Some(clean);
-                    } else {
-                        app.items.push(ChatItem::SystemNotice(clean));
-                    }
+                    app.push_notice(sanitize_single_line(&msg));
                 }
             }
             runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {
@@ -684,12 +679,7 @@ async fn handle_key_event(
 }
 
 fn push_permission_notice(app: &mut AppState, prefix: &str, tool_title: &str) {
-    let msg = format!("{prefix}: {}", sanitize_single_line(tool_title));
-    if app.view == AppView::Index {
-        app.index.status_flash = Some(msg);
-    } else {
-        app.items.push(ChatItem::SystemNotice(msg));
-    }
+    app.push_notice(format!("{prefix}: {}", sanitize_single_line(tool_title)));
 }
 
 /// Auto-dismiss an open `ActiveModal::Permission` whose reply receiver has been

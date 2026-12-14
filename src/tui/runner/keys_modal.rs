@@ -11,6 +11,7 @@ use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorStat
 use crate::tui::index::IndexMode;
 use crate::tui::runner::actions::{apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
+use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
 use crate::tui::runner::runtime::RuntimeManager;
 use crate::tui::runner::terminal::TerminalExternalAction;
 use anyhow::Result;
@@ -69,7 +70,7 @@ pub(crate) async fn handle_modal_key(
                     );
                     return None;
                 }
-                let _ = edit_single_line_buffer(buf, key);
+                let _ = handle_text_buffer_edit_key(buf, key);
                 app.modal = Some(modal);
                 return None;
             }
@@ -343,8 +344,6 @@ pub(crate) async fn handle_modal_key(
                         ed.focus = ed.focus.next();
                     }
                 }
-                KeyCode::Left => ed.active_buffer_mut().move_left(),
-                KeyCode::Right => ed.active_buffer_mut().move_right(),
                 KeyCode::Home => {
                     if ed.focus == MemoryEditorField::Content {
                         ed.content.move_line_home();
@@ -359,22 +358,11 @@ pub(crate) async fn handle_modal_key(
                         ed.active_buffer_mut().move_end();
                     }
                 }
-                KeyCode::Backspace => {
-                    ed.active_buffer_mut().backspace();
-                    ed.error = None;
+                _ => {
+                    if handle_text_buffer_edit_key(ed.active_buffer_mut(), key) {
+                        ed.error = None;
+                    }
                 }
-                KeyCode::Delete => {
-                    ed.active_buffer_mut().delete_char();
-                    ed.error = None;
-                }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
-                    ed.active_buffer_mut().insert_char(c);
-                    ed.error = None;
-                }
-                _ => {}
             }
             app.modal = Some(modal);
         }
@@ -508,43 +496,6 @@ fn activate_permission_option(
         crate::acp::protocol::PermissionOutcome::Selected(option_id),
     );
     true
-}
-
-fn edit_single_line_buffer(buf: &mut TextBuffer, key: KeyEvent) -> bool {
-    match key.code {
-        KeyCode::Left => {
-            buf.move_left();
-            true
-        }
-        KeyCode::Right => {
-            buf.move_right();
-            true
-        }
-        KeyCode::Home => {
-            buf.move_home();
-            true
-        }
-        KeyCode::End => {
-            buf.move_end();
-            true
-        }
-        KeyCode::Backspace => {
-            buf.backspace();
-            true
-        }
-        KeyCode::Delete => {
-            buf.delete_char();
-            true
-        }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            buf.insert_char(c);
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Navigate a list selection with arrow keys or j/k.

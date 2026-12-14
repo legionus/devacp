@@ -294,12 +294,7 @@ pub(crate) async fn switch_folder_and_runtime(
 
 /// Report an agent-switch message to the user.
 pub(crate) fn report_agent_switch_msg(app: &mut AppState, msg: String) {
-    use crate::tui::index::AppView;
-    if app.view == AppView::Index {
-        app.index.status_flash = Some(msg);
-    } else {
-        app.items.push(ChatItem::SystemNotice(msg));
-    }
+    app.push_notice(msg);
 }
 
 /// Switch the active agent preset, reconnecting the runtime as needed.

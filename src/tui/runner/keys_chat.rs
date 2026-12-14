@@ -1054,7 +1054,7 @@ fn handle_pipe_prompt_key(app: &mut AppState, runtime_mgr: &RuntimeManager, key:
 
 /// Apply cursor navigation / single-line text edits to a `TextBuffer`.
 /// Returns `true` when the text content itself changed.
-fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
+pub(crate) fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Left => {
             buf.move_left();

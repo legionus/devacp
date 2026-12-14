@@ -640,92 +640,18 @@ impl AppState {
         keybindings: KeyBindings,
         theme: Theme,
     ) -> Self {
-        let meta = sanitize_init_and_sess(&agent_label, init, sess);
-        let mcp_mode = sanitize_single_line(&mcp_mode);
-        let repo_root = repo.root.clone();
-        let slash_commands =
-            slash_complete::all_commands(&meta.available_modes, &meta.available_models);
-        let git_status_summary = repo.query_worktree_status().and_then(|s| s.format_compact());
-
-        Self {
-            view: AppView::Chat,
-            index: IndexState::new(Some(repo_root.clone())),
-            agent_status: "ready".to_string(),
-            read_only: false,
-            active_repo_root: Some(repo_root),
-            cwd_repo: None,
-            active_parent_session_id: None,
-            repo,
+        let mut app = Self::new_standalone(
+            Some(repo.clone()),
+            None,
             agent_label,
-            agent_name: meta.agent_name,
-            agent_version: meta.agent_version,
-            available_agents: Vec::new(),
-            available_sandboxes: Vec::new(),
-            session_id: sess.session_id.clone(),
-            devacp_session_id: None,
-            session_title: None,
-            flushed_item_count: 0,
-            pending_replay_context: None,
-            pending_workspace_hint: None,
-            pending_sandbox_notice: None,
-            current_mode: meta.current_mode,
-            available_modes: meta.available_modes,
-            current_model: meta.current_model,
-            available_models: meta.available_models,
-            config_options: sess.config_options.clone(),
-            available_commands: Vec::new(),
-            usage_used: 0,
-            usage_size: 0,
-            mcp_mode,
-            mcp_call_count: None,
-            mcp_access: McpAccessMode::ReadOnly,
-            git_status_summary,
-            sandbox_name: None,
-            sandbox_state: SandboxLiveState::Idle,
-            sandbox_state_handle: None,
-            refs_count: 0,
-            checkpoint_count: 0,
+            mcp_mode.clone(),
             keybindings,
             theme,
-            status_bar: StatusBarConfig::default(),
-            is_generating: false,
-            turn_started_at: None,
-            has_unseen_output: false,
-            show_thoughts: true,
-            message_format: MessageFormat::Markdown,
-            tick: 0,
-            items: Vec::new(),
-            transcript_cache: TranscriptRenderCache::new(),
-            window_start_seq: None,
-            chat_focus: ChatFocus::Input,
-            selected_message_key: None,
-            selection_pinned: true,
-            needs_acp_rebuild: false,
-            scroll_offset: 0,
-            max_scroll: 0,
-            auto_scroll: true,
-            input: String::new(),
-            cursor_chars: 0,
-            input_history: Vec::new(),
-            history_idx: None,
-            pipe_prompt: None,
-            pipe_history: Vec::new(),
-            pipe_history_idx: None,
-            transcript_search_prompt: None,
-            transcript_search_query: String::new(),
-            transcript_search_matches: Vec::new(),
-            modal: None,
-            help_scroll: HelpScroll::default(),
-            should_quit: false,
-            slash_matcher: SlashMatcher::new(slash_commands),
-            slash_popup: None,
-            file_matcher: FileMatcher::new(),
-            file_popup: None,
-            cursor_pos: None,
-            msg_sanitizer: TerminalSanitizer::new(),
-            thought_sanitizer: TerminalSanitizer::new(),
-            hidden_job_status_calls: HashMap::new(),
-        }
+            StatusBarConfig::default(),
+        );
+        app.view = AppView::Chat;
+        app.attach_agent_session(repo, init, sess, mcp_mode, None);
+        app
     }
 
     pub fn new_standalone(
@@ -878,6 +804,14 @@ impl AppState {
         self.sandbox_state_handle = None;
         self.sandbox_state = SandboxLiveState::Idle;
         self.agent_status = status;
+    }
+
+    pub fn push_notice(&mut self, msg: String) {
+        if self.view == AppView::Index {
+            self.index.status_flash = Some(msg);
+        } else {
+            self.items.push(ChatItem::SystemNotice(msg));
+        }
     }
 
     pub fn open_folder_picker(&mut self) {
@@ -1645,12 +1579,7 @@ impl AppState {
 
     pub fn open_agent_picker(&mut self) {
         if self.available_agents.is_empty() {
-            let msg = "No agent presets configured.".to_string();
-            if self.view == AppView::Index {
-                self.index.status_flash = Some(msg);
-            } else {
-                self.items.push(ChatItem::SystemNotice(msg));
-            }
+            self.push_notice("No agent presets configured.".to_string());
             return;
         }
         let selected = self
@@ -1663,12 +1592,7 @@ impl AppState {
 
     pub fn open_sandbox_picker(&mut self) {
         if self.available_sandboxes.is_empty() {
-            let msg = "No sandbox presets configured.".to_string();
-            if self.view == AppView::Index {
-                self.index.status_flash = Some(msg);
-            } else {
-                self.items.push(ChatItem::SystemNotice(msg));
-            }
+            self.push_notice("No sandbox presets configured.".to_string());
             return;
         }
         let selected = self
