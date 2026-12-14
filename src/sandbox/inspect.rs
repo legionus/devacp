@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Persistent per-sandbox logs and live runtime metadata for inspection and shell access.
+
+use crate::util::xdg_path;
+use crate::validate::validate_identifier;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "driver", rename_all = "lowercase")]
+pub enum SandboxEndpoint {
+    Qemu {
+        ssh_port: u16,
+        ssh_user: String,
+        identity_path: PathBuf,
+        known_hosts_path: PathBuf,
+        workdir: Option<String>,
+    },
+    Podman {
+        container_name: String,
+        workdir: String,
+    },
+    Ssh {
+        host: String,
+        workdir: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxRuntimeInfo {
+    pub name: String,
+    pub pid: u32,
+    pub phase: String,
+    pub repo_root: PathBuf,
+    pub state_dir: PathBuf,
+    pub endpoint: SandboxEndpoint,
+}
+
+/// Root directory storing persistent per-sandbox logs and active `runtime.json`.
+pub fn sandboxes_state_root() -> PathBuf {
+    xdg_path("XDG_STATE_HOME", &[".local", "state"], &["devacp", "sandboxes"])
+        .unwrap_or_else(|| std::env::temp_dir().join("devacp-sandboxes"))
+}
+
+pub fn sandbox_state_dir(name: &str) -> Result<PathBuf> {
+    validate_identifier(name, "Sandbox name")?;
+    Ok(sandboxes_state_root().join(name))
+}
+
+/// Create `dir` (with parents) and restrict permissions to `0700` on Unix.
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("Failed to create directory '{}'", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn ensure_sandbox_state_dir(name: &str) -> Result<PathBuf> {
+    let dir = sandbox_state_dir(name)?;
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+pub fn sandbox_console_log(state_dir: &Path) -> PathBuf {
+    state_dir.join("console.log")
+}
+
+pub fn sandbox_prepare_log(state_dir: &Path) -> PathBuf {
+    state_dir.join("prepare.log")
+}
+
+pub fn sandbox_qemu_stderr_log(state_dir: &Path) -> PathBuf {
+    state_dir.join("qemu.stderr.log")
+}
+
+pub fn sandbox_runtime_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("runtime.json")
+}
+
+pub(crate) fn set_file_mode_0600(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Create or truncate a log file with owner-only `0600` permissions.
+pub fn reset_log_file(path: &Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("Failed to create log file '{}'", path.display()))?;
+    let _ = set_file_mode_0600(path);
+    Ok(file)
+}
+
+/// Append a header line to a persistent log file (best-effort).
+pub fn append_log_header(path: &Path, line: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = set_file_mode_0600(path);
+        let _ = writeln!(file, "{line}");
+        let _ = file.flush();
+    }
+}
+
+/// Ownership guard for a sandbox's active `runtime.json` descriptor.
+pub struct RuntimeInfoGuard {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl RuntimeInfoGuard {
+    pub fn register(info: &SandboxRuntimeInfo) -> Result<Self> {
+        ensure_private_dir(&info.state_dir)?;
+        let path = sandbox_runtime_file(&info.state_dir);
+        let tmp = path.with_file_name(format!(".runtime.{}.tmp", Uuid::new_v4()));
+        let json = serde_json::to_vec_pretty(info)?;
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)
+                .with_context(|| format!("Failed to write runtime metadata '{}'", tmp.display()))?;
+            set_file_mode_0600(&tmp)?;
+            file.write_all(&json)?;
+            file.flush()?;
+        }
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to persist sandbox runtime metadata '{}'",
+                    path.display()
+                )
+            });
+        }
+        Ok(Self {
+            path,
+            pid: info.pid,
+        })
+    }
+}
+
+impl Drop for RuntimeInfoGuard {
+    fn drop(&mut self) {
+        let should_remove = match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice::<SandboxRuntimeInfo>(&bytes)
+                .map(|info| info.pid == self.pid)
+                .unwrap_or(true),
+            Err(_) => false,
+        };
+        if should_remove {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn load_live_runtime_info_from_dir(dir: &Path) -> Option<SandboxRuntimeInfo> {
+    let runtime_path = sandbox_runtime_file(dir);
+    let bytes = std::fs::read(&runtime_path).ok()?;
+    let info = serde_json::from_slice::<SandboxRuntimeInfo>(&bytes).ok()?;
+    if !pid_is_alive(info.pid) {
+        return None;
+    }
+    if let SandboxEndpoint::Qemu { identity_path, .. } = &info.endpoint
+        && !identity_path.is_file()
+    {
+        return None;
+    }
+    Some(info)
+}
+
+/// Build `(program, argv)` to open an interactive shell inside a live sandbox
+/// without spawning a host intermediate shell.
+#[cfg(test)]
+pub fn build_interactive_shell_command(endpoint: &SandboxEndpoint) -> (String, Vec<String>) {
+    use crate::sandbox::ssh::posix_shell_quote;
+    match endpoint {
+        SandboxEndpoint::Qemu {
+            ssh_port,
+            ssh_user,
+            identity_path,
+            known_hosts_path,
+            workdir,
+        } => {
+            let mut args = vec![
+                "-t".to_string(),
+                "-o".to_string(),
+                "StrictHostKeyChecking=yes".to_string(),
+                "-o".to_string(),
+                format!("UserKnownHostsFile={}", known_hosts_path.display()),
+                "-o".to_string(),
+                "IdentitiesOnly=yes".to_string(),
+                "-o".to_string(),
+                "ConnectTimeout=5".to_string(),
+                "-p".to_string(),
+                ssh_port.to_string(),
+                "-i".to_string(),
+                identity_path.to_string_lossy().into_owned(),
+                "-l".to_string(),
+                ssh_user.clone(),
+                "--".to_string(),
+                "127.0.0.1".to_string(),
+            ];
+            if let Some(wd) = workdir.as_deref().filter(|s| !s.trim().is_empty()) {
+                args.push(format!(
+                    "cd -- {} 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l",
+                    posix_shell_quote(wd)
+                ));
+            }
+            ("ssh".to_string(), args)
+        }
+        SandboxEndpoint::Podman {
+            container_name,
+            workdir,
+        } => (
+            "podman".to_string(),
+            vec![
+                "exec".to_string(),
+                "-it".to_string(),
+                "-w".to_string(),
+                workdir.clone(),
+                "--".to_string(),
+                container_name.clone(),
+                "/bin/sh".to_string(),
+                "-lc".to_string(),
+                "exec \"${SHELL:-/bin/sh}\" -l".to_string(),
+            ],
+        ),
+        SandboxEndpoint::Ssh { host, workdir } => {
+            let mut args = vec!["-t".to_string(), "--".to_string(), host.clone()];
+            if let Some(wd) = workdir.as_deref().filter(|s| !s.trim().is_empty()) {
+                args.push(format!(
+                    "cd -- {} 2>/dev/null || true; exec \"${{SHELL:-/bin/sh}}\" -l",
+                    posix_shell_quote(wd)
+                ));
+            }
+            ("ssh".to_string(), args)
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/sandbox_inspect.rs"]
+mod tests;

@@ -5,6 +5,9 @@
 
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::sandbox::inspect::{
+    self, RuntimeInfoGuard, SandboxEndpoint, SandboxRuntimeInfo,
+};
 use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
@@ -688,10 +691,20 @@ fn read_console_tail(path: &Path, max_bytes: usize) -> String {
     String::from_utf8_lossy(slice).trim().to_string()
 }
 
+fn prepare_qemu_logs(env_name: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let state_dir = inspect::ensure_sandbox_state_dir(env_name)?;
+    let console_log_path = inspect::sandbox_console_log(&state_dir);
+    inspect::reset_log_file(&console_log_path)?;
+    let stderr_log_path = inspect::sandbox_qemu_stderr_log(&state_dir);
+    inspect::reset_log_file(&stderr_log_path)?;
+    Ok((state_dir, console_log_path, stderr_log_path))
+}
+
 /// Live QEMU VM instance with attached `virtiofsd` daemons, ephemeral SSH
 /// credentials, temporary `run_dir`, and process-exit watcher.
 pub(crate) struct QemuInstance {
     run_dir: PathBuf,
+    state_dir: PathBuf,
     ssh_port: u16,
     ssh_user: String,
     identity_path: PathBuf,
@@ -700,9 +713,44 @@ pub(crate) struct QemuInstance {
     exited: Arc<AtomicBool>,
     child: Option<tokio::process::Child>,
     virtiofsd_children: Vec<tokio::process::Child>,
+    runtime_guard: Option<RuntimeInfoGuard>,
 }
 
 impl QemuInstance {
+    fn register_runtime(
+        &mut self,
+        env_name: &str,
+        phase: &str,
+        repo_root: &Path,
+        workdir: Option<&str>,
+    ) {
+        let pid = self
+            .child
+            .as_ref()
+            .and_then(|c| c.id())
+            .unwrap_or_else(std::process::id);
+        let info = SandboxRuntimeInfo {
+            name: env_name.to_string(),
+            pid,
+            phase: phase.to_string(),
+            repo_root: repo_root.to_path_buf(),
+            state_dir: self.state_dir.clone(),
+            endpoint: SandboxEndpoint::Qemu {
+                ssh_port: self.ssh_port,
+                ssh_user: self.ssh_user.clone(),
+                identity_path: self.identity_path.clone(),
+                known_hosts_path: self.known_hosts_path.clone(),
+                workdir: workdir.map(str::to_string),
+            },
+        };
+        match RuntimeInfoGuard::register(&info) {
+            Ok(guard) => self.runtime_guard = Some(guard),
+            Err(err) => {
+                tracing::warn!("Failed to publish runtime metadata for '{env_name}': {err:#}");
+            }
+        }
+    }
+
     pub(crate) fn is_alive(&mut self) -> bool {
         if self.exited.load(Ordering::Relaxed) {
             return false;
@@ -724,7 +772,7 @@ impl QemuInstance {
     ) -> Result<Self> {
         let base_image = ensure_base_image(cfg).await?;
         let backing_disk = if !cfg.sandbox_prepare.is_empty() && cfg.commit_changes {
-            ensure_prepared_qcow2(env_name, cfg, &base_image).await?
+            ensure_prepared_qcow2(env_name, cfg, &repo.root, &base_image).await?
         } else {
             base_image
         };
@@ -745,6 +793,7 @@ impl QemuInstance {
         Self::boot_vm(
             env_name,
             cfg,
+            &repo.root,
             &backing_disk,
             &mounts,
             cfg.allow_sudo,
@@ -756,6 +805,7 @@ impl QemuInstance {
     async fn boot_vm(
         env_name: &str,
         cfg: &SandboxConfig,
+        repo_root: &Path,
         backing_disk: &Path,
         mounts: &[VirtiofsMount],
         allow_sudo: bool,
@@ -765,7 +815,7 @@ impl QemuInstance {
         check_accel_available(accel)?;
 
         let run_dir = std::env::temp_dir().join(format!("devacp-qemu-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&run_dir)?;
+        inspect::ensure_private_dir(&run_dir)?;
         let mut dir_guard = TempPathGuard::new(run_dir.clone());
 
         let disk_path = run_dir.join("disk.qcow2");
@@ -854,7 +904,16 @@ impl QemuInstance {
             }
         }
 
-        let console_log_path = run_dir.join("console.log");
+        let (state_dir, console_log_path, stderr_log_path) = prepare_qemu_logs(env_name)?;
+        let stderr_file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&stderr_log_path)
+            .with_context(|| {
+                format!(
+                    "Failed to open QEMU stderr log '{}'",
+                    stderr_log_path.display()
+                )
+            })?;
         let qemu_bin = cfg
             .qemu_bin
             .clone()
@@ -879,7 +938,7 @@ impl QemuInstance {
         cmd.args(&qemu_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::from(stderr_file))
             .kill_on_drop(true);
         let child = cmd
             .spawn()
@@ -887,6 +946,7 @@ impl QemuInstance {
 
         let mut instance = Self {
             run_dir,
+            state_dir,
             ssh_port,
             ssh_user,
             identity_path,
@@ -895,8 +955,10 @@ impl QemuInstance {
             exited: Arc::new(AtomicBool::new(false)),
             child: Some(child),
             virtiofsd_children,
+            runtime_guard: None,
         };
         dir_guard.disarm();
+        instance.register_runtime(env_name, "running", repo_root, Some(GUEST_WORKDIR));
 
         let boot_timeout = cfg.bounded_infra_timeout(60, 600, 300);
         if let Err(err) = instance.wait_for_ssh(boot_timeout).await {
@@ -913,7 +975,10 @@ impl QemuInstance {
         while tokio::time::Instant::now() < deadline {
             if !self.is_alive() {
                 let tail = read_console_tail(&self.console_log_path, 2048);
-                return Err(anyhow!("QEMU exited during boot: {tail}"));
+                return Err(anyhow!(
+                    "QEMU exited during boot (logs: {}): {tail}",
+                    self.state_dir.display()
+                ));
             }
             let args = build_qemu_ssh_args(
                 &QemuSshEndpoint {
@@ -938,9 +1003,10 @@ impl QemuInstance {
         }
         let tail = read_console_tail(&self.console_log_path, 2048);
         Err(anyhow!(
-            "Timed out after {}s waiting for QEMU SSH on port {}: {tail}",
+            "Timed out after {}s waiting for QEMU SSH on port {} (logs: {}): {tail}",
             timeout.as_secs(),
-            self.ssh_port
+            self.ssh_port,
+            self.state_dir.display()
         ))
     }
 
@@ -970,7 +1036,14 @@ impl QemuInstance {
         } else {
             None
         };
+        let prepare_log = inspect::sandbox_prepare_log(&self.state_dir);
+        let _ = inspect::reset_log_file(&prepare_log);
+        let total_steps = cfg.sandbox_prepare.len();
         for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
+            inspect::append_log_header(
+                &prepare_log,
+                &format!("=== [step {}/{}] {} ===", idx + 1, total_steps, cmd_str),
+            );
             let argv = shell.argv_for_command(cmd_str);
             let out = self
                 .exec_with_workdir_opt(
@@ -981,16 +1054,17 @@ impl QemuInstance {
                     CommandRunOptions {
                         timeout: step_timeout,
                         max_output_bytes: 64 * 1024,
-                        log_file: None,
+                        log_file: Some(&prepare_log),
                     },
                 )
                 .await?;
             if out.timed_out {
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in QEMU '{}' timed out after {}s",
+                    "sandbox_prepare step {} in QEMU '{}' timed out after {}s (logs: {})",
                     idx + 1,
                     env_name,
-                    step_timeout.map_or(0, |d| d.as_secs())
+                    step_timeout.map_or(0, |d| d.as_secs()),
+                    self.state_dir.display()
                 ));
             }
             if out.exit_code != Some(0) {
@@ -1000,10 +1074,11 @@ impl QemuInstance {
                     out.stderr.trim()
                 };
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in QEMU '{}' failed (code {:?}): {detail}",
+                    "sandbox_prepare step {} in QEMU '{}' failed (code {:?}, logs: {}): {detail}",
                     idx + 1,
                     env_name,
-                    out.exit_code
+                    out.exit_code,
+                    self.state_dir.display()
                 ));
             }
         }
@@ -1100,6 +1175,7 @@ impl QemuInstance {
 
     pub(crate) async fn shutdown(&mut self) {
         self.exited.store(true, Ordering::Relaxed);
+        self.runtime_guard = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -1138,6 +1214,7 @@ pub(crate) fn build_prepare_cleanup_argv() -> Vec<String> {
 async fn ensure_prepared_qcow2(
     env_name: &str,
     cfg: &SandboxConfig,
+    repo_root: &Path,
     base_image: &Path,
 ) -> Result<PathBuf> {
     let shell = cfg.effective_shell();
@@ -1165,7 +1242,7 @@ async fn ensure_prepared_qcow2(
     // second-level overlay? Writing directly to `tmp_disk` lets `poweroff`
     // flush installed packages straight into `tmp_disk`.
     let run_dir = std::env::temp_dir().join(format!("devacp-qemu-prep-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&run_dir)?;
+    inspect::ensure_private_dir(&run_dir)?;
     let _run_guard = TempPathGuard::new(run_dir.clone());
 
     let accel = cfg.accel.unwrap_or_default();
@@ -1190,7 +1267,16 @@ async fn ensure_prepared_qcow2(
     let seed_iso_path = run_dir.join("seed.iso");
     std::fs::write(&seed_iso_path, iso_bytes)?;
 
-    let console_log_path = run_dir.join("console.log");
+    let (state_dir, console_log_path, stderr_log_path) = prepare_qemu_logs(env_name)?;
+    let stderr_file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&stderr_log_path)
+        .with_context(|| {
+            format!(
+                "Failed to open QEMU stderr log '{}'",
+                stderr_log_path.display()
+            )
+        })?;
     let qemu_bin = cfg
         .qemu_bin
         .clone()
@@ -1210,7 +1296,7 @@ async fn ensure_prepared_qcow2(
     cmd.args(&qemu_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
     let child = cmd
         .spawn()
@@ -1218,6 +1304,7 @@ async fn ensure_prepared_qcow2(
 
     let mut inst = QemuInstance {
         run_dir,
+        state_dir,
         ssh_port,
         ssh_user,
         identity_path,
@@ -1226,7 +1313,9 @@ async fn ensure_prepared_qcow2(
         exited: Arc::new(AtomicBool::new(false)),
         child: Some(child),
         virtiofsd_children: Vec::new(),
+        runtime_guard: None,
     };
+    inst.register_runtime(env_name, "preparing", repo_root, None);
 
     let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
     if let Err(err) = inst.wait_for_ssh(boot_timeout).await {

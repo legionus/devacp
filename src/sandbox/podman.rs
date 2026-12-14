@@ -3,8 +3,8 @@
 //! Podman container build and test environment driver.
 
 use crate::sandbox::{
-    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, prepared_cache_key,
-    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
+    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, inspect,
+    prepared_cache_key, resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -113,7 +113,7 @@ pub(crate) async fn pull_image(image: &str, timeout: Duration) -> Result<()> {
 
 /// Ensure a cached prepared Podman image exists for `(cfg.image, cfg.sandbox_shell,
 /// cfg.sandbox_prepare)` and return its `localhost/devacp-prepared:<hash>` tag.
-pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String> {
+pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -> Result<String> {
     let base_image = cfg
         .image
         .as_deref()
@@ -152,6 +152,14 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         )
     })?;
 
+    let state_dir = inspect::ensure_sandbox_state_dir(env_name)?;
+    let prepare_log = inspect::sandbox_prepare_log(&state_dir);
+    let _ = inspect::reset_log_file(&prepare_log);
+    inspect::append_log_header(
+        &prepare_log,
+        &format!("=== podman build {tag} (from {base_image}) ==="),
+    );
+
     let total_timeout = cfg
         .prepare_step_timeout()
         .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
@@ -170,14 +178,15 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
         CommandRunOptions {
             timeout: total_timeout,
             max_output_bytes: 64 * 1024,
-            log_file: None,
+            log_file: Some(&prepare_log),
         },
     )
     .await?;
     if out.timed_out {
         return Err(anyhow!(
-            "Timed out after {}s preparing Podman image '{tag}' from '{base_image}'",
-            total_timeout.map_or(0, |d| d.as_secs())
+            "Timed out after {}s preparing Podman image '{tag}' from '{base_image}' (log: {})",
+            total_timeout.map_or(0, |d| d.as_secs()),
+            prepare_log.display()
         ));
     }
     if out.exit_code != Some(0) {
@@ -187,8 +196,9 @@ pub(crate) async fn ensure_prepared_image(cfg: &SandboxConfig) -> Result<String>
             out.stderr.trim()
         };
         return Err(anyhow!(
-            "Failed to build prepared Podman image '{tag}' from '{base_image}' (code {:?}): {detail}",
-            out.exit_code
+            "Failed to build prepared Podman image '{tag}' from '{base_image}' (code {:?}, log: {}): {detail}",
+            out.exit_code,
+            prepare_log.display()
         ));
     }
     Ok(tag)

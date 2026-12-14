@@ -2,6 +2,7 @@
 
 //! Reproducible build and test environment configuration and lifecycle drivers.
 
+pub mod inspect;
 pub mod iso9660;
 pub mod jobs;
 pub mod local;
@@ -786,6 +787,8 @@ pub struct SandboxSession {
     live_state: AtomicSandboxState,
     /// Liveness watcher for the currently running owned container, if any.
     watcher: Option<ContainerWatcher>,
+    /// Live `runtime.json` guard for Podman / SSH sandboxes.
+    runtime_guard: Option<inspect::RuntimeInfoGuard>,
 }
 
 impl SandboxSession {
@@ -803,6 +806,24 @@ impl SandboxSession {
             state: SandboxState::Idle,
             live_state: AtomicSandboxState::new(SandboxLiveState::Idle),
             watcher: None,
+            runtime_guard: None,
+        }
+    }
+
+    fn publish_runtime(&mut self, phase: &str, endpoint: inspect::SandboxEndpoint) {
+        let Ok(state_dir) = inspect::ensure_sandbox_state_dir(&self.name) else {
+            return;
+        };
+        let info = inspect::SandboxRuntimeInfo {
+            name: self.name.clone(),
+            pid: std::process::id(),
+            phase: phase.to_string(),
+            repo_root: self.repo.root.clone(),
+            state_dir,
+            endpoint,
+        };
+        if let Ok(guard) = inspect::RuntimeInfoGuard::register(&info) {
+            self.runtime_guard = Some(guard);
         }
     }
 
@@ -932,6 +953,7 @@ impl SandboxSession {
 
     /// Stop and clean up any owned container or QEMU VM started by this session.
     pub async fn shutdown(&mut self) {
+        self.runtime_guard = None;
         let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
         self.live_state.store(SandboxLiveState::Idle);
         if let Some(watcher) = self.watcher.take() {
@@ -975,12 +997,25 @@ impl SandboxSession {
         }
         let shell = self.config.effective_shell();
         let timeout = self.config.prepare_step_timeout();
+        let prepare_log = inspect::ensure_sandbox_state_dir(&self.name)
+            .map(|dir| inspect::sandbox_prepare_log(&dir))
+            .ok();
+        if let Some(ref path) = prepare_log {
+            let _ = inspect::reset_log_file(path);
+        }
+        let total_steps = self.config.sandbox_prepare.len();
         for (idx, cmd_str) in self.config.sandbox_prepare.iter().enumerate() {
+            if let Some(ref path) = prepare_log {
+                inspect::append_log_header(
+                    path,
+                    &format!("=== [step {}/{}] {} ===", idx + 1, total_steps, cmd_str),
+                );
+            }
             let argv = shell.argv_for_command(cmd_str);
             let opts = CommandRunOptions {
                 timeout,
                 max_output_bytes: 64 * 1024,
-                log_file: None,
+                log_file: prepare_log.as_deref(),
             };
             let out = match (self.config.driver, container_name) {
                 (SandboxDriverKind::Podman, Some(cname)) => {
@@ -1022,8 +1057,12 @@ impl SandboxSession {
                 } else {
                     out.stderr.trim()
                 };
+                let log_hint = prepare_log
+                    .as_ref()
+                    .map(|p| format!(", log: {}", p.display()))
+                    .unwrap_or_default();
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in '{}' failed (code {:?}): {detail}",
+                    "sandbox_prepare step {} in '{}' failed (code {:?}{log_hint}): {detail}",
                     idx + 1,
                     self.name,
                     out.exit_code
@@ -1069,9 +1108,19 @@ impl SandboxSession {
                 self.live_state.store(SandboxLiveState::Active);
             }
             SandboxDriverKind::Ssh => {
+                if let Some(host) = self.config.host.clone() {
+                    self.publish_runtime(
+                        "running",
+                        inspect::SandboxEndpoint::Ssh {
+                            host,
+                            workdir: self.config.workdir.clone(),
+                        },
+                    );
+                }
                 if !self.config.sandbox_prepare.is_empty() {
                     self.live_state.store(SandboxLiveState::Starting);
                     if let Err(err) = self.run_prepare_commands(None).await {
+                        self.runtime_guard = None;
                         self.live_state.store(SandboxLiveState::Idle);
                         return Err(err);
                     }
@@ -1123,15 +1172,22 @@ impl SandboxSession {
                         }
                     }
                     self.state = SandboxState::PodmanRunning {
-                        container_name: existing,
+                        container_name: existing.clone(),
                         owned: false,
                     };
+                    self.publish_runtime(
+                        "running",
+                        inspect::SandboxEndpoint::Podman {
+                            container_name: existing,
+                            workdir: "/work".to_string(),
+                        },
+                    );
                     self.live_state.store(SandboxLiveState::Active);
                 } else {
                     self.live_state.store(SandboxLiveState::Starting);
                     let image_override =
                         if !self.config.sandbox_prepare.is_empty() && self.config.commit_changes {
-                            match podman::ensure_prepared_image(&self.config).await {
+                            match podman::ensure_prepared_image(&self.name, &self.config).await {
                                 Ok(tag) => Some(tag),
                                 Err(err) => {
                                     self.live_state.store(SandboxLiveState::Idle);
@@ -1154,9 +1210,17 @@ impl SandboxSession {
                         self.live_state.store(SandboxLiveState::Idle);
                         return Err(err);
                     }
+                    self.publish_runtime(
+                        "running",
+                        inspect::SandboxEndpoint::Podman {
+                            container_name: container_name.clone(),
+                            workdir: "/work".to_string(),
+                        },
+                    );
                     if image_override.is_none()
                         && let Err(err) = self.run_prepare_commands(Some(&container_name)).await
                     {
+                        self.runtime_guard = None;
                         podman::stop_container(&container_name).await;
                         self.live_state.store(SandboxLiveState::Idle);
                         return Err(err);
@@ -1216,6 +1280,7 @@ impl SandboxSession {
     /// Reset session state after the owned container was observed dead: drop
     /// the watcher and clear the live state so the status bar goes idle.
     fn mark_dead(&mut self) {
+        self.runtime_guard = None;
         if let Some(watcher) = self.watcher.take() {
             watcher.exited.store(true, Ordering::Relaxed);
             watcher.task.abort();
