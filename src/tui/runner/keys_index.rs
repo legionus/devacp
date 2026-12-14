@@ -1,26 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::config::{MemoryConfig, SessionsConfig};
-use crate::sessions::{SessionLogger, SessionStore};
+use crate::sessions::SessionLogger;
 use crate::tui::app::{ActiveModal, AppState, MemoryEditorState};
 use crate::tui::index::{AppView, IndexFocus, IndexMode};
+use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{fork_session_and_attach, open_existing_session, start_new_chat_session};
 use crate::tui::runner::events::{resolve_target_repo_for_new, switch_folder_and_runtime};
 use crate::tui::runner::runtime::RuntimeManager;
 use crossterm::event::{KeyCode, KeyEvent};
 
 /// Handle a key press while the Sessions Index view is focused.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_index_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    mem_cfg: &MemoryConfig,
-    initial_mode: Option<&str>,
+    env: RunnerEnv<'_>,
 ) {
+    let (store, sess_cfg, mem_cfg) = (env.store, env.sess_cfg, env.mem_cfg);
     if app.index.limit_editing {
         if let Some(confirmed) = crate::tui::runner::keys_chat::handle_prompt_edit_key(
             key,
@@ -163,19 +160,7 @@ pub(crate) async fn handle_index_key(
             };
             match app.index.mode {
                 IndexMode::Sessions => {
-                    start_new_chat_session(
-                        repo_ctx,
-                        None,
-                        None,
-                        String::new(),
-                        app,
-                        runtime_mgr,
-                        store,
-                        logger,
-                        sess_cfg,
-                        initial_mode,
-                    )
-                    .await;
+                    start_new_chat_session(repo_ctx, app, runtime_mgr, logger, env).await;
                 }
                 IndexMode::Memories => {
                     if !mem_cfg.enabled {
@@ -226,10 +211,8 @@ pub(crate) async fn handle_index_key(
                 None,
                 app,
                 runtime_mgr,
-                store,
                 logger,
-                sess_cfg,
-                initial_mode,
+                env,
             )
             .await
             {
@@ -247,16 +230,7 @@ pub(crate) async fn handle_index_key(
                     let Some(summary) = app.index.selected_session().cloned() else {
                         return;
                     };
-                    open_existing_session(
-                        &summary.id,
-                        app,
-                        runtime_mgr,
-                        store,
-                        logger,
-                        sess_cfg,
-                        initial_mode,
-                    )
-                    .await;
+                    open_existing_session(&summary.id, app, runtime_mgr, logger, env).await;
                 }
                 IndexMode::Memories => {
                     let Some(mem) = app.index.selected_memory().cloned() else {

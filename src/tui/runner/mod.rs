@@ -176,6 +176,15 @@ pub(crate) enum PendingChatAction {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RunnerEnv<'a> {
+    pub(crate) store: &'a SessionStore,
+    pub(crate) sess_cfg: &'a SessionsConfig,
+    pub(crate) mem_cfg: &'a MemoryConfig,
+    pub(crate) initial_mode: Option<&'a str>,
+    pub(crate) sandboxes: &'a BTreeMap<String, SandboxConfig>,
+}
+
 fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
     if !mcp.enabled {
         "off".to_string()
@@ -381,19 +390,20 @@ pub async fn run_tui(
     let mut fixed_terminal = crate::tui::render_pipeline::FixedDiffTerminal::new(terminal);
     fixed_terminal.clear()?;
 
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_opts.config,
+        mem_cfg: &sess_opts.memory,
+        initial_mode: sess_opts.initial_mode.as_deref(),
+        sandboxes: &ui_cfg.sandboxes,
+    };
     let res = event_loop(
         &mut fixed_terminal,
         &mut initial_app,
         &mut runtime_mgr,
-        &mut boot_rx,
-        &mut pipe_rx,
-        &mut sandbox_err_rx,
-        &store,
+        (&mut boot_rx, &mut pipe_rx, &mut sandbox_err_rx),
         &mut logger,
-        &sess_opts.config,
-        &sess_opts.memory,
-        sess_opts.initial_mode.as_deref(),
-        &ui_cfg.sandboxes,
+        env,
     )
     .await;
 
@@ -408,21 +418,19 @@ pub async fn run_tui(
     res
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn event_loop(
     terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    boot_rx: &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
-    pipe_rx: &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
-    sandbox_err_rx: &mut mpsc::UnboundedReceiver<String>,
-    store: &SessionStore,
+    channels: (
+        &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
+        &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
+        &mut mpsc::UnboundedReceiver<String>,
+    ),
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    mem_cfg: &MemoryConfig,
-    initial_mode: Option<&str>,
-    sandboxes: &BTreeMap<String, SandboxConfig>,
+    env: RunnerEnv<'_>,
 ) -> Result<()> {
+    let (boot_rx, pipe_rx, sandbox_err_rx) = channels;
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
     let mut sigterm = crate::util::SigtermWatcher::new();
@@ -455,15 +463,7 @@ async fn event_loop(
             }
             maybe_boot = boot_rx.recv() => {
                 if let Some(msg) = maybe_boot {
-                    handle_runtime_boot_msg(
-                        msg,
-                        app,
-                        runtime_mgr,
-                        store,
-                        logger,
-                        sess_cfg,
-                        initial_mode,
-                    ).await;
+                    handle_runtime_boot_msg(msg, app, runtime_mgr, logger, env).await;
                 }
             }
             maybe_pipe = pipe_rx.recv() => {
@@ -538,17 +538,8 @@ async fn event_loop(
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => {
                         if key.kind != KeyEventKind::Release {
-                            pending_ext_action = handle_key_event(
-                                app,
-                                runtime_mgr,
-                                key,
-                                store,
-                                logger,
-                                sess_cfg,
-                                mem_cfg,
-                                initial_mode,
-                                sandboxes,
-                            ).await;
+                            pending_ext_action =
+                                handle_key_event(app, runtime_mgr, key, logger, env).await;
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
@@ -557,7 +548,7 @@ async fn event_loop(
                                 AppView::Chat => {
                                     app.scroll_up(3);
                                     if app.scroll_offset == 0 {
-                                        load_older_window(app, store);
+                                        load_older_window(app, env.store);
                                     }
                                 }
                                 AppView::Index => app.index.move_up(),
@@ -581,7 +572,7 @@ async fn event_loop(
 
         if let Some(action) = pending_ext_action {
             drop(term_events);
-            run_external_action(terminal, app, action, store, mem_cfg).await?;
+            run_external_action(terminal, app, action, env.store, env.mem_cfg).await?;
             runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
         }
@@ -595,17 +586,12 @@ async fn event_loop(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_key_event(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     key: crossterm::event::KeyEvent,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    mem_cfg: &MemoryConfig,
-    initial_mode: Option<&str>,
-    sandboxes: &BTreeMap<String, SandboxConfig>,
+    env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
     // The slash popup consumes Esc to close itself before the generic
     // quit/cancel binding fires (Esc is also the default Cancel key).
@@ -634,47 +620,15 @@ async fn handle_key_event(
     }
 
     if app.modal.is_some() {
-        return handle_modal_key(
-            app,
-            runtime_mgr,
-            key,
-            store,
-            logger,
-            sess_cfg,
-            mem_cfg,
-            initial_mode,
-            sandboxes,
-        )
-        .await;
+        return handle_modal_key(app, runtime_mgr, key, logger, env).await;
     }
 
     match app.view {
         AppView::Index => {
-            handle_index_key(
-                app,
-                runtime_mgr,
-                key,
-                store,
-                logger,
-                sess_cfg,
-                mem_cfg,
-                initial_mode,
-            )
-            .await;
+            handle_index_key(app, runtime_mgr, key, logger, env).await;
             None
         }
-        AppView::Chat => {
-            keys_chat::handle_chat_key(
-                app,
-                runtime_mgr,
-                key,
-                store,
-                logger,
-                sess_cfg,
-                initial_mode,
-            )
-            .await
-        }
+        AppView::Chat => keys_chat::handle_chat_key(app, runtime_mgr, key, logger, env).await,
     }
 }
 

@@ -184,21 +184,22 @@ fn apply_agent_selection_updates_app_runtime_and_message_format() {
 
 #[tokio::test]
 async fn switch_agent_preset_handles_index_guards_and_errors() {
+    use super::RunnerEnv;
     let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
         test_runtime_and_app(MessageFormat::Markdown);
     let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        sandboxes: &sandboxes,
+    };
 
     // Unknown preset shows available names
-    switch_agent_preset(
-        "nonexistent",
-        &mut app,
-        &mut runtime_mgr,
-        &store,
-        &mut logger,
-        &sess_cfg,
-        None,
-    )
-    .await;
+    switch_agent_preset("nonexistent", &mut app, &mut runtime_mgr, &mut logger, env).await;
     assert!(
         app.index
             .status_flash
@@ -207,16 +208,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
     );
 
     // Already active agent is a no-op with clear feedback
-    switch_agent_preset(
-        "opencode",
-        &mut app,
-        &mut runtime_mgr,
-        &store,
-        &mut logger,
-        &sess_cfg,
-        None,
-    )
-    .await;
+    switch_agent_preset("opencode", &mut app, &mut runtime_mgr, &mut logger, env).await;
     assert_eq!(
         app.index.status_flash.as_deref(),
         Some("Already using agent 'opencode'.")
@@ -225,16 +217,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
     // Index switch updates agent_label, clears detached chat state, and applies per-agent format
     app.items.push(ChatItem::SystemNotice("old".into()));
     app.devacp_session_id = Some("old-id".into());
-    switch_agent_preset(
-        "agy",
-        &mut app,
-        &mut runtime_mgr,
-        &store,
-        &mut logger,
-        &sess_cfg,
-        None,
-    )
-    .await;
+    switch_agent_preset("agy", &mut app, &mut runtime_mgr, &mut logger, env).await;
     assert_eq!(app.agent_label, "agy");
     assert_eq!(app.message_format, MessageFormat::Raw);
     assert!(app.items.is_empty());
@@ -247,16 +230,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
     // Chat generating guard blocks switching
     app.view = AppView::Chat;
     app.is_generating = true;
-    switch_agent_preset(
-        "opencode",
-        &mut app,
-        &mut runtime_mgr,
-        &store,
-        &mut logger,
-        &sess_cfg,
-        None,
-    )
-    .await;
+    switch_agent_preset("opencode", &mut app, &mut runtime_mgr, &mut logger, env).await;
     assert_eq!(app.agent_label, "agy");
     assert!(matches!(
         app.items.last(),
@@ -266,16 +240,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
     // Read-only Chat switches label and message_format cleanly without spawning ACP
     app.is_generating = false;
     app.read_only = true;
-    switch_agent_preset(
-        "opencode",
-        &mut app,
-        &mut runtime_mgr,
-        &store,
-        &mut logger,
-        &sess_cfg,
-        None,
-    )
-    .await;
+    switch_agent_preset("opencode", &mut app, &mut runtime_mgr, &mut logger, env).await;
     assert_eq!(app.agent_label, "opencode");
     assert_eq!(app.message_format, MessageFormat::Markdown);
     assert!(matches!(
@@ -821,21 +786,20 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         policy,
         expired_tx,
     ));
+    use super::RunnerEnv;
     use std::collections::BTreeMap;
     let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        sandboxes: &sandboxes,
+    };
     let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
-    handle_modal_key(
-        &mut app,
-        &mut runtime_mgr,
-        key(KeyCode::Char('r')),
-        &store,
-        &mut logger,
-        &SessionsConfig::default(),
-        &MemoryConfig::default(),
-        None,
-        &sandboxes,
-    )
-    .await;
+    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char('r')), &mut logger, env).await;
     assert!(matches!(
         &app.modal,
         Some(ActiveModal::Permission {
@@ -844,18 +808,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         })
     ));
     // Esc inside reason mode goes back to option list without closing modal.
-    handle_modal_key(
-        &mut app,
-        &mut runtime_mgr,
-        key(KeyCode::Esc),
-        &store,
-        &mut logger,
-        &SessionsConfig::default(),
-        &MemoryConfig::default(),
-        None,
-        &sandboxes,
-    )
-    .await;
+    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Esc), &mut logger, env).await;
     assert!(matches!(
         &app.modal,
         Some(ActiveModal::Permission {
@@ -864,44 +817,11 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         })
     ));
 
-    handle_modal_key(
-        &mut app,
-        &mut runtime_mgr,
-        key(KeyCode::Char('r')),
-        &store,
-        &mut logger,
-        &SessionsConfig::default(),
-        &MemoryConfig::default(),
-        None,
-        &sandboxes,
-    )
-    .await;
+    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char('r')), &mut logger, env).await;
     for ch in "use clang".chars() {
-        handle_modal_key(
-            &mut app,
-            &mut runtime_mgr,
-            key(KeyCode::Char(ch)),
-            &store,
-            &mut logger,
-            &SessionsConfig::default(),
-            &MemoryConfig::default(),
-            None,
-            &sandboxes,
-        )
-        .await;
+        handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char(ch)), &mut logger, env).await;
     }
-    handle_modal_key(
-        &mut app,
-        &mut runtime_mgr,
-        key(KeyCode::Enter),
-        &store,
-        &mut logger,
-        &SessionsConfig::default(),
-        &MemoryConfig::default(),
-        None,
-        &sandboxes,
-    )
-    .await;
+    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Enter), &mut logger, env).await;
     assert!(app.modal.is_none());
     assert_eq!(
         rx4.await.unwrap(),

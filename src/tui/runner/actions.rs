@@ -70,16 +70,14 @@ pub(crate) fn sandbox_options_from_presets(
 }
 
 /// Apply the pending chat action once the ACP runtime is ready.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_pending_chat_action(
     action: PendingChatAction,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) {
+    let (store, sess_cfg, initial_mode) = (env.store, env.sess_cfg, env.initial_mode);
     crate::tui::runner::events::flush_unlogged_items(app, logger);
 
     // Close any previous ACP session on the same runtime before creating/attaching another.
@@ -408,30 +406,23 @@ pub(crate) async fn run_pending_chat_action(
 }
 
 /// Start a new chat session, connecting the runtime if needed.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_new_chat_session(
     repo_ctx: RepoContext,
-    parent_session_id: Option<String>,
-    replay_context: Option<String>,
-    title: String,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) {
     let action = PendingChatAction::NewSession {
-        parent_session_id,
-        replay_context,
-        title,
+        parent_session_id: None,
+        replay_context: None,
+        title: String::new(),
     };
     app.view = AppView::Chat;
     app.read_only = false;
 
     if runtime_mgr.ready_for(&repo_ctx.root) {
-        run_pending_chat_action(action, app, runtime_mgr, store, logger, sess_cfg, initial_mode)
-            .await;
+        run_pending_chat_action(action, app, runtime_mgr, logger, env).await;
     } else {
         app.items = vec![ChatItem::SystemNotice(format!(
             "Connecting to ACP agent for {}...",
@@ -446,23 +437,21 @@ pub(crate) async fn start_new_chat_session(
                 repo_ctx,
                 app,
                 logger,
-                sess_cfg.delete_agent_session_on_exit,
+                env.sess_cfg.delete_agent_session_on_exit,
             )
             .await;
     }
 }
 
 /// Open an existing session from the store and attach it to the runtime.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_existing_session(
     session_id: &str,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) {
+    let (store, sess_cfg) = (env.store, env.sess_cfg);
     let loaded = match store.load_session(session_id) {
         Ok(l) => l,
         Err(e) => {
@@ -538,8 +527,7 @@ pub(crate) async fn open_existing_session(
         loaded: Box::new(loaded),
     };
     if runtime_mgr.ready_for(&repo_ctx.root) {
-        run_pending_chat_action(action, app, runtime_mgr, store, logger, sess_cfg, initial_mode)
-            .await;
+        run_pending_chat_action(action, app, runtime_mgr, logger, env).await;
     } else {
         app.items.push(ChatItem::SystemNotice(format!(
             "Starting ACP agent for {}...",
@@ -559,17 +547,15 @@ pub(crate) async fn open_existing_session(
 }
 
 /// Fork an existing session and attach the fork to the runtime.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn fork_session_and_attach(
     source_session_id: &str,
     up_to_seq: Option<i64>,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) -> std::result::Result<(), String> {
+    let (store, sess_cfg) = (env.store, env.sess_cfg);
     if !sess_cfg.enabled {
         return Err("Cannot fork: session persistence is disabled.".to_string());
     }
@@ -604,16 +590,7 @@ pub(crate) async fn fork_session_and_attach(
         .map_err(|e| format!("Failed to fork session: {e}"))?;
 
     let _ = app.index.refresh(store);
-    open_existing_session(
-        &forked.id,
-        app,
-        runtime_mgr,
-        store,
-        logger,
-        sess_cfg,
-        initial_mode,
-    )
-    .await;
+    open_existing_session(&forked.id, app, runtime_mgr, logger, env).await;
     Ok(())
 }
 

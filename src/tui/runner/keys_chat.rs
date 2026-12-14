@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::checkpoint::RollbackError;
-use crate::config::{ClipboardCommand, SessionsConfig};
+use crate::config::ClipboardCommand;
 use crate::keybindings::KeyAction;
 use crate::mcp::gate::{McpPermissionPolicy, format_argv_inline};
 use std::sync::{Arc, RwLock};
@@ -15,6 +15,7 @@ use crate::tui::app::{
 };
 use crate::tui::index::IndexMode;
 use crate::tui::markdown::extract_last_code_block;
+use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
     apply_model_selection, fork_session_and_attach, rebuild_acp_session_for_context, switch_mode,
 };
@@ -91,7 +92,6 @@ fn guard_external_action(
 }
 
 /// Handle a key press while the chat input is focused.
-#[allow(clippy::too_many_arguments)]
 fn handle_permissions_command(
     app: &mut AppState,
     runtime_mgr: &RuntimeManager,
@@ -203,22 +203,12 @@ pub(crate) async fn handle_chat_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    let store = env.store;
     if app.chat_focus == ChatFocus::Transcript {
-        return handle_transcript_key(
-            app,
-            runtime_mgr,
-            key,
-            store,
-            logger,
-            sess_cfg,
-            initial_mode,
-        )
-        .await;
+        return handle_transcript_key(app, runtime_mgr, key, logger, env).await;
     }
 
     // Slash-command popup intercepts navigation/selection keys before the
@@ -419,10 +409,8 @@ pub(crate) async fn handle_chat_key(
                             None,
                             app,
                             runtime_mgr,
-                            store,
                             logger,
-                            sess_cfg,
-                            initial_mode,
+                            env,
                         )
                         .await
                         {
@@ -467,16 +455,7 @@ pub(crate) async fn handle_chat_key(
                         }
                     }
                     LocalCommandOutcome::SwitchAgent(target_name) => {
-                        switch_agent_preset(
-                            &target_name,
-                            app,
-                            runtime_mgr,
-                            store,
-                            logger,
-                            sess_cfg,
-                            initial_mode,
-                        )
-                        .await;
+                        switch_agent_preset(&target_name, app, runtime_mgr, logger, env).await;
                     }
                     LocalCommandOutcome::CopyLast { code_only } => {
                         let last_reply = app.items.iter().rev().find_map(|item| match item {
@@ -551,7 +530,7 @@ pub(crate) async fn handle_chat_key(
                         }
                         if app.needs_acp_rebuild
                             && let Err(e) =
-                                rebuild_acp_session_for_context(app, runtime_mgr, store, sess_cfg)
+                                rebuild_acp_session_for_context(app, runtime_mgr, store, env.sess_cfg)
                                     .await
                         {
                             app.input = prompt_text;
@@ -689,16 +668,14 @@ fn handle_file_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
 }
 
 /// Handle a key press while transcript selection focus is active.
-#[allow(clippy::too_many_arguments)]
 async fn handle_transcript_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    let store = env.store;
     if app.transcript_search_prompt.is_some() {
         handle_transcript_search_key(app, key);
         return None;
@@ -967,10 +944,8 @@ async fn handle_transcript_key(
                 Some(seq),
                 app,
                 runtime_mgr,
-                store,
                 logger,
-                sess_cfg,
-                initial_mode,
+                env,
             )
             .await
             {

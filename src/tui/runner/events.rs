@@ -159,10 +159,8 @@ pub(crate) async fn handle_runtime_boot_msg(
     msg: crate::tui::runner::runtime::RuntimeBootMsg,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) {
     let is_current = matches!(
         &runtime_mgr.state,
@@ -208,10 +206,8 @@ pub(crate) async fn handle_runtime_boot_msg(
                     action,
                     app,
                     runtime_mgr,
-                    store,
                     logger,
-                    sess_cfg,
-                    initial_mode,
+                    env,
                 )
                 .await;
             }
@@ -298,16 +294,14 @@ pub(crate) fn report_agent_switch_msg(app: &mut AppState, msg: String) {
 }
 
 /// Switch the active agent preset, reconnecting the runtime as needed.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn switch_agent_preset(
     target_name: &str,
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    _initial_mode: Option<&str>,
+    env: crate::tui::runner::RunnerEnv<'_>,
 ) {
+    let (store, sess_cfg) = (env.store, env.sess_cfg);
     use crate::tui::index::AppView;
     let target = target_name.trim();
     let Some(new_preset) = runtime_mgr.presets.get(target).cloned() else {

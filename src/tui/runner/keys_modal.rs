@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::config::{MemoryConfig, SessionsConfig};
-use crate::sandbox::SandboxConfig;
-use crate::sanitize::sanitize_single_line;
+use crate::config::MemoryConfig;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
     parse_tag_list, unix_now, validate_memory_key,
 };
 use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState, TextBuffer};
 use crate::tui::index::IndexMode;
+use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
 use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
@@ -16,20 +15,14 @@ use crate::tui::runner::runtime::RuntimeManager;
 use crate::tui::runner::terminal::TerminalExternalAction;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::BTreeMap;
 
 /// Handle a key press while a modal dialog is open.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_modal_key(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     key: KeyEvent,
-    store: &SessionStore,
     logger: &mut Option<SessionLogger>,
-    sess_cfg: &SessionsConfig,
-    mem_cfg: &MemoryConfig,
-    initial_mode: Option<&str>,
-    sandboxes: &BTreeMap<String, SandboxConfig>,
+    env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
     if crate::tui::runner::dismiss_expired_permission_modal(app) {
         return None;
@@ -56,7 +49,7 @@ pub(crate) async fn handle_modal_key(
                     return None;
                 }
                 if key.code == KeyCode::Enter {
-                    let clean = sanitize_single_line(&buf.text);
+                    let clean = crate::sanitize::sanitize_single_line(&buf.text);
                     let opt_id = if clean.is_empty() {
                         "deny".to_string()
                     } else {
@@ -200,10 +193,8 @@ pub(crate) async fn handle_modal_key(
                             &agent.name,
                             app,
                             runtime_mgr,
-                            store,
                             logger,
-                            sess_cfg,
-                            initial_mode,
+                            env,
                         )
                         .await;
                     }
@@ -229,7 +220,7 @@ pub(crate) async fn handle_modal_key(
                             sandbox.name.as_deref(),
                             app,
                             runtime_mgr,
-                            sandboxes,
+                            env.sandboxes,
                         )
                         .await;
                     }
@@ -251,8 +242,15 @@ pub(crate) async fn handle_modal_key(
             match key.code {
                 KeyCode::Enter => {
                     let chosen = *selected;
-                    switch_folder_and_runtime(app, runtime_mgr, chosen, store, logger, sess_cfg)
-                        .await;
+                    switch_folder_and_runtime(
+                        app,
+                        runtime_mgr,
+                        chosen,
+                        env.store,
+                        logger,
+                        env.sess_cfg,
+                    )
+                    .await;
                 }
                 _ => {
                     app.modal = Some(modal);
@@ -265,7 +263,7 @@ pub(crate) async fn handle_modal_key(
             }
             match key.code {
                 KeyCode::Char('e') => {
-                    if !mem_cfg.enabled {
+                    if !env.mem_cfg.enabled {
                         app.index.status_flash =
                             Some("Memory storage is disabled in config.".to_string());
                         return None;
@@ -292,9 +290,9 @@ pub(crate) async fn handle_modal_key(
                 return Some(TerminalExternalAction::EditMemoryEditorContent);
             }
             if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                match save_memory_from_editor(ed, store, mem_cfg) {
+                match save_memory_from_editor(ed, env.store, env.mem_cfg) {
                     Ok(saved) => {
-                        let _ = app.index.refresh(store);
+                        let _ = app.index.refresh(env.store);
                         app.index.mode = IndexMode::Memories;
                         if let Some(pos) = app
                             .index
