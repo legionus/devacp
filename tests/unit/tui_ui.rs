@@ -1652,6 +1652,27 @@ fn renders_transcript_search_prompt_and_match_counter() {
 }
 
 #[test]
+fn renders_at_file_autocomplete_popup_above_input() {
+    let (tmp, mut app) = make_test_app();
+    std::fs::create_dir_all(tmp.path().join("src/tui")).unwrap();
+    std::fs::write(tmp.path().join("src/tui/app.rs"), "pub struct AppState;\n").unwrap();
+
+    for ch in "inspect @app".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.file_popup.is_some());
+
+    let backend = TestBackend::new(80, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("@ src/tui/app.rs"), "got:\n{full}");
+}
+
+#[test]
 fn renders_user_message_timestamp_right_aligned() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();

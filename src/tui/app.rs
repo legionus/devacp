@@ -12,6 +12,7 @@ use crate::sandbox::{AtomicSandboxState, SandboxLiveState};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
 use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
 use crate::tui::transcript_cache::TranscriptRenderCache;
@@ -542,6 +543,10 @@ pub struct AppState {
     pub slash_matcher: SlashMatcher,
     /// Live state of the slash-command autocomplete popup (`None` when closed).
     pub slash_popup: Option<SlashCompleteState>,
+    /// Fuzzy matcher for `@path` file autocomplete in chat input.
+    pub file_matcher: FileMatcher,
+    /// Live state of the `@path` autocomplete popup (`None` when closed).
+    pub file_popup: Option<FileCompleteState>,
     /// Cursor position requested by the last render pass (absolute screen
     /// coordinates), or `None` to hide the cursor. The custom render pipeline
     /// applies it after drawing because `Frame::cursor_position` is not
@@ -705,6 +710,8 @@ impl AppState {
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_commands),
             slash_popup: None,
+            file_matcher: FileMatcher::new(),
+            file_popup: None,
             cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
@@ -814,6 +821,8 @@ impl AppState {
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
             slash_popup: None,
+            file_matcher: FileMatcher::new(),
+            file_popup: None,
             cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
@@ -830,6 +839,10 @@ impl AppState {
         mcp_call_count: Option<Arc<AtomicU64>>,
     ) {
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
+        if self.repo.root != repo.root {
+            self.file_matcher.invalidate();
+            self.file_popup = None;
+        }
         self.active_repo_root = Some(repo.root.clone());
         self.repo = repo;
         self.agent_name = meta.agent_name;
@@ -909,6 +922,7 @@ impl AppState {
     pub fn refresh_slash_popup(&mut self) {
         if !slash_complete::popup_active(&self.input, self.cursor_chars) {
             self.slash_popup = None;
+            self.refresh_file_popup();
             return;
         }
         let query = slash_complete::extract_query(&self.input, self.cursor_chars);
@@ -946,6 +960,90 @@ impl AppState {
                 self.slash_popup = Some(SlashCompleteState { query, selected: 0, matches });
             }
         }
+        self.refresh_file_popup();
+    }
+
+    /// Recompute `@path` file autocomplete state from the current input/cursor.
+    pub fn refresh_file_popup(&mut self) {
+        if self.slash_popup.is_some() {
+            self.file_popup = None;
+            return;
+        }
+        let Some((token_start, token_end, query)) =
+            file_complete::active_at_token(&self.input, self.cursor_chars)
+        else {
+            self.file_popup = None;
+            return;
+        };
+        self.file_matcher.ensure_loaded(&self.repo.root);
+        let matches = self.file_matcher.match_indices(&query);
+        if matches.is_empty() {
+            self.file_popup = None;
+            return;
+        }
+        let prev_path = self.file_popup.as_ref().and_then(|state| {
+            state
+                .matches
+                .get(state.selected)
+                .and_then(|&idx| self.file_matcher.path(idx))
+                .map(str::to_string)
+        });
+        let selected = match prev_path {
+            Some(ref p) => matches
+                .iter()
+                .position(|&idx| self.file_matcher.path(idx) == Some(p.as_str()))
+                .unwrap_or(0),
+            None => 0,
+        };
+        self.file_popup = Some(FileCompleteState {
+            token_start,
+            token_end,
+            selected,
+            matches,
+        });
+    }
+
+    pub fn file_popup_next(&mut self) {
+        if let Some(state) = &mut self.file_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = (state.selected + 1) % state.matches.len();
+        }
+    }
+
+    pub fn file_popup_prev(&mut self) {
+        if let Some(state) = &mut self.file_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = if state.selected == 0 {
+                state.matches.len() - 1
+            } else {
+                state.selected - 1
+            };
+        }
+    }
+
+    pub fn file_popup_substitute(&mut self) -> bool {
+        let Some(state) = self.file_popup.take() else {
+            return false;
+        };
+        let Some(&file_idx) = state.matches.get(state.selected) else {
+            return false;
+        };
+        let Some(path) = self.file_matcher.path(file_idx).map(str::to_string) else {
+            return false;
+        };
+        let start_byte = char_to_byte(&self.input, state.token_start);
+        let end_byte = char_to_byte(&self.input, state.token_end);
+        let add_space = !self.input[end_byte..].starts_with(char::is_whitespace);
+        let replacement = if add_space {
+            format!("{path} ")
+        } else {
+            path
+        };
+        self.input.replace_range(start_byte..end_byte, &replacement);
+        self.cursor_chars = state.token_start + replacement.chars().count();
+        true
     }
 
     /// Move the popup highlight down (wrapping). No-op when closed.
@@ -1029,6 +1127,7 @@ impl AppState {
         self.cursor_chars = 0;
         self.history_idx = None;
         self.slash_popup = None;
+        self.file_popup = None;
         let trimmed = taken.trim().to_string();
         if !trimmed.is_empty() && self.input_history.last() != Some(&trimmed) {
             self.input_history.push(trimmed);

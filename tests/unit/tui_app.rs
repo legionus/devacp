@@ -1058,3 +1058,44 @@ fn transcript_search_matches_and_wraps_forward_and_backward() {
     assert!(app.transcript_search_matches.is_empty());
     assert!(!app.jump_transcript_search(true));
 }
+
+#[test]
+fn at_file_popup_matches_and_substitutes_path_in_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src/tui")).unwrap();
+    std::fs::write(root.join("src/tui/app.rs"), "pub struct AppState;\n").unwrap();
+    std::fs::write(root.join("README.md"), "# hi\n").unwrap();
+    let repo = RepoContext::discover(Some(root)).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+        meta: None,
+    };
+    let mut app = AppState::new(
+        repo,
+        "test".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    for ch in "check @app".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.file_popup.is_some());
+    assert!(app.file_popup_substitute());
+    assert!(app.file_popup.is_none());
+    assert_eq!(app.input, "check src/tui/app.rs ");
+    assert_eq!(app.cursor_chars, app.input.chars().count());
+}

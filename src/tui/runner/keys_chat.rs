@@ -116,6 +116,9 @@ pub(crate) async fn handle_chat_key(
     if app.slash_popup.is_some() && handle_slash_popup_key(app, key) {
         return None;
     }
+    if app.file_popup.is_some() && handle_file_popup_key(app, key) {
+        return None;
+    }
 
     if let Some(action) = app.keybindings.resolve(key) {
         match action {
@@ -541,6 +544,31 @@ fn handle_slash_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
         }
         KeyCode::Esc => {
             app.slash_popup = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Handle a key press while the `@path` file autocomplete popup is visible.
+fn handle_file_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Up if plain => {
+            app.file_popup_prev();
+            true
+        }
+        KeyCode::Down if plain => {
+            app.file_popup_next();
+            true
+        }
+        KeyCode::Tab | KeyCode::Enter if plain => {
+            app.file_popup_substitute();
+            true
+        }
+        KeyCode::Esc => {
+            app.file_popup = None;
             true
         }
         _ => false,

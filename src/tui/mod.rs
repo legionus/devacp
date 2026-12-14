@@ -4,6 +4,7 @@ pub mod app;
 pub mod clipboard;
 pub mod diff;
 pub mod editor;
+pub mod file_complete;
 pub mod index;
 pub mod markdown;
 pub mod pipe;

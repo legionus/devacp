@@ -583,8 +583,9 @@ async fn handle_key_event(
 ) -> Option<TerminalExternalAction> {
     // The slash popup consumes Esc to close itself before the generic
     // quit/cancel binding fires (Esc is also the default Cancel key).
-    if app.slash_popup.is_some() && app.keybindings.cancel.matches(key) {
+    if (app.slash_popup.is_some() || app.file_popup.is_some()) && app.keybindings.cancel.matches(key) {
         app.slash_popup = None;
+        app.file_popup = None;
         return None;
     }
 

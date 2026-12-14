@@ -97,9 +97,11 @@ fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         render_status_bar(frame, chunks[3], app);
     }
 
-    // Slash-command popup floats above the transcript, directly over the input.
+    // Slash-command and @path autocomplete popups float above the input zone.
     if app.slash_popup.is_some() && app.modal.is_none() {
         render_slash_popup(frame, area, app);
+    } else if app.file_popup.is_some() && app.modal.is_none() {
+        render_file_popup(frame, area, app);
     }
 }
 
@@ -199,6 +201,36 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     );
 }
 
+fn render_popup_anchor(
+    frame: &mut Frame,
+    area: Rect,
+    content_rows: usize,
+    theme: &Theme,
+) -> Rect {
+    let popup_height = content_rows as u16;
+    let popup_width = area.width.saturating_sub(4).max(20);
+    let popup_y = area.height.saturating_sub(popup_height + 3);
+    let popup = Rect {
+        x: area.x.saturating_add(2),
+        y: popup_y,
+        width: popup_width.min(area.width.saturating_sub(3)),
+        height: popup_height,
+    };
+    frame.render_widget(Clear, popup);
+    let margin = Rect {
+        x: popup.x.saturating_sub(1),
+        y: popup.y,
+        width: 1,
+        height: popup.height,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::raw(" ".repeat(margin.height as usize))))
+            .style(Style::default().bg(theme.bg_popup.color())),
+        margin,
+    );
+    popup
+}
+
 /// Render the slash-command autocomplete popup as a floating box anchored
 /// above the chat input (like opencode's command palette).
 fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
@@ -220,22 +252,8 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
         }
     };
 
-    // Borderless panel: content rows only, no border padding. Keep a one
-    // column left margin so the popup does not blend into the transcript.
     let content_rows = state.matches.len().min(crate::tui::slash_complete::MAX_POPUP_ROWS);
-    let popup_height = content_rows as u16;
-    // Span the full width up to the transcript scrollbar column so command
-    // descriptions are not truncated.
-    let popup_width = area.width.saturating_sub(4).max(20);
-    // Anchor: bottom edge sits just above the input zone (input zone + divider
-    // row + status bar from the bottom of the screen).
-    let popup_y = area.height.saturating_sub(popup_height + 3);
-    let popup = Rect {
-        x: area.x.saturating_add(2),
-        y: popup_y,
-        width: popup_width.min(area.width.saturating_sub(3)),
-        height: popup_height,
-    };
+    let popup = render_popup_anchor(frame, area, content_rows, &app.theme);
 
     // Scroll the list so the selected row stays visible, pinned to the bottom
     // edge of the window. `selected - height` would cover rows
@@ -302,21 +320,41 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     )
     .column_spacing(2)
     .style(Style::default().bg(app.theme.bg_popup.color()));
-    frame.render_widget(Clear, popup);
-    // Paint the one-column left margin with the popup background too, so the
-    // gap reads as part of the window instead of showing the transcript bg.
-    let margin = Rect {
-        x: popup.x.saturating_sub(1),
-        y: popup.y,
-        width: 1,
-        height: popup.height,
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::raw(" ".repeat(margin.height as usize))))
-            .style(Style::default().bg(app.theme.bg_popup.color())),
-        margin,
-    );
     frame.render_widget(table, popup);
+}
+
+/// Render the `@path` fuzzy file autocomplete popup above the chat input.
+fn render_file_popup(frame: &mut Frame, area: Rect, app: &AppState) {
+    let Some(state) = &app.file_popup else { return };
+    if state.matches.is_empty() {
+        return;
+    }
+    let content_rows = state.matches.len().min(crate::tui::file_complete::MAX_FILE_POPUP_ROWS);
+    let popup = render_popup_anchor(frame, area, content_rows, &app.theme);
+    let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
+
+    let items: Vec<ListItem> = state
+        .matches
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(popup.height as usize)
+        .map(|(i, &idx)| {
+            let path = app.file_matcher.path(idx).unwrap_or("");
+            let style = if i == state.selected {
+                fg_style(app.theme.modal_selected_fg.color())
+                    .bg(app.theme.status_mode.color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(app.theme.user_text.color())
+            };
+            ListItem::new(format!("@ {path}")).style(style)
+        })
+        .collect();
+    frame.render_widget(
+        List::new(items).style(Style::default().bg(app.theme.bg_popup.color())),
+        popup,
+    );
 }
 
 pub(super) fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) -> Line<'static> {
@@ -1562,7 +1600,8 @@ fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
                         (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
                         (kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index".to_string()),
-                        ("Tab".to_string(), "Focus transcript (j/k, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
+                        ("Tab".to_string(), "Focus transcript (j/k, Enter:view, /:find, n/N, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
+                        ("@path".to_string(), "Fuzzy-complete repository file path in prompt".to_string()),
                         ("1..9 / Enter".to_string(), "Choose option in permission prompt".to_string()),
                     ],
                 ));
