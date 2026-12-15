@@ -1822,6 +1822,40 @@ fn renders_divider_working_spinner_and_new_output_badge() {
 }
 
 #[test]
+fn renders_loop_warning_badge_in_divider_with_status_warning_color() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    for i in 0..20 {
+        app.items.push(ChatItem::user(format!("line {i}")));
+    }
+    app.is_generating = true;
+    app.loop_warning = Some(" ⚠ Loop: repo_search x5 ".to_string());
+
+    let backend = TestBackend::new(90, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let divider_y = 9;
+    let buf = terminal.backend().buffer();
+    let line = row_text(buf, divider_y);
+    assert!(line.contains("⚠ Loop: repo_search x5"), "got: {line}");
+
+    let warn_x = (0..90u16)
+        .find(|&x| buf[(x, divider_y)].symbol() == "⚠")
+        .expect("warning symbol cell");
+    assert_eq!(buf[(warn_x, divider_y)].fg, app.theme.status_warning.color());
+
+    // Even when scrolled up with unseen output, loop warning remains visible alongside it.
+    app.scroll_up(10);
+    app.apply_session_update(crate::acp::protocol::SessionUpdate::AgentMessageChunk(
+        "chunk".into(),
+    ));
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let line2 = row_text(terminal.backend().buffer(), divider_y);
+    assert!(line2.contains("⚠ Loop: repo_search x5"), "got: {line2}");
+    assert!(line2.contains("↓ New output"), "got: {line2}");
+}
+
+#[test]
 fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
     let (_tmp, mut app) = make_test_app();
     let details = (1..=30)

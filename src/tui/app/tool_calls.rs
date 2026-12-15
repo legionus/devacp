@@ -3,9 +3,10 @@
 //! Tool call transcript reconciliation, sandbox job folding, and preview helpers.
 
 use super::{AppState, ChatItem};
+use crate::loop_guard::{LoopGuardMode, is_mutating_tool, is_tracked_read_only_tool};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::util::truncate_chars;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const MAX_EDIT_PREVIEW_STORAGE_CHARS: usize = 16 * 1024;
 const MAX_GENERIC_INPUT_PREVIEW_CHARS: usize = 1024;
@@ -169,6 +170,8 @@ impl AppState {
                             Some(final_st) => {
                                 *exec_status = final_st.to_string();
                                 *exec_out = Some(out_text.to_string());
+                                self.loop_tracker.reset();
+                                self.loop_warning = None;
                             }
                             None => {
                                 if matches!(status.as_deref(), Some("failed" | "error")) {
@@ -259,6 +262,7 @@ impl AppState {
                     output_preview,
                 },
             );
+            self.observe_tool_call_for_loop_guard(idx);
             return true;
         }
 
@@ -279,7 +283,73 @@ impl AppState {
             input_preview,
             output_preview,
         });
+        let idx = self.items.len() - 1;
+        self.observe_tool_call_for_loop_guard(idx);
         true
+    }
+
+    fn observe_tool_call_for_loop_guard(&mut self, idx: usize) {
+        if self.loop_guard.mode == LoopGuardMode::Off {
+            return;
+        }
+        let Some(ChatItem::ToolCallBlock {
+            id,
+            title,
+            kind,
+            status,
+            input_preview,
+            output_preview,
+            ..
+        }) = self.items.get(idx)
+        else {
+            return;
+        };
+        if !matches!(status.as_str(), "completed" | "failed" | "error") {
+            return;
+        }
+        let short_title = display_tool_title(title);
+        if is_sandbox_job_status_title(short_title) {
+            return;
+        }
+        let is_mut =
+            is_mutating_tool(short_title) || matches!(kind.as_deref(), Some("edit" | "execute"));
+        if is_mut {
+            if !id.is_empty() && !self.counted_loop_ids.insert(id.clone()) {
+                return;
+            }
+            self.loop_tracker.reset();
+            self.loop_warning = None;
+            return;
+        }
+        let is_ro = is_tracked_read_only_tool(short_title)
+            || matches!(kind.as_deref(), Some("read" | "search"));
+        if !is_ro {
+            return;
+        }
+        let Some(out_preview) = output_preview.as_deref() else {
+            return;
+        };
+        if !id.is_empty() {
+            if self.counted_loop_ids.len() >= 256 {
+                self.counted_loop_ids.clear();
+            }
+            if !self.counted_loop_ids.insert(id.clone()) {
+                return;
+            }
+        }
+        let short_owned = short_title.to_string();
+        let out_owned = out_preview.to_string();
+        let args_val = match input_preview.as_deref() {
+            Some(raw) => serde_json::from_str::<Value>(raw)
+                .unwrap_or_else(|_| Value::String(raw.to_string())),
+            None => json!({}),
+        };
+        let count = self
+            .loop_tracker
+            .record_tui_observation(&short_owned, &args_val, &out_owned);
+        if count >= self.loop_guard.tui_trigger_after {
+            self.loop_warning = Some(format!(" ⚠ Loop: {short_owned} x{count} "));
+        }
     }
 }
 

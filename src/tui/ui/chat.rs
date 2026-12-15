@@ -77,7 +77,7 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 /// and a right-aligned new-output badge when scrolled up.
 fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     let width = area.width as usize;
-    let right_badge = if app.has_unseen_output && !app.auto_scroll && app.max_scroll > 0 {
+    let unseen_or_search = if app.has_unseen_output && !app.auto_scroll && app.max_scroll > 0 {
         Some(match app.chat_focus {
             ChatFocus::Transcript => " ↓ New output (G) ".to_string(),
             ChatFocus::Input => {
@@ -98,6 +98,11 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         Some(format!(" /{q} ({pos}/{total}) "))
     } else {
         None
+    };
+    let right_badge = match (app.loop_warning.as_deref(), unseen_or_search) {
+        (Some(warn), Some(extra)) => Some(format!("{warn}{extra}")),
+        (Some(warn), None) => Some(warn.to_string()),
+        (None, extra) => extra,
     };
 
     let (left_label, left_color) = if app.chat_focus == ChatFocus::Transcript {

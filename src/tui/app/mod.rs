@@ -22,6 +22,7 @@ use crate::acp::protocol::{
 };
 use crate::config::{McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
+use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sandbox::{AtomicSandboxState, SandboxLiveState};
@@ -36,7 +37,7 @@ use crate::tui::text_width::wrap_editor_text;
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -542,6 +543,10 @@ pub struct AppState {
     /// Tracks active `sandbox_job_status` ACP tool calls (`tool_call_id -> known job_id`)
     /// so intermediate poll noise never enters the transcript and updates target `sandbox_exec`.
     pub(super) hidden_job_status_calls: HashMap<String, Option<String>>,
+    pub loop_guard: LoopGuardConfig,
+    pub(super) loop_tracker: ReadOnlyLoopTracker,
+    pub loop_warning: Option<String>,
+    pub(super) counted_loop_ids: HashSet<String>,
 }
 
 struct SanitizedSessionMeta {
@@ -742,7 +747,16 @@ impl AppState {
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
             hidden_job_status_calls: HashMap::new(),
+            loop_guard: LoopGuardConfig::default(),
+            loop_tracker: ReadOnlyLoopTracker::new(LoopGuardConfig::default()),
+            loop_warning: None,
+            counted_loop_ids: HashSet::new(),
         }
+    }
+
+    pub fn set_loop_guard(&mut self, cfg: LoopGuardConfig) {
+        self.loop_guard = cfg.clone();
+        self.loop_tracker.update_config(cfg);
     }
 
     pub fn attach_agent_session(
@@ -818,11 +832,19 @@ impl AppState {
         self.turn_started_at = Some(std::time::Instant::now());
         self.auto_scroll = true;
         self.has_unseen_output = false;
+        self.reset_loop_guard();
     }
 
     pub fn stop_turn(&mut self) {
         self.is_generating = false;
         self.turn_started_at = None;
+        self.reset_loop_guard();
+    }
+
+    pub(super) fn reset_loop_guard(&mut self) {
+        self.loop_tracker.reset();
+        self.counted_loop_ids.clear();
+        self.loop_warning = None;
     }
 
     pub fn reset_stream_sanitizers(&mut self) {

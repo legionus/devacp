@@ -77,6 +77,7 @@ pub struct TuiUiConfig {
     pub interactive_shell: Option<String>,
     pub agents: BTreeMap<String, AgentPreset>,
     pub sandboxes: BTreeMap<String, SandboxConfig>,
+    pub loop_guard: crate::loop_guard::LoopGuardConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,6 +310,7 @@ pub async fn run_tui(
         .unwrap_or(ui_cfg.default_message_format);
     initial_app.edit_preview_lines = ui_cfg.edit_preview_lines;
     initial_app.search_preview_lines = ui_cfg.search_preview_lines;
+    initial_app.set_loop_guard(ui_cfg.loop_guard.clone());
     initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
     initial_app.available_sandboxes = sandbox_options_from_presets(&ui_cfg.sandboxes);
     initial_app.index.refresh(&store)?;
@@ -522,6 +524,16 @@ async fn event_loop(
                     RuntimeChannelEvent::Acp(Some(ev)) => {
                         let turn_finished = matches!(ev, AcpEvent::PromptFinished(_));
                         events::handle_acp_event(app, ev, logger);
+                        if app.is_generating
+                            && app.loop_guard.mode == crate::loop_guard::LoopGuardMode::Cancel
+                            && let Some(warn) = app.loop_warning.clone()
+                        {
+                            let msg = format!(
+                                "Auto-cancelled turn due to repeated read-only tool loop ({}).",
+                                warn.trim()
+                            );
+                            cancel_active_turn(app, runtime_mgr, logger, msg);
+                        }
                         if turn_finished {
                             runtime_mgr.finish_active_turn_checkpoint().await;
                             runtime_mgr.sync_cockpit_status(app).await;
@@ -623,6 +635,23 @@ async fn event_loop(
     Ok(())
 }
 
+fn cancel_active_turn(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    notice: String,
+) {
+    if let Some(client) = runtime_mgr.ready_client()
+        && !app.session_id.is_empty()
+    {
+        let _ = client.cancel(app.session_id.clone());
+    }
+    app.stop_turn();
+    app.reset_stream_sanitizers();
+    events::flush_unlogged_items(app, logger);
+    app.items.push(ChatItem::SystemNotice(notice));
+}
+
 async fn handle_key_event(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -640,16 +669,12 @@ async fn handle_key_event(
 
     if app.keybindings.quit_or_cancel.matches(key) {
         if app.view == AppView::Chat && app.is_generating {
-            if let Some(client) = runtime_mgr.ready_client()
-                && !app.session_id.is_empty()
-            {
-                let _ = client.cancel(app.session_id.clone());
-            }
-            app.stop_turn();
-            app.reset_stream_sanitizers();
-            events::flush_unlogged_items(app, logger);
-            app.items
-                .push(ChatItem::SystemNotice("Generation cancelled.".to_string()));
+            cancel_active_turn(
+                app,
+                runtime_mgr,
+                logger,
+                "Generation cancelled.".to_string(),
+            );
         } else {
             app.should_quit = true;
         }

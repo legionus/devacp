@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Approved exception per AGENTS.md §9: maintainer explicitly allowed
-// `#![allow(dead_code)]` temporarily until TUI wiring lands (TODO.md section 4);
-// `record_tui_observation` and `update_config` are currently only used in tests.
-#![allow(dead_code)]
-
 use crate::util::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

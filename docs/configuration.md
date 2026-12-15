@@ -286,6 +286,36 @@ max_tree_entries = 200
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
+## Read-Only Tool Loop Guard (`[loop_guard]`)
+
+Two-layer guard protecting against LLM read-only tool-call doom loops
+(`repo_search`, `repo_read_context`, etc. repeated identically without edits or
+`sandbox_exec` runs):
+
+```toml
+[loop_guard]
+mode = "warn"          # "off" | "warn" | "cancel"
+window_size = 16       # sliding window of recent read-only calls (>= tui_trigger_after)
+mcp_warn_after = 2     # soft note in MCP response on 2nd repeat (>= 2)
+mcp_error_after = 3    # return isError=true without payload on 3rd+ repeat (>= mcp_warn_after)
+tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold (>= mcp_error_after)
+```
+
+- **Stateless `in + raw_out` hashing:** Each tracked read-only call hashes its
+  canonicalized JSON arguments and raw output (`sha256`). If an external edit
+  changes a file between repeats, the output hash changes and fresh content is
+  returned without false blocking.
+- **Layer 1 (MCP server):** On `mcp_warn_after`, `devacp-repo` prepends a short
+  warning header to the response; on `mcp_error_after`+, it returns a concise
+  `isError: true` (`Loop detected: ...`) without repeating the payload.
+- **Layer 2 (TUI safety net):** At `tui_trigger_after` repeats in the same
+  turn, the divider shows a warning badge (`status_warning`); with
+  `mode = "cancel"`, `devacp` automatically cancels the ACP turn.
+- **Automatic resets & polling exclusion:** State-mutating tools (`repo_edit`,
+  `repo_write_file`, `repo_apply_patch`, `sandbox_exec`, `sandbox_job_cancel`,
+  `repo_memory_save`/`delete`) reset the sliding window, while `sandbox_job_status`
+  polling is excluded completely.
+
 ## CLI Options & Subcommands
 
 TUI flags (apply to `devacp` and `devacp new`):

@@ -1444,3 +1444,139 @@ Found 4 matches across 2 files:
         Some("empty")
     );
 }
+
+#[test]
+fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning() {
+    use crate::acp::protocol::SessionUpdate;
+    use crate::loop_guard::{LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig};
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.start_turn();
+    assert_eq!(app.loop_guard, LoopGuardConfig::default());
+    assert!(app.loop_warning.is_none());
+
+    // Streaming chunks for the same tool_call_id must only count once on completion.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "c1".into(),
+        title: "devacp-repo_repo_read_context".into(),
+        kind: Some("read".into()),
+        status: Some("in_progress".into()),
+        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_output: None,
+    });
+    assert!(app.loop_warning.is_none());
+
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "c1".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("raw content".into()),
+    });
+    // Re-delivering completed for c1 must be ignored by deduplication.
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "c1".into(),
+        title: None,
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("raw content".into()),
+    });
+
+    // 2nd repeat: MCP soft warning banner still increments TUI observation (count=2).
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "c2".into(),
+        title: "repo_read_context".into(),
+        kind: Some("read".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_output: Some(Value::String(format!(
+            "{LOOP_WARN_PREFIX} identical call #2\n\nraw content"
+        ))),
+    });
+    assert!(app.loop_warning.is_none());
+
+    // Polling sandbox_job_status repeatedly must not count or reset.
+    for i in 0..6 {
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: format!("poll-{i}"),
+            title: "devacp-repo_sandbox_job_status".into(),
+            kind: Some("other".into()),
+            status: Some("completed".into()),
+            raw_input: Some(serde_json::json!({"job_id": "job-1"})),
+            raw_output: Some(Value::String("job_id=job-1 | status=running".into())),
+        });
+    }
+    assert!(app.loop_warning.is_none());
+
+    // Calls 3, 4 stay below default tui_trigger_after (5); call 5 triggers warning.
+    for (idx, tc_id) in [(3, "c3"), (4, "c4"), (5, "c5")] {
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: tc_id.into(),
+            title: "repo_read_context".into(),
+            kind: Some("read".into()),
+            status: Some("failed".into()),
+            raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+            raw_output: Some(Value::String(format!(
+                "{LOOP_ERROR_PREFIX} called {idx} times"
+            ))),
+        });
+    }
+    let warn = app.loop_warning.as_deref().expect("loop warning expected");
+    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
+
+    // Mutating tool resets tracker and clears loop_warning.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "e1".into(),
+        title: "repo_edit".into(),
+        kind: Some("edit".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_output: Some(Value::String("Wrote: src/main.rs".into())),
+    });
+    assert!(app.loop_warning.is_none());
+
+    // After mutation, a fresh identical call starts back at 1 (no warning).
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "c6".into(),
+        title: "repo_read_context".into(),
+        kind: Some("read".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_output: Some(Value::String("raw content".into())),
+    });
+    assert!(app.loop_warning.is_none());
+
+    // Repeating back up to 5 and calling stop_turn() / start_turn() clears state cleanly.
+    for (idx, tc_id) in [(2, "r2"), (3, "r3"), (4, "r4"), (5, "r5")] {
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: tc_id.into(),
+            title: "repo_read_context".into(),
+            kind: Some("read".into()),
+            status: Some(if idx >= 3 { "failed" } else { "completed" }.to_string()),
+            raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+            raw_output: Some(Value::String(if idx == 2 {
+                format!("{LOOP_WARN_PREFIX} identical call #2\n\nraw content")
+            } else {
+                format!("{LOOP_ERROR_PREFIX} called {idx} times")
+            })),
+        });
+    }
+    assert!(app.loop_warning.is_some());
+    app.stop_turn();
+    assert!(app.loop_warning.is_none());
+
+    app.start_turn();
+    assert!(app.loop_warning.is_none());
+}

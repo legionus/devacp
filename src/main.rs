@@ -526,6 +526,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         interactive_shell: cfg.interactive_shell,
         agents,
         sandboxes: cfg.sandboxes,
+        loop_guard: cfg.loop_guard,
     };
 
     let start = tui::runner::resolve_tui_start_mode(

@@ -23,6 +23,15 @@ bind = "127.0.0.1:0"
 max_search_matches = 50
 max_tree_entries = 200
 
+# Two-layer guard against repeated read-only tool-call loops (`repo_search`,
+# `repo_read_context`, etc.) with identical inputs and unchanged outputs.
+[loop_guard]
+mode = "warn"          # "off" | "warn" | "cancel"
+window_size = 16       # sliding window size of read-only tool calls
+mcp_warn_after = 2     # soft note in MCP response on 2nd repeat
+mcp_error_after = 3    # return isError=true without payload on 3rd+ repeat
+tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold
+
 # Optional TUI keybindings override.
 # Each action accepts a key string ("F1", "Ctrl+C", "PgUp") or an array of keys (or [] to unbind).
 [keybindings]
