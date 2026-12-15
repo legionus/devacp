@@ -6,8 +6,8 @@ use crate::tui::app::{ActiveModal, AppState, ChatItem};
 use crate::tui::editor;
 use anyhow::Result;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -34,7 +34,12 @@ const DEFAULT_TASK_BRIEF_TEMPLATE: &str = "# Task Brief\n\n## Goal\n\n## Constra
 pub(crate) fn enter_tui_terminal() -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )?;
     if supports_keyboard_enhancement().unwrap_or(false)
         && execute!(
             stdout,
@@ -53,7 +58,12 @@ pub(crate) fn restore_terminal() -> Result<()> {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
     }
     disable_raw_mode()?;
-    execute!(stdout, LeaveAlternateScreen, DisableMouseCapture)?;
+    execute!(
+        stdout,
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )?;
     Ok(())
 }
 
@@ -81,7 +91,9 @@ pub(crate) async fn run_external_action(
                 Ok(edited) => {
                     app.input = edited;
                     app.cursor_chars = app.input.chars().count();
+                    app.input_viewport.follow_cursor = true;
                     app.history_idx = None;
+                    app.refresh_slash_popup();
                 }
                 Err(e) => {
                     app.items.push(ChatItem::SystemNotice(format!(

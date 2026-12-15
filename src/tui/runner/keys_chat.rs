@@ -280,8 +280,16 @@ pub(crate) async fn handle_chat_key(
                 }
             }
             KeyAction::ScrollDown => app.scroll_down(10),
-            KeyAction::HistoryPrev => app.history_up(),
-            KeyAction::HistoryNext => app.history_down(),
+            KeyAction::HistoryPrev => {
+                if !app.move_input_up() {
+                    app.history_up();
+                }
+            }
+            KeyAction::HistoryNext => {
+                if !app.move_input_down() {
+                    app.history_down();
+                }
+            }
             KeyAction::Newline => {
                 app.insert_char('\n');
             }

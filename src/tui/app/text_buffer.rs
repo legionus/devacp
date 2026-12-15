@@ -24,6 +24,10 @@ impl TextBuffer {
         buf_insert_char(&mut self.text, &mut self.cursor_chars, c);
     }
 
+    pub fn insert_str(&mut self, s: &str) {
+        buf_insert_str(&mut self.text, &mut self.cursor_chars, s);
+    }
+
     pub fn backspace(&mut self) {
         buf_backspace(&mut self.text, &mut self.cursor_chars);
     }
@@ -122,6 +126,15 @@ pub(super) fn buf_insert_char(text: &mut String, cursor_chars: &mut usize, c: ch
     let byte_idx = char_to_byte(text, *cursor_chars);
     text.insert(byte_idx, c);
     *cursor_chars += 1;
+}
+
+pub(super) fn buf_insert_str(text: &mut String, cursor_chars: &mut usize, s: &str) {
+    if s.is_empty() {
+        return;
+    }
+    let byte_idx = char_to_byte(text, *cursor_chars);
+    text.insert_str(byte_idx, s);
+    *cursor_chars += s.chars().count();
 }
 
 pub(super) fn buf_backspace(text: &mut String, cursor_chars: &mut usize) {

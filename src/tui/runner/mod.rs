@@ -27,10 +27,10 @@ use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::tui::app::{ActiveModal, AppState, ChatItem};
+use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField};
 use crate::tui::index::AppView;
 use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
-use crate::util::truncate_chars;
+use crate::util::{truncate_chars, truncate_utf8_bytes};
 
 pub(crate) use actions::build_agent_catalog;
 pub use runtime::ProjectRuntimeDefaults;
@@ -545,22 +545,41 @@ async fn event_loop(
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
+                        let over_input = app.view == AppView::Chat
+                            && app.modal.is_none()
+                            && app.input_viewport.max_scroll > 0
+                            && app.input_viewport.contains(mouse.column, mouse.row);
                         match mouse.kind {
-                            MouseEventKind::ScrollUp => match app.view {
-                                AppView::Chat => {
-                                    app.scroll_up(3);
-                                    if app.scroll_offset == 0 {
-                                        load_older_window(app, env.store);
+                            MouseEventKind::ScrollUp => {
+                                if over_input {
+                                    app.scroll_input_up(1);
+                                } else {
+                                    match app.view {
+                                        AppView::Chat => {
+                                            app.scroll_up(3);
+                                            if app.scroll_offset == 0 {
+                                                load_older_window(app, env.store);
+                                            }
+                                        }
+                                        AppView::Index => app.index.move_up(),
                                     }
                                 }
-                                AppView::Index => app.index.move_up(),
-                            },
-                            MouseEventKind::ScrollDown => match app.view {
-                                AppView::Chat => app.scroll_down(3),
-                                AppView::Index => app.index.move_down(),
-                            },
+                            }
+                            MouseEventKind::ScrollDown => {
+                                if over_input {
+                                    app.scroll_input_down(1);
+                                } else {
+                                    match app.view {
+                                        AppView::Chat => app.scroll_down(3),
+                                        AppView::Index => app.index.move_down(),
+                                    }
+                                }
+                            }
                             _ => {}
                         }
+                    }
+                    Some(Ok(Event::Paste(raw))) => {
+                        handle_paste_event(app, &raw);
                     }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
@@ -639,6 +658,63 @@ async fn handle_key_event(
             None
         }
         AppView::Chat => keys_chat::handle_chat_key(app, runtime_mgr, key, logger, env).await,
+    }
+}
+
+fn handle_paste_event(app: &mut AppState, raw: &str) {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if let Some(ActiveModal::MemoryEditor(ed)) = &mut app.modal {
+        let is_content = ed.focus == MemoryEditorField::Content;
+        let sanitized = if is_content {
+            sanitize_terminal_text(&normalized)
+        } else {
+            sanitize_single_line(&normalized)
+        };
+        let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES
+            .saturating_sub(ed.active_buffer_mut().text.len());
+        let bounded = truncate_utf8_bytes(&sanitized, remaining);
+        if !bounded.is_empty() {
+            ed.active_buffer_mut().insert_str(bounded);
+            ed.error = None;
+        }
+        return;
+    }
+
+    if app.modal.is_some() || app.view != AppView::Chat {
+        return;
+    }
+
+    match app.chat_focus {
+        ChatFocus::Input => {
+            let sanitized = sanitize_terminal_text(&normalized);
+            let remaining =
+                crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
+            let bounded = truncate_utf8_bytes(&sanitized, remaining);
+            if !bounded.is_empty() {
+                app.insert_str(bounded);
+            }
+        }
+        ChatFocus::Transcript => {
+            let sanitized = sanitize_single_line(&normalized);
+            if let Some(buf) = app
+                .transcript_search_prompt
+                .as_mut()
+                .or(app.pipe_prompt.as_mut())
+            {
+                let remaining =
+                    crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(buf.text.len());
+                let bounded = truncate_utf8_bytes(&sanitized, remaining);
+                buf.insert_str(bounded);
+                if app.transcript_search_prompt.is_some() {
+                    let q = app
+                        .transcript_search_prompt
+                        .as_ref()
+                        .map(|b| b.text.clone())
+                        .unwrap_or_default();
+                    app.update_transcript_search(q);
+                }
+            }
+        }
     }
 }
 

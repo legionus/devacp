@@ -6,7 +6,7 @@ mod text_buffer;
 mod tool_calls;
 
 pub use text_buffer::TextBuffer;
-use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, char_to_byte};
+use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
     compact_json_preview_bounded, display_tool_title, extract_elapsed_label,
@@ -30,6 +30,7 @@ use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
+use crate::tui::text_width::wrap_editor_text;
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
@@ -44,6 +45,45 @@ pub enum ChatFocus {
     #[default]
     Input,
     Transcript,
+}
+
+/// Cached geometry and vertical scroll state for the chat prompt input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputViewport {
+    pub scroll: usize,
+    pub max_scroll: usize,
+    pub follow_cursor: bool,
+    pub text_width: usize,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl Default for InputViewport {
+    fn default() -> Self {
+        Self {
+            scroll: 0,
+            max_scroll: 0,
+            follow_cursor: true,
+            text_width: 80,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+impl InputViewport {
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        self.width > 0
+            && self.height > 0
+            && col >= self.x
+            && col < self.x.saturating_add(self.width)
+            && row >= self.y
+            && row < self.y.saturating_add(self.height)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -466,6 +506,7 @@ pub struct AppState {
     pub input: String,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes!
     pub cursor_chars: usize,
+    pub input_viewport: InputViewport,
     pub input_history: Vec<String>,
     pub history_idx: Option<usize>,
     pub pipe_prompt: Option<TextBuffer>,
@@ -675,6 +716,7 @@ impl AppState {
             auto_scroll: true,
             input: String::new(),
             cursor_chars: 0,
+            input_viewport: InputViewport::default(),
             input_history: Vec::new(),
             history_idx: None,
             pipe_prompt: None,
@@ -919,6 +961,7 @@ impl AppState {
         };
         self.input.replace_range(start_byte..end_byte, &replacement);
         self.cursor_chars = state.token_start + replacement.chars().count();
+        self.input_viewport.follow_cursor = true;
         true
     }
 
@@ -956,27 +999,38 @@ impl AppState {
         if let Some(cmd) = self.slash_popup_selected().cloned() {
             self.input = cmd.name;
             self.cursor_chars = self.input.chars().count();
+            self.input_viewport.follow_cursor = true;
         }
         self.slash_popup = None;
     }
 
     pub fn insert_char(&mut self, c: char) {
         buf_insert_char(&mut self.input, &mut self.cursor_chars, c);
+        self.input_viewport.follow_cursor = true;
+        self.refresh_slash_popup();
+    }
+
+    pub fn insert_str(&mut self, s: &str) {
+        buf_insert_str(&mut self.input, &mut self.cursor_chars, s);
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub fn backspace(&mut self) {
         buf_backspace(&mut self.input, &mut self.cursor_chars);
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub fn delete_char(&mut self) {
         buf_delete_char(&mut self.input, self.cursor_chars);
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub fn move_left(&mut self) {
         self.cursor_chars = self.cursor_chars.saturating_sub(1);
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
@@ -985,22 +1039,70 @@ impl AppState {
         if self.cursor_chars < max {
             self.cursor_chars += 1;
         }
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub fn move_home(&mut self) {
         self.cursor_chars = 0;
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub fn move_end(&mut self) {
         self.cursor_chars = self.input.chars().count();
+        self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
+    }
+
+    /// Move the input cursor up by one wrapped visual row. Returns `false` when
+    /// already on the top visual row so callers can fall back to history.
+    pub fn move_input_up(&mut self) -> bool {
+        let width = self.input_viewport.text_width.max(1);
+        let Some(next) = wrap_editor_text(&self.input, width).move_vertical(self.cursor_chars, -1)
+        else {
+            return false;
+        };
+        self.cursor_chars = next;
+        self.input_viewport.follow_cursor = true;
+        self.refresh_slash_popup();
+        true
+    }
+
+    /// Move the input cursor down by one wrapped visual row. Returns `false`
+    /// when already on the bottom visual row so callers can fall back to history.
+    pub fn move_input_down(&mut self) -> bool {
+        let width = self.input_viewport.text_width.max(1);
+        let Some(next) = wrap_editor_text(&self.input, width).move_vertical(self.cursor_chars, 1)
+        else {
+            return false;
+        };
+        self.cursor_chars = next;
+        self.input_viewport.follow_cursor = true;
+        self.refresh_slash_popup();
+        true
+    }
+
+    pub fn scroll_input_up(&mut self, lines: usize) {
+        self.input_viewport.scroll = self.input_viewport.scroll.saturating_sub(lines);
+        self.input_viewport.follow_cursor = false;
+    }
+
+    pub fn scroll_input_down(&mut self, lines: usize) {
+        self.input_viewport.scroll = self
+            .input_viewport
+            .scroll
+            .saturating_add(lines)
+            .min(self.input_viewport.max_scroll);
+        self.input_viewport.follow_cursor = false;
     }
 
     pub fn take_input(&mut self) -> String {
         let taken = std::mem::take(&mut self.input);
         self.cursor_chars = 0;
+        self.input_viewport.scroll = 0;
+        self.input_viewport.max_scroll = 0;
+        self.input_viewport.follow_cursor = true;
         self.history_idx = None;
         self.slash_popup = None;
         self.file_popup = None;
@@ -1015,6 +1117,7 @@ impl AppState {
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, true) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
+            self.input_viewport.follow_cursor = true;
         }
         self.refresh_slash_popup();
     }
@@ -1023,6 +1126,7 @@ impl AppState {
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, false) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
+            self.input_viewport.follow_cursor = true;
         }
         self.refresh_slash_popup();
     }

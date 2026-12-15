@@ -1207,3 +1207,40 @@ fn shell_slash_command_resolves_to_open_sandbox_shell() {
     let hits = matcher.match_indices("sh");
     assert!(hits.iter().any(|&i| matcher.command(i).is_some_and(|c| c.name == "/shell")));
 }
+
+#[test]
+fn move_input_up_and_down_navigate_wrapped_rows_and_scroll_clamps() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.input_viewport.text_width = 12;
+    app.insert_str("first second third");
+    assert_eq!(app.cursor_chars, "first second third".chars().count());
+
+    // Layout at width 12: ["first ", "second third"]. Moving up lands on row 0;
+    // pressing up again returns false so caller can step input history.
+    assert!(app.move_input_up());
+    assert!(app.cursor_chars <= "first ".chars().count());
+    assert!(!app.move_input_up());
+
+    assert!(app.move_input_down());
+    assert!(app.cursor_chars > "first ".chars().count());
+    assert!(!app.move_input_down());
+
+    // Scroll helpers update follow_cursor and clamp cleanly.
+    app.input_viewport.max_scroll = 4;
+    app.input_viewport.scroll = 2;
+    app.scroll_input_down(10);
+    assert_eq!(app.input_viewport.scroll, 4);
+    assert!(!app.input_viewport.follow_cursor);
+    app.scroll_input_up(2);
+    assert_eq!(app.input_viewport.scroll, 2);
+    app.insert_char('!');
+    assert!(app.input_viewport.follow_cursor);
+}

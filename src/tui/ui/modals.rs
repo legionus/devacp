@@ -1087,27 +1087,64 @@ fn render_memory_editor(
     );
 
     let content_area = rows[4];
-    let text_width = content_area.width.max(1) as usize;
-    let (cx, cy) = cursor_xy(&ed.content.text, ed.content.cursor_chars, text_width);
-    let scroll_y = cy.saturating_sub(content_area.height.saturating_sub(1) as usize);
+    let visible_height = content_area.height.max(1) as usize;
+    let full_width = content_area.width.max(1) as usize;
+    let initial_layout = wrap_editor_text(&ed.content.text, full_width);
+    let has_scrollbar = initial_layout.lines.len() > visible_height && content_area.width > 2;
+    let layout = if has_scrollbar {
+        wrap_editor_text(
+            &ed.content.text,
+            content_area.width.saturating_sub(1).max(1) as usize,
+        )
+    } else {
+        initial_layout
+    };
+    let text_area = if has_scrollbar {
+        Rect {
+            width: content_area.width.saturating_sub(1),
+            ..content_area
+        }
+    } else {
+        content_area
+    };
+    let (cx, cy) = layout.cursor_pos(ed.content.cursor_chars);
+    let max_scroll = layout.lines.len().saturating_sub(visible_height);
+    let scroll_y = cy
+        .saturating_sub(visible_height.saturating_sub(1))
+        .min(max_scroll);
+
     if ed.content.text.is_empty() && ed.focus != MemoryEditorField::Content {
         frame.render_widget(
             Paragraph::new("(Markdown note content)").style(fg_style(theme.system_text.color())),
-            content_area,
+            text_area,
         );
     } else {
-        frame.render_widget(
-            Paragraph::new(ed.content.text.as_str())
-                .style(fg_style(theme.user_text.color()))
-                .wrap(Wrap { trim: false })
-                .scroll((scroll_y as u16, 0)),
+        let content_style = fg_style(theme.user_text.color());
+        let visible_lines: Vec<Line<'_>> = layout
+            .lines
+            .iter()
+            .skip(scroll_y)
+            .take(visible_height)
+            .map(|l| Line::from(Span::styled(render_editor_line_text(&l.text), content_style)))
+            .collect();
+        frame.render_widget(Paragraph::new(visible_lines), text_area);
+    }
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(scroll_y);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight),
             content_area,
+            &mut sb_state,
         );
     }
-    if ed.focus == MemoryEditorField::Content && content_area.width > 0 && content_area.height > 0 {
-        let cur_x = content_area.x + (cx as u16).min(content_area.width.saturating_sub(1));
-        let cur_y = content_area.y
-            + (cy.saturating_sub(scroll_y) as u16).min(content_area.height.saturating_sub(1));
+    if ed.focus == MemoryEditorField::Content
+        && text_area.width > 0
+        && text_area.height > 0
+        && cy >= scroll_y
+        && cy < scroll_y + visible_height
+    {
+        let cur_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
+        let cur_y = text_area.y + (cy - scroll_y) as u16;
         cursor_pos = Some((cur_x, cur_y));
     }
 

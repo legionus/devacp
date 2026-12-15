@@ -25,7 +25,7 @@ pub(super) use crate::tui::app::{
 pub(super) use crate::tui::index::{AppView, IndexFocus, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;
 pub(super) use crate::tui::text_width::{
-    count_wrapped_lines, cursor_xy, display_width, wrap_plain_lines,
+    WrappedTextLayout, display_width, render_editor_line_text, wrap_editor_text, wrap_plain_lines,
 };
 pub(super) use crate::tui::transcript_cache::CachedBlock;
 pub(super) use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
@@ -34,8 +34,8 @@ pub(super) use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect}
 pub(super) use ratatui::style::{Color, Modifier, Style};
 pub(super) use ratatui::text::{Line, Span};
 pub(super) use ratatui::widgets::{
-    Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState,
-    Table, Wrap,
+    Block, Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Table, Wrap,
 };
 pub(super) use std::path::Path;
 

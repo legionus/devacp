@@ -1063,3 +1063,69 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
         ChatItem::SystemNotice(s) if s.contains("Wait for generation to finish")
     )));
 }
+
+#[tokio::test]
+async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitizes() {
+    use super::RunnerEnv;
+    use super::handle_paste_event;
+    use super::keys_chat::handle_chat_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.input_history.push("previous prompt".into());
+    app.input_viewport.text_width = 20;
+
+    // Bracketed paste normalizes CRLF, strips ANSI sequences, and preserves newlines.
+    handle_paste_event(&mut app, "\x1b[31mfirst line\x1b[0m\r\nsecond line");
+    assert_eq!(app.input, "first line\nsecond line");
+    assert_eq!(app.cursor_chars, app.input.chars().count());
+
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    // First Up moves from row 1 to row 0 without overwriting input with history.
+    handle_chat_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "first line\nsecond line");
+    assert!(app.cursor_chars <= "first line".chars().count());
+
+    // Typing inserts on line 0 instead of jumping to history.
+    handle_chat_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.input.starts_with("first lineX\n"));
+
+    // Second Up from line 0 falls back to input history.
+    handle_chat_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "previous prompt");
+}

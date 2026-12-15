@@ -1856,3 +1856,107 @@ fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
         .join("\n");
     assert!(bot_text.contains("prepare stderr line 30"), "{bot_text}");
 }
+
+#[test]
+fn prompt_expands_up_to_seven_lines_with_aligned_word_wrap_cursor() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // Width 24 -> text_width 22 (gutter + spacer = 2 cols).
+    // Word-wrapping this Cyrillic sentence produces 6 visual rows, expanding the
+    // input zone past the old 5-line cap without clipping or desyncing the cursor.
+    let sentence =
+        "Это довольно длинная фраза для проверки переноса слов и позиции курсора при вводе длинного текста ещё раз!";
+    for ch in sentence.chars() {
+        app.insert_char(ch);
+    }
+
+    let backend = TestBackend::new(24, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let cursor = terminal.get_cursor_position().unwrap();
+    let buf = terminal.backend().buffer();
+
+    assert_eq!(app.input_viewport.height, 6);
+    assert_eq!(app.input_viewport.max_scroll, 0);
+    // Input starts at row 9 (divider at 8, status bar at 15).
+    assert_eq!(app.input_viewport.y, 9);
+    // Row 14 (last prompt row) must show the end of the sentence, with cursor right after '!'.
+    let last_prompt_row = row_text(buf, 14);
+    assert!(last_prompt_row.contains("ещё раз!"), "got: {last_prompt_row}");
+    let excl_x = last_prompt_row
+        .chars()
+        .position(|c| c == '!')
+        .expect("'!' visible on last prompt row") as u16;
+    assert_eq!((cursor.x, cursor.y), (excl_x + 1, 14));
+}
+
+#[test]
+fn prompt_clamps_at_seven_lines_and_renders_right_scrollbar() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.input = (1..=10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.cursor_chars = app.input.chars().count();
+
+    let backend = TestBackend::new(40, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let cursor = terminal.get_cursor_position().unwrap();
+    let buf = terminal.backend().buffer();
+
+    // 10 lines clamp input height to 7 rows (y = 10..17, status at 17, divider at 9).
+    assert_eq!(app.input_viewport.height, 7);
+    assert_eq!(app.input_viewport.y, 10);
+    assert_eq!(app.input_viewport.max_scroll, 3);
+    assert_eq!(app.input_viewport.scroll, 3);
+
+    // Visible lines are 4..=10; cursor sits right after "line 10" on row 16.
+    assert!(row_text(buf, 10).contains("line 4"));
+    assert!(row_text(buf, 16).contains("line 10"));
+    assert_eq!((cursor.x, cursor.y), (2 + 7, 16));
+
+    // Rightmost column (x = 39) renders the scrollbar inside the input zone.
+    let sb_col: Vec<&str> = (10..17).map(|y| buf[(39, y)].symbol()).collect();
+    assert!(
+        sb_col.iter().any(|s| *s != " "),
+        "expected scrollbar glyphs in rightmost column, got: {sb_col:?}"
+    );
+
+    // Manual scroll to top shows line 1 and hides the hardware cursor while off-screen.
+    app.scroll_input_up(10);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert_eq!(app.input_viewport.scroll, 0);
+    assert!(app.cursor_pos.is_none());
+    assert!(row_text(terminal.backend().buffer(), 10).contains("line 1"));
+}
+
+#[test]
+fn file_popup_anchors_above_multiline_input_divider() {
+    let (tmp, mut app) = make_test_app();
+    std::fs::create_dir_all(tmp.path().join("src/tui")).unwrap();
+    std::fs::write(tmp.path().join("src/tui/app.rs"), "pub struct AppState;\n").unwrap();
+
+    for ch in "line one\nline two\nline three\ninspect @app".chars() {
+        app.insert_char(ch);
+    }
+    assert!(app.file_popup.is_some());
+
+    let backend = TestBackend::new(80, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+
+    // 4-line input sits at y = 11..15, divider at y = 10, status at y = 15.
+    assert_eq!(app.input_viewport.y, 11);
+    assert_eq!(app.input_viewport.height, 4);
+    // Popup row must sit strictly above the divider (y < 10), never overlapping input rows.
+    let popup_row = (0..10)
+        .find(|&y| row_text(buf, y).contains("@ src/tui/app.rs"))
+        .expect("@path popup rendered above divider");
+    assert!(popup_row < 10);
+    assert!(row_text(buf, 11).contains("line one"));
+    assert!(row_text(buf, 14).contains("inspect @app"));
+}

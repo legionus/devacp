@@ -5,12 +5,20 @@
 
 use super::*;
 
+const MAX_INPUT_HEIGHT: usize = 7;
+
 pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let text_width = area.width.saturating_sub(2).max(1) as usize;
-    // The input zone is always at least two rows: a divider line on top
-    // (opencode-style) plus the text area itself.
-    let input_height = count_wrapped_lines(&app.input, text_width)
-        .clamp(1, 5) as u16;
+    let max_input_height = MAX_INPUT_HEIGHT.min(area.height.saturating_sub(5).max(1) as usize);
+    let full_text_width = area.width.saturating_sub(2).max(1) as usize;
+    let initial_layout = wrap_editor_text(&app.input, full_text_width);
+    let has_scrollbar = initial_layout.lines.len() > max_input_height && area.width > 3;
+    let layout = if has_scrollbar {
+        let sb_text_width = area.width.saturating_sub(3).max(1) as usize;
+        wrap_editor_text(&app.input, sb_text_width)
+    } else {
+        initial_layout
+    };
+    let input_height = layout.lines.len().clamp(1, max_input_height) as u16;
 
     // Borderless layout: transcript fills the top, then a divider row, then
     // the input zone with its own background, then the status bar. Areas are
@@ -27,7 +35,7 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     render_transcript(frame, chunks[0], app);
     render_divider(frame, chunks[1], app);
-    if let Some(pos) = render_input(frame, chunks[2], app) {
+    if let Some(pos) = render_input(frame, chunks[2], app, &layout, has_scrollbar) {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
     }
@@ -58,9 +66,9 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     // Slash-command and @path autocomplete popups float above the input zone.
     if app.slash_popup.is_some() && app.modal.is_none() {
-        render_slash_popup(frame, area, app);
+        render_slash_popup(frame, area, chunks[1].y, app);
     } else if app.file_popup.is_some() && app.modal.is_none() {
-        render_file_popup(frame, area, app);
+        render_file_popup(frame, area, chunks[1].y, app);
     }
 }
 
@@ -163,12 +171,17 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
 fn render_popup_anchor(
     frame: &mut Frame,
     area: Rect,
+    anchor_y: u16,
     content_rows: usize,
     theme: &Theme,
-) -> Rect {
-    let popup_height = content_rows as u16;
+) -> Option<Rect> {
+    let max_popup_h = anchor_y.saturating_sub(area.y);
+    let popup_height = (content_rows as u16).min(max_popup_h);
+    if popup_height == 0 {
+        return None;
+    }
     let popup_width = area.width.saturating_sub(4).max(20);
-    let popup_y = area.height.saturating_sub(popup_height + 3);
+    let popup_y = anchor_y.saturating_sub(popup_height);
     let popup = Rect {
         x: area.x.saturating_add(2),
         y: popup_y,
@@ -183,16 +196,15 @@ fn render_popup_anchor(
         height: popup.height,
     };
     frame.render_widget(
-        Paragraph::new(Line::from(Span::raw(" ".repeat(margin.height as usize))))
-            .style(Style::default().bg(theme.bg_popup.color())),
+        Block::default().style(Style::default().bg(theme.bg_popup.color())),
         margin,
     );
-    popup
+    Some(popup)
 }
 
 /// Render the slash-command autocomplete popup as a floating box anchored
 /// above the chat input (like opencode's command palette).
-fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
+fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppState) {
     let Some(state) = &app.slash_popup else { return };
     if state.matches.is_empty() {
         return;
@@ -212,7 +224,9 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let content_rows = state.visible_count();
-    let popup = render_popup_anchor(frame, area, content_rows, &app.theme);
+    let Some(popup) = render_popup_anchor(frame, area, anchor_y, content_rows, &app.theme) else {
+        return;
+    };
 
     // Scroll the list so the selected row stays visible, pinned to the bottom
     // edge of the window. `selected - height` would cover rows
@@ -283,13 +297,15 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, app: &AppState) {
 }
 
 /// Render the `@path` fuzzy file autocomplete popup above the chat input.
-fn render_file_popup(frame: &mut Frame, area: Rect, app: &AppState) {
+fn render_file_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppState) {
     let Some(state) = &app.file_popup else { return };
     if state.matches.is_empty() {
         return;
     }
     let content_rows = state.matches.len().min(crate::tui::file_complete::MAX_FILE_POPUP_ROWS);
-    let popup = render_popup_anchor(frame, area, content_rows, &app.theme);
+    let Some(popup) = render_popup_anchor(frame, area, anchor_y, content_rows, &app.theme) else {
+        return;
+    };
     let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
 
     let items: Vec<ListItem> = state
@@ -840,23 +856,46 @@ fn highlight_selected_message(
     }
 }
 
-fn render_input(frame: &mut Frame, area: Rect, app: &AppState) -> Option<(u16, u16)> {
-    // The whole input zone sits on its own background color, separating it
-    // from the transcript without a divider row.
+fn render_input(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut AppState,
+    layout: &WrappedTextLayout,
+    has_scrollbar: bool,
+) -> Option<(u16, u16)> {
+    app.input_viewport.x = area.x;
+    app.input_viewport.y = area.y;
+    app.input_viewport.width = area.width;
+    app.input_viewport.height = area.height;
+    app.input_viewport.text_width = layout.width;
+
+    // The whole input zone sits on its own background color across every row,
+    // separating it from the transcript without a border.
     frame.render_widget(
-        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
-            .style(Style::default().bg(app.theme.bg_input.color())),
+        Block::default().style(Style::default().bg(app.theme.bg_input.color())),
         area,
     );
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(area);
+    let cols = if has_scrollbar {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(area)
+    } else {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .split(area)
+    };
 
     // The prompt gutter keeps its own color in both focus modes; the mode
     // hint lives on the divider row above instead.
@@ -867,9 +906,18 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) -> Option<(u16, u
     frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
 
     let text_area = cols[2];
-    let text_width = text_area.width.max(1) as usize;
-    let (cx, cy) = cursor_xy(&app.input, app.cursor_chars, text_width);
-    let scroll_y = cy.saturating_sub(text_area.height.saturating_sub(1) as usize);
+    let (cx, cy) = layout.cursor_pos(app.cursor_chars);
+    let visible_height = text_area.height.max(1) as usize;
+    let max_scroll = layout.lines.len().saturating_sub(visible_height);
+    app.input_viewport.max_scroll = max_scroll;
+    if app.input_viewport.follow_cursor {
+        if cy < app.input_viewport.scroll {
+            app.input_viewport.scroll = cy;
+        } else if cy >= app.input_viewport.scroll + visible_height {
+            app.input_viewport.scroll = cy - visible_height + 1;
+        }
+    }
+    app.input_viewport.scroll = app.input_viewport.scroll.min(max_scroll);
 
     if app.input.is_empty() && app.read_only {
         let hint = Paragraph::new("(read-only archive: repository directory missing on disk)")
@@ -880,20 +928,32 @@ fn render_input(frame: &mut Frame, area: Rect, app: &AppState) -> Option<(u16, u
             .style(fg_style(app.theme.system_text.color()));
         frame.render_widget(hint, text_area);
     } else {
-        let para = Paragraph::new(app.input.as_str())
-            .wrap(Wrap { trim: false })
-            .scroll((scroll_y as u16, 0));
-        frame.render_widget(para, text_area);
+        let visible_lines: Vec<Line<'_>> = layout
+            .lines
+            .iter()
+            .skip(app.input_viewport.scroll)
+            .take(visible_height)
+            .map(|l| Line::from(Span::raw(render_editor_line_text(&l.text))))
+            .collect();
+        frame.render_widget(Paragraph::new(visible_lines), text_area);
+    }
+
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(app.input_viewport.scroll);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .style(Style::default().bg(app.theme.bg_input.color()));
+        frame.render_stateful_widget(scrollbar, area, &mut sb_state);
     }
 
     if app.modal.is_none()
         && app.chat_focus == ChatFocus::Input
         && text_area.width > 0
         && text_area.height > 0
+        && cy >= app.input_viewport.scroll
+        && cy < app.input_viewport.scroll + visible_height
     {
         let cursor_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
-        let cursor_y =
-            text_area.y + (cy.saturating_sub(scroll_y) as u16).min(text_area.height.saturating_sub(1));
+        let cursor_y = text_area.y + (cy - app.input_viewport.scroll) as u16;
         Some((cursor_x, cursor_y))
     } else {
         None

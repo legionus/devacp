@@ -2,6 +2,7 @@
 
 //! Grapheme-aware Unicode display width and line-wrapping helpers.
 
+use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -53,55 +54,203 @@ pub fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
     result
 }
 
-/// Count how many visual rows `text` occupies when wrapped to `width` columns.
-pub fn count_wrapped_lines(text: &str, width: usize) -> usize {
-    let w = width.max(1);
-    let mut lines = 1usize;
-    let mut x = 0usize;
-    for raw_line in text.split('\n') {
-        for g in raw_line.graphemes(true) {
-            let gw = grapheme_width(g);
-            if x + gw > w && x > 0 {
-                lines += 1;
-                x = 0;
-            }
-            x += gw;
-        }
-        lines += 1;
-        x = 0;
-    }
-    lines.saturating_sub(1).max(1)
+/// One visual line produced by wrapping editable text into a viewport of
+/// fixed display-column width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedLine {
+    /// Verbatim substring of the source text on this visual row (no `\n`).
+    pub text: String,
+    /// Inclusive starting Unicode scalar index (`char_idx`) in source text.
+    pub char_start: usize,
+    /// Exclusive ending Unicode scalar index (`char_idx`) in source text.
+    pub char_end: usize,
+    /// Display column width of `text` (tabs counted as 4 columns).
+    pub width: usize,
 }
 
-/// Compute the `(x, y)` wrapped cell coordinates for a cursor indexed by
-/// Unicode scalar value (`cursor_chars`).
-pub fn cursor_xy(text: &str, cursor_chars: usize, width: usize) -> (usize, usize) {
-    let w = width.max(1);
-    let prefix_end = text
-        .char_indices()
-        .nth(cursor_chars)
-        .map_or(text.len(), |(idx, _)| idx);
-    let prefix = &text[..prefix_end];
+/// Complete visual layout of an editable text buffer at a fixed column width.
+/// Rendering, height calculation, scrollbar bounds, cursor placement, and
+/// vertical navigation all consume this same layout so they never diverge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrappedTextLayout {
+    pub lines: Vec<WrappedLine>,
+    pub width: usize,
+}
 
-    let mut x = 0usize;
-    let mut y = 0usize;
-    let mut first = true;
-    for raw_line in prefix.split('\n') {
-        if !first {
-            x = 0;
-            y += 1;
-        }
-        first = false;
-        for g in raw_line.graphemes(true) {
-            let gw = grapheme_width(g);
-            if x + gw > w && x > 0 {
-                x = 0;
-                y += 1;
-            }
-            x += gw;
-        }
+fn editor_grapheme_width(g: &str) -> usize {
+    if g == "\t" { 4 } else { grapheme_width(g) }
+}
+
+/// Expand literal tabs to 4 spaces for display while preserving exact cell widths
+/// computed by [`wrap_editor_text`].
+pub fn render_editor_line_text(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') {
+        Cow::Owned(line.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(line)
     }
-    (x, y)
+}
+
+/// Wrap editable text into visual rows of at most `width` display columns,
+/// preferring breaks after whitespace graphemes and falling back to grapheme
+/// boundaries for words wider than `width`.
+pub fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
+    let w = width.max(1);
+    let mut lines = Vec::new();
+    let mut global_char = 0usize;
+
+    for (line_idx, raw_line) in text.split('\n').enumerate() {
+        if line_idx > 0 {
+            // Account for the '\n' separating hard lines.
+            global_char += 1;
+        }
+        if raw_line.is_empty() {
+            lines.push(WrappedLine {
+                text: String::new(),
+                char_start: global_char,
+                char_end: global_char,
+                width: 0,
+            });
+            continue;
+        }
+
+        let mut cur_text = String::new();
+        let mut cur_start = global_char;
+        let mut cur_chars = 0usize;
+        let mut cur_w = 0usize;
+        // Byte length, char count, and display width of the prefix ending right
+        // after the most recent whitespace grapheme in `cur_text`.
+        let mut last_break: Option<(usize, usize, usize)> = None;
+
+        for g in raw_line.graphemes(true) {
+            let g_chars = g.chars().count();
+            let gw = editor_grapheme_width(g);
+
+            if cur_w + gw > w && !cur_text.is_empty() {
+                if let Some((b_len, c_len, b_w)) = last_break.take() {
+                    let tail = cur_text.split_off(b_len);
+                    lines.push(WrappedLine {
+                        text: cur_text,
+                        char_start: cur_start,
+                        char_end: cur_start + c_len,
+                        width: b_w,
+                    });
+                    cur_text = tail;
+                    cur_start += c_len;
+                    cur_chars -= c_len;
+                    cur_w -= b_w;
+                }
+                if cur_w + gw > w && !cur_text.is_empty() {
+                    lines.push(WrappedLine {
+                        text: std::mem::take(&mut cur_text),
+                        char_start: cur_start,
+                        char_end: cur_start + cur_chars,
+                        width: cur_w,
+                    });
+                    cur_start += cur_chars;
+                    cur_chars = 0;
+                    cur_w = 0;
+                    last_break = None;
+                }
+            }
+
+            cur_text.push_str(g);
+            cur_chars += g_chars;
+            cur_w += gw;
+            if is_whitespace_grapheme(g) {
+                last_break = Some((cur_text.len(), cur_chars, cur_w));
+            }
+        }
+
+        if !cur_text.is_empty() {
+            lines.push(WrappedLine {
+                text: cur_text,
+                char_start: cur_start,
+                char_end: cur_start + cur_chars,
+                width: cur_w,
+            });
+            cur_start += cur_chars;
+        }
+        global_char = cur_start;
+    }
+
+    if lines.is_empty() {
+        lines.push(WrappedLine {
+            text: String::new(),
+            char_start: 0,
+            char_end: 0,
+            width: 0,
+        });
+    }
+
+    WrappedTextLayout { lines, width: w }
+}
+
+impl WrappedTextLayout {
+    /// Compute the `(x, y)` display coordinates of `cursor_chars` within this layout.
+    pub fn cursor_pos(&self, cursor_chars: usize) -> (usize, usize) {
+        let row = self
+            .lines
+            .iter()
+            .rposition(|line| line.char_start <= cursor_chars)
+            .unwrap_or(0);
+        let line = &self.lines[row];
+        let rel_chars = cursor_chars
+            .saturating_sub(line.char_start)
+            .min(line.char_end.saturating_sub(line.char_start));
+
+        let mut x = 0usize;
+        let mut seen = 0usize;
+        for g in line.text.graphemes(true) {
+            let gc = g.chars().count();
+            if seen + gc > rel_chars {
+                break;
+            }
+            seen += gc;
+            x += editor_grapheme_width(g);
+        }
+        (x, row)
+    }
+
+    /// Move `cursor_chars` vertically by `delta` visual rows while preserving
+    /// the current display column as closely as possible. Returns `None` when
+    /// moving past the first or last visual row.
+    pub fn move_vertical(&self, cursor_chars: usize, delta: isize) -> Option<usize> {
+        let (cx, cy) = self.cursor_pos(cursor_chars);
+        let target_row = if delta < 0 {
+            cy.checked_sub(delta.unsigned_abs())?
+        } else {
+            let r = cy.checked_add(delta as usize)?;
+            if r >= self.lines.len() {
+                return None;
+            }
+            r
+        };
+
+        let target = &self.lines[target_row];
+        let is_soft_wrapped = target_row + 1 < self.lines.len()
+            && target.char_end == self.lines[target_row + 1].char_start;
+
+        let mut col = 0usize;
+        let mut chars = 0usize;
+        let mut last_grapheme_start = 0usize;
+        for g in target.text.graphemes(true) {
+            let gw = editor_grapheme_width(g);
+            let gc = g.chars().count();
+            if col + gw > cx {
+                break;
+            }
+            last_grapheme_start = chars;
+            col += gw;
+            chars += gc;
+        }
+
+        let line_len = target.char_end.saturating_sub(target.char_start);
+        if is_soft_wrapped && line_len > 0 && chars >= line_len {
+            chars = last_grapheme_start;
+        }
+        Some(target.char_start + chars)
+    }
 }
 
 #[cfg(test)]
