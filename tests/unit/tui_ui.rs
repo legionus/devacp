@@ -1960,3 +1960,153 @@ fn file_popup_anchors_above_multiline_input_divider() {
     assert!(row_text(buf, 11).contains("line one"));
     assert!(row_text(buf, 14).contains("inspect @app"));
 }
+
+#[test]
+fn renders_repo_edit_diff_preview_with_configurable_line_cap_and_zero_unlimited() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    let old_lines: String = (1..=10)
+        .map(|i| format!("    old_stmt_{i}();"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let new_lines: String = (1..=10)
+        .map(|i| format!("    new_stmt_{i}();"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let formatted_in = crate::tui::app::format_tool_input_preview(
+        Some("repo_edit"),
+        &serde_json::json!({
+            "path": "src/sandbox/mod.rs",
+            "old_text": old_lines,
+            "new_text": new_lines,
+        }),
+    );
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "edit-1".into(),
+        title: "devacp-repo_repo_edit".into(),
+        kind: Some("edit".into()),
+        status: "completed".into(),
+        input_preview: Some(formatted_in),
+        output_preview: Some("Wrote: src/sandbox/mod.rs | checkpoint #2".into()),
+    });
+
+    // Default cap (8 lines) shows header, 8 diff lines, "+12 more lines", and compact footer.
+    let backend = TestBackend::new(90, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let screen_capped: String = (0..25)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen_capped.contains("✓ repo_edit src/sandbox/mod.rs (+10/-10)"), "{screen_capped}");
+    assert!(screen_capped.contains("- old_stmt_1();"), "{screen_capped}");
+    assert!(screen_capped.contains("- old_stmt_8();"), "{screen_capped}");
+    assert!(!screen_capped.contains("new_stmt_10();"), "{screen_capped}");
+    assert!(screen_capped.contains("… (+12 more lines)"), "{screen_capped}");
+    assert!(screen_capped.contains("checkpoint #2"), "{screen_capped}");
+    assert!(!screen_capped.contains("Wrote: src/sandbox/mod.rs"), "{screen_capped}");
+
+    // edit_preview_lines = 0 renders all 20 diff lines without collapsing.
+    app.edit_preview_lines = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let screen_all: String = (0..25)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen_all.contains("+ new_stmt_10();"), "{screen_all}");
+    assert!(!screen_all.contains("more lines"), "{screen_all}");
+}
+
+#[test]
+fn renders_sandbox_exec_output_tail_and_metadata_footer_below_output() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    let stdout = (1..=8)
+        .map(|i| format!("stdout line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "exec-1".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"argv":["cargo","test"]}"#.into()),
+        output_preview: Some(format!(
+            "job_id=job-1-f957aff6 | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=10.4s | exit_code=0 | timed_out=false | truncated=false\n\n[stdout]\n{stdout}"
+        )),
+    });
+
+    let backend = TestBackend::new(90, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..15).map(|y| row_text(buf, y)).collect();
+    let full = rows.join("\n");
+
+    assert!(full.contains("✓ sandbox_exec (completed)"), "{full}");
+    assert!(full.contains("$ cargo test"), "{full}");
+    assert!(full.contains("… (3 earlier lines hidden)"), "{full}");
+    assert!(full.contains("stdout line 4"), "{full}");
+    assert!(full.contains("stdout line 8"), "{full}");
+    assert!(!full.contains("stdout line 1"), "{full}");
+    assert!(!full.contains("argv:"), "{full}");
+    assert!(!full.contains("timed_out"), "{full}");
+    assert!(!full.contains("truncated"), "{full}");
+
+    let last_out_y = rows
+        .iter()
+        .position(|r| r.contains("stdout line 8"))
+        .expect("stdout line 8");
+    let meta_y = rows
+        .iter()
+        .position(|r| r.contains("exit=0 · 10.4s · job-1-f957aff6"))
+        .expect("metadata footer");
+    assert!(meta_y > last_out_y, "metadata footer must sit below output:\n{full}");
+}
+
+#[test]
+fn renders_legacy_truncated_repo_edit_from_saved_session_cleanly() {
+    use crate::tui::app::ChatFocus;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "legacy-edit".into(),
+        title: "repo_edit".into(),
+        kind: Some("edit".into()),
+        status: "completed".into(),
+        input_preview: Some(
+            r#"{"new_text":"                    let live = if self.spawn_watcher(&container_name) {\n                        SandboxLiveState::Active\n                    } else {\n                        SandboxLiveState::Error\n                    };..."#
+                .into(),
+        ),
+        output_preview: Some("Wrote: src/sandbox/mod.rs | checkpoint #2".into()),
+    });
+
+    let backend = TestBackend::new(90, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..11)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("✓ repo_edit src/sandbox/mod.rs"), "{full}");
+    assert!(full.contains("+ let live = if self.spawn_watcher(&container_name) {"), "{full}");
+    assert!(full.contains("… (truncated in saved session)"), "{full}");
+    assert!(full.contains("checkpoint #2"), "{full}");
+    assert!(!full.contains("{\"new_text\":"), "{full}");
+
+    // DetailViewer on Enter also renders decoded text instead of raw JSON.
+    app.chat_focus = ChatFocus::Transcript;
+    app.selected_message_key = Some(1);
+    assert!(app.open_selected_item_viewer());
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let modal_text: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(modal_text.contains("+ let live = if self.spawn_watcher"), "{modal_text}");
+    assert!(!modal_text.contains("{\"new_text\":"), "{modal_text}");
+}

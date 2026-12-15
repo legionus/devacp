@@ -9,9 +9,10 @@ pub use text_buffer::TextBuffer;
 use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
-    compact_json_preview_bounded, display_tool_title, extract_elapsed_label,
-    format_tool_arg_summary, is_compact_readonly_mcp_tool, is_sandbox_exec_title,
-    is_sandbox_job_status_title,
+    DiffPreviewLine, ParsedEditPreview, compact_edit_output_footer, compact_json_preview_bounded,
+    display_tool_title, extract_elapsed_label, format_parsed_edit_for_viewer,
+    format_tool_arg_summary, format_tool_input_preview, is_compact_readonly_mcp_tool,
+    is_sandbox_exec_title, is_sandbox_job_status_title, parse_edit_preview, parse_sandbox_output,
 };
 
 use crate::acp::protocol::{
@@ -483,6 +484,7 @@ pub struct AppState {
     pub has_unseen_output: bool,
     pub show_thoughts: bool,
     pub message_format: MessageFormat,
+    pub edit_preview_lines: usize,
     pub tick: usize,
     pub items: Vec<ChatItem>,
     /// Per-item rendered-line cache for the virtualized transcript view.
@@ -703,6 +705,7 @@ impl AppState {
             has_unseen_output: false,
             show_thoughts: true,
             message_format: MessageFormat::Markdown,
+            edit_preview_lines: crate::config::DEFAULT_EDIT_PREVIEW_LINES,
             tick: 0,
             items: Vec::new(),
             transcript_cache: TranscriptRenderCache::new(),
@@ -1715,7 +1718,7 @@ impl AppState {
                 let status_str = sanitize_single_line(status.as_deref().unwrap_or("pending"));
                 let input_preview = raw_input
                     .as_ref()
-                    .map(|v| compact_json_preview_bounded(v, 512, false));
+                    .map(|v| format_tool_input_preview(Some(&title), v));
                 let output_preview = raw_output
                     .as_ref()
                     .map(|v| compact_json_preview_bounded(v, 4096, true));
@@ -1742,7 +1745,7 @@ impl AppState {
             } => {
                 let input_preview = raw_input
                     .as_ref()
-                    .map(|v| compact_json_preview_bounded(v, 512, false));
+                    .map(|v| format_tool_input_preview(title.as_deref(), v));
                 let output_preview = text_content
                     .map(|t| truncate_chars(&sanitize_terminal_text(&t), 4096))
                     .or_else(|| {
@@ -1867,10 +1870,18 @@ impl AppState {
                 }
                 let mut body = String::new();
                 if let Some(inp) = input_preview {
-                    let pretty = serde_json::from_str::<Value>(inp)
-                        .ok()
-                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-                        .unwrap_or_else(|| inp.clone());
+                    let formatted = if inp.trim_start().starts_with('{') {
+                        parse_edit_preview(title, Some(inp), output_preview.as_deref())
+                            .map(|p| format_parsed_edit_for_viewer(&p))
+                    } else {
+                        None
+                    };
+                    let pretty = formatted.unwrap_or_else(|| {
+                        serde_json::from_str::<Value>(inp)
+                            .ok()
+                            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                            .unwrap_or_else(|| inp.clone())
+                    });
                     body.push_str("[input]\n");
                     body.push_str(&pretty);
                 }

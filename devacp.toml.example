@@ -9,6 +9,7 @@ default_agent = "agy"
 # cannot be set inside repo-local .devacp.toml / devacp.toml and rejects shell/interpreter wrappers:
 # sandbox_allow_commands = [["cargo", "check"], ["cargo", "test"], ["make"]]
 message_format = "markdown" # "markdown" or "raw"
+edit_preview_lines = 8 # inline diff lines for repo_edit/repo_write_file/repo_apply_patch (0 = show all)
 # Optional system clipboard command (string or array; auto-detects wl-copy/xclip/xsel/pbcopy when omitted):
 # clipboard_command = "wl-copy"
 

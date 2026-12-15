@@ -853,9 +853,16 @@ fn example_config_parses_and_validates() {
     std::fs::write(f.path(), include_str!("../../devacp.toml.example")).unwrap();
     let cfg = AppConfig::from_file(f.path()).unwrap();
     assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
     assert_eq!(cfg.keybindings, KeyBindings::default());
     assert_eq!(cfg.status_bar, StatusBarConfig::default());
     cfg.keybindings.validate().unwrap();
+
+    // Custom edit_preview_lines = 0 disables inline diff truncation.
+    let f2 = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f2.path(), "edit_preview_lines = 0\n").unwrap();
+    let cfg2 = AppConfig::from_file(f2.path()).unwrap();
+    assert_eq!(cfg2.edit_preview_lines, 0);
 }
 
 #[test]

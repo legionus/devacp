@@ -1244,3 +1244,116 @@ fn move_input_up_and_down_navigate_wrapped_rows_and_scroll_clamps() {
     app.insert_char('!');
     assert!(app.input_viewport.follow_cursor);
 }
+
+#[test]
+fn formats_large_repo_edit_write_patch_and_sandbox_outputs_cleanly() {
+    let long_body: String = (1..=20)
+        .map(|i| format!("                line_{i}();"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let old_text = format!("                prefix();\n{long_body}\n                suffix();");
+    let new_text = format!(
+        "                prefix();\n{}\n                added_call();\n                suffix();",
+        long_body.replace("line_1();", "line_1_updated();")
+    );
+    // Input JSON is > 512 chars with new_text/old_text before path alphabetically.
+    let raw_edit = serde_json::json!({
+        "new_text": new_text,
+        "old_text": old_text,
+        "path": "src/sandbox/mod.rs",
+    });
+    let formatted = format_tool_input_preview(Some("devacp-repo_repo_edit"), &raw_edit);
+    assert!(formatted.starts_with("path: src/sandbox/mod.rs (+2/-1)\n"), "{formatted}");
+    let parsed = parse_edit_preview("repo_edit", Some(&formatted), None).expect("parsed edit");
+    assert_eq!(parsed.target, "src/sandbox/mod.rs");
+    assert_eq!(parsed.stats.as_deref(), Some("(+2/-1)"));
+    // Common context lines and 16-space indentation are stripped.
+    assert_eq!(
+        parsed.lines,
+        vec![
+            DiffPreviewLine::Removed("line_1();".into()),
+            DiffPreviewLine::Added("line_1_updated();".into()),
+            DiffPreviewLine::Hunk("@@ ... (19 unchanged lines)".into()),
+            DiffPreviewLine::Added("added_call();".into()),
+        ]
+    );
+
+    // repo_write_file and repo_apply_patch.
+    let write_raw = serde_json::json!({
+        "path": "notes.txt",
+        "content": "alpha\nbeta",
+    });
+    let write_fmt = format_tool_input_preview(Some("repo_write_file"), &write_raw);
+    assert!(write_fmt.starts_with("path: notes.txt (+2 lines, 10 bytes)\n+ alpha\n+ beta"));
+
+    let patch_raw = serde_json::json!({
+        "patch": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n",
+    });
+    let patch_fmt = format_tool_input_preview(Some("repo_apply_patch"), &patch_raw);
+    let parsed_patch = parse_edit_preview("repo_apply_patch", Some(&patch_fmt), None).unwrap();
+    assert_eq!(parsed_patch.target, "src/lib.rs");
+    assert_eq!(parsed_patch.stats.as_deref(), Some("(+1/-1)"));
+
+    // parse_sandbox_output extracts metadata and streams without argv clutter.
+    let sb = parse_sandbox_output(
+        "job_id=job-1-f957aff6 | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=10.4s | exit_code=0 | timed_out=false | truncated=false\n\n[stdout]\nrunning 292 tests\ntest result: ok.\n\n[stderr]\nwarning: unused\n",
+    )
+    .expect("sandbox output");
+    assert_eq!(sb.job_id.as_deref(), Some("job-1-f957aff6"));
+    assert_eq!(sb.exit_code.as_deref(), Some("0"));
+    assert_eq!(sb.elapsed.as_deref(), Some("10.4s"));
+    assert!(!sb.timed_out);
+    assert!(!sb.truncated);
+    assert_eq!(sb.stdout_lines, vec!["running 292 tests", "test result: ok."]);
+    assert_eq!(sb.stderr_lines, vec!["warning: unused"]);
+
+    // Generic JSON fallback summarizes unknown tools cleanly.
+    assert_eq!(
+        format_tool_arg_summary("custom_fetch", Some(r#"{"url":"https://example.com","depth":2}"#))
+            .as_deref(),
+        Some("url=https://example.com depth=2")
+    );
+}
+
+#[test]
+fn recovers_legacy_truncated_repo_edit_json_from_saved_sessions() {
+    // 1. Truncated mid-`new_text` without `path`; target recovered from output_preview.
+    let legacy_truncated = r#"{"new_text":"                    let live = if self.spawn_watcher(&container_name) {\n                        SandboxLiveState::Active\n                    } else {\n                        SandboxLiveState::Error\n                    };..."#;
+    let parsed = parse_edit_preview(
+        "repo_edit",
+        Some(legacy_truncated),
+        Some("Wrote: src/sandbox/mod.rs | checkpoint #2"),
+    )
+    .expect("legacy truncated edit");
+    assert_eq!(parsed.target, "src/sandbox/mod.rs");
+    assert_eq!(parsed.stats, None);
+    assert_eq!(
+        parsed.lines,
+        vec![
+            DiffPreviewLine::Added("let live = if self.spawn_watcher(&container_name) {".into()),
+            DiffPreviewLine::Added("    SandboxLiveState::Active".into()),
+            DiffPreviewLine::Added("} else {".into()),
+            DiffPreviewLine::Added("    SandboxLiveState::Error".into()),
+            DiffPreviewLine::Added("};".into()),
+            DiffPreviewLine::Hunk("… (truncated in saved session)".into()),
+        ]
+    );
+
+    // 2. Complete `new_text` containing escaped `"old_text":`, followed by truncated `old_text`.
+    let legacy_two_fields = r#"{"new_text":"    let tag = \"old_text\": 1;\n    updated();\n","old_text":"    let tag = \"old_text\": 1;\n    orig();..."#;
+    let parsed2 = parse_edit_preview(
+        "repo_edit",
+        Some(legacy_two_fields),
+        Some("Wrote: src/foo.rs | checkpoint #3"),
+    )
+    .expect("two-field legacy edit");
+    assert_eq!(parsed2.target, "src/foo.rs");
+    assert_eq!(
+        parsed2.lines,
+        vec![
+            DiffPreviewLine::Removed("orig();".into()),
+            DiffPreviewLine::Added("updated();".into()),
+            DiffPreviewLine::Hunk("… (truncated in saved session)".into()),
+        ]
+    );
+}

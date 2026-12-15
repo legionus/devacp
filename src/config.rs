@@ -600,6 +600,10 @@ pub struct AppConfig {
     pub default_agent: String,
     #[serde(default)]
     pub message_format: MessageFormat,
+    /// Maximum inline diff/content lines rendered for `repo_edit`,
+    /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
+    #[serde(default = "default_edit_preview_lines")]
+    pub edit_preview_lines: usize,
     #[serde(default)]
     pub clipboard_command: Option<ClipboardCommand>,
     #[serde(default)]
@@ -637,6 +641,12 @@ pub struct AppConfig {
     pub refs: BTreeMap<String, RefRepoConfig>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
+}
+
+pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
+
+fn default_edit_preview_lines() -> usize {
+    DEFAULT_EDIT_PREVIEW_LINES
 }
 
 fn default_agent_name() -> String {
@@ -687,6 +697,7 @@ impl Default for AppConfig {
         Self {
             default_agent: default_agent_name(),
             message_format: MessageFormat::default(),
+            edit_preview_lines: DEFAULT_EDIT_PREVIEW_LINES,
             clipboard_command: None,
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),

@@ -70,6 +70,7 @@ pub struct TuiUiConfig {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub default_message_format: MessageFormat,
+    pub edit_preview_lines: usize,
     pub clipboard_command: Option<crate::config::ClipboardCommand>,
     pub interactive_shell: Option<String>,
     pub agents: BTreeMap<String, AgentPreset>,
@@ -304,6 +305,7 @@ pub async fn run_tui(
     initial_app.message_format = preset
         .message_format
         .unwrap_or(ui_cfg.default_message_format);
+    initial_app.edit_preview_lines = ui_cfg.edit_preview_lines;
     initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
     initial_app.available_sandboxes = sandbox_options_from_presets(&ui_cfg.sandboxes);
     initial_app.index.refresh(&store)?;

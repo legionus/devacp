@@ -348,9 +348,22 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
 
     // Reset the cache when render-affecting settings changed.
-    app.transcript_cache
-        .sync_key(width, app.show_thoughts, app.message_format, theme);
+    app.transcript_cache.sync_key(
+        width,
+        app.show_thoughts,
+        app.message_format,
+        app.edit_preview_lines,
+        theme,
+    );
     app.transcript_cache.sync_len(app.items.len());
+
+    let block_opts = BlockRenderOpts {
+        width,
+        theme,
+        show_thoughts: app.show_thoughts,
+        message_format: app.message_format,
+        edit_preview_lines: app.edit_preview_lines,
+    };
 
     // Pass A: ensure every item has a known line count (rendering missing
     // blocks), compute total_lines and the selected message's absolute line
@@ -361,13 +374,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     for idx in 0..app.items.len() {
         let item = &app.items[idx];
         if app.transcript_cache.count(idx).is_none() {
-            let block = render_item_block(
-                item,
-                width,
-                theme,
-                app.show_thoughts,
-                app.message_format,
-            );
+            let block = render_item_block(item, &block_opts);
             app.transcript_cache.store(idx, block);
         }
         let n = app.transcript_cache.count(idx).unwrap_or(0);
@@ -515,16 +522,30 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
 }
 
 
+struct BlockRenderOpts<'a> {
+    width: usize,
+    theme: &'a Theme,
+    show_thoughts: bool,
+    message_format: MessageFormat,
+    edit_preview_lines: usize,
+}
+
+struct ToolCallRenderArgs<'a> {
+    title: &'a str,
+    kind: Option<&'a str>,
+    status: &'a str,
+    input_preview: Option<&'a str>,
+    output_preview: Option<&'a str>,
+}
+
 /// Render a single `ChatItem` into a self-contained block of lines including
 /// its leading separator (if needed). Returns the block with msg_start/msg_end
 /// for selection highlighting.
-fn render_item_block(
-    item: &ChatItem,
-    width: usize,
-    theme: &Theme,
-    show_thoughts: bool,
-    message_format: MessageFormat,
-) -> CachedBlock {
+fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock {
+    let width = opts.width;
+    let theme = opts.theme;
+    let show_thoughts = opts.show_thoughts;
+    let message_format = opts.message_format;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut msg_start = 0usize;
     let mut msg_end = 0usize;
@@ -666,98 +687,18 @@ fn render_item_block(
             ..
         } => {
             msg_start = lines.len();
-            let (icon, color) = match status.as_str() {
-                "completed" => ("✓", theme.tool_completed.color()),
-                "failed" | "error" => ("✗", theme.tool_failed.color()),
-                "in_progress" => ("⚙", theme.tool_running.color()),
-                _ => ("⏳", theme.tool_running.color()),
-            };
-            let short_title = display_tool_title(title);
-            let kind_badge = kind
-                .as_deref()
-                .filter(|k| *k != "other")
-                .map(|k| format!(" [{k}]"))
-                .unwrap_or_default();
-            let arg_summary = format_tool_arg_summary(title, input_preview.as_deref());
-            let compact_readonly = status == "completed"
-                && is_compact_readonly_mcp_tool(title)
-                && (arg_summary.is_some() || input_preview.is_none());
-
-            if compact_readonly {
-                let icon_prefix = format!("{icon} ");
-                let mut header_spans = vec![
-                    Span::styled(
-                        icon_prefix.clone(),
-                        fg_style(color).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        short_title.to_string(),
-                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-                    ),
-                ];
-                if let Some(summary) = arg_summary {
-                    let used = display_width(&icon_prefix) + display_width(short_title) + 1;
-                    let avail = width.saturating_sub(used);
-                    if avail > 0 {
-                        header_spans.push(Span::styled(
-                            format!(" {}", truncate_chars(&summary, avail)),
-                            fg_style(theme.tool_input.color()),
-                        ));
-                    }
-                }
-                lines.push(gutter_line(Some(color), header_spans));
-                msg_end = lines.len();
-            } else {
-                let icon_prefix = format!("{icon} ");
-                let status_suffix = format!(" ({status})");
-                let mut header_spans = vec![
-                    Span::styled(
-                        icon_prefix.clone(),
-                        fg_style(color).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        short_title.to_string(),
-                        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(kind_badge.clone(), fg_style(theme.tool_input.color())),
-                    Span::styled(status_suffix.clone(), fg_style(color)),
-                ];
-                if (is_sandbox_exec_title(title) || is_sandbox_job_status_title(title))
-                    && let Some(elapsed) = extract_elapsed_label(output_preview.as_deref())
-                {
-                    let left_width = display_width(&icon_prefix)
-                        + display_width(short_title)
-                        + display_width(&kind_badge)
-                        + display_width(&status_suffix);
-                    append_right_aligned_span(&mut header_spans, left_width, width, elapsed, color);
-                }
-                lines.push(gutter_line(Some(color), header_spans));
-                if let Some(inp_line) = arg_summary.as_deref().or(input_preview.as_deref()) {
-                    let single = truncate_chars(&sanitize_single_line(inp_line), 200);
-                    for l in wrap_plain_lines(&single, width.saturating_sub(4)) {
-                        lines.push(gutter_line(
-                            Some(color),
-                            vec![Span::styled(
-                                format!("  in: {l}"),
-                                fg_style(theme.tool_input.color()),
-                            )],
-                        ));
-                    }
-                }
-                if let Some(out) = output_preview {
-                    let single = truncate_chars(&sanitize_single_line(out), 200);
-                    for l in wrap_plain_lines(&single, width.saturating_sub(4)) {
-                        lines.push(gutter_line(
-                            Some(color),
-                            vec![Span::styled(
-                                format!(" out: {l}"),
-                                fg_style(theme.tool_output.color()),
-                            )],
-                        ));
-                    }
-                }
-                msg_end = lines.len();
-            }
+            render_tool_call_block(
+                &mut lines,
+                ToolCallRenderArgs {
+                    title,
+                    kind: kind.as_deref(),
+                    status,
+                    input_preview: input_preview.as_deref(),
+                    output_preview: output_preview.as_deref(),
+                },
+                opts,
+            );
+            msg_end = lines.len();
         }
         ChatItem::PlanBlock(entries) => {
             let plan_gutter = theme.plan_gutter.color();
@@ -824,6 +765,552 @@ fn render_item_block(
         lines,
         msg_start,
         msg_end,
+    }
+}
+
+const MAX_SANDBOX_PREVIEW_LINES: usize = 6;
+const MAX_GENERIC_OUTPUT_LINES: usize = 4;
+
+fn tool_status_visuals(status: &str, theme: &Theme) -> (&'static str, Color) {
+    match status {
+        "completed" => ("✓", theme.tool_completed.color()),
+        "failed" | "error" => ("✗", theme.tool_failed.color()),
+        "in_progress" => ("⚙", theme.tool_running.color()),
+        _ => ("⏳", theme.tool_running.color()),
+    }
+}
+
+fn push_wrapped_prefixed(
+    lines: &mut Vec<Line<'static>>,
+    gutter: Color,
+    first_prefix: &str,
+    cont_prefix: &str,
+    text: &str,
+    style: Style,
+    wrap_w: usize,
+) {
+    let clean = sanitize_terminal_text(text);
+    let wrapped = wrap_plain_lines(&clean, wrap_w);
+    if wrapped.is_empty() {
+        lines.push(gutter_line(
+            Some(gutter),
+            vec![Span::styled(first_prefix.to_string(), style)],
+        ));
+        return;
+    }
+    for (idx, chunk) in wrapped.into_iter().enumerate() {
+        let prefix = if idx == 0 { first_prefix } else { cont_prefix };
+        lines.push(gutter_line(
+            Some(gutter),
+            vec![Span::styled(format!("{prefix}{chunk}"), style)],
+        ));
+    }
+}
+
+fn push_edit_stats_spans(spans: &mut Vec<Span<'static>>, stats: &str, theme: &Theme) {
+    let muted = fg_style(theme.system_text.color());
+    spans.push(Span::styled(" ".to_string(), muted));
+    if let Some(inner) = stats.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        let (counts, rest) = inner.split_once(", ").map_or((inner, None), |(c, r)| (c, Some(r)));
+        if let Some((plus, minus)) = counts.split_once('/')
+            && plus.starts_with('+')
+            && minus.starts_with('-')
+        {
+            spans.push(Span::styled("(", muted));
+            spans.push(Span::styled(
+                plus.to_string(),
+                fg_style(theme.tool_completed.color()),
+            ));
+            spans.push(Span::styled("/", muted));
+            spans.push(Span::styled(
+                minus.to_string(),
+                fg_style(theme.tool_failed.color()),
+            ));
+            if let Some(extra) = rest {
+                spans.push(Span::styled(format!(", {extra})"), muted));
+            } else {
+                spans.push(Span::styled(")", muted));
+            }
+            return;
+        }
+    }
+    spans.push(Span::styled(stats.to_string(), muted));
+}
+
+fn render_edit_tool_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    preview: &ParsedEditPreview,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let short_title = display_tool_title(tool.title);
+
+    let mut header_spans = vec![
+        Span::styled(
+            format!("{icon} "),
+            fg_style(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            short_title.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let target_avail = opts
+        .width
+        .saturating_sub(display_width(short_title) + 6)
+        .max(12);
+    header_spans.push(Span::styled(
+        format!(" {}", truncate_chars(&preview.target, target_avail)),
+        fg_style(theme.tool_input.color()),
+    ));
+    if let Some(stats) = preview.stats.as_deref() {
+        push_edit_stats_spans(&mut header_spans, stats, theme);
+    }
+    if tool.status != "completed" {
+        header_spans.push(Span::styled(format!(" ({})", tool.status), fg_style(color)));
+    }
+    lines.push(gutter_line(Some(color), header_spans));
+
+    let limit = if opts.edit_preview_lines == 0 {
+        usize::MAX
+    } else {
+        opts.edit_preview_lines
+    };
+    let wrap_w = opts.width.saturating_sub(4);
+    for dline in preview.lines.iter().take(limit) {
+        match dline {
+            DiffPreviewLine::Removed(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  - ",
+                "    ",
+                s,
+                fg_style(theme.tool_failed.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Added(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  + ",
+                "    ",
+                s,
+                fg_style(theme.tool_completed.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Hunk(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  ",
+                "  ",
+                s,
+                fg_style(theme.markdown_heading.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Context(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "    ",
+                "    ",
+                s,
+                fg_style(theme.tool_output.color()),
+                wrap_w,
+            ),
+        }
+    }
+    if preview.lines.len() > limit {
+        let hidden = preview.lines.len() - limit;
+        lines.push(gutter_line(
+            Some(color),
+            vec![Span::styled(
+                format!("  … (+{hidden} more lines)"),
+                fg_style(theme.system_text.color()),
+            )],
+        ));
+    }
+
+    if let Some(out) = tool.output_preview {
+        if tool.status == "completed" {
+            if let Some(footer) = compact_edit_output_footer(&preview.target, tool.status, out) {
+                push_wrapped_prefixed(
+                    lines,
+                    color,
+                    "  ",
+                    "  ",
+                    &footer,
+                    fg_style(theme.system_text.color()),
+                    opts.width.saturating_sub(2),
+                );
+            }
+        } else {
+            render_bounded_multiline_output(
+                lines,
+                out,
+                MultilineOutputOpts {
+                    gutter: color,
+                    first_prefix: "  ",
+                    max_lines: MAX_GENERIC_OUTPUT_LINES,
+                    text_style: fg_style(theme.tool_failed.color()),
+                    muted_color: opts.theme.system_text.color(),
+                    wrap_w: opts.width.saturating_sub(2),
+                },
+            );
+        }
+    }
+}
+
+fn push_sandbox_stream_tail(
+    lines: &mut Vec<Line<'static>>,
+    gutter: Color,
+    stream_lines: &[String],
+    max_lines: usize,
+    text_style: Style,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let wrap_w = opts.width.saturating_sub(4);
+    let slice = if stream_lines.len() > max_lines {
+        let keep = max_lines.saturating_sub(1).max(1);
+        let hidden = stream_lines.len() - keep;
+        lines.push(gutter_line(
+            Some(gutter),
+            vec![Span::styled(
+                format!("  … ({hidden} earlier lines hidden)"),
+                fg_style(opts.theme.system_text.color()),
+            )],
+        ));
+        &stream_lines[stream_lines.len() - keep..]
+    } else {
+        stream_lines
+    };
+    for line in slice {
+        push_wrapped_prefixed(lines, gutter, "    ", "    ", line, text_style, wrap_w);
+    }
+}
+
+fn render_sandbox_tool_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    kind_badge: &str,
+    arg_summary: Option<&str>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let short_title = display_tool_title(tool.title);
+    let icon_prefix = format!("{icon} ");
+    let status_suffix = format!(" ({})", tool.status);
+
+    let mut header_spans = vec![
+        Span::styled(
+            icon_prefix.clone(),
+            fg_style(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            short_title.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(kind_badge.to_string(), fg_style(theme.tool_input.color())),
+        Span::styled(status_suffix.clone(), fg_style(color)),
+    ];
+    if let Some(elapsed) = extract_elapsed_label(tool.output_preview) {
+        let left_width = display_width(&icon_prefix)
+            + display_width(short_title)
+            + display_width(kind_badge)
+            + display_width(&status_suffix);
+        append_right_aligned_span(&mut header_spans, left_width, opts.width, elapsed, color);
+    }
+    lines.push(gutter_line(Some(color), header_spans));
+
+    if let Some(cmd) = arg_summary.or(tool.input_preview) {
+        let single = sanitize_single_line(cmd);
+        push_wrapped_prefixed(
+            lines,
+            color,
+            "  $ ",
+            "    ",
+            &single,
+            fg_style(theme.tool_input.color()),
+            opts.width.saturating_sub(4),
+        );
+    }
+
+    let Some(out) = tool.output_preview else {
+        return;
+    };
+    let Some(parsed) = parse_sandbox_output(out) else {
+        render_bounded_multiline_output(
+            lines,
+            out,
+            MultilineOutputOpts {
+                gutter: color,
+                first_prefix: "  ",
+                max_lines: MAX_SANDBOX_PREVIEW_LINES,
+                text_style: fg_style(theme.tool_output.color()),
+                muted_color: theme.system_text.color(),
+                wrap_w: opts.width.saturating_sub(2),
+            },
+        );
+        return;
+    };
+
+    if let Some(err) = parsed.error.as_deref() {
+        push_wrapped_prefixed(
+            lines,
+            color,
+            "  error: ",
+            "         ",
+            err,
+            fg_style(theme.tool_failed.color()),
+            opts.width.saturating_sub(9),
+        );
+    }
+
+    let stderr_color =
+        if tool.status == "failed" || parsed.exit_code.as_deref().is_some_and(|c| c != "0") {
+            theme.tool_failed.color()
+        } else {
+            theme.tool_running.color()
+        };
+    match (
+        !parsed.stdout_lines.is_empty(),
+        !parsed.stderr_lines.is_empty(),
+    ) {
+        (true, false) => push_sandbox_stream_tail(
+            lines,
+            color,
+            &parsed.stdout_lines,
+            MAX_SANDBOX_PREVIEW_LINES,
+            fg_style(theme.tool_output.color()),
+            opts,
+        ),
+        (false, true) => push_sandbox_stream_tail(
+            lines,
+            color,
+            &parsed.stderr_lines,
+            MAX_SANDBOX_PREVIEW_LINES,
+            fg_style(stderr_color),
+            opts,
+        ),
+        (true, true) => {
+            push_sandbox_stream_tail(
+                lines,
+                color,
+                &parsed.stdout_lines,
+                MAX_SANDBOX_PREVIEW_LINES / 2,
+                fg_style(theme.tool_output.color()),
+                opts,
+            );
+            lines.push(gutter_line(
+                Some(color),
+                vec![Span::styled("  [stderr]", fg_style(stderr_color))],
+            ));
+            push_sandbox_stream_tail(
+                lines,
+                color,
+                &parsed.stderr_lines,
+                MAX_SANDBOX_PREVIEW_LINES / 2,
+                fg_style(stderr_color),
+                opts,
+            );
+        }
+        (false, false) => {}
+    }
+
+    // Muted metadata footer line below output.
+    let muted = fg_style(theme.system_text.color());
+    let mut meta_items: Vec<Span<'static>> = Vec::new();
+    if let Some(code) = parsed.exit_code.as_deref() {
+        let style = if code == "0" {
+            muted
+        } else {
+            fg_style(theme.tool_failed.color())
+        };
+        meta_items.push(Span::styled(format!("exit={code}"), style));
+    } else if let Some(st) = parsed.status.as_deref()
+        && st != "finished"
+    {
+        meta_items.push(Span::styled(format!("status={st}"), muted));
+    }
+    if parsed.timed_out {
+        meta_items.push(Span::styled(
+            "timed_out".to_string(),
+            fg_style(theme.tool_failed.color()),
+        ));
+    }
+    if parsed.truncated {
+        meta_items.push(Span::styled(
+            "truncated".to_string(),
+            fg_style(theme.tool_running.color()),
+        ));
+    }
+    if let Some(sb) = parsed.sandbox.as_deref() {
+        meta_items.push(Span::styled(format!("sandbox={sb}"), muted));
+    }
+    if let Some(el) = parsed.elapsed.as_deref() {
+        meta_items.push(Span::styled(el.to_string(), muted));
+    } else if let Some(to) = parsed.timeout.as_deref() {
+        meta_items.push(Span::styled(format!("timeout={to}"), muted));
+    }
+    if let Some(jid) = parsed.job_id.as_deref() {
+        meta_items.push(Span::styled(jid.to_string(), muted));
+    }
+
+    if !meta_items.is_empty() {
+        let mut footer_spans = vec![Span::styled("  ".to_string(), muted)];
+        for (i, sp) in meta_items.into_iter().enumerate() {
+            if i > 0 {
+                footer_spans.push(Span::styled(" · ".to_string(), muted));
+            }
+            footer_spans.push(sp);
+        }
+        lines.push(gutter_line(Some(color), footer_spans));
+    }
+}
+
+struct MultilineOutputOpts<'a> {
+    gutter: Color,
+    first_prefix: &'a str,
+    max_lines: usize,
+    text_style: Style,
+    muted_color: Color,
+    wrap_w: usize,
+}
+
+fn render_bounded_multiline_output(
+    lines: &mut Vec<Line<'static>>,
+    raw_output: &str,
+    opts: MultilineOutputOpts<'_>,
+) {
+    let mut raw_lines: Vec<&str> = raw_output.lines().collect();
+    while raw_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        raw_lines.pop();
+    }
+    if raw_lines.is_empty() {
+        return;
+    }
+    let cont_prefix = " ".repeat(opts.first_prefix.chars().count());
+    let shown = raw_lines.len().min(opts.max_lines);
+    for (idx, line) in raw_lines.iter().take(shown).enumerate() {
+        let pfx = if idx == 0 {
+            opts.first_prefix
+        } else {
+            &cont_prefix
+        };
+        push_wrapped_prefixed(
+            lines,
+            opts.gutter,
+            pfx,
+            &cont_prefix,
+            line,
+            opts.text_style,
+            opts.wrap_w,
+        );
+    }
+    if raw_lines.len() > opts.max_lines {
+        let hidden = raw_lines.len() - opts.max_lines;
+        lines.push(gutter_line(
+            Some(opts.gutter),
+            vec![Span::styled(
+                format!("  … (+{hidden} more lines)"),
+                fg_style(opts.muted_color),
+            )],
+        ));
+    }
+}
+
+fn render_tool_call_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: ToolCallRenderArgs<'_>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let short_title = display_tool_title(tool.title);
+    let kind_badge = tool
+        .kind
+        .filter(|k| *k != "other")
+        .map(|k| format!(" [{k}]"))
+        .unwrap_or_default();
+    let arg_summary = format_tool_arg_summary(tool.title, tool.input_preview);
+    let compact_readonly = tool.status == "completed"
+        && is_compact_readonly_mcp_tool(tool.title)
+        && (arg_summary.is_some() || tool.input_preview.is_none());
+
+    if compact_readonly {
+        let icon_prefix = format!("{icon} ");
+        let mut header_spans = vec![
+            Span::styled(
+                icon_prefix.clone(),
+                fg_style(color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                short_title.to_string(),
+                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(summary) = arg_summary {
+            let used = display_width(&icon_prefix) + display_width(short_title) + 1;
+            let avail = opts.width.saturating_sub(used);
+            if avail > 0 {
+                header_spans.push(Span::styled(
+                    format!(" {}", truncate_chars(&summary, avail)),
+                    fg_style(theme.tool_input.color()),
+                ));
+            }
+        }
+        lines.push(gutter_line(Some(color), header_spans));
+        return;
+    }
+
+    if let Some(preview) = parse_edit_preview(tool.title, tool.input_preview, tool.output_preview) {
+        render_edit_tool_block(lines, &tool, &preview, opts);
+        return;
+    }
+
+    if is_sandbox_exec_title(tool.title) || is_sandbox_job_status_title(tool.title) {
+        render_sandbox_tool_block(lines, &tool, &kind_badge, arg_summary.as_deref(), opts);
+        return;
+    }
+
+    let header_spans = vec![
+        Span::styled(
+            format!("{icon} "),
+            fg_style(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            short_title.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(kind_badge, fg_style(theme.tool_input.color())),
+        Span::styled(format!(" ({})", tool.status), fg_style(color)),
+    ];
+    lines.push(gutter_line(Some(color), header_spans));
+    if let Some(inp_line) = arg_summary.as_deref().or(tool.input_preview) {
+        let single = truncate_chars(&sanitize_single_line(inp_line), 240);
+        push_wrapped_prefixed(
+            lines,
+            color,
+            "  in: ",
+            "      ",
+            &single,
+            fg_style(theme.tool_input.color()),
+            opts.width.saturating_sub(6),
+        );
+    }
+    if let Some(out) = tool.output_preview {
+        render_bounded_multiline_output(
+            lines,
+            out,
+            MultilineOutputOpts {
+                gutter: color,
+                first_prefix: " out: ",
+                max_lines: MAX_GENERIC_OUTPUT_LINES,
+                text_style: fg_style(theme.tool_output.color()),
+                muted_color: theme.system_text.color(),
+                wrap_w: opts.width.saturating_sub(6),
+            },
+        );
     }
 }
 
