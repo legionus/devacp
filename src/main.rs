@@ -8,6 +8,7 @@ mod config;
 mod sandbox;
 mod io_util;
 mod keybindings;
+mod loop_guard;
 mod mcp;
 mod presets;
 mod refs;
