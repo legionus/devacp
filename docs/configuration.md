@@ -56,6 +56,7 @@ runtime = "podman"
 image = "ghcr.io/anomalyco/opencode:latest"
 command = "opencode" # optional if the image defines ENTRYPOINT (e.g. ["opencode"])
 args = ["acp"]
+login_args = ["auth", "login"] # optional interactive TTY command for `devacp login` / `t` in AuthDialog
 auth_dirs = [
   ".local/share/opencode",
   { path = ".config/opencode", read_only = true },
@@ -72,6 +73,18 @@ args = ["acp"]
 ```
 
 Security guards on agent presets:
+- Containerized (`podman`) agents default to `network = "host"` so the embedded
+  HTTP MCP server stays on loopback (`127.0.0.1`) and OAuth loopback callbacks
+  during ACP `authenticate` or interactive login reach the agent from the host
+  browser; set `network = "bridge"` explicitly in the preset if isolated
+  networking is desired.
+- Interactive terminal login: when a preset defines `login_args` (such as
+  `login_args = ["acp", "--login"]` for `agy` or `["auth", "login"]` for
+  `opencode`), run `devacp login --agent <name>` or press `t` in the TUI
+  authentication modal. For Podman presets, `login_args` runs inside
+  `podman run -it --rm --network <net>` with `auth_dirs` mounted `:rw` (even
+  entries marked `read_only = true`) and without mounting the repository, so
+  saved OAuth/API tokens persist in `auth_dirs` across container restarts.
 - Containerized (`podman`) and remote (`ssh`) agents isolate `repo.root` behind
   an empty `--tmpfs` (for Podman) and serve the repository strictly through the
   embedded Streamable HTTP MCP server (`Authorization: Bearer <token>` and

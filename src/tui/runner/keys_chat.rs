@@ -15,12 +15,13 @@ use crate::tui::app::{
 };
 use crate::tui::index::IndexMode;
 use crate::tui::markdown::extract_last_code_block;
+use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
     apply_model_selection, fork_session_and_attach, rebuild_acp_session_for_context, switch_mode,
 };
 use crate::tui::runner::events::{flush_unlogged_items, switch_agent_preset};
-use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager};
+use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
 use crate::tui::runner::terminal::TerminalExternalAction;
 use crate::tui::{clipboard, pipe};
 use crate::util::truncate_chars;
@@ -500,6 +501,33 @@ pub(crate) async fn handle_chat_key(
                     }
                     LocalCommandOutcome::SwitchAgent(target_name) => {
                         switch_agent_preset(&target_name, app, runtime_mgr, logger, env).await;
+                    }
+                    LocalCommandOutcome::Authenticate => {
+                        let has_terminal_login = runtime_mgr.has_terminal_login();
+                        if let RuntimeState::Ready(rt) = &runtime_mgr.state {
+                            if !rt.init.auth_methods.is_empty() || has_terminal_login {
+                                let methods = rt.init.auth_methods.clone();
+                                if app.session_id.is_empty() && runtime_mgr.pending_action.is_none()
+                                {
+                                    runtime_mgr.pending_action =
+                                        Some(PendingChatAction::NewSession {
+                                            parent_session_id: None,
+                                            replay_context: None,
+                                            title: String::new(),
+                                        });
+                                }
+                                app.open_auth_dialog(&methods, has_terminal_login, None);
+                            } else {
+                                app.items.push(ChatItem::SystemNotice(
+                                    "Active ACP agent does not advertise any authentication methods."
+                                        .to_string(),
+                                ));
+                            }
+                        } else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "ACP agent is not connected.".to_string(),
+                            ));
+                        }
                     }
                     LocalCommandOutcome::CopyLast { code_only } => {
                         let last_reply = app.items.iter().rev().find_map(|item| match item {

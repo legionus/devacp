@@ -217,6 +217,28 @@ enum Commands {
     Check {
         #[command(flatten)]
         common: CommonAgentArgs,
+
+        /// Run ACP authenticate before creating a session (optional method ID; defaults to first advertised method)
+        #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "METHOD_ID")]
+        authenticate: Option<String>,
+    },
+    /// Run an agent preset's interactive terminal login command (configured via `login_args`)
+    Login {
+        /// ACP agent preset name from config (default: default_agent)
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
+
+        /// Explicit path to devacp TOML config file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+
+        /// Extra directory with agent preset TOML files (highest precedence; overrides DEVACP_CONFIG_AGENTS_DIR)
+        #[arg(long, value_name = "PATH")]
+        agents_dir: Option<PathBuf>,
+
+        /// Optional repository path for project-local config discovery
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
     },
     /// List saved devacp sessions (or export a session to JSONL)
     Sessions {
@@ -444,9 +466,26 @@ async fn main() -> Result<()> {
             };
             mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await
         }
-        Some(Commands::Check { common }) => {
+        Some(Commands::Check {
+            common,
+            authenticate,
+        }) => {
             init_logging(None, false)?;
-            run_check(common).await
+            run_check(common, authenticate.as_deref()).await
+        }
+        Some(Commands::Login {
+            agent,
+            config,
+            agents_dir,
+            repo,
+        }) => {
+            init_logging(None, false)?;
+            run_login(
+                agent.as_deref(),
+                config.as_deref(),
+                resolve_override_dir(&agents_dir, "DEVACP_CONFIG_AGENTS_DIR").as_deref(),
+                repo.as_deref(),
+            )
         }
         Some(Commands::Sessions {
             repo,
@@ -583,7 +622,25 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
     Ok(())
 }
 
-async fn run_check(common: CommonAgentArgs) -> Result<()> {
+fn run_login(
+    agent: Option<&str>,
+    config: Option<&std::path::Path>,
+    agents_dir: Option<&std::path::Path>,
+    repo: Option<&std::path::Path>,
+) -> Result<()> {
+    let cfg = AppConfig::load_with_presets(config, repo, agents_dir, None, None)?;
+    let (agent_label, preset) = cfg.resolve_agent(agent, None)?;
+    let ok = acp::launcher::run_agent_login_blocking(&agent_label, &preset)?;
+    if !ok {
+        return Err(anyhow!(
+            "Agent login for '{}' exited with a non-zero status",
+            agent_label
+        ));
+    }
+    Ok(())
+}
+
+async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Result<()> {
     let cfg = AppConfig::load_with_presets(
         common.config.as_deref(),
         common.repo.as_deref(),
@@ -683,12 +740,16 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
 
     let stderr_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let stderr_collector = Arc::clone(&stderr_lines);
+    let stream_stderr = authenticate.is_some();
     let stderr_task = tokio::spawn(async move {
         const MAX_STDERR_LINES: usize = 50;
         while let Some(ev) = rx.recv().await {
             if let AcpEvent::StderrLine(line) = ev {
                 let clean = sanitize::sanitize_single_line(&line);
                 if !clean.is_empty() {
+                    if stream_stderr {
+                        eprintln!("[agent] {clean}");
+                    }
                     let mut buf = stderr_collector.lock().await;
                     if buf.len() < MAX_STDERR_LINES {
                         buf.push(clean);
@@ -717,16 +778,74 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         init.protocol_version
     );
 
+    if !init.auth_methods.is_empty() {
+        let method_ids: Vec<String> = init
+            .auth_methods
+            .iter()
+            .map(|m| sanitize::sanitize_single_line(&m.id))
+            .collect();
+        println!("Auth methods    : [{}]", method_ids.join(", "));
+    }
+
     match &attached.endpoint_url {
         Some(url) => println!("Embedded MCP    : {} ({})", attached.label, url),
         None => println!("Embedded MCP    : {}", attached.label),
+    }
+
+    if let Some(req_method) = authenticate {
+        let method_id = if !req_method.trim().is_empty() {
+            Ok(req_method.trim().to_string())
+        } else {
+            init.auth_methods
+                .first()
+                .map(|m| m.id.clone())
+                .ok_or_else(|| anyhow!("ACP agent did not advertise any authMethods"))
+        };
+        let auth_res = match method_id {
+            Ok(mid) => {
+                println!(
+                    "Authenticating  : {} ...",
+                    sanitize::sanitize_single_line(&mid)
+                );
+                tokio::select! {
+                    res = client.authenticate(mid) => res,
+                    _ = wait_shutdown_signal() => {
+                        Err(anyhow!("Interrupted by signal during ACP authenticate"))
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(err) = auth_res {
+            let err = report_check_error(err, &stderr_lines).await;
+            client.shutdown().await;
+            if let Some(srv) = attached.server {
+                srv.shutdown().await;
+            }
+            stderr_task.abort();
+            return Err(err);
+        }
+        println!("Authenticated   : ok");
     }
 
     let sess = tokio::select! {
         res = client.session_new(&repo_ctx, attached.servers) => match res {
             Ok(s) => s,
             Err(err) => {
+                let needs_auth_hint = authenticate.is_none()
+                    && acp::protocol::is_auth_required_error(&err);
                 let err = report_check_error(err, &stderr_lines).await;
+                if needs_auth_hint {
+                    if !preset.login_args.is_empty() {
+                        eprintln!(
+                            "Hint: run 'devacp login --agent {agent_label}' (or open the TUI) to authenticate."
+                        );
+                    } else {
+                        eprintln!(
+                            "Hint: run 'devacp check --authenticate' or open the TUI to authenticate via ACP."
+                        );
+                    }
+                }
                 client.shutdown().await;
                 if let Some(srv) = attached.server {
                     srv.shutdown().await;

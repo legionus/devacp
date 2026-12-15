@@ -759,12 +759,17 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                     ),
                     fg_style(theme.status_bar_ctx.color()),
                 )
+            } else if ctx.usage_used > 0 {
+                (
+                    format!("ctx:{}", format_compact_tokens(ctx.usage_used)),
+                    fg_style(theme.status_bar_ctx.color()),
+                )
             } else {
                 (String::new(), Style::default())
             }
         }
         StatusVar::CtxUsed => {
-            if ctx.usage_size > 0 {
+            if ctx.usage_size > 0 || ctx.usage_used > 0 {
                 (
                     format_compact_tokens(ctx.usage_used),
                     fg_style(theme.status_bar_ctx.color()),

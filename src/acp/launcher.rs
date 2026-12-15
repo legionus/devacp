@@ -5,10 +5,19 @@
 use crate::config::{AgentPreset, AgentRuntime};
 use crate::sandbox::ssh::posix_shell_quote;
 use crate::validate::validate_host_bind_path;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+/// Default Podman network mode for containerized ACP agents (`host` allows
+/// loopback HTTP MCP on `127.0.0.1` and OAuth loopback callbacks during
+/// `authenticate` with the host browser).
+pub(crate) const DEFAULT_PODMAN_AGENT_NETWORK: &str = "host";
+
+pub(crate) fn effective_podman_network(network: Option<&str>) -> &str {
+    network.unwrap_or(DEFAULT_PODMAN_AGENT_NETWORK)
+}
 
 /// Resolved OS process specification for spawning an ACP agent.
 #[derive(Debug, Clone)]
@@ -18,6 +27,12 @@ pub struct AgentLaunchSpec {
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
     pub podman_container_name: Option<String>,
+}
+
+pub(crate) fn home_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Build an `AgentLaunchSpec` for `preset` targeting `repo_root`.
@@ -40,13 +55,129 @@ pub fn build_agent_launch_spec(
             podman_container_name: None,
         }),
         AgentRuntime::Podman => {
-            let home_dir = std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from);
+            let home_dir = home_dir_from_env();
             build_podman_launch_spec(agent_label, preset, repo_root, home_dir.as_deref())
         }
         AgentRuntime::Ssh => build_ssh_launch_spec(preset, repo_root, ssh_mcp_forward_port),
     }
+}
+
+/// Ensure all configured `auth_dirs` host paths exist before running interactive
+/// Podman login (so `podman -v ...:rw` does not fail on first login).
+pub fn ensure_podman_auth_dirs_exist(preset: &AgentPreset) -> Result<()> {
+    if preset.runtime != AgentRuntime::Podman || preset.auth_dirs.is_empty() {
+        return Ok(());
+    }
+    let home = home_dir_from_env().ok_or_else(|| {
+        anyhow!("HOME environment variable is required to mount agent auth_dirs")
+    })?;
+    validate_host_bind_path(&home, "HOME directory")?;
+    for mount in &preset.auth_dirs {
+        let host_dir = home.join(&mount.path);
+        validate_host_bind_path(&host_dir, "agent auth_dirs host path")?;
+        if !host_dir.exists() {
+            std::fs::create_dir_all(&host_dir).with_context(|| {
+                format!(
+                    "Failed to create agent auth directory '{}'",
+                    host_dir.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Build an interactive login `AgentLaunchSpec` using `preset.login_args`.
+pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result<AgentLaunchSpec> {
+    if preset.login_args.is_empty() {
+        return Err(anyhow!(
+            "Agent '{agent_label}' does not configure 'login_args' in its preset"
+        ));
+    }
+    match preset.runtime {
+        AgentRuntime::Host => Ok(AgentLaunchSpec {
+            program: preset.command.clone(),
+            args: preset.login_args.clone(),
+            env: preset.env.clone(),
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            podman_container_name: None,
+        }),
+        AgentRuntime::Podman => {
+            let home_dir = home_dir_from_env();
+            build_podman_login_spec(agent_label, preset, home_dir.as_deref())
+        }
+        AgentRuntime::Ssh => build_ssh_login_spec(preset),
+    }
+}
+
+/// Execute `preset.login_args` interactively inheriting stdio, returning whether
+/// the login command exited with status `0`.
+pub fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) -> Result<bool> {
+    ensure_podman_auth_dirs_exist(preset)?;
+    let spec = build_agent_login_spec(agent_label, preset)?;
+    let status = std::process::Command::new(&spec.program)
+        .args(&spec.args)
+        .envs(&spec.env)
+        .current_dir(&spec.cwd)
+        .status()
+        .with_context(|| format!("Failed to launch login command '{}'", spec.program))?;
+    Ok(status.success())
+}
+
+fn append_podman_auth_dirs(
+    args: &mut Vec<String>,
+    preset: &AgentPreset,
+    home_dir: Option<&Path>,
+    force_rw: bool,
+) -> Result<()> {
+    if preset.auth_dirs.is_empty() {
+        return Ok(());
+    }
+    let home = home_dir.ok_or_else(|| {
+        anyhow!("HOME environment variable is required to mount agent auth_dirs")
+    })?;
+    validate_host_bind_path(home, "HOME directory")?;
+    args.push("-e".to_string());
+    args.push(format!("HOME={}", home.display()));
+
+    for mount in &preset.auth_dirs {
+        let host_dir = home.join(&mount.path);
+        validate_host_bind_path(&host_dir, "agent auth_dirs host path")?;
+        let mode = if !force_rw && mount.read_only { "ro" } else { "rw" };
+        args.push("-v".to_string());
+        args.push(format!(
+            "{}:{}:{mode}",
+            host_dir.display(),
+            host_dir.display()
+        ));
+    }
+    Ok(())
+}
+
+fn append_podman_env_and_image_args(
+    args: &mut Vec<String>,
+    preset: &AgentPreset,
+    image: &str,
+    run_args: &[String],
+) {
+    let mut env_pairs: Vec<(&String, &String)> = preset.env.iter().collect();
+    env_pairs.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in env_pairs {
+        args.push("-e".to_string());
+        args.push(format!("{k}={v}"));
+    }
+
+    if !preset.command.trim().is_empty() {
+        // Override any image ENTRYPOINT (e.g. `ENTRYPOINT ["opencode"]`) so
+        // passing `<command> <args...>` does not duplicate the binary name.
+        args.push("--entrypoint".to_string());
+        args.push(String::new());
+        args.push(image.to_string());
+        args.push(preset.command.clone());
+    } else {
+        args.push(image.to_string());
+    }
+    args.extend(run_args.iter().cloned());
 }
 
 pub(crate) fn build_podman_launch_spec(
@@ -75,52 +206,12 @@ pub(crate) fn build_podman_launch_spec(
             "{}:rw,noexec,nosuid,size=16m,mode=1777",
             repo_root.display()
         ),
+        "--network".to_string(),
+        effective_podman_network(preset.network.as_deref()).to_string(),
     ];
 
-    if let Some(net) = preset.network.as_deref() {
-        args.push("--network".to_string());
-        args.push(net.to_string());
-    }
-
-    if !preset.auth_dirs.is_empty() {
-        let home = home_dir.ok_or_else(|| {
-            anyhow!("HOME environment variable is required to mount agent auth_dirs")
-        })?;
-        validate_host_bind_path(home, "HOME directory")?;
-        args.push("-e".to_string());
-        args.push(format!("HOME={}", home.display()));
-
-        for mount in &preset.auth_dirs {
-            let host_dir = home.join(&mount.path);
-            validate_host_bind_path(&host_dir, "agent auth_dirs host path")?;
-            let mode = if mount.read_only { "ro" } else { "rw" };
-            args.push("-v".to_string());
-            args.push(format!(
-                "{}:{}:{mode}",
-                host_dir.display(),
-                host_dir.display()
-            ));
-        }
-    }
-
-    let mut env_pairs: Vec<(&String, &String)> = preset.env.iter().collect();
-    env_pairs.sort_by(|a, b| a.0.cmp(b.0));
-    for (k, v) in env_pairs {
-        args.push("-e".to_string());
-        args.push(format!("{k}={v}"));
-    }
-
-    if !preset.command.trim().is_empty() {
-        // Override any image ENTRYPOINT (e.g. `ENTRYPOINT ["opencode"]`) so
-        // passing `<command> <args...>` does not duplicate the binary name.
-        args.push("--entrypoint".to_string());
-        args.push(String::new());
-        args.push(image.to_string());
-        args.push(preset.command.clone());
-    } else {
-        args.push(image.to_string());
-    }
-    args.extend(preset.args.iter().cloned());
+    append_podman_auth_dirs(&mut args, preset, home_dir, false)?;
+    append_podman_env_and_image_args(&mut args, preset, image, &preset.args);
 
     Ok(AgentLaunchSpec {
         program: "podman".to_string(),
@@ -129,6 +220,64 @@ pub(crate) fn build_podman_launch_spec(
         cwd: repo_root.to_path_buf(),
         podman_container_name: Some(container_name),
     })
+}
+
+pub(crate) fn build_podman_login_spec(
+    agent_label: &str,
+    preset: &AgentPreset,
+    home_dir: Option<&Path>,
+) -> Result<AgentLaunchSpec> {
+    let image = preset
+        .image
+        .as_deref()
+        .ok_or_else(|| anyhow!("Podman agent '{agent_label}' requires an image"))?;
+
+    let container_name = format!("devacp-login-{}", Uuid::new_v4());
+    let mut args = vec![
+        "run".to_string(),
+        "-it".to_string(),
+        "--rm".to_string(),
+        "--init".to_string(),
+        "--name".to_string(),
+        container_name,
+        "--network".to_string(),
+        effective_podman_network(preset.network.as_deref()).to_string(),
+    ];
+
+    // Mount all auth_dirs `:rw` during interactive login so credentials persist
+    // even if normal ACP runs mount some paths `:ro`.
+    append_podman_auth_dirs(&mut args, preset, home_dir, true)?;
+    append_podman_env_and_image_args(&mut args, preset, image, &preset.login_args);
+
+    Ok(AgentLaunchSpec {
+        program: "podman".to_string(),
+        args,
+        env: HashMap::new(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+        podman_container_name: None,
+    })
+}
+
+fn format_ssh_remote_command(
+    env: &HashMap<String, String>,
+    command: &str,
+    run_args: &[String],
+) -> String {
+    let mut remote_parts: Vec<String> = Vec::new();
+    if !env.is_empty() {
+        let mut env_pairs: Vec<(&String, &String)> = env.iter().collect();
+        env_pairs.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in env_pairs {
+            remote_parts.push(format!("export {k}={}", posix_shell_quote(v)));
+        }
+    }
+    let mut cmd_words = Vec::with_capacity(1 + run_args.len());
+    cmd_words.push(posix_shell_quote(command));
+    for arg in run_args {
+        cmd_words.push(posix_shell_quote(arg));
+    }
+    remote_parts.push(format!("exec {}", cmd_words.join(" ")));
+    remote_parts.join(" && ")
 }
 
 pub(crate) fn build_ssh_launch_spec(
@@ -150,30 +299,41 @@ pub(crate) fn build_ssh_launch_spec(
         args.push(format!("127.0.0.1:{port}:127.0.0.1:{port}"));
     }
 
-    let mut remote_parts: Vec<String> = Vec::new();
-    if !preset.env.is_empty() {
-        let mut env_pairs: Vec<(&String, &String)> = preset.env.iter().collect();
-        env_pairs.sort_by(|a, b| a.0.cmp(b.0));
-        for (k, v) in env_pairs {
-            remote_parts.push(format!("export {k}={}", posix_shell_quote(v)));
-        }
-    }
-    let mut cmd_words = Vec::with_capacity(1 + preset.args.len());
-    cmd_words.push(posix_shell_quote(&preset.command));
-    for arg in &preset.args {
-        cmd_words.push(posix_shell_quote(arg));
-    }
-    remote_parts.push(format!("exec {}", cmd_words.join(" ")));
-
     args.push("--".to_string());
     args.push(host.to_string());
-    args.push(remote_parts.join(" && "));
+    args.push(format_ssh_remote_command(
+        &preset.env,
+        &preset.command,
+        &preset.args,
+    ));
 
     Ok(AgentLaunchSpec {
         program: "ssh".to_string(),
         args,
         env: HashMap::new(),
         cwd: repo_root.to_path_buf(),
+        podman_container_name: None,
+    })
+}
+
+pub(crate) fn build_ssh_login_spec(preset: &AgentPreset) -> Result<AgentLaunchSpec> {
+    let host = preset
+        .host
+        .as_deref()
+        .ok_or_else(|| anyhow!("SSH agent requires a host"))?;
+
+    let args = vec![
+        "-t".to_string(),
+        "--".to_string(),
+        host.to_string(),
+        format_ssh_remote_command(&preset.env, &preset.command, &preset.login_args),
+    ];
+
+    Ok(AgentLaunchSpec {
+        program: "ssh".to_string(),
+        args,
+        env: HashMap::new(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         podman_container_name: None,
     })
 }

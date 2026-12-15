@@ -76,6 +76,7 @@ fn evaluates_conditionals_negation_nesting_and_escapes() {
     assert_eq!(right, "F1");
 
     ctx.is_generating = true;
+    ctx.usage_used = 0;
     ctx.usage_size = 0;
     ctx.mcp_calls = Some(0);
     let sections2 = fmt.render_sections(&ctx, &Theme::default());
@@ -225,4 +226,21 @@ fn parses_and_renders_index_status_bar_format() {
             "expected error for invalid index format {bad:?}"
         );
     }
+}
+
+#[test]
+fn renders_used_tokens_even_when_context_size_is_unknown() {
+    let mut ctx = sample_ctx();
+    ctx.usage_used = 9_300;
+    ctx.usage_size = 0;
+
+    let fmt = ChatStatusBarFormat::parse(
+        "#{ctx}|#{ctx_used}|#{ctx_size}|#{ctx_pct}|#{?ctx,yes,no}",
+    )
+    .unwrap();
+    let rendered: String = fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(rendered, "ctx:9.3k|9.3k|||yes");
 }

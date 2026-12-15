@@ -13,6 +13,10 @@ fn parses_real_agy_initialize_and_session_new() {
     let init: InitializeResult = serde_json::from_str(init_json).unwrap();
     assert_eq!(init.protocol_version, 1);
     assert_eq!(init.agent_info.unwrap().name, "Antigravity ACP Server");
+    assert_eq!(init.auth_methods.len(), 1);
+    assert_eq!(init.auth_methods[0].id, "oauth-personal");
+    assert_eq!(init.auth_methods[0].name, "Log in with Google");
+    assert_eq!(init.auth_methods[0].description.as_deref(), Some("Log in"));
 
     let sess_json = r#"{
         "sessionId": "abc-123",
@@ -58,8 +62,8 @@ fn parses_session_updates_and_permission_request() {
     });
     match SessionUpdate::parse(&usage) {
         SessionUpdate::UsageUpdate { used, size } => {
-            assert_eq!(used, 9299);
-            assert_eq!(size, 1048576);
+            assert_eq!(used, Some(9299));
+            assert_eq!(size, Some(1048576));
         }
         other => panic!("Unexpected update: {other:?}"),
     }
@@ -195,4 +199,132 @@ fn detects_load_session_and_session_delete_capabilities() {
     .unwrap();
     assert!(!disabled_delete.supports_load_session());
     assert!(!disabled_delete.supports_session_delete());
+}
+
+#[test]
+fn parses_tolerant_usage_updates_and_prompt_result_usage() {
+    // Float values, missing fields, and invalid/negative numbers
+    let float_usage = serde_json::json!({
+        "sessionUpdate": "usage_update",
+        "used": 14388.0,
+        "size": 65536.0
+    });
+    match SessionUpdate::parse(&float_usage) {
+        SessionUpdate::UsageUpdate { used, size } => {
+            assert_eq!(used, Some(14388));
+            assert_eq!(size, Some(65536));
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    let partial_usage = serde_json::json!({
+        "sessionUpdate": "usage_update",
+        "used": 2048
+    });
+    match SessionUpdate::parse(&partial_usage) {
+        SessionUpdate::UsageUpdate { used, size } => {
+            assert_eq!(used, Some(2048));
+            assert_eq!(size, None);
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    let invalid_usage = serde_json::json!({
+        "sessionUpdate": "usage_update",
+        "used": -5,
+        "size": "unknown"
+    });
+    match SessionUpdate::parse(&invalid_usage) {
+        SessionUpdate::UsageUpdate { used, size } => {
+            assert_eq!(used, None);
+            assert_eq!(size, None);
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    // PromptResult with totalTokens
+    let with_total: SessionPromptResult = serde_json::from_str(
+        r#"{
+            "stopReason": "end_turn",
+            "usage": {
+                "totalTokens": 53000,
+                "inputTokens": 35000,
+                "outputTokens": 2000,
+                "cachedReadTokens": 15000,
+                "thoughtTokens": 1000
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        with_total
+            .usage
+            .as_ref()
+            .and_then(PromptUsage::fallback_used_tokens),
+        Some(53000)
+    );
+
+    // PromptResult without totalTokens sums components tolerating floats and nulls
+    let without_total: SessionPromptResult = serde_json::from_str(
+        r#"{
+            "stopReason": "end_turn",
+            "usage": {
+                "totalTokens": null,
+                "inputTokens": 1000.0,
+                "cachedReadTokens": 500,
+                "cachedWriteTokens": 200,
+                "outputTokens": 300,
+                "thoughtTokens": -1
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        without_total
+            .usage
+            .as_ref()
+            .and_then(PromptUsage::fallback_used_tokens),
+        Some(2000)
+    );
+
+    // PromptResult without usage stays backwards-compatible
+    let legacy: SessionPromptResult =
+        serde_json::from_str(r#"{"stopReason": "end_turn"}"#).unwrap();
+    assert_eq!(legacy.stop_reason, "end_turn");
+    assert!(legacy.usage.is_none());
+}
+
+#[test]
+fn parses_auth_methods_serializes_authenticate_and_detects_auth_required() {
+    let method: AuthMethod = serde_json::from_str(
+        r#"{"methodId": "api_key", "name": "API Key"}"#,
+    )
+    .unwrap();
+    assert_eq!(method.id, "api_key");
+    assert_eq!(method.name, "API Key");
+    assert_eq!(method.description, None);
+
+    let req = serde_json::to_value(AuthenticateParams {
+        method_id: "oauth-personal".into(),
+    })
+    .unwrap();
+    assert_eq!(req, serde_json::json!({"methodId": "oauth-personal"}));
+
+    let auth_err = anyhow::Error::new(AcpRpcError {
+        method: "session/new".into(),
+        error: JsonRpcError {
+            code: -32000,
+            message: "Authentication required".into(),
+        },
+    });
+    assert!(is_auth_required_error(&auth_err));
+
+    let other_err = anyhow::Error::new(AcpRpcError {
+        method: "session/new".into(),
+        error: JsonRpcError {
+            code: -32000,
+            message: "ACP agent closed connection".into(),
+        },
+    });
+    assert!(!is_auth_required_error(&other_err));
 }

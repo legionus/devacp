@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec};
+use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec, effective_podman_network};
 use crate::acp::protocol::{
-    ClientCapabilities, ClientInfo, FsCapabilities, InitializeParams, InitializeResult,
-    JsonRpcError, McpHttpHeader, McpServerConfig, McpServerHttp, McpServerStdio,
-    PermissionOutcome, PermissionRequest, PermissionRequestParams, PromptContentBlock,
-    SessionCancelParams, SessionDeleteParams, SessionLoadParams, SessionNewParams,
-    SessionNewResult, SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams,
-    SessionSetModeParams, SessionUpdate,
+    AcpRpcError, AuthenticateParams, ClientCapabilities, ClientInfo, FsCapabilities,
+    InitializeParams, InitializeResult, JsonRpcError, McpHttpHeader, McpServerConfig, McpServerHttp,
+    McpServerStdio, PermissionOutcome, PermissionRequest, PermissionRequestParams,
+    PromptContentBlock, SessionCancelParams, SessionDeleteParams, SessionLoadParams,
+    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
+    SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
 };
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
@@ -33,12 +33,22 @@ type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Val
 
 #[derive(Debug)]
 pub enum AcpEvent {
-    SessionUpdate(SessionUpdate),
+    SessionUpdate {
+        session_id: Option<String>,
+        update: SessionUpdate,
+    },
     PermissionRequest {
         req: PermissionRequest,
         reply: oneshot::Sender<PermissionOutcome>,
     },
-    PromptFinished(Result<SessionPromptResult, String>),
+    PromptFinished {
+        session_id: String,
+        result: Result<SessionPromptResult, String>,
+    },
+    AuthFinished {
+        method_id: String,
+        result: Result<(), String>,
+    },
     StderrLine(String),
     AgentExited,
 }
@@ -216,9 +226,32 @@ impl AcpClient {
                                     &stdout_writer_tx,
                                 );
                             } else if method == "session/update" {
-                                if let Some(update_val) = params.get("update") {
+                                let session_id = params
+                                    .get("sessionId")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                let update_val = params
+                                    .get("update")
+                                    .or_else(|| params.get("sessionUpdate").map(|_| &params));
+                                if let Some(update_val) = update_val {
                                     let parsed = SessionUpdate::parse(update_val);
-                                    let _ = stdout_event_tx.send(AcpEvent::SessionUpdate(parsed));
+                                    if matches!(parsed, SessionUpdate::UsageUpdate { .. }) {
+                                        tracing::debug!(
+                                            "ACP usage_update (session={:?}): {}",
+                                            session_id,
+                                            update_val
+                                        );
+                                    } else if matches!(parsed, SessionUpdate::Unknown) {
+                                        tracing::debug!(
+                                            "ACP unknown session/update (session={:?}): {:?}",
+                                            session_id,
+                                            update_val.get("sessionUpdate")
+                                        );
+                                    }
+                                    let _ = stdout_event_tx.send(AcpEvent::SessionUpdate {
+                                        session_id,
+                                        update: parsed,
+                                    });
                                 }
                             } else {
                                 tracing::debug!("ACP notification '{}': {}", method, params);
@@ -337,13 +370,25 @@ impl AcpClient {
     pub fn prompt_async(self: &Arc<Self>, session_id: String, text: String) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
+            let sid_for_event = session_id.clone();
             let params = SessionPromptParams {
                 session_id,
                 prompt: vec![PromptContentBlock::text(text)],
             };
             let res: Result<SessionPromptResult> = this.request("session/prompt", params).await;
+            if let Ok(ref r) = res {
+                tracing::debug!(
+                    "ACP session/prompt finished (session={}): stop_reason={}, usage={:?}",
+                    sid_for_event,
+                    r.stop_reason,
+                    r.usage
+                );
+            }
             let mapped = res.map_err(|e| e.to_string());
-            let _ = this.event_tx.send(AcpEvent::PromptFinished(mapped));
+            let _ = this.event_tx.send(AcpEvent::PromptFinished {
+                session_id: sid_for_event,
+                result: mapped,
+            });
         });
     }
 
@@ -381,6 +426,29 @@ impl AcpClient {
         .await
     }
 
+    pub async fn authenticate(&self, method_id: String) -> Result<()> {
+        let _: Value = self
+            .request("authenticate", AuthenticateParams { method_id })
+            .await?;
+        Ok(())
+    }
+
+    pub fn authenticate_async(self: &Arc<Self>, method_id: String) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let res = this.authenticate(method_id.clone()).await;
+            match &res {
+                Ok(()) => tracing::debug!("ACP authenticate succeeded (method={})", method_id),
+                Err(e) => tracing::debug!("ACP authenticate failed (method={}): {}", method_id, e),
+            }
+            let mapped = res.map_err(|e| e.to_string());
+            let _ = this.event_tx.send(AcpEvent::AuthFinished {
+                method_id,
+                result: mapped,
+            });
+        });
+    }
+
     pub async fn shutdown(&self) {
         let mut child = self.child.lock().await;
         let _ = child.kill().await;
@@ -412,7 +480,12 @@ impl AcpClient {
         let resp = rx
             .await
             .map_err(|_| anyhow!("ACP agent disconnected while waiting for '{}'", method))?;
-        let val = resp.map_err(|e| anyhow!("{method} failed: {e}"))?;
+        let val = resp.map_err(|e| {
+            anyhow::Error::new(AcpRpcError {
+                method: method.to_string(),
+                error: e,
+            })
+        })?;
         let decoded = serde_json::from_value::<R>(val)
             .with_context(|| format!("Failed to decode response for '{method}'"))?;
         Ok(decoded)
@@ -522,7 +595,7 @@ fn podman_http_bind_and_advertise<'a>(
     mcp_bind: &'a str,
     mcp_advertise_url: Option<&'a str>,
 ) -> (&'a str, Option<&'a str>) {
-    if network == Some("host") {
+    if effective_podman_network(network) == "host" {
         return (mcp_bind, mcp_advertise_url);
     }
     let bind = if mcp_bind == "127.0.0.1:0" && mcp_advertise_url.is_none() {
@@ -551,7 +624,7 @@ fn is_loopback_http_url(url: &str) -> bool {
 }
 
 fn http_server_compatible_for_podman(srv: &EmbeddedHttpMcp, network: Option<&str>) -> bool {
-    if network == Some("host") {
+    if effective_podman_network(network) == "host" {
         !srv.url.contains("host.containers.internal")
     } else {
         srv.bind_addr.ip().is_unspecified() && !is_loopback_http_url(&srv.url)

@@ -57,6 +57,171 @@ fn render_text_viewer_modal(
     );
 }
 
+struct AuthDialogView<'a> {
+    methods: &'a [crate::acp::protocol::AuthMethod],
+    selected: usize,
+    has_terminal_login: bool,
+    in_progress: Option<&'a str>,
+    auth_url: Option<&'a str>,
+    output_lines: &'a [String],
+    error: Option<&'a str>,
+    scroll: usize,
+}
+
+fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthDialogView<'_>) {
+    let theme = &app.theme;
+    let popup = centered_rect(80, 68, area);
+    let accent = theme.modal_permission.color();
+    let inner = render_panel(frame, popup, theme, " ACP Authentication ", accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let wrap_w = inner.width as usize;
+    let mut header_lines: Vec<Line<'static>> = vec![Line::from(vec![
+        Span::styled("Agent: ", fg_style(theme.ui_muted.color())),
+        Span::styled(
+            app.agent_name.clone(),
+            fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
+        ),
+    ])];
+
+    if let Some(method_id) = view.in_progress {
+        let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+        header_lines.push(Line::from(Span::styled(
+            format!("{spinner} Authenticating with '{method_id}'..."),
+            fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
+        )));
+    } else {
+        header_lines.push(Line::from(Span::styled(
+            "Authentication required by ACP agent.",
+            fg_style(theme.ui_text.color()),
+        )));
+    }
+
+    if let Some(err) = view.error {
+        for line in wrap_plain_lines(&format!("Error: {err}"), wrap_w) {
+            header_lines.push(Line::from(Span::styled(
+                line,
+                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+            )));
+        }
+    }
+
+    if let Some(url) = view.auth_url {
+        header_lines.push(Line::default());
+        for line in wrap_plain_lines(&format!("URL: {url}"), wrap_w) {
+            header_lines.push(Line::from(Span::styled(
+                line,
+                fg_style(theme.status_running.color())
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )));
+        }
+        header_lines.push(Line::from(Span::styled(
+            "Open this URL in your browser (press 'c' to copy to clipboard).",
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+
+    header_lines.push(Line::default());
+    let hint = if view.in_progress.is_some() {
+        "Waiting for authentication... (c=copy URL, j/k/PgUp/PgDn=scroll, Esc=dismiss)"
+    } else if view.methods.is_empty() && view.has_terminal_login {
+        "Press Enter or 't' to run interactive terminal login, or Esc to cancel."
+    } else if view.has_terminal_login {
+        "Choose an authentication method (Up/Down + Enter, 1..9, t=terminal login, Esc=cancel):"
+    } else {
+        "Choose an authentication method (Up/Down + Enter, 1..9, Esc=cancel):"
+    };
+    header_lines.push(Line::from(Span::styled(
+        hint,
+        fg_style(theme.ui_muted.color()),
+    )));
+
+    let header_len = header_lines.len() as u16;
+    if view.in_progress.is_some() {
+        let max_hdr = inner.height.saturating_sub(2).max(1);
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(header_len.min(max_hdr)),
+                Constraint::Min(1),
+            ])
+            .split(inner);
+        frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+
+        let mut log_lines: Vec<Line<'static>> = Vec::new();
+        for raw in view.output_lines {
+            for wrapped in wrap_plain_lines(raw, wrap_w) {
+                log_lines.push(Line::from(Span::styled(
+                    wrapped,
+                    fg_style(theme.tool_output.color()),
+                )));
+            }
+        }
+        let max_scroll = log_lines.len().saturating_sub(chunks[1].height as usize);
+        let clamped = view.scroll.min(max_scroll);
+        frame.render_widget(
+            Paragraph::new(log_lines).scroll((clamped as u16, 0)),
+            chunks[1],
+        );
+        return;
+    }
+
+    let list_h = (view.methods.len() as u16).clamp(1, 6);
+    let log_min = if view.output_lines.is_empty() { 0 } else { 2 };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_len.min(inner.height.saturating_sub(list_h).max(1))),
+            Constraint::Length(list_h),
+            Constraint::Min(log_min),
+        ])
+        .split(inner);
+    frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+
+    let list_items: Vec<ListItem> = view
+        .methods
+        .iter()
+        .enumerate()
+        .skip(view.selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
+        .take(chunks[1].height as usize)
+        .map(|(i, m)| {
+            let prefix = if i == view.selected { "▶ " } else { "  " };
+            let style = if i == view.selected {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.ui_text.color())
+            };
+            let title = if m.name.is_empty() {
+                m.id.clone()
+            } else {
+                format!("{} ({})", m.name, m.id)
+            };
+            let label = match m.description.as_deref().filter(|d| !d.is_empty()) {
+                Some(desc) => format!("{prefix}{}. {title} — {desc}", i + 1),
+                None => format!("{prefix}{}. {title}", i + 1),
+            };
+            ListItem::new(label).style(style)
+        })
+        .collect();
+    frame.render_widget(List::new(list_items), chunks[1]);
+
+    if !view.output_lines.is_empty() && chunks[2].height > 0 {
+        let log_lines: Vec<Line<'static>> = view
+            .output_lines
+            .iter()
+            .rev()
+            .take(chunks[2].height as usize)
+            .rev()
+            .map(|l| Line::from(Span::styled(l.clone(), fg_style(theme.tool_output.color()))))
+            .collect();
+        frame.render_widget(Paragraph::new(log_lines), chunks[2]);
+    }
+}
+
 pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
     let Some(modal) = &app.modal else { return };
@@ -637,6 +802,32 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     header: subtitle,
                     header_style: fg_style(theme.ui_muted.color()),
                     body,
+                    scroll: *scroll,
+                },
+            );
+        }
+        ActiveModal::AuthDialog {
+            methods,
+            selected,
+            has_terminal_login,
+            in_progress,
+            auth_url,
+            output_lines,
+            error,
+            scroll,
+        } => {
+            render_auth_dialog(
+                frame,
+                area,
+                app,
+                AuthDialogView {
+                    methods,
+                    selected: *selected,
+                    has_terminal_login: *has_terminal_login,
+                    in_progress: in_progress.as_deref(),
+                    auth_url: auth_url.as_deref(),
+                    output_lines,
+                    error: error.as_deref(),
                     scroll: *scroll,
                 },
             );

@@ -15,6 +15,7 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
             version: None,
         }),
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
@@ -62,6 +63,7 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
             version: None,
         }),
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
@@ -719,6 +721,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         protocol_version: 1,
         agent_info: None,
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
@@ -1113,6 +1116,7 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
         protocol_version: 1,
         agent_info: None,
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = SessionNewResult {
         session_id: "s1".into(),
@@ -1579,4 +1583,220 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
 
     app.start_turn();
     assert!(app.loop_warning.is_none());
+}
+
+#[test]
+fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_model_change() {
+    use crate::acp::protocol::{
+        AgentInfo, PromptUsage, SessionConfigOption, SessionPromptResult,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "OpenCode".into(),
+            version: None,
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess1 = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+    };
+    let mut app = AppState::new(
+        repo.clone(),
+        "opencode".into(),
+        &init,
+        &sess1,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+    app.current_model = "model-a".into();
+
+    // 1. Initial UsageUpdate sets both used and size.
+    app.start_turn();
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(12_000),
+        size: Some(128_000),
+    });
+    assert_eq!(app.usage_used, 12_000);
+    assert_eq!(app.usage_size, 128_000);
+    assert!(app.turn_received_usage_update);
+
+    // Partial update (None or Some(0) size) must NOT wipe out known usage_size.
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(15_000),
+        size: None,
+    });
+    assert_eq!(app.usage_used, 15_000);
+    assert_eq!(app.usage_size, 128_000);
+
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(16_000),
+        size: Some(0),
+    });
+    assert_eq!(app.usage_used, 16_000);
+    assert_eq!(app.usage_size, 128_000);
+
+    // 2. PromptFinished must NOT overwrite an authoritative UsageUpdate in the same turn.
+    app.apply_prompt_finished(Ok(SessionPromptResult {
+        stop_reason: "end_turn".into(),
+        usage: Some(PromptUsage {
+            total_tokens: Some(9_000),
+            ..Default::default()
+        }),
+    }));
+    assert_eq!(app.usage_used, 16_000);
+    assert_eq!(app.usage_size, 128_000);
+
+    // 3. If no UsageUpdate arrived in a turn, PromptFinished falls back to PromptUsage.
+    app.start_turn();
+    assert!(!app.turn_received_usage_update);
+    app.apply_prompt_finished(Ok(SessionPromptResult {
+        stop_reason: "end_turn".into(),
+        usage: Some(PromptUsage {
+            total_tokens: Some(22_500),
+            ..Default::default()
+        }),
+    }));
+    assert_eq!(app.usage_used, 22_500);
+    assert_eq!(app.usage_size, 128_000);
+
+    // Late UsageUpdate arriving after PromptFinished overrides the fallback.
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(24_000),
+        size: Some(128_000),
+    });
+    assert_eq!(app.usage_used, 24_000);
+
+    // 4. ConfigOptionUpdate keeping the same model preserves usage_size; switching clears it.
+    app.apply_session_update(SessionUpdate::ConfigOptionUpdate(vec![
+        SessionConfigOption {
+            id: "model".into(),
+            category: Some("model".into()),
+            current_value: Some("model-a".into()),
+            options: vec![],
+        },
+    ]));
+    assert_eq!(app.usage_size, 128_000);
+
+    app.apply_session_update(SessionUpdate::ConfigOptionUpdate(vec![
+        SessionConfigOption {
+            id: "model".into(),
+            category: Some("model".into()),
+            current_value: Some("model-b".into()),
+            options: vec![],
+        },
+    ]));
+    assert_eq!(app.current_model, "model-b");
+    assert_eq!(app.usage_size, 0);
+    assert_eq!(app.usage_used, 24_000);
+
+    // 5. attach_agent_session and detach_agent_runtime clear usage counters.
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(30_000),
+        size: Some(200_000),
+    });
+    let sess2 = SessionNewResult {
+        session_id: "s2".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+    };
+    app.attach_agent_session(repo, &init, &sess2, "http".into(), None);
+    assert_eq!(app.usage_used, 0);
+    assert_eq!(app.usage_size, 0);
+    assert!(!app.turn_received_usage_update);
+
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(5_000),
+        size: Some(64_000),
+    });
+    app.detach_agent_runtime("idle".into());
+    assert_eq!(app.usage_used, 0);
+    assert_eq!(app.usage_size, 0);
+    assert!(!app.turn_received_usage_update);
+}
+
+#[test]
+fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
+    use crate::acp::protocol::AuthMethod;
+
+    let (_tmp, mut app) = (
+        tempfile::tempdir().unwrap(),
+        AppState::new_standalone(
+            None,
+            None,
+            "agy".into(),
+            "http".into(),
+            KeyBindings::default(),
+            Theme::default(),
+            crate::status_bar::StatusBarConfig::default(),
+        ),
+    );
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/login"),
+        LocalCommandOutcome::Authenticate
+    ));
+    assert!(matches!(
+        app.handle_slash_or_prompt("/auth"),
+        LocalCommandOutcome::Authenticate
+    ));
+
+    let methods = vec![AuthMethod {
+        id: "oauth\x1b[31m-personal".into(),
+        name: "Log in with Google\x1b[0m".into(),
+        description: Some("Browser login\r\nflow".into()),
+    }];
+    app.open_auth_dialog(&methods, true, Some("Authentication\nrequired".into()));
+
+    match &app.modal {
+        Some(ActiveModal::AuthDialog {
+            methods,
+            has_terminal_login,
+            error,
+            ..
+        }) => {
+            assert_eq!(methods.len(), 1);
+            assert!(*has_terminal_login);
+            assert_eq!(methods[0].id, "oauth-personal");
+            assert_eq!(methods[0].name, "Log in with Google");
+            assert_eq!(methods[0].description.as_deref(), Some("Browser login flow"));
+            assert_eq!(error.as_deref(), Some("Authentication required"));
+        }
+        _ => panic!("Expected AuthDialog"),
+    }
+
+    for i in 0..70 {
+        let msg = if i == 10 {
+            "Open https://accounts.google.com/o/oauth2/v2/auth?client=1 in browser.".to_string()
+        } else {
+            format!("auth line {i}")
+        };
+        assert!(app.push_auth_stderr_line(&msg));
+    }
+
+    match &app.modal {
+        Some(ActiveModal::AuthDialog {
+            auth_url,
+            output_lines,
+            ..
+        }) => {
+            assert_eq!(
+                auth_url.as_deref(),
+                Some("https://accounts.google.com/o/oauth2/v2/auth?client=1")
+            );
+            assert_eq!(output_lines.len(), 64);
+            assert_eq!(output_lines.first().map(String::as_str), Some("auth line 6"));
+            assert_eq!(output_lines.last().map(String::as_str), Some("auth line 69"));
+        }
+        _ => panic!("Expected AuthDialog"),
+    }
 }

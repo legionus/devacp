@@ -6,19 +6,19 @@ use super::*;
 fn podman_http_bind_and_advertise_defaults_and_overrides() {
     assert_eq!(
         podman_http_bind_and_advertise(None, "127.0.0.1:0", None),
-        ("0.0.0.0:0", Some("http://host.containers.internal:{port}/mcp"))
+        ("127.0.0.1:0", None)
     );
     assert_eq!(
         podman_http_bind_and_advertise(Some("bridge"), "127.0.0.1:0", None),
         ("0.0.0.0:0", Some("http://host.containers.internal:{port}/mcp"))
     );
     assert_eq!(
-        podman_http_bind_and_advertise(None, "10.0.2.2:8080", None),
+        podman_http_bind_and_advertise(Some("bridge"), "10.0.2.2:8080", None),
         ("10.0.2.2:8080", Some("http://host.containers.internal:{port}/mcp"))
     );
     assert_eq!(
         podman_http_bind_and_advertise(
-            None,
+            Some("bridge"),
             "127.0.0.1:0",
             Some("http://custom.internal:{port}/mcp")
         ),
@@ -61,8 +61,12 @@ async fn http_server_reuse_compatibility_checks_podman_host_and_ssh() {
     .unwrap();
     assert!(http_server_compatible_for_host(&host_srv, None));
     assert!(http_server_compatible_for_ssh(&host_srv, None));
-    assert!(!http_server_compatible_for_podman(&host_srv, None));
+    assert!(http_server_compatible_for_podman(&host_srv, None));
     assert!(http_server_compatible_for_podman(&host_srv, Some("host")));
+    assert!(!http_server_compatible_for_podman(
+        &host_srv,
+        Some("bridge")
+    ));
     host_srv.shutdown().await;
 
     let podman_srv = EmbeddedHttpMcp::start_with_context(
@@ -73,7 +77,11 @@ async fn http_server_reuse_compatibility_checks_podman_host_and_ssh() {
     )
     .await
     .unwrap();
-    assert!(http_server_compatible_for_podman(&podman_srv, None));
+    assert!(!http_server_compatible_for_podman(&podman_srv, None));
+    assert!(http_server_compatible_for_podman(
+        &podman_srv,
+        Some("bridge")
+    ));
     assert!(!http_server_compatible_for_podman(
         &podman_srv,
         Some("host")

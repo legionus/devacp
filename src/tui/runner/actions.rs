@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::AcpClient;
+use crate::acp::client::{AcpClient, AcpEvent};
+use crate::acp::protocol::{AuthMethod, SessionUpdate, is_auth_required_error};
 use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
@@ -69,6 +70,28 @@ pub(crate) fn sandbox_options_from_presets(
     out
 }
 
+fn handle_session_create_error(
+    err: &anyhow::Error,
+    auth_methods: &[AuthMethod],
+    has_terminal_login: bool,
+    retry_action: PendingChatAction,
+    app: &mut AppState,
+    pending_slot: &mut Option<PendingChatAction>,
+) {
+    if is_auth_required_error(err) && (!auth_methods.is_empty() || has_terminal_login) {
+        *pending_slot = Some(retry_action);
+        app.open_auth_dialog(auth_methods, has_terminal_login, None);
+        app.items.push(ChatItem::SystemNotice(
+            "ACP agent requires authentication.".to_string(),
+        ));
+    } else {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Failed to create ACP session: {}",
+            sanitize_single_line(&err.to_string())
+        )));
+    }
+}
+
 /// Apply the pending chat action once the ACP runtime is ready.
 pub(crate) async fn run_pending_chat_action(
     action: PendingChatAction,
@@ -102,6 +125,7 @@ pub(crate) async fn run_pending_chat_action(
     *logger = None;
 
     let workspace_hint = runtime_mgr.isolated_workspace_hint();
+    let has_terminal_login = runtime_mgr.has_terminal_login();
     let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
         return;
     };
@@ -119,10 +143,18 @@ pub(crate) async fn run_pending_chat_action(
             {
                 Ok(s) => s,
                 Err(e) => {
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Failed to create ACP session: {}",
-                        sanitize_single_line(&e.to_string())
-                    )));
+                    handle_session_create_error(
+                        &e,
+                        &rt.init.auth_methods,
+                        has_terminal_login,
+                        PendingChatAction::NewSession {
+                            parent_session_id,
+                            replay_context,
+                            title,
+                        },
+                        app,
+                        &mut runtime_mgr.pending_action,
+                    );
                     return;
                 }
             };
@@ -195,6 +227,7 @@ pub(crate) async fn run_pending_chat_action(
                 && rt.init.supports_load_session()
                 && loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
 
+            let mut load_meta_updates: Vec<SessionUpdate> = Vec::new();
             let sess = if can_native_load && let Some(ref acp_sid) = loaded.last_acp_session_id {
                 match rt
                     .client
@@ -202,9 +235,38 @@ pub(crate) async fn run_pending_chat_action(
                     .await
                 {
                     Ok(s) => {
-                        while rt.event_rx.try_recv().is_ok() {}
+                        while let Ok(ev) = rt.event_rx.try_recv() {
+                            if let AcpEvent::SessionUpdate { session_id, update } = ev
+                                && session_id
+                                    .as_deref()
+                                    .is_none_or(|sid| sid.is_empty() || sid == s.session_id)
+                                && matches!(
+                                    update,
+                                    SessionUpdate::UsageUpdate { .. }
+                                        | SessionUpdate::AvailableCommandsUpdate(_)
+                                        | SessionUpdate::CurrentModeUpdate { .. }
+                                        | SessionUpdate::ConfigOptionUpdate(_)
+                                )
+                            {
+                                load_meta_updates.push(update);
+                            }
+                        }
                         resumed_natively = true;
                         s
+                    }
+                    Err(e)
+                        if is_auth_required_error(&e)
+                            && (!rt.init.auth_methods.is_empty() || has_terminal_login) =>
+                    {
+                        handle_session_create_error(
+                            &e,
+                            &rt.init.auth_methods,
+                            has_terminal_login,
+                            PendingChatAction::AttachExisting { loaded },
+                            app,
+                            &mut runtime_mgr.pending_action,
+                        );
+                        return;
                     }
                     Err(_) => match rt
                         .client
@@ -213,9 +275,14 @@ pub(crate) async fn run_pending_chat_action(
                     {
                         Ok(s) => s,
                         Err(e) => {
-                            app.items.push(ChatItem::SystemNotice(format!(
-                                "Failed to create ACP session: {e}"
-                            )));
+                            handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::AttachExisting { loaded },
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
                             return;
                         }
                     },
@@ -228,9 +295,14 @@ pub(crate) async fn run_pending_chat_action(
                 {
                     Ok(s) => s,
                     Err(e) => {
-                        app.items.push(ChatItem::SystemNotice(format!(
-                            "Failed to create ACP session: {e}"
-                        )));
+                        handle_session_create_error(
+                            &e,
+                            &rt.init.auth_methods,
+                            has_terminal_login,
+                            PendingChatAction::AttachExisting { loaded },
+                            app,
+                            &mut runtime_mgr.pending_action,
+                        );
                         return;
                     }
                 }
@@ -244,6 +316,9 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             populate_app_from_loaded(app, &loaded);
+            for upd in load_meta_updates {
+                app.apply_session_update(upd);
+            }
 
             let how = if resumed_natively {
                 app.pending_workspace_hint = None;
@@ -298,10 +373,18 @@ pub(crate) async fn run_pending_chat_action(
             {
                 Ok(s) => s,
                 Err(e) => {
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Failed to create ACP session: {}",
-                        sanitize_single_line(&e.to_string())
-                    )));
+                    handle_session_create_error(
+                        &e,
+                        &rt.init.auth_methods,
+                        has_terminal_login,
+                        PendingChatAction::ContinueCurrentSession {
+                            was_persisted,
+                            deferred_tags,
+                            handoff_from_agent,
+                        },
+                        app,
+                        &mut runtime_mgr.pending_action,
+                    );
                     app.flushed_item_count = app.items.len();
                     return;
                 }
@@ -632,8 +715,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
     let prev_mode = app.current_mode.clone();
     let prev_model = app.current_model.clone();
     app.session_id = sess.session_id.clone();
-    app.usage_used = 0;
-    app.usage_size = 0;
+    app.reset_usage();
 
     if !prev_mode.is_empty()
         && apply_mode_selection(&rt.client, sess.session_id.clone(), prev_mode.clone())
@@ -737,8 +819,7 @@ pub(crate) fn apply_agent_selection(
     app.current_model.clear();
     app.available_models.clear();
     app.config_options.clear();
-    app.usage_used = 0;
-    app.usage_size = 0;
+    app.reset_usage();
     app.message_format = msg_format;
     app.rebuild_slash_matcher();
 }
@@ -756,6 +837,9 @@ pub(crate) async fn apply_model_selection(
         .await;
     match res {
         Ok(_) => {
+            if app.current_model != model_id {
+                app.usage_size = 0;
+            }
             app.current_model = model_id.clone();
             if let Some(log) = logger.as_mut() {
                 let _ = log.append(&SessionRecord::ModelChange {

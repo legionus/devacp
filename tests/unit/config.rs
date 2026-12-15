@@ -1272,3 +1272,30 @@ tui_trigger_after = 4
         assert!(AppConfig::from_file(&bad).is_err(), "expected validation failure for:\n{bad_toml}");
     }
 }
+
+#[test]
+fn parses_and_validates_login_args_in_agent_preset() {
+    let valid: AgentPreset = toml::from_str(
+        r#"
+runtime = "podman"
+image = "localhost/agy:latest"
+command = "agy"
+args = ["acp"]
+login_args = ["acp", "--login"]
+auth_dirs = [".gemini"]
+"#,
+    )
+    .unwrap();
+    valid.validate("agy_podman").unwrap();
+    assert_eq!(valid.login_args, vec!["acp", "--login"]);
+
+    let invalid: AgentPreset = toml::from_str(
+        r#"
+command = "agy"
+args = ["acp"]
+login_args = ["acp\n--login"]
+"#,
+    )
+    .unwrap();
+    assert!(invalid.validate("bad_agy").is_err());
+}

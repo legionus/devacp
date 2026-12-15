@@ -305,6 +305,29 @@ impl SigtermWatcher {
     }
 }
 
+/// Extract the first `http://` or `https://` URL from a text line, trimming
+/// surrounding quotes or trailing punctuation.
+pub fn extract_http_url(line: &str) -> Option<String> {
+    let start = line
+        .find("https://")
+        .into_iter()
+        .chain(line.find("http://"))
+        .min()?;
+    let rest = &line[start..];
+    let raw: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    let trimmed = raw.trim_end_matches(['"', '\'', ')', ']', '}', '>', ',', ';', '.']);
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/util.rs"]
 mod tests;

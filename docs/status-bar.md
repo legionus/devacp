@@ -43,7 +43,7 @@ characters) are rejected at config load time.
 | `#{mcp_calls}` | Embedded HTTP MCP tool call count (`0`, `1`, ...), empty in `stdio`/`off` | `status_bar_mcp` |
 | `#{access}` | MCP access mode (`ro` or `edit`) | `status_bar_mcp` / `status_warning` |
 | `#{checkpoints}` | Checkpoint count (`cp:<N>`) when non-zero, empty when `0` | `status_bar_mode` |
-| `#{ctx}` | `ctx:<used>/<size> (<pct>%)` when context usage is known, empty otherwise | `status_bar_ctx` |
+| `#{ctx}` | `ctx:<used>/<size> (<pct>%)` (or `ctx:<used>` when window size is unknown), empty otherwise | `status_bar_ctx` |
 | `#{ctx_used}` | Compact used token count (e.g. `9.3k`), empty if unknown | `status_bar_ctx` |
 | `#{ctx_size}` | Compact context window size (e.g. `1.0M`), empty if unknown | `status_bar_ctx` |
 | `#{ctx_pct}` | Context percentage (e.g. `0.9%`), empty if unknown | `status_bar_ctx` |

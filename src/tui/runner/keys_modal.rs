@@ -5,7 +5,9 @@ use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
     parse_tag_list, unix_now, validate_memory_key,
 };
-use crate::tui::app::{ActiveModal, AppState, MemoryEditorField, MemoryEditorState, TextBuffer};
+use crate::tui::app::{
+    ActiveModal, AppState, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
+};
 use crate::tui::index::IndexMode;
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::runner::RunnerEnv;
@@ -448,6 +450,123 @@ pub(crate) async fn handle_modal_key(
                 return None;
             }
             apply_text_viewer_scroll_key(scroll, key);
+            app.modal = Some(modal);
+        }
+        ActiveModal::AuthDialog {
+            methods,
+            selected,
+            has_terminal_login,
+            in_progress,
+            auth_url,
+            output_lines,
+            error,
+            scroll,
+        } => {
+            let plain_char = |ch: char| {
+                key.code == KeyCode::Char(ch)
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+            };
+
+            if in_progress.is_some() {
+                if is_cancel {
+                    runtime_mgr.pending_action = None;
+                    app.items.push(ChatItem::SystemNotice(
+                        "Authentication dismissed.".to_string(),
+                    ));
+                    return None;
+                }
+                if plain_char('c')
+                    && let Some(url) = auth_url.clone()
+                {
+                    crate::tui::runner::keys_chat::copy_text_and_notify(
+                        app,
+                        url,
+                        "auth URL",
+                        runtime_mgr.clipboard_command.clone(),
+                    )
+                    .await;
+                    if output_lines.len() >= 64 {
+                        output_lines.drain(..output_lines.len() - 63);
+                    }
+                    output_lines.push("Copied auth URL to clipboard.".to_string());
+                    app.modal = Some(modal);
+                    return None;
+                }
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+                    KeyCode::PageUp => *scroll = scroll.saturating_sub(8),
+                    KeyCode::PageDown => *scroll = scroll.saturating_add(8),
+                    _ => {}
+                }
+                app.modal = Some(modal);
+                return None;
+            }
+
+            if is_cancel {
+                runtime_mgr.pending_action = None;
+                app.items.push(ChatItem::SystemNotice(
+                    "Authentication cancelled.".to_string(),
+                ));
+                return None;
+            }
+
+            if *has_terminal_login
+                && (plain_char('t') || (methods.is_empty() && key.code == KeyCode::Enter))
+            {
+                let action = TerminalExternalAction::AgentLogin {
+                    agent_label: runtime_mgr.agent_label.clone(),
+                    preset: runtime_mgr.active_preset().clone(),
+                };
+                app.modal = Some(modal);
+                return Some(action);
+            }
+
+            if handle_list_nav(key.code, selected, methods.len()) {
+                app.modal = Some(modal);
+                return None;
+            }
+
+            if plain_char('c')
+                && let Some(url) = auth_url.clone()
+            {
+                crate::tui::runner::keys_chat::copy_text_and_notify(
+                    app,
+                    url,
+                    "auth URL",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+                if output_lines.len() >= 64 {
+                    output_lines.drain(..output_lines.len() - 63);
+                }
+                output_lines.push("Copied auth URL to clipboard.".to_string());
+                app.modal = Some(modal);
+                return None;
+            }
+
+            let chosen_idx = match key.code {
+                KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                    Some((c as usize) - ('1' as usize))
+                }
+                KeyCode::Enter => Some(*selected),
+                _ => None,
+            };
+            if let Some(idx) = chosen_idx
+                && let Some(method) = methods.get(idx)
+            {
+                if let Some(client) = runtime_mgr.ready_client() {
+                    *in_progress = Some(method.id.clone());
+                    *error = None;
+                    *auth_url = None;
+                    output_lines.clear();
+                    *scroll = 0;
+                    client.authenticate_async(method.id.clone());
+                } else {
+                    *error = Some("ACP agent is not connected.".to_string());
+                }
+            }
             app.modal = Some(modal);
         }
     }

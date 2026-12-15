@@ -111,9 +111,21 @@ pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> boo
 /// Apply a single ACP event to the application state.
 pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<SessionLogger>) {
     match ev {
-        AcpEvent::SessionUpdate(upd) => {
+        AcpEvent::SessionUpdate { session_id, update } => {
+            if let Some(ref sid) = session_id
+                && !sid.is_empty()
+                && !app.session_id.is_empty()
+                && sid != &app.session_id
+            {
+                tracing::debug!(
+                    "Ignoring session/update for inactive session '{}' (active='{}')",
+                    sid,
+                    app.session_id
+                );
+                return;
+            }
             let prev_title = app.session_title.clone();
-            app.apply_session_update(upd);
+            app.apply_session_update(update);
             if app.session_title != prev_title
                 && let Some(title) = &app.session_title
                 && let Some(log) = logger.as_mut()
@@ -134,19 +146,44 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
                 reason_input: None,
             });
         }
-        AcpEvent::PromptFinished(res) => {
-            app.apply_prompt_finished(res);
+        AcpEvent::PromptFinished { session_id, result } => {
+            if !session_id.is_empty()
+                && !app.session_id.is_empty()
+                && session_id != app.session_id
+            {
+                tracing::debug!(
+                    "Ignoring session/prompt finish for inactive session '{}' (active='{}')",
+                    session_id,
+                    app.session_id
+                );
+                return;
+            }
+            app.apply_prompt_finished(result);
             flush_unlogged_items(app, logger);
         }
+        AcpEvent::AuthFinished { .. } => {}
         AcpEvent::StderrLine(line) => {
             let clean = sanitize_single_line(&line);
-            if clean.to_lowercase().contains("error") || clean.to_lowercase().contains("fatal") {
+            let captured = app.push_auth_stderr_line(&clean);
+            if !captured
+                && (clean.to_lowercase().contains("error")
+                    || clean.to_lowercase().contains("fatal"))
+            {
                 app.items
                     .push(ChatItem::SystemNotice(format!("[agent stderr] {clean}")));
             }
         }
         AcpEvent::AgentExited => {
             app.stop_turn();
+            if let Some(ActiveModal::AuthDialog {
+                in_progress,
+                error,
+                ..
+            }) = &mut app.modal
+            {
+                *in_progress = None;
+                *error = Some("ACP agent process exited.".to_string());
+            }
             flush_unlogged_items(app, logger);
             app.items
                 .push(ChatItem::SystemNotice("ACP agent process exited.".to_string()));

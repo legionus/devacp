@@ -305,6 +305,8 @@ pub struct AgentPreset {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
+    pub login_args: Vec<String>,
+    #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub auth_dirs: Vec<AuthDirMount>,
@@ -323,6 +325,7 @@ impl AgentPreset {
             host: None,
             command: command.into(),
             args,
+            login_args: Vec::new(),
             env: HashMap::new(),
             auth_dirs: Vec::new(),
             network: None,
@@ -334,6 +337,9 @@ impl AgentPreset {
         validate_no_control_chars(&self.command, &format!("command of agent '{name}'"))?;
         for arg in &self.args {
             validate_no_control_chars(arg, &format!("argument of agent '{name}'"))?;
+        }
+        for arg in &self.login_args {
+            validate_no_control_chars(arg, &format!("login argument of agent '{name}'"))?;
         }
         validate_env_map(&self.env, &format!("agent '{name}'"))?;
 

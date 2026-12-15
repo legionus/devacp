@@ -28,6 +28,16 @@ pub(crate) enum TerminalExternalAction {
     EditTaskBrief,
     ViewGitDiff,
     OpenSandboxShell(crate::sandbox::inspect::SandboxEndpoint),
+    AgentLogin {
+        agent_label: String,
+        preset: crate::config::AgentPreset,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExternalActionOutcome {
+    Done,
+    ReconnectAgent,
 }
 
 const DEFAULT_TASK_BRIEF_TEMPLATE: &str = "# Task Brief\n\n## Goal\n\n## Constraints\n\n## Notes";
@@ -77,7 +87,7 @@ pub(crate) async fn run_external_action(
     store: &SessionStore,
     mem_cfg: &MemoryConfig,
     interactive_shell: Option<&str>,
-) -> Result<()> {
+) -> Result<ExternalActionOutcome> {
     match action {
         TerminalExternalAction::EditChatInput => {
             let initial_text = app.input.clone();
@@ -108,7 +118,7 @@ pub(crate) async fn run_external_action(
         TerminalExternalAction::EditMemoryEditorContent => {
             let initial_text = match &app.modal {
                 Some(ActiveModal::MemoryEditor(ed)) => ed.content.text.clone(),
-                _ => return Ok(()),
+                _ => return Ok(ExternalActionOutcome::Done),
             };
             let max_bytes = mem_cfg.max_memory_bytes;
             let outcome = suspend_run_blocking(terminal, move || {
@@ -132,7 +142,7 @@ pub(crate) async fn run_external_action(
                 app.items.push(ChatItem::SystemNotice(
                     "Repository memories are disabled in configuration.".to_string(),
                 ));
-                return Ok(());
+                return Ok(ExternalActionOutcome::Done);
             }
             let existing = store
                 .get_memory(&app.repo.root, "task-brief")
@@ -232,9 +242,47 @@ pub(crate) async fn run_external_action(
                 )));
             }
         }
+        TerminalExternalAction::AgentLogin {
+            agent_label,
+            preset,
+        } => {
+            let outcome = suspend_run_blocking(terminal, move || {
+                crate::acp::launcher::run_agent_login_blocking(&agent_label, &preset)
+            })
+            .await?;
+            match outcome {
+                Ok(true) => {
+                    if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
+                        app.modal = None;
+                    }
+                    app.items.push(ChatItem::SystemNotice(
+                        "Agent login succeeded; reconnecting ACP agent...".to_string(),
+                    ));
+                    return Ok(ExternalActionOutcome::ReconnectAgent);
+                }
+                Ok(false) => {
+                    let msg = "Terminal login exited with a non-zero status.".to_string();
+                    if let Some(ActiveModal::AuthDialog { error, .. }) = &mut app.modal {
+                        *error = Some(msg);
+                    } else {
+                        app.items.push(ChatItem::SystemNotice(msg));
+                    }
+                }
+                Err(e) => {
+                    let msg = crate::sanitize::sanitize_single_line(&format!(
+                        "Terminal login failed: {e}"
+                    ));
+                    if let Some(ActiveModal::AuthDialog { error, .. }) = &mut app.modal {
+                        *error = Some(msg);
+                    } else {
+                        app.items.push(ChatItem::SystemNotice(msg));
+                    }
+                }
+            }
+        }
     }
 
-    Ok(())
+    Ok(ExternalActionOutcome::Done)
 }
 
 async fn suspend_run_blocking<T, F>(

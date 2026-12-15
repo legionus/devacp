@@ -42,7 +42,8 @@ use crate::tui::runner::runtime::{
     RuntimeState, recv_runtime_event,
 };
 use crate::tui::runner::terminal::{
-    TerminalExternalAction, enter_tui_terminal, restore_terminal, run_external_action,
+    ExternalActionOutcome, TerminalExternalAction, enter_tui_terminal, restore_terminal,
+    run_external_action,
 };
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind, MouseEventKind};
@@ -466,7 +467,15 @@ async fn event_loop(
                 break;
             }
             _ = tick_interval.tick() => {
-                if app.is_generating {
+                if app.is_generating
+                    || matches!(
+                        app.modal,
+                        Some(ActiveModal::AuthDialog {
+                            in_progress: Some(_),
+                            ..
+                        })
+                    )
+                {
                     app.tick = app.tick.wrapping_add(1);
                 }
                 dismiss_expired_permission_modal(app);
@@ -522,7 +531,55 @@ async fn event_loop(
                         }
                     }
                     RuntimeChannelEvent::Acp(Some(ev)) => {
-                        let turn_finished = matches!(ev, AcpEvent::PromptFinished(_));
+                        if let AcpEvent::AuthFinished { method_id, result } = ev {
+                            match result {
+                                Ok(()) => {
+                                    if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
+                                        app.modal = None;
+                                    }
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Authenticated with '{}' ({}).",
+                                        app.agent_name,
+                                        sanitize_single_line(&method_id)
+                                    )));
+                                    if let Some(action) = runtime_mgr.pending_action.take() {
+                                        actions::run_pending_chat_action(
+                                            action,
+                                            app,
+                                            runtime_mgr,
+                                            logger,
+                                            env,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                Err(err) => {
+                                    let clean = sanitize_single_line(&err);
+                                    if let Some(ActiveModal::AuthDialog {
+                                        in_progress,
+                                        error,
+                                        ..
+                                    }) = &mut app.modal
+                                    {
+                                        *in_progress = None;
+                                        *error = Some(clean);
+                                    } else {
+                                        runtime_mgr.pending_action = None;
+                                        app.items.push(ChatItem::SystemNotice(format!(
+                                            "Authentication failed: {clean}"
+                                        )));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let turn_finished = matches!(
+                            &ev,
+                            AcpEvent::PromptFinished { session_id, .. }
+                                if session_id.is_empty()
+                                    || app.session_id.is_empty()
+                                    || session_id == &app.session_id
+                        );
                         events::handle_acp_event(app, ev, logger);
                         if app.is_generating
                             && app.loop_guard.mode == crate::loop_guard::LoopGuardMode::Cancel
@@ -613,7 +670,7 @@ async fn event_loop(
 
         if let Some(action) = pending_ext_action {
             drop(term_events);
-            run_external_action(
+            let outcome = run_external_action(
                 terminal,
                 app,
                 action,
@@ -622,6 +679,16 @@ async fn event_loop(
                 env.interactive_shell,
             )
             .await?;
+            if outcome == ExternalActionOutcome::ReconnectAgent {
+                runtime_mgr
+                    .switch_agent_preserving_infra(
+                        app.repo.clone(),
+                        app,
+                        logger,
+                        env.sess_cfg.delete_agent_session_on_exit,
+                    )
+                    .await;
+            }
             runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
         }

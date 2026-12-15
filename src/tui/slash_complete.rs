@@ -46,6 +46,7 @@ pub fn local_commands() -> Vec<SlashCommand> {
         SlashCommand { name: "/mode".into(), description: "Switch agent mode".into(), args_hint: "[mode-id]" },
         SlashCommand { name: "/model".into(), description: "Switch model".into(), args_hint: "[model-id]" },
         SlashCommand { name: "/agent".into(), description: "Switch agent preset".into(), args_hint: "[agent]" },
+        SlashCommand { name: "/login".into(), description: "Authenticate with the active ACP agent".into(), args_hint: "" },
     ]
 }
 

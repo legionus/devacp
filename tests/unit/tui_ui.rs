@@ -20,6 +20,7 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = crate::acp::protocol::SessionNewResult {
         session_id: "ses_1".into(),
@@ -442,6 +443,7 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,
+        auth_methods: vec![],
     };
     let sess = crate::acp::protocol::SessionNewResult {
         session_id: "ses_1".into(),
@@ -2235,4 +2237,55 @@ fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
         .join("\n");
     assert!(all_text.contains("src/a.rs:80: let hit_8 = true;"), "{all_text}");
     assert!(!all_text.contains("more matches"), "{all_text}");
+}
+
+#[test]
+fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
+    use crate::acp::protocol::AuthMethod;
+
+    let (_tmp, mut app) = make_test_app();
+    let methods = vec![
+        AuthMethod {
+            id: "oauth-personal".into(),
+            name: "Log in with Google".into(),
+            description: Some("Personal Google account".into()),
+        },
+        AuthMethod {
+            id: "api-key".into(),
+            name: "API Key".into(),
+            description: None,
+        },
+    ];
+    app.open_auth_dialog(&methods, true, Some("Previous attempt timed out".into()));
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let select_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(select_text.contains("ACP Authentication"), "{select_text}");
+    assert!(select_text.contains("Log in with Google (oauth-personal)"), "{select_text}");
+    assert!(select_text.contains("t=terminal login"), "{select_text}");
+    assert!(select_text.contains("Previous attempt timed out"), "{select_text}");
+
+    if let Some(ActiveModal::AuthDialog {
+        in_progress,
+        error,
+        ..
+    }) = app.modal.as_mut()
+    {
+        *in_progress = Some("oauth-personal".into());
+        *error = None;
+    }
+    app.push_auth_stderr_line("Visit https://accounts.google.com/auth?code=123 to continue");
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let wait_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(wait_text.contains("Authenticating with 'oauth-personal'..."), "{wait_text}");
+    assert!(wait_text.contains("https://accounts.google.com/auth?code=123"), "{wait_text}");
+    assert!(wait_text.contains("press 'c' to copy to clipboard"), "{wait_text}");
 }

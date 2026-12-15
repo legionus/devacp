@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +32,17 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMethod {
+    #[serde(alias = "methodId")]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
@@ -40,6 +51,8 @@ pub struct InitializeResult {
     pub agent_info: Option<AgentInfo>,
     #[serde(default)]
     pub agent_capabilities: Value,
+    #[serde(default)]
+    pub auth_methods: Vec<AuthMethod>,
 }
 
 impl InitializeResult {
@@ -108,6 +121,12 @@ pub struct McpServerHttp {
 pub enum McpServerConfig {
     Stdio(McpServerStdio),
     Http(McpServerHttp),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticateParams {
+    pub method_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,10 +310,71 @@ pub struct SessionPromptParams {
     pub prompt: Vec<PromptContentBlock>,
 }
 
+fn parse_json_u64(v: &Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    if let Some(f) = v.as_f64()
+        && f.is_finite()
+        && f >= 0.0
+        && f <= u64::MAX as f64
+    {
+        return Some(f.round() as u64);
+    }
+    None
+}
+
+fn deserialize_opt_u64_tolerant<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(val.as_ref().and_then(parse_json_u64))
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptUsage {
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub thought_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
+    pub cached_write_tokens: Option<u64>,
+}
+
+impl PromptUsage {
+    /// Returns total used tokens reported in `PromptResponse.usage` as a fallback
+    /// when no `usage_update` notification was received during the turn.
+    pub fn fallback_used_tokens(&self) -> Option<u64> {
+        if let Some(total) = self.total_tokens
+            && total > 0
+        {
+            return Some(total);
+        }
+        let sum = self
+            .input_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cached_read_tokens.unwrap_or(0))
+            .saturating_add(self.cached_write_tokens.unwrap_or(0))
+            .saturating_add(self.output_tokens.unwrap_or(0))
+            .saturating_add(self.thought_tokens.unwrap_or(0));
+        (sum > 0).then_some(sum)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptResult {
     pub stop_reason: String,
+    #[serde(default)]
+    pub usage: Option<PromptUsage>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -358,8 +438,8 @@ pub enum SessionUpdate {
     },
     Plan(Vec<PlanEntry>),
     UsageUpdate {
-        used: u64,
-        size: u64,
+        used: Option<u64>,
+        size: Option<u64>,
     },
     AvailableCommandsUpdate(Vec<AvailableCommand>),
     SessionInfoUpdate {
@@ -414,8 +494,8 @@ impl SessionUpdate {
                 SessionUpdate::Plan(entries)
             }
             "usage_update" => SessionUpdate::UsageUpdate {
-                used: update.get("used").and_then(|v| v.as_u64()).unwrap_or(0),
-                size: update.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                used: update.get("used").and_then(parse_json_u64),
+                size: update.get("size").and_then(parse_json_u64),
             },
             "available_commands_update" => {
                 let cmds = update
@@ -550,6 +630,41 @@ impl std::fmt::Display for JsonRpcError {
 }
 
 impl std::error::Error for JsonRpcError {}
+
+#[derive(Debug, Clone)]
+pub struct AcpRpcError {
+    pub method: String,
+    pub error: JsonRpcError,
+}
+
+impl std::fmt::Display for AcpRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed: {}", self.method, self.error)
+    }
+}
+
+impl std::error::Error for AcpRpcError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// Returns `true` when `err` represents an ACP `Authentication required` error.
+pub fn is_auth_required_error(err: &anyhow::Error) -> bool {
+    if let Some(rpc) = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
+    {
+        if rpc.code == -32000 {
+            let msg = rpc.message.to_ascii_lowercase();
+            return msg.contains("auth") || msg.contains("login") || msg.contains("sign in");
+        }
+        return false;
+    }
+    err.to_string()
+        .to_ascii_lowercase()
+        .contains("authentication required")
+}
 
 #[cfg(test)]
 #[path = "../../tests/unit/acp_protocol.rs"]

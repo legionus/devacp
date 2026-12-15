@@ -127,3 +127,17 @@ fn formats_compact_durations_with_subsecond_precision() {
         "1h02m03s"
     );
 }
+
+#[test]
+fn extracts_http_urls_from_lines() {
+    assert_eq!(
+        extract_http_url("https://accounts.google.com/o/oauth2/auth?foo=1&bar=2"),
+        Some("https://accounts.google.com/o/oauth2/auth?foo=1&bar=2".into())
+    );
+    assert_eq!(
+        extract_http_url("Open [\"http://127.0.0.1:41234/cb?code=abc\")."),
+        Some("http://127.0.0.1:41234/cb?code=abc".into())
+    );
+    assert_eq!(extract_http_url("Visit https://"), None);
+    assert_eq!(extract_http_url("no url here"), None);
+}

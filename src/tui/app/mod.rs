@@ -17,8 +17,9 @@ pub(crate) use tool_calls::{
 };
 
 use crate::acp::protocol::{
-    AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest,
-    SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
+    AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome,
+    PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult, SessionPromptResult,
+    SessionUpdate,
 };
 use crate::config::{McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -293,6 +294,16 @@ pub enum ActiveModal {
         body: String,
         scroll: usize,
     },
+    AuthDialog {
+        methods: Vec<AuthMethod>,
+        selected: usize,
+        has_terminal_login: bool,
+        in_progress: Option<String>,
+        auth_url: Option<String>,
+        output_lines: Vec<String>,
+        error: Option<String>,
+        scroll: usize,
+    },
     Help,
 }
 
@@ -434,6 +445,7 @@ pub enum LocalCommandOutcome {
     RollbackCheckpoint { force: bool },
     Permissions(PermissionsCommand),
     EditBrief,
+    Authenticate,
     Quit,
 }
 
@@ -468,6 +480,7 @@ pub struct AppState {
     pub available_commands: Vec<AvailableCommand>,
     pub usage_used: u64,
     pub usage_size: u64,
+    pub turn_received_usage_update: bool,
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub mcp_access: McpAccessMode,
@@ -695,6 +708,7 @@ impl AppState {
             available_commands: Vec::new(),
             usage_used: 0,
             usage_size: 0,
+            turn_received_usage_update: false,
             mcp_mode: sanitize_single_line(&mcp_mode),
             mcp_call_count: None,
             mcp_access: McpAccessMode::ReadOnly,
@@ -786,6 +800,7 @@ impl AppState {
         self.mcp_call_count = mcp_call_count;
         self.agent_status = "ready".to_string();
         self.read_only = false;
+        self.reset_usage();
         self.rebuild_slash_matcher();
     }
 
@@ -797,7 +812,15 @@ impl AppState {
         self.pending_sandbox_notice = None;
         self.sandbox_state_handle = None;
         self.sandbox_state = SandboxLiveState::Idle;
+        self.reset_usage();
         self.agent_status = status;
+    }
+
+    /// Clear cached context-window token usage counters.
+    pub fn reset_usage(&mut self) {
+        self.usage_used = 0;
+        self.usage_size = 0;
+        self.turn_received_usage_update = false;
     }
 
     pub fn push_notice(&mut self, msg: String) {
@@ -832,6 +855,7 @@ impl AppState {
         self.turn_started_at = Some(std::time::Instant::now());
         self.auto_scroll = true;
         self.has_unseen_output = false;
+        self.turn_received_usage_update = false;
         self.reset_loop_guard();
     }
 
@@ -1613,6 +1637,7 @@ impl AppState {
                 }
             }
             "/permissions" | "/perms" => parse_permissions_command(rest, &mut self.items),
+            "/login" | "/auth" => LocalCommandOutcome::Authenticate,
             _ => LocalCommandOutcome::ForwardToAgent(raw.to_string()),
         }
     }
@@ -1691,6 +1716,55 @@ impl AppState {
         self.modal = Some(ActiveModal::RefsPicker {
             filter: PickerFilter::new(self.ref_options.len()),
         });
+    }
+
+    /// Open the ACP authentication modal with the agent's advertised methods.
+    pub fn open_auth_dialog(
+        &mut self,
+        methods: &[AuthMethod],
+        has_terminal_login: bool,
+        initial_error: Option<String>,
+    ) {
+        let clean = methods
+            .iter()
+            .map(|m| AuthMethod {
+                id: sanitize_single_line(&m.id),
+                name: sanitize_single_line(&m.name),
+                description: m.description.as_deref().map(sanitize_single_line),
+            })
+            .collect();
+        self.modal = Some(ActiveModal::AuthDialog {
+            methods: clean,
+            selected: 0,
+            has_terminal_login,
+            in_progress: None,
+            auth_url: None,
+            output_lines: Vec::new(),
+            error: initial_error.map(|e| sanitize_single_line(&e)),
+            scroll: 0,
+        });
+    }
+
+    /// Append a sanitized stderr line to an open `AuthDialog` and extract any URL.
+    pub fn push_auth_stderr_line(&mut self, clean_line: &str) -> bool {
+        let Some(ActiveModal::AuthDialog {
+            auth_url,
+            output_lines,
+            ..
+        }) = &mut self.modal
+        else {
+            return false;
+        };
+        if let Some(url) = crate::util::extract_http_url(clean_line) {
+            *auth_url = Some(url);
+        }
+        if !clean_line.is_empty() {
+            if output_lines.len() >= 64 {
+                output_lines.drain(..output_lines.len() - 63);
+            }
+            output_lines.push(clean_line.to_string());
+        }
+        true
     }
 
     pub fn apply_session_update(&mut self, update: SessionUpdate) {
@@ -1808,8 +1882,17 @@ impl AppState {
                 self.items.push(ChatItem::PlanBlock(lines));
             }
             SessionUpdate::UsageUpdate { used, size } => {
-                self.usage_used = used;
-                self.usage_size = size;
+                if used.is_some() || size.is_some() {
+                    self.turn_received_usage_update = true;
+                }
+                if let Some(u) = used {
+                    self.usage_used = u;
+                }
+                if let Some(s) = size
+                    && s > 0
+                {
+                    self.usage_size = s;
+                }
             }
             SessionUpdate::AvailableCommandsUpdate(cmds) => {
                 self.available_commands = cmds
@@ -1845,7 +1928,14 @@ impl AppState {
                     if opt.id == "model"
                         && let Some(v) = &opt.current_value
                     {
-                        self.current_model = sanitize_single_line(v);
+                        let clean = sanitize_single_line(v);
+                        if !self.current_model.is_empty()
+                            && !clean.is_empty()
+                            && clean != self.current_model
+                        {
+                            self.usage_size = 0;
+                        }
+                        self.current_model = clean;
                     }
                 }
             }
@@ -1859,6 +1949,11 @@ impl AppState {
         self.repo.refresh_git_meta();
         match result {
             Ok(res) => {
+                if !self.turn_received_usage_update
+                    && let Some(used) = res.usage.as_ref().and_then(PromptUsage::fallback_used_tokens)
+                {
+                    self.usage_used = used;
+                }
                 if res.stop_reason != "end_turn" {
                     self.items.push(ChatItem::SystemNotice(format!(
                         "Turn ended: {}",

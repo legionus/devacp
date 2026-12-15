@@ -30,6 +30,7 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
         host: None,
         command: "opencode".into(),
         args: vec!["acp".into()],
+        login_args: Vec::new(),
         env: HashMap::from([("OPENAI_API_KEY".into(), "sk-test".into())]),
         auth_dirs: vec![
             AuthDirMount {
@@ -104,6 +105,7 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         host: None,
         command: String::new(),
         args: vec!["acp".into()],
+        login_args: Vec::new(),
         env: HashMap::new(),
         auth_dirs: Vec::new(),
         network: None,
@@ -114,6 +116,7 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         build_podman_launch_spec("opencode_podman", &preset, Path::new("/srv/linux"), None)
             .unwrap();
     assert!(!spec.args.iter().any(|a| a == "--entrypoint"));
+    assert!(spec.args.windows(2).any(|w| w == ["--network", "host"]));
     let tail = &spec.args[spec.args.len() - 2..];
     assert_eq!(tail, ["ghcr.io/anomalyco/opencode:latest", "acp"]);
 }
@@ -127,6 +130,7 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
         host: Some("dev-box.internal".into()),
         command: "opencode".into(),
         args: vec!["acp".into(), "--flag".into(), "it's ok".into()],
+        login_args: Vec::new(),
         env: HashMap::from([("TOKEN".into(), "a b'c".into())]),
         auth_dirs: Vec::new(),
         network: None,
@@ -149,4 +153,83 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
     // Without forward port (e.g. explicit --mcp-advertise-url or --no-mcp), no -R is passed.
     let no_fwd = build_ssh_launch_spec(&preset, Path::new("/srv/repo"), None).unwrap();
     assert!(!no_fwd.args.iter().any(|a| a == "-R"));
+}
+
+#[test]
+fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
+    let mut host_preset = AgentPreset::host("agy", vec!["acp".into()]);
+    assert!(build_agent_login_spec("agy", &host_preset).is_err());
+
+    host_preset.login_args = vec!["acp".into(), "--login".into()];
+    let host_spec = build_agent_login_spec("agy", &host_preset).unwrap();
+    assert_eq!(host_spec.program, "agy");
+    assert_eq!(host_spec.args, vec!["acp", "--login"]);
+
+    let podman_preset = AgentPreset {
+        description: None,
+        runtime: AgentRuntime::Podman,
+        image: Some("localhost/agy:latest".into()),
+        host: None,
+        command: String::new(),
+        args: vec!["acp".into()],
+        login_args: vec!["acp".into(), "--login".into()],
+        env: HashMap::from([("FOO".into(), "bar".into())]),
+        auth_dirs: vec![
+            AuthDirMount {
+                path: PathBuf::from(".gemini"),
+                read_only: true,
+            },
+            AuthDirMount {
+                path: PathBuf::from(".config/agy"),
+                read_only: false,
+            },
+        ],
+        network: None,
+        message_format: None,
+    };
+    let podman_spec =
+        build_podman_login_spec("agy_podman", &podman_preset, Some(Path::new("/home/alice")))
+            .unwrap();
+    assert_eq!(podman_spec.program, "podman");
+    assert!(podman_spec.args.contains(&"-it".to_string()));
+    assert!(podman_spec.args.contains(&"--rm".to_string()));
+    assert!(podman_spec.args.contains(&"--init".to_string()));
+    assert!(podman_spec.args.windows(2).any(|w| w == ["--network", "host"]));
+    assert!(!podman_spec.args.contains(&"--tmpfs".to_string()));
+    assert!(podman_spec.args.windows(2).any(|w| w == ["-e", "HOME=/home/alice"]));
+    // All auth_dirs (including read_only: true) are mounted :rw during login.
+    assert!(
+        podman_spec
+            .args
+            .windows(2)
+            .any(|w| w == ["-v", "/home/alice/.gemini:/home/alice/.gemini:rw"])
+    );
+    assert!(
+        podman_spec
+            .args
+            .windows(2)
+            .any(|w| w == ["-v", "/home/alice/.config/agy:/home/alice/.config/agy:rw"])
+    );
+    assert!(podman_spec.args.windows(2).any(|w| w == ["-e", "FOO=bar"]));
+    let tail = &podman_spec.args[podman_spec.args.len() - 3..];
+    assert_eq!(tail, ["localhost/agy:latest", "acp", "--login"]);
+
+    let ssh_preset = AgentPreset {
+        description: None,
+        runtime: AgentRuntime::Ssh,
+        image: None,
+        host: Some("dev-box".into()),
+        command: "agy".into(),
+        args: vec!["acp".into()],
+        login_args: vec!["acp".into(), "--login".into()],
+        env: HashMap::new(),
+        auth_dirs: Vec::new(),
+        network: None,
+        message_format: None,
+    };
+    let ssh_spec = build_agent_login_spec("agy_ssh", &ssh_preset).unwrap();
+    assert_eq!(ssh_spec.program, "ssh");
+    assert!(ssh_spec.args.contains(&"-t".to_string()));
+    assert!(!ssh_spec.args.contains(&"-R".to_string()));
+    assert!(ssh_spec.args.last().unwrap().contains("exec 'agy' 'acp' '--login'"));
 }

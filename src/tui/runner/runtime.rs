@@ -197,6 +197,14 @@ impl RuntimeManager {
         preset.message_format.unwrap_or(self.default_message_format)
     }
 
+    pub(crate) fn active_preset(&self) -> &AgentPreset {
+        &self.preset
+    }
+
+    pub(crate) fn has_terminal_login(&self) -> bool {
+        !self.preset.login_args.is_empty()
+    }
+
     pub(crate) fn set_active_agent(&mut self, label: String, preset: AgentPreset) {
         self.agent_label = label.clone();
         self.preset = preset;

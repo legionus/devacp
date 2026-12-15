@@ -288,13 +288,18 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
         .expect("timed out waiting for opencode ACP event")
     {
         match ev {
-            AcpEvent::SessionUpdate(SessionUpdate::AgentMessageChunk(t)) => reply.push_str(&t),
-            AcpEvent::SessionUpdate(SessionUpdate::ToolCall { .. })
-            | AcpEvent::SessionUpdate(SessionUpdate::ToolCallUpdate { .. }) => saw_tool = true,
+            AcpEvent::SessionUpdate {
+                update: SessionUpdate::AgentMessageChunk(t),
+                ..
+            } => reply.push_str(&t),
+            AcpEvent::SessionUpdate {
+                update: SessionUpdate::ToolCall { .. } | SessionUpdate::ToolCallUpdate { .. },
+                ..
+            } => saw_tool = true,
             AcpEvent::PermissionRequest { reply: tx, .. } => {
                 let _ = tx.send(crate::acp::protocol::PermissionOutcome::Cancelled);
             }
-            AcpEvent::PromptFinished(res) => {
+            AcpEvent::PromptFinished { result: res, .. } => {
                 res.unwrap();
                 break;
             }
