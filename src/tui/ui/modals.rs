@@ -5,9 +5,12 @@
 
 use super::*;
 
+const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
+
 struct TextViewerSpec<'a> {
     size_pct: (u16, u16),
     title: &'a str,
+    controls: &'a str,
     accent: Color,
     header: &'a str,
     header_style: Style,
@@ -23,8 +26,9 @@ fn render_text_viewer_modal(
 ) {
     let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
     let panel_title = format!(
-        " {} (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
-        sanitize_single_line(spec.title)
+        " {} ({}) ",
+        sanitize_single_line(spec.title),
+        spec.controls,
     );
     let inner = render_panel(frame, popup, theme, &panel_title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
@@ -589,10 +593,28 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 TextViewerSpec {
                     size_pct: (82, 75),
                     title,
+                    controls: DEFAULT_TEXT_VIEWER_CONTROLS,
                     accent: theme.tool_failed.color(),
                     header: summary,
                     header_style: fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
                     body: details,
+                    scroll: *scroll,
+                },
+            );
+        }
+        ActiveModal::SandboxError { name, message, scroll } => {
+            render_text_viewer_modal(
+                frame,
+                area,
+                theme,
+                TextViewerSpec {
+                    size_pct: (82, 75),
+                    title: &format!("Sandbox '{name}' failed to start"),
+                    controls: "r=retry, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close",
+                    accent: theme.tool_failed.color(),
+                    header: "Press 'r' to retry starting the sandbox, or Esc/Enter/q to dismiss.",
+                    header_style: fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+                    body: message,
                     scroll: *scroll,
                 },
             );
@@ -610,6 +632,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 TextViewerSpec {
                     size_pct: (82, 78),
                     title,
+                    controls: DEFAULT_TEXT_VIEWER_CONTROLS,
                     accent: theme.modal_model.color(),
                     header: subtitle,
                     header_style: fg_style(theme.system_text.color()),

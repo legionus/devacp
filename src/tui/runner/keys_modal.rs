@@ -425,19 +425,46 @@ pub(crate) async fn handle_modal_key(
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
                 return None;
             }
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
-                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-                KeyCode::PageDown => *scroll = scroll.saturating_add(10),
-                KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => *scroll = usize::MAX,
-                _ => {}
+            apply_text_viewer_scroll_key(scroll, key);
+            app.modal = Some(modal);
+        }
+        ActiveModal::SandboxError { name, scroll, .. } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
             }
+            if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::NONE {
+                if app.is_generating {
+                    app.push_notice(
+                        "Wait for generation to finish or cancel before retrying sandbox."
+                            .to_string(),
+                    );
+                    return None;
+                }
+                let retry_name = name.clone();
+                drop(modal);
+                if runtime_mgr.retry_sandbox_start(&retry_name, app).await {
+                    app.push_notice(format!("Retrying sandbox '{retry_name}'..."));
+                }
+                return None;
+            }
+            apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }
     }
     None
+}
+
+/// Apply standard vertical scroll keys to a scrollable text viewer modal.
+fn apply_text_viewer_scroll_key(scroll: &mut usize, key: KeyEvent) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+        KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+        KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => *scroll = usize::MAX,
+        _ => {}
+    }
 }
 
 /// Save the memory editor content to the store.

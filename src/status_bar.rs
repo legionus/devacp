@@ -665,6 +665,9 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 }
                 SandboxLiveState::Starting => fg_style(theme.status_mode.color()),
                 SandboxLiveState::Idle => fg_style(theme.status_ctx.color()),
+                SandboxLiveState::Error => {
+                    fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+                }
             };
             (label, style)
         }

@@ -1820,3 +1820,39 @@ fn renders_divider_working_spinner_and_new_output_badge() {
     let line3 = row_text(terminal.backend().buffer(), divider_y);
     assert!(!line3.contains("New output"), "got: {line3}");
 }
+
+#[test]
+fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
+    let (_tmp, mut app) = make_test_app();
+    let details = (1..=30)
+        .map(|i| format!("prepare stderr line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "qemu".into(),
+        message: details,
+        scroll: 0,
+    });
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let top_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(top_text.contains("Sandbox 'qemu' failed to start"), "{top_text}");
+    assert!(top_text.contains("r=retry"), "{top_text}");
+    assert!(top_text.contains("Press 'r' to retry starting the sandbox"), "{top_text}");
+    assert!(top_text.contains("prepare stderr line 1"), "{top_text}");
+
+    if let Some(ActiveModal::SandboxError { scroll, .. }) = app.modal.as_mut() {
+        *scroll = usize::MAX;
+    }
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let bot_text: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(bot_text.contains("prepare stderr line 30"), "{bot_text}");
+}

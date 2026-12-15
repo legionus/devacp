@@ -435,7 +435,7 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
     active.shutdown().await;
     assert_eq!(state_handle.load(), SandboxLiveState::Idle);
 
-    // Invalid Podman image failure must revert state to Idle and emit an error notice.
+    // Invalid Podman image failure must set state to Error and emit an error notice.
     let bad_cfg = Arc::new(SandboxConfig {
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/devacp-nonexistent-image-xyz:never".into()),
@@ -450,12 +450,13 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
     );
     let (bad_tx, mut bad_rx) = mpsc::unbounded_channel();
     bad_active.spawn_eager_start(Some(bad_tx));
-    let err_msg = tokio::time::timeout(std::time::Duration::from_secs(15), bad_rx.recv())
+    let err = tokio::time::timeout(std::time::Duration::from_secs(15), bad_rx.recv())
         .await
         .expect("timed out waiting for eager start failure")
-        .expect("error message");
-    assert!(err_msg.contains("bad-podman"), "got: {err_msg}");
-    assert_eq!(bad_active.live_state.load(), SandboxLiveState::Idle);
+        .expect("error payload");
+    assert_eq!(err.name, "bad-podman");
+    assert!(!err.message.is_empty());
+    assert_eq!(bad_active.live_state.load(), SandboxLiveState::Error);
     bad_active.shutdown().await;
 }
 
@@ -676,7 +677,7 @@ image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26
 }
 
 #[tokio::test]
-async fn qemu_sandbox_session_start_failure_resets_live_state_to_idle() {
+async fn qemu_sandbox_session_start_failure_sets_live_state_to_error() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
@@ -703,6 +704,27 @@ async fn qemu_sandbox_session_start_failure_resets_live_state_to_idle() {
         Arc::new(refs),
     );
     assert!(session.start().await.is_err());
-    assert_eq!(session.state_handle().load(), SandboxLiveState::Idle);
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Error);
     assert!(!session.is_running());
+}
+
+#[tokio::test]
+async fn local_sandbox_with_prepare_sets_live_state_to_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        sandbox_prepare: vec!["echo hi".into()],
+        ..Default::default()
+    };
+    let mut session = SandboxSession::new(
+        "bad-local".into(),
+        Arc::new(cfg),
+        Arc::new(repo),
+        Arc::new(RefRepoRegistry::default()),
+    );
+    assert!(session.start().await.is_err());
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Error);
 }

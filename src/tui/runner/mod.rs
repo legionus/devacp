@@ -22,7 +22,7 @@ use crate::mcp::gate::{
 use crate::mcp::tools::McpStoreContext;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxStartError};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
@@ -210,7 +210,7 @@ pub async fn run_tui(
     let store = SessionStore::from_config(&sess_opts.config)?;
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
     let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
-    let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::unbounded_channel::<String>();
+    let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::unbounded_channel::<SandboxStartError>();
 
     let resolved_start = match &sess_opts.start {
         TuiStartMode::Index { initial_repo } => ResolvedStartKind::Index {
@@ -431,7 +431,7 @@ async fn event_loop(
     channels: (
         &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
         &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
-        &mut mpsc::UnboundedReceiver<String>,
+        &mut mpsc::UnboundedReceiver<SandboxStartError>,
     ),
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
@@ -480,8 +480,8 @@ async fn event_loop(
                 }
             }
             maybe_err = sandbox_err_rx.recv() => {
-                if let Some(msg) = maybe_err {
-                    app.push_notice(sanitize_single_line(&msg));
+                if let Some(err) = maybe_err {
+                    handle_sandbox_start_error(err, app);
                 }
             }
             runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {
@@ -644,6 +644,24 @@ async fn handle_key_event(
 
 fn push_permission_notice(app: &mut AppState, prefix: &str, tool_title: &str) {
     app.push_notice(format!("{prefix}: {}", sanitize_single_line(tool_title)));
+}
+
+fn handle_sandbox_start_error(err: SandboxStartError, app: &mut AppState) {
+    let clean_name = sanitize_single_line(&err.name);
+    app.push_notice(format!(
+        "Sandbox '{clean_name}' failed to start: {}",
+        sanitize_single_line(&err.message)
+    ));
+    if app.view == AppView::Chat
+        && app.modal.is_none()
+        && app.sandbox_name.as_deref() == Some(err.name.as_str())
+    {
+        app.modal = Some(ActiveModal::SandboxError {
+            name: clean_name,
+            message: sanitize_terminal_text(&err.message),
+            scroll: 0,
+        });
+    }
 }
 
 /// Auto-dismiss an open `ActiveModal::Permission` whose reply receiver has been

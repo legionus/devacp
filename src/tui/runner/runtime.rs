@@ -8,8 +8,8 @@ use crate::config::{
     resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo, resolve_sandbox_for_repo,
 };
 use crate::sandbox::{
-    ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SharedSandbox,
-    new_shared_sandbox,
+    ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SandboxStartError,
+    SharedSandbox, new_shared_sandbox,
 };
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope, McpPermissionPolicy};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -146,7 +146,7 @@ pub(crate) struct RuntimeManager {
     config_path: Option<PathBuf>,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
-    sandbox_err_tx: mpsc::UnboundedSender<String>,
+    sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) pending_action: Option<PendingChatAction>,
 }
 
@@ -165,7 +165,7 @@ pub(crate) struct RuntimeManagerConfig {
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
-    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<String>,
+    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
 }
 
 impl RuntimeManager {
@@ -242,6 +242,22 @@ impl RuntimeManager {
             }
         }
         self.sync_cockpit_status(app).await;
+    }
+
+    /// Retry starting the active sandbox after a failed eager start.
+    /// Returns `true` when the active runtime matched `name` and was restarted.
+    pub(crate) async fn retry_sandbox_start(&mut self, name: &str, app: &mut AppState) -> bool {
+        if !matches!(self.state, RuntimeState::Ready(_)) {
+            return false;
+        }
+        let Some((cfg_name, cfg)) = self.sandbox_cfg.clone() else {
+            return false;
+        };
+        if cfg_name != name {
+            return false;
+        }
+        self.hot_swap_sandbox(Some((cfg_name, cfg)), app).await;
+        true
     }
 
     pub(crate) fn current_runtime_repo_root(&self) -> Option<PathBuf> {
@@ -493,7 +509,7 @@ impl RuntimeManager {
             ) {
                 Ok(sb) => self.sandbox_cfg = sb,
                 Err(err) => {
-                    let _ = self.sandbox_err_tx.send(sanitize_single_line(&format!(
+                    app.push_notice(sanitize_single_line(&format!(
                         "Project sandbox configuration error: {err:#}"
                     )));
                     self.sandbox_cfg = resolve_sandbox_for_repo(
@@ -516,7 +532,7 @@ impl RuntimeManager {
             ) {
                 Ok(refs) => self.refs = Arc::new(refs),
                 Err(err) => {
-                    let _ = self.sandbox_err_tx.send(sanitize_single_line(&format!(
+                    app.push_notice(sanitize_single_line(&format!(
                         "Project reference repository error: {err:#}"
                     )));
                     if let Ok(base) = RefRepoRegistry::build(
@@ -642,7 +658,7 @@ pub(crate) struct RepoBootParams {
     pub(crate) tool_ctx: McpToolContext,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
-    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<String>,
+    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) preserved: Option<PreservedRepoInfra>,
 }

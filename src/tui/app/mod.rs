@@ -239,6 +239,11 @@ pub enum ActiveModal {
         details: String,
         scroll: usize,
     },
+    SandboxError {
+        name: String,
+        message: String,
+        scroll: usize,
+    },
     DetailViewer {
         title: String,
         subtitle: String,

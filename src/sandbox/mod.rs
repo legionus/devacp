@@ -40,6 +40,9 @@ pub enum SandboxLiveState {
     Idle = 0,
     Starting = 1,
     Active = 2,
+    /// Startup failed (container/VM creation or prepare error). Persists until
+    /// the next start attempt or shutdown so the status bar keeps showing the failure.
+    Error = 3,
 }
 
 impl SandboxLiveState {
@@ -48,6 +51,7 @@ impl SandboxLiveState {
             Self::Idle => "idle",
             Self::Starting => "starting",
             Self::Active => "active",
+            Self::Error => "error",
         }
     }
 
@@ -55,6 +59,7 @@ impl SandboxLiveState {
         match raw {
             1 => Self::Starting,
             2 => Self::Active,
+            3 => Self::Error,
             _ => Self::Idle,
         }
     }
@@ -77,6 +82,13 @@ impl AtomicSandboxState {
     pub fn store(&self, state: SandboxLiveState) {
         self.0.store(state as u8, Ordering::Relaxed);
     }
+}
+
+/// Error payload emitted when an active sandbox fails to start asynchronously.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxStartError {
+    pub name: String,
+    pub message: String,
 }
 
 /// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
@@ -121,7 +133,7 @@ impl ActiveSandbox {
 
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
-    pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<String>>) {
+    pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<SandboxStartError>>) {
         if let Some(prev) = self.start_task.take() {
             prev.abort();
         }
@@ -131,9 +143,12 @@ impl ActiveSandbox {
         let name = self.name.clone();
         self.start_task = Some(tokio::spawn(async move {
             if let Err(err) = session.lock().await.start().await {
-                live_state.store(SandboxLiveState::Idle);
+                live_state.store(SandboxLiveState::Error);
                 if let Some(tx) = err_tx {
-                    let _ = tx.send(format!("Sandbox '{name}' failed to start: {err:#}"));
+                    let _ = tx.send(SandboxStartError {
+                        name,
+                        message: format!("{err:#}"),
+                    });
                 }
             }
         }));
@@ -1099,6 +1114,7 @@ impl SandboxSession {
         match self.config.driver {
             SandboxDriverKind::Local => {
                 if !self.config.sandbox_prepare.is_empty() {
+                    self.live_state.store(SandboxLiveState::Error);
                     return Err(anyhow!(
                         "sandbox_prepare is not allowed on local sandbox '{}'",
                         self.name
@@ -1121,7 +1137,7 @@ impl SandboxSession {
                     self.live_state.store(SandboxLiveState::Starting);
                     if let Err(err) = self.run_prepare_commands(None).await {
                         self.runtime_guard = None;
-                        self.live_state.store(SandboxLiveState::Idle);
+                        self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
                 }
@@ -1140,7 +1156,7 @@ impl SandboxSession {
                 {
                     Ok(inst) => inst,
                     Err(err) => {
-                        self.live_state.store(SandboxLiveState::Idle);
+                        self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
                 };
@@ -1149,7 +1165,7 @@ impl SandboxSession {
                     && let Err(err) = inst.run_prepare_steps(&self.name, &self.config, true).await
                 {
                     inst.shutdown().await;
-                    self.live_state.store(SandboxLiveState::Idle);
+                    self.live_state.store(SandboxLiveState::Error);
                     return Err(err);
                 }
                 if let Some(task) = inst.spawn_exit_watcher(self.live_state.clone()) {
@@ -1163,14 +1179,14 @@ impl SandboxSession {
                     if !self.config.sandbox_prepare.is_empty() {
                         self.live_state.store(SandboxLiveState::Starting);
                         if !podman::container_running(&existing).await {
-                            self.live_state.store(SandboxLiveState::Idle);
+                            self.live_state.store(SandboxLiveState::Error);
                             return Err(anyhow!(
                                 "Podman container '{existing}' for environment '{}' is not running",
                                 self.name
                             ));
                         }
                         if let Err(err) = self.run_prepare_commands(Some(&existing)).await {
-                            self.live_state.store(SandboxLiveState::Idle);
+                            self.live_state.store(SandboxLiveState::Error);
                             return Err(err);
                         }
                     }
@@ -1193,7 +1209,7 @@ impl SandboxSession {
                             match podman::ensure_prepared_image(&self.name, &self.config).await {
                                 Ok(tag) => Some(tag),
                                 Err(err) => {
-                                    self.live_state.store(SandboxLiveState::Idle);
+                                    self.live_state.store(SandboxLiveState::Error);
                                     return Err(err);
                                 }
                             }
@@ -1210,7 +1226,7 @@ impl SandboxSession {
                     )
                     .await
                     {
-                        self.live_state.store(SandboxLiveState::Idle);
+                        self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
                     self.publish_runtime(
@@ -1225,7 +1241,7 @@ impl SandboxSession {
                     {
                         self.runtime_guard = None;
                         podman::stop_container(&container_name).await;
-                        self.live_state.store(SandboxLiveState::Idle);
+                        self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
                     self.state = SandboxState::PodmanRunning {

@@ -107,6 +107,16 @@ fn evaluates_conditionals_negation_nesting_and_escapes() {
         .map(|s| s.content.as_ref())
         .collect();
     assert_eq!(starting, "sandbox:rust (starting)|starting");
+
+    ctx.sandbox_state = SandboxLiveState::Error;
+    let theme = Theme::default();
+    let err_spans = &s_fmt.render_sections(&ctx, &theme)[0];
+    let err_text: String = err_spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(err_text, "sandbox:rust (error)|error");
+    assert_eq!(
+        err_spans[0].style,
+        fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+    );
 }
 
 #[test]

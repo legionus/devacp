@@ -873,3 +873,193 @@ fn permissions_slash_command_lists_removes_and_resets_session_rules() {
     assert!(policy_arc.read().unwrap().session_rules().is_empty());
     assert_eq!(policy_arc.read().unwrap().configured_prefixes().len(), 1);
 }
+
+#[test]
+fn handle_sandbox_start_error_filters_stale_errors_and_sanitizes_modal() {
+    use crate::sandbox::SandboxStartError;
+    use crate::tui::app::ActiveModal;
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.sandbox_name = Some("fedora".into());
+
+    // Stale error from another sandbox emits notice but does not open modal.
+    super::handle_sandbox_start_error(
+        SandboxStartError {
+            name: "old-vm".into(),
+            message: "boot failed".into(),
+        },
+        &mut app,
+    );
+    assert!(app.modal.is_none());
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(s)) if s.contains("old-vm") && s.contains("boot failed")
+    ));
+
+    // Matching sandbox opens modal with multiline sanitized details and single-line chat notice.
+    super::handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "\x1b[31mline 1\nline 2\x1b[0m".into(),
+        },
+        &mut app,
+    );
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(s)) if !s.contains('\n') && s.contains("line 1 line 2")
+    ));
+    match &app.modal {
+        Some(ActiveModal::SandboxError {
+            name,
+            message,
+            scroll,
+        }) => {
+            assert_eq!(name, "fedora");
+            assert_eq!(message, "line 1\nline 2");
+            assert_eq!(*scroll, 0);
+        }
+        _ => panic!("expected SandboxError modal"),
+    }
+}
+
+#[tokio::test]
+async fn apply_project_for_repo_reports_config_error_via_notice_not_sandbox_modal() {
+    use crate::config::ProjectConfig;
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+
+    let mut projects = BTreeMap::new();
+    projects.insert(
+        "broken".to_string(),
+        ProjectConfig {
+            path: repo_dir,
+            sandbox: Some("missing-sandbox".into()),
+            sandbox_shell: None,
+            commit_changes: None,
+            prepare_timeout_sec: None,
+            sandbox_prepare: Vec::new(),
+            sandbox_allow_commands: Vec::new(),
+            refs: BTreeMap::new(),
+        },
+    );
+
+    let (_tmp2, _store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    runtime_mgr.project_defaults = ProjectRuntimeDefaults {
+        projects,
+        ..Default::default()
+    };
+
+    runtime_mgr.apply_project_for_repo(&repo, &mut app).await;
+    assert!(app.modal.is_none());
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(s) if s.contains("Project sandbox configuration error")
+    )));
+}
+
+#[tokio::test]
+async fn sandbox_error_modal_keys_and_retry_guards() {
+    use super::RunnerEnv;
+    use super::keys_modal::handle_modal_key;
+    use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+    use crate::tui::app::ActiveModal;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    runtime_mgr.sandbox_cfg = Some((
+        "fedora".into(),
+        Arc::new(SandboxConfig {
+            driver: SandboxDriverKind::Podman,
+            ..Default::default()
+        }),
+    ));
+    // Non-ready runtime or mismatched name returns false without touching state.
+    assert!(!runtime_mgr.retry_sandbox_start("fedora", &mut app).await);
+    assert!(!runtime_mgr.retry_sandbox_start("other", &mut app).await);
+
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    app.view = AppView::Chat;
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "fedora".into(),
+        message: "err".into(),
+        scroll: 0,
+    });
+
+    // Modified Ctrl+R must not trigger retry or close modal.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::SandboxError { .. })));
+
+    // Scroll keys adjust scroll offset cleanly.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::SandboxError { scroll: 1, .. })
+    ));
+
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::SandboxError {
+            scroll: usize::MAX,
+            ..
+        })
+    ));
+
+    // Unmodified 'r' while generating refuses retry and pushes notice.
+    app.is_generating = true;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(s) if s.contains("Wait for generation to finish")
+    )));
+}
