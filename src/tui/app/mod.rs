@@ -2,18 +2,25 @@
 
 //! Central TUI application state, input handling, and transcript management.
 
+mod git_preview;
 mod text_buffer;
 mod tool_calls;
 
 pub use text_buffer::TextBuffer;
 use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
+pub(crate) use git_preview::{
+    GitStatFileLine, ParsedGitCommitOutput, ParsedGitDiffOutput, ParsedGitLogOutput,
+    ParsedGitStatusOutput, parse_repo_git_commit_output, parse_repo_git_diff_output,
+    parse_repo_git_log_output, parse_repo_git_status_output,
+};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
-    DiffPreviewLine, ParsedEditPreview, ParsedRepoSearchOutput, compact_edit_output_footer,
-    compact_json_preview_bounded, display_tool_title, extract_elapsed_label,
-    format_parsed_edit_for_viewer, format_tool_arg_summary, format_tool_input_preview,
-    is_compact_readonly_mcp_tool, is_sandbox_exec_title, is_sandbox_job_status_title,
-    parse_edit_preview, parse_read_context_badge, parse_repo_search_output, parse_sandbox_output,
+    DiffPreviewLine, ParsedAgentFileRead, ParsedEditPreview, ParsedRepoSearchOutput,
+    compact_edit_output_footer, compact_json_preview_bounded, display_tool_title,
+    extract_elapsed_label, format_parsed_edit_for_viewer, format_tool_arg_summary,
+    format_tool_input_preview, is_compact_readonly_mcp_tool, is_sandbox_exec_title,
+    is_sandbox_job_status_title, parse_agent_file_read, parse_edit_preview,
+    parse_read_context_badge, parse_repo_search_output, parse_sandbox_output,
 };
 
 use crate::acp::protocol::{

@@ -41,6 +41,18 @@ pub(crate) struct ParsedRepoSearchOutput {
     pub matches: Vec<SearchMatchLine>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParsedAgentFileRead {
+    McpSchema {
+        server: Option<String>,
+        tool: String,
+    },
+    FileRead {
+        summary: String,
+        badge: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ParsedSandboxOutput {
     pub job_id: Option<String>,
@@ -589,19 +601,60 @@ pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) 
                 None => path.to_string(),
             }
         }
-        "repo_git_diff" | "repo_git_show" | "repo_git_log" => {
+        "repo_git_diff" => {
+            let mut parts = Vec::new();
+            if map.get("staged").and_then(Value::as_bool) == Some(true) {
+                parts.push("--staged".to_string());
+            }
+            if let Some(repo) = str_field(&map, "repo") {
+                parts.push(format!("repo:{repo}"));
+            }
+            if let Some(base) = str_field(&map, "base") {
+                parts.push(base.to_string());
+            }
+            if let Some(path) = str_field(&map, "path") {
+                parts.push(path.to_string());
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            parts.join(" ")
+        }
+        "repo_git_show" => {
             let mut parts = Vec::new();
             if let Some(repo) = str_field(&map, "repo") {
                 parts.push(format!("repo:{repo}"));
             }
-            if let Some(rev) = str_field(&map, "rev").or_else(|| str_field(&map, "base")) {
+            if let Some(rev) = str_field(&map, "rev") {
                 parts.push(rev.to_string());
+            }
+            if let Some(path) = str_field(&map, "path") {
+                parts.push(path.to_string());
+            }
+            if map.get("patch").and_then(Value::as_bool) == Some(false) {
+                parts.push("--no-patch".to_string());
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            parts.join(" ")
+        }
+        "repo_git_log" => {
+            let mut parts = Vec::new();
+            if let Some(repo) = str_field(&map, "repo") {
+                parts.push(format!("repo:{repo}"));
             }
             if let Some(path) = str_field(&map, "path") {
                 parts.push(path.to_string());
             }
             if let Some(grep) = str_field(&map, "grep") {
                 parts.push(format!("grep=\"{grep}\""));
+            }
+            if let Some(limit) = map.get("limit").and_then(Value::as_u64) {
+                parts.push(format!("-n{limit}"));
+            }
+            if map.get("stat").and_then(Value::as_bool) == Some(true) {
+                parts.push("--stat".to_string());
             }
             if parts.is_empty() {
                 return None;
@@ -1685,6 +1738,131 @@ pub(crate) fn parse_read_context_badge(
         return Some(format!("L{range} / {total}"));
     }
     None
+}
+
+fn extract_schema_tool_name(output_preview: Option<&str>) -> Option<String> {
+    let raw = output_preview?;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        let candidate = if let Some(idx) = trimmed.find(": {")
+            && trimmed[..idx].bytes().all(|b| b.is_ascii_digit())
+        {
+            &trimmed[idx + 2..]
+        } else {
+            trimmed
+        };
+        if candidate.starts_with('{')
+            && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(candidate)
+            && let Some(name) = str_field(&map, "name")
+        {
+            return Some(sanitize_single_line(name));
+        }
+    }
+    None
+}
+
+fn parse_mcp_schema_read(
+    norm_path: &str,
+    output_preview: Option<&str>,
+) -> Option<(Option<String>, String)> {
+    if !norm_path.ends_with(".json") {
+        return None;
+    }
+    let (before_mcp, after_mcp) = norm_path.rsplit_once("/mcp/")?;
+    let (server, file_name) = match after_mcp.split_once('/') {
+        Some((srv, rest)) if !srv.is_empty() && !rest.is_empty() && !rest.contains('/') => (
+            Some(sanitize_single_line(srv)).filter(|s| !s.is_empty()),
+            rest,
+        ),
+        None if !after_mcp.is_empty() => (None, after_mcp),
+        _ => return None,
+    };
+
+    let is_agy_schema_dir =
+        before_mcp.contains(".gemini/") || before_mcp.to_ascii_lowercase().contains("antigravity");
+    let has_schema_body = output_preview.is_some_and(|o| {
+        o.contains("\"name\":") && (o.contains("\"parameters\":") || o.contains("\"inputSchema\":"))
+    });
+    if !is_agy_schema_dir && !has_schema_body {
+        return None;
+    }
+
+    let file_stem = sanitize_single_line(file_name.strip_suffix(".json")?);
+    let tool = extract_schema_tool_name(output_preview)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(file_stem);
+    if tool.is_empty() {
+        return None;
+    }
+    Some((server, tool))
+}
+
+fn parse_showing_lines_badge(summary: &str, output_preview: Option<&str>) -> Option<String> {
+    let first = output_preview?.lines().next()?.trim();
+    let rest = first.strip_prefix("Showing lines ")?;
+    let (range_part, total_str) = rest.split_once(" of ")?;
+    let (s_str, e_str) = range_part.split_once('-')?;
+    let s: usize = s_str.trim().parse().ok()?;
+    let e: usize = e_str.trim().parse().ok()?;
+    let t: usize = total_str.trim().parse().ok()?;
+    if s == 1 && e == 1 && t == 1 {
+        return Some("1 line".to_string());
+    }
+    if summary.ends_with(&format!(":{s}-{e}")) {
+        Some(format!("{} lines / {t}", e.saturating_sub(s) + 1))
+    } else {
+        Some(format!("L{s}-{e} / {t}"))
+    }
+}
+
+pub(crate) fn parse_agent_file_read(
+    title: &str,
+    kind: Option<&str>,
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
+) -> Option<ParsedAgentFileRead> {
+    let title_path = title.trim().strip_prefix("File ")?.trim();
+    if title_path.is_empty() || kind.is_some_and(|k| k != "read") {
+        return None;
+    }
+
+    let parsed_input = input_preview.and_then(|raw| match serde_json::from_str::<Value>(raw).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    });
+    let json_path = parsed_input
+        .as_ref()
+        .and_then(|m| str_field(m, "Path").or_else(|| str_field(m, "path")));
+    let start_line = parsed_input
+        .as_ref()
+        .and_then(|m| m.get("StartLine").or_else(|| m.get("start_line")))
+        .and_then(Value::as_u64);
+    let end_line = parsed_input
+        .as_ref()
+        .and_then(|m| m.get("EndLine").or_else(|| m.get("end_line")))
+        .and_then(Value::as_u64);
+
+    let has_read_signal = kind == Some("read")
+        || json_path.is_some()
+        || output_preview.is_some_and(|o| o.trim_start().starts_with("Showing lines "));
+    if !has_read_signal {
+        return None;
+    }
+
+    let effective_path = json_path.unwrap_or(title_path);
+    let norm = effective_path.replace('\\', "/");
+    if let Some((server, tool)) = parse_mcp_schema_read(&norm, output_preview) {
+        return Some(ParsedAgentFileRead::McpSchema { server, tool });
+    }
+
+    let mut summary = sanitize_single_line(effective_path);
+    match (start_line, end_line) {
+        (Some(s), Some(e)) => summary.push_str(&format!(":{s}-{e}")),
+        (Some(s), None) => summary.push_str(&format!(":{s}")),
+        _ => {}
+    }
+    let badge = parse_showing_lines_badge(&summary, output_preview);
+    Some(ParsedAgentFileRead::FileRead { summary, badge })
 }
 
 pub(crate) fn compact_json_preview_bounded(

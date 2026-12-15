@@ -2390,3 +2390,224 @@ fn renders_mcp_tool_prefixed_calls_identically_to_canonical_titles() {
     assert!(full.contains("$ cargo test"), "{full}");
     assert!(full.contains("exit=0 · 2.1s · job-9-abcd"), "{full}");
 }
+
+#[test]
+fn renders_repo_git_tools_with_structured_headers_badges_and_previews() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // 1. repo_git_status (clean, `{}` input must never fall back to `in: {}`).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "gs-clean".into(),
+        title: "repo_git_status".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some("{}".into()),
+        output_preview: Some(
+            "Branch: main...origin/main\nStaged (0):\n  (none)\nUnstaged (0):\n  (none)\nUntracked (0):\n  (none)\n"
+                .into(),
+        ),
+    });
+
+    // 2. repo_git_status (dirty with staged/unstaged/untracked).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(2),
+        id: "gs-dirty".into(),
+        title: "repo_git_status".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"repo":"linux"}"#.into()),
+        output_preview: Some(
+            "Branch: v6.12\nStaged (1):\n  A  mm/slab.c\nUnstaged (1):\n  M  kernel/sched/core.c\nUntracked (1):\n  notes.txt\n"
+                .into(),
+        ),
+    });
+
+    // 3. repo_git_log (commits + overflow).
+    let log_body = (1..=8)
+        .map(|i| format!("abc000{i} 2026-12-1{i} Dev | commit message {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(3),
+        id: "glog".into(),
+        title: "repo_git_log".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"path":"src/tui","limit":8}"#.into()),
+        output_preview: Some(log_body),
+    });
+
+    // 4. repo_git_diff (unified diff + `(no diff)`).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(4),
+        id: "gdiff".into(),
+        title: "repo_git_diff".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"staged":true,"path":"src/lib.rs"}"#.into()),
+        output_preview: Some(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old_line();\n+new_line();\n"
+                .into(),
+        ),
+    });
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(5),
+        id: "gdiff-empty".into(),
+        title: "repo_git_diff".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some("{}".into()),
+        output_preview: Some("(no diff)".into()),
+    });
+
+    // 5. repo_git_show (hash, subject, diff, file count).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(6),
+        id: "gshow".into(),
+        title: "repo_git_show".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"rev":"HEAD"}"#.into()),
+        output_preview: Some(
+            "commit 9bd31b1bfbe2b7ba7b966b05b068a838004bf8c0\nAuthor: Dev <d@example.com>\nDate:   Tue Dec 15 19:52:38 2026 +0000\n\n    tui: format git tools\n\n src/tui/ui/chat.rs | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/src/tui/ui/chat.rs b/src/tui/ui/chat.rs\n--- a/src/tui/ui/chat.rs\n+++ b/src/tui/ui/chat.rs\n@@ -1 +1 @@\n-a\n+b\n"
+                .into(),
+        ),
+    });
+
+    // 6. repo_git_commit (completed with stat + denied error).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(7),
+        id: "gcommit-ok".into(),
+        title: "repo_git_commit".into(),
+        kind: Some("execute".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"signoff":true,"message":"tui: format git tools"}"#.into()),
+        output_preview: Some(
+            "commit 182819af050ebfb82ed35fc8e861daddc1abaf14\nAuthor: Dev <d@example.com>\nDate:   Tue Dec 15 18:23:00 2026 +0100\n\n    tui: format git tools\n\n src/tui/ui/chat.rs | 10 +++++++---\n 1 file changed, 7 insertions(+), 3 deletions(-)\n"
+                .into(),
+        ),
+    });
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(8),
+        id: "gcommit-err".into(),
+        title: "repo_git_commit".into(),
+        kind: Some("execute".into()),
+        status: "failed".into(),
+        input_preview: Some(r#"{"message":"wip"}"#.into()),
+        output_preview: Some("User denied repo_git_commit: Rejected".into()),
+    });
+
+    let backend = TestBackend::new(100, 64);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..60)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!full.contains("in: {}"), "{full}");
+
+    // repo_git_status clean & dirty
+    assert!(full.contains("repo_git_status main...origin/main"), "{full}");
+    assert!(full.contains("clean"), "{full}");
+    assert!(full.contains("repo_git_status repo=linux · v6.12"), "{full}");
+    assert!(full.contains("1 staged · 1 unstaged · 1 untracked"), "{full}");
+    assert!(full.contains("staged    A mm/slab.c"), "{full}");
+    assert!(full.contains("unstaged  M kernel/sched/core.c"), "{full}");
+    assert!(full.contains("untracked ? notes.txt"), "{full}");
+
+    // repo_git_log
+    assert!(full.contains("repo_git_log src/tui -n8"), "{full}");
+    assert!(full.contains("8 commits"), "{full}");
+    assert!(full.contains("abc0001 2026-12-11 commit message 1"), "{full}");
+    assert!(full.contains("… (+2 more commits)"), "{full}");
+
+    // repo_git_diff
+    assert!(full.contains("repo_git_diff --staged src/lib.rs (+1/-1)"), "{full}");
+    assert!(full.contains("1 file"), "{full}");
+    assert!(full.contains("- old_line();"), "{full}");
+    assert!(full.contains("+ new_line();"), "{full}");
+    assert!(full.contains("no changes"), "{full}");
+
+    // repo_git_show
+    assert!(full.contains("repo_git_show HEAD (+1/-1)"), "{full}");
+    assert!(full.contains("9bd31b1 · 1 file"), "{full}");
+    assert!(full.contains("9bd31b1 tui: format git tools"), "{full}");
+
+    // repo_git_commit
+    assert!(full.contains("repo_git_commit --signoff \"tui: format git tools\" (+7/-3)"), "{full}");
+    assert!(full.contains("182819a · 1 file"), "{full}");
+    assert!(full.contains("src/tui/ui/chat.rs | 10 +++++++---"), "{full}");
+    assert!(full.contains("repo_git_commit \"wip\" (failed)"), "{full}");
+    assert!(full.contains("User denied repo_git_commit: Rejected"), "{full}");
+}
+
+#[test]
+fn renders_agy_mcp_schema_and_file_read_compactly() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "agy-schema".into(),
+        title: "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(
+            r#"{"Path":"/home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"}"#
+                .into(),
+        ),
+        output_preview: Some(
+            "Showing lines 1-1 of 1\n1: {\"name\":\"repo_git_log\",\"description\":\"Show recent git commit history\",\"parameters\":{\"type\":\"object\"}}\n(no newline at end of file)"
+                .into(),
+        ),
+    });
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(2),
+        id: "agy-file".into(),
+        title: "File /srv/devacp/src/main.rs".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(
+            r#"{"Path":"/srv/devacp/src/main.rs","StartLine":10,"EndLine":50}"#.into(),
+        ),
+        output_preview: Some("Showing lines 10-50 of 200\n10: fn main() {}".into()),
+    });
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(3),
+        id: "agy-fail".into(),
+        title: "File /srv/devacp/missing.rs".into(),
+        kind: Some("read".into()),
+        status: "failed".into(),
+        input_preview: Some(r#"{"Path":"/srv/devacp/missing.rs"}"#.into()),
+        output_preview: Some("File does not exist: /srv/devacp/missing.rs".into()),
+    });
+
+    let backend = TestBackend::new(96, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(full.contains("mcp_schema repo_git_log"), "{full}");
+    assert!(full.contains("devacp-repo"), "{full}");
+    assert!(!full.contains("Showing lines"), "{full}");
+    assert!(!full.contains("parameters"), "{full}");
+    assert!(!full.contains("in: {\"Path\""), "{full}");
+    assert!(!full.contains("antigravity-cli/mcp/"), "{full}");
+
+    assert!(full.contains("File /srv/devacp/src/main.rs:10-50"), "{full}");
+    assert!(full.contains("41 lines / 200"), "{full}");
+
+    assert!(full.contains("File /srv/devacp/missing.rs (failed)"), "{full}");
+    assert!(
+        full.contains("File does not exist: /srv/devacp/missing.rs"),
+        "{full}"
+    );
+}

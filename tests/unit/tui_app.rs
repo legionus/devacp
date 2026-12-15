@@ -1960,3 +1960,228 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         other => panic!("expected ToolCallBlock, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_repo_git_tool_arg_summaries_and_structured_outputs() {
+    use crate::loop_guard::LOOP_WARN_PREFIX;
+
+    assert_eq!(
+        format_tool_arg_summary(
+            "repo_git_diff",
+            Some(r#"{"staged":true,"repo":"linux","base":"HEAD~1","path":"kernel/fork.c"}"#)
+        )
+        .as_deref(),
+        Some("--staged repo:linux HEAD~1 kernel/fork.c")
+    );
+    assert_eq!(
+        format_tool_arg_summary("repo_git_diff", Some("{}")),
+        None
+    );
+
+    assert_eq!(
+        format_tool_arg_summary(
+            "repo_git_show",
+            Some(r#"{"rev":"abc1234","path":"src/main.rs","patch":false}"#)
+        )
+        .as_deref(),
+        Some("abc1234 src/main.rs --no-patch")
+    );
+    assert_eq!(
+        format_tool_arg_summary(
+            "repo_git_log",
+            Some(r#"{"path":"src/tui","grep":"theme","limit":5,"stat":true}"#)
+        )
+        .as_deref(),
+        Some("src/tui grep=\"theme\" -n5 --stat")
+    );
+
+    // 1. repo_git_status: clean and dirty with loop warning prefix and diff stat tail.
+    let clean_status = parse_repo_git_status_output(
+        "Branch: main...origin/main\nStaged (0):\n  (none)\nUnstaged (0):\n  (none)\nUntracked (0):\n  (none)\n",
+    )
+    .expect("clean status");
+    assert_eq!(clean_status.branch, "main...origin/main");
+    assert_eq!(clean_status.staged_count, 0);
+    assert_eq!(clean_status.unstaged_count, 0);
+    assert_eq!(clean_status.untracked_count, 0);
+
+    let dirty_status = parse_repo_git_status_output(&format!(
+        "{LOOP_WARN_PREFIX} identical call #2\n\nBranch: mcp-formating\nStaged (1):\n  A  src/new.rs\nUnstaged (1):\n  M  src/lib.rs\nUntracked (2):\n  notes.txt\n  scratch.log\n\nUnstaged diff stat:\n src/lib.rs | 4 ++--\n"
+    ))
+    .expect("dirty status");
+    assert_eq!(dirty_status.branch, "mcp-formating");
+    assert_eq!(dirty_status.staged, vec![("A".into(), "src/new.rs".into())]);
+    assert_eq!(dirty_status.unstaged, vec![("M".into(), "src/lib.rs".into())]);
+    assert_eq!(
+        dirty_status.untracked,
+        vec!["notes.txt".to_string(), "scratch.log".to_string()]
+    );
+
+    // 2. repo_git_log: empty and commits with --stat lines interleaved.
+    let empty_log = parse_repo_git_log_output("(no commits found)").expect("empty log");
+    assert!(empty_log.no_commits);
+    assert!(empty_log.commits.is_empty());
+
+    let parsed_log = parse_repo_git_log_output(
+        "9bd31b1 2026-12-15 Alexey Gladkov | acp, mcp, tui: unify MCP tool name resolution\n src/acp/protocol.rs | 28 +++++++-\n 8 files changed, 544 insertions(+), 79 deletions(-)\n\n182819a 2026-12-15 Alexey Gladkov | mcp: add approval-gated repo_git_commit tool\n",
+    )
+    .expect("parsed log");
+    assert!(!parsed_log.no_commits);
+    assert_eq!(parsed_log.commits.len(), 2);
+    assert_eq!(parsed_log.commits[0].hash, "9bd31b1");
+    assert_eq!(parsed_log.commits[0].date, "2026-12-15");
+    assert_eq!(
+        parsed_log.commits[0].subject,
+        "acp, mcp, tui: unify MCP tool name resolution"
+    );
+
+    // 3. repo_git_diff: empty and multi-file unified diff.
+    let no_diff = parse_repo_git_diff_output("(no diff)").expect("no diff");
+    assert!(no_diff.no_diff);
+
+    let multi_diff = parse_repo_git_diff_output(
+        "diff --git a/src/a.rs b/src/a.rs\nindex 111..222 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-old_a();\n+new_a();\n ctx();\ndiff --git a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed_b();\n... (diff truncated at 300 lines)\n",
+    )
+    .expect("multi diff");
+    assert!(!multi_diff.no_diff);
+    assert_eq!(multi_diff.file_count, 2);
+    assert_eq!(multi_diff.added, 1);
+    assert_eq!(multi_diff.removed, 2);
+    assert_eq!(
+        multi_diff.lines,
+        vec![
+            DiffPreviewLine::Hunk("── src/a.rs ──".into()),
+            DiffPreviewLine::Hunk("@@ -1,2 +1,2 @@".into()),
+            DiffPreviewLine::Removed("old_a();".into()),
+            DiffPreviewLine::Added("new_a();".into()),
+            DiffPreviewLine::Context("ctx();".into()),
+            DiffPreviewLine::Hunk("── src/b.rs ──".into()),
+            DiffPreviewLine::Hunk("@@ -1 +0,0 @@".into()),
+            DiffPreviewLine::Removed("removed_b();".into()),
+            DiffPreviewLine::Hunk("… (diff truncated at 300 lines)".into()),
+        ]
+    );
+
+    // 4. repo_git_show / repo_git_commit formats.
+    let empty_show = parse_repo_git_commit_output("(empty commit output)").expect("empty show");
+    assert!(empty_show.empty);
+
+    let show_full = parse_repo_git_commit_output(
+        "commit 9bd31b1bfbe2b7ba7b966b05b068a838004bf8c0\nAuthor: Alexey Gladkov <legion@kernel.org>\nDate:   Tue Dec 15 19:52:38 2026 +0000\n\n    acp, mcp, tui: unify MCP tool name resolution\n\n src/acp/protocol.rs | 28 +++++++-\n 2 files changed, 10 insertions(+), 3 deletions(-)\n\ndiff --git a/src/acp/protocol.rs b/src/acp/protocol.rs\n--- a/src/acp/protocol.rs\n+++ b/src/acp/protocol.rs\n@@ -1 +1 @@\n-old();\n+new();\n",
+    )
+    .expect("show full");
+    assert_eq!(show_full.short_hash.as_deref(), Some("9bd31b1"));
+    assert_eq!(
+        show_full.subject.as_deref(),
+        Some("acp, mcp, tui: unify MCP tool name resolution")
+    );
+    assert_eq!(show_full.files_changed, Some(2));
+    assert_eq!(show_full.insertions, Some(10));
+    assert_eq!(show_full.deletions, Some(3));
+    assert_eq!(show_full.stat_files.len(), 1);
+    assert_eq!(show_full.diff_lines.len(), 3);
+
+    let commit_stat_only = parse_repo_git_commit_output(
+        "commit 182819af050ebfb82ed35fc8e861daddc1abaf14\nAuthor: Alexey Gladkov <legion@kernel.org>\nDate:   Tue Dec 15 18:23:00 2026 +0100\n\n    mcp: add approval-gated repo_git_commit tool\n\n src/mcp/tools/git.rs | 12 +++++++++---\n 1 file changed, 9 insertions(+), 3 deletions(-)\n",
+    )
+    .expect("commit stat only");
+    assert_eq!(commit_stat_only.short_hash.as_deref(), Some("182819a"));
+    assert_eq!(commit_stat_only.files_changed, Some(1));
+    assert_eq!(commit_stat_only.insertions, Some(9));
+    assert_eq!(commit_stat_only.deletions, Some(3));
+    assert!(commit_stat_only.diff_lines.is_empty());
+
+    let commit_bracket = parse_repo_git_commit_output(
+        "[mcp-formating (root-commit) deadbee] initial commit\n 1 file changed, 5 insertions(+)\n",
+    )
+    .expect("bracket commit");
+    assert_eq!(commit_bracket.short_hash.as_deref(), Some("deadbee"));
+    assert_eq!(commit_bracket.subject.as_deref(), Some("initial commit"));
+    assert_eq!(commit_bracket.files_changed, Some(1));
+    assert_eq!(commit_bracket.insertions, Some(5));
+    assert_eq!(commit_bracket.deletions, None);
+}
+
+#[test]
+fn parses_agy_mcp_schema_and_file_read_tool_calls() {
+    let schema_out = "Showing lines 1-1 of 1\n1: {\"name\":\"repo_git_log\",\"description\":\"Show recent git commit history\",\"parameters\":{\"type\":\"object\"}}\n(no newline at end of file)";
+    assert_eq!(
+        parse_agent_file_read(
+            "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json",
+            Some("read"),
+            Some(r#"{"Path":"/home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"}"#),
+            Some(schema_out),
+        ),
+        Some(ParsedAgentFileRead::McpSchema {
+            server: Some("devacp-repo".into()),
+            tool: "repo_git_log".into(),
+        })
+    );
+
+    // Same MCP schema call while still in_progress (no input_preview / output_preview yet).
+    assert_eq!(
+        parse_agent_file_read(
+            "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json",
+            Some("read"),
+            None,
+            None,
+        ),
+        Some(ParsedAgentFileRead::McpSchema {
+            server: Some("devacp-repo".into()),
+            tool: "repo_git_log".into(),
+        })
+    );
+
+    // Normal agy file read with StartLine/EndLine and line-range badge.
+    assert_eq!(
+        parse_agent_file_read(
+            "File /srv/devacp/src/main.rs",
+            Some("read"),
+            Some(r#"{"Path":"/srv/devacp/src/main.rs","StartLine":10,"EndLine":50}"#),
+            Some("Showing lines 10-50 of 200\n10: fn main() {}"),
+        ),
+        Some(ParsedAgentFileRead::FileRead {
+            summary: "/srv/devacp/src/main.rs:10-50".into(),
+            badge: Some("41 lines / 200".into()),
+        })
+    );
+
+    // Single-line file read uses compact "1 line" badge.
+    assert_eq!(
+        parse_agent_file_read(
+            "File notes.txt",
+            Some("read"),
+            Some(r#"{"Path":"notes.txt"}"#),
+            Some("Showing lines 1-1 of 1\n1: hello"),
+        ),
+        Some(ParsedAgentFileRead::FileRead {
+            summary: "notes.txt".into(),
+            badge: Some("1 line".into()),
+        })
+    );
+
+    // Non-read kinds must not match.
+    assert_eq!(
+        parse_agent_file_read(
+            "File src/main.rs",
+            Some("edit"),
+            Some(r#"{"Path":"src/main.rs"}"#),
+            None,
+        ),
+        None
+    );
+
+    // Unrelated repo JSON file is formatted as FileRead, NOT McpSchema.
+    assert_eq!(
+        parse_agent_file_read(
+            "File src/data.json",
+            Some("read"),
+            Some(r#"{"Path":"src/data.json"}"#),
+            Some("Showing lines 1-1 of 1\n1: {\"ok\":true}"),
+        ),
+        Some(ParsedAgentFileRead::FileRead {
+            summary: "src/data.json".into(),
+            badge: Some("1 line".into()),
+        })
+    );
+}

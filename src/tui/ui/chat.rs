@@ -778,6 +778,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
 
 const MAX_SANDBOX_PREVIEW_LINES: usize = 6;
 const MAX_GENERIC_OUTPUT_LINES: usize = 4;
+const MAX_GIT_PREVIEW_LINES: usize = 6;
 
 fn tool_status_color(status: &str, theme: &Theme) -> Color {
     match status {
@@ -875,62 +876,7 @@ fn render_edit_tool_block(
     }
     lines.push(gutter_line(Some(color), header_spans));
 
-    let limit = if opts.edit_preview_lines == 0 {
-        usize::MAX
-    } else {
-        opts.edit_preview_lines
-    };
-    let wrap_w = opts.width.saturating_sub(4);
-    for dline in preview.lines.iter().take(limit) {
-        match dline {
-            DiffPreviewLine::Removed(s) => push_wrapped_prefixed(
-                lines,
-                color,
-                "  - ",
-                "    ",
-                s,
-                fg_style(theme.diff_removed.color()),
-                wrap_w,
-            ),
-            DiffPreviewLine::Added(s) => push_wrapped_prefixed(
-                lines,
-                color,
-                "  + ",
-                "    ",
-                s,
-                fg_style(theme.diff_added.color()),
-                wrap_w,
-            ),
-            DiffPreviewLine::Hunk(s) => push_wrapped_prefixed(
-                lines,
-                color,
-                "  ",
-                "  ",
-                s,
-                fg_style(theme.diff_hunk.color()),
-                wrap_w,
-            ),
-            DiffPreviewLine::Context(s) => push_wrapped_prefixed(
-                lines,
-                color,
-                "    ",
-                "    ",
-                s,
-                fg_style(theme.diff_context.color()),
-                wrap_w,
-            ),
-        }
-    }
-    if preview.lines.len() > limit {
-        let hidden = preview.lines.len() - limit;
-        lines.push(gutter_line(
-            Some(color),
-            vec![Span::styled(
-                format!("  … (+{hidden} more lines)"),
-                fg_style(theme.ui_muted.color()),
-            )],
-        ));
-    }
+    render_diff_preview_lines(lines, color, &preview.lines, opts);
 
     if let Some(out) = tool.output_preview {
         if tool.status == "completed" {
@@ -1214,32 +1160,127 @@ fn render_bounded_multiline_output(
     }
 }
 
+struct CompactToolHeader<'a> {
+    title_override: Option<&'a str>,
+    summary: Option<&'a str>,
+    stats: Option<&'a str>,
+    right_badge: Option<(String, Color)>,
+}
+
+fn render_tool_error_output(
+    lines: &mut Vec<Line<'static>>,
+    color: Color,
+    out: &str,
+    opts: &BlockRenderOpts<'_>,
+) {
+    render_bounded_multiline_output(
+        lines,
+        out,
+        MultilineOutputOpts {
+            gutter: color,
+            first_prefix: "  ",
+            max_lines: MAX_GENERIC_OUTPUT_LINES,
+            text_style: fg_style(opts.theme.status_error.color()),
+            muted_color: opts.theme.ui_muted.color(),
+            wrap_w: opts.width.saturating_sub(2),
+        },
+    );
+}
+
+fn render_diff_preview_lines(
+    lines: &mut Vec<Line<'static>>,
+    color: Color,
+    diff_lines: &[DiffPreviewLine],
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let limit = if opts.edit_preview_lines == 0 {
+        usize::MAX
+    } else {
+        opts.edit_preview_lines
+    };
+    let wrap_w = opts.width.saturating_sub(4);
+    for dline in diff_lines.iter().take(limit) {
+        match dline {
+            DiffPreviewLine::Removed(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  - ",
+                "    ",
+                s,
+                fg_style(theme.diff_removed.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Added(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  + ",
+                "    ",
+                s,
+                fg_style(theme.diff_added.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Hunk(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "  ",
+                "  ",
+                s,
+                fg_style(theme.diff_hunk.color()),
+                wrap_w,
+            ),
+            DiffPreviewLine::Context(s) => push_wrapped_prefixed(
+                lines,
+                color,
+                "    ",
+                "    ",
+                s,
+                fg_style(theme.diff_context.color()),
+                wrap_w,
+            ),
+        }
+    }
+    if diff_lines.len() > limit {
+        let hidden = diff_lines.len() - limit;
+        lines.push(gutter_line(
+            Some(color),
+            vec![Span::styled(
+                format!("  … (+{hidden} more lines)"),
+                fg_style(theme.ui_muted.color()),
+            )],
+        ));
+    }
+}
+
 fn push_compact_tool_header(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCallRenderArgs<'_>,
-    summary: Option<&str>,
-    right_badge: Option<(String, Color)>,
+    header: CompactToolHeader<'_>,
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
     let color = tool_status_color(tool.status, theme);
-    let short_title = display_tool_title(tool.title);
+    let short_title = header
+        .title_override
+        .unwrap_or_else(|| display_tool_title(tool.title));
     let mut header_spans = vec![Span::styled(
         short_title.to_string(),
         fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
     )];
     let mut left_width = display_width(short_title);
 
+    let stats_w = header.stats.map_or(0, |s| 1 + display_width(s));
     let status_suffix = (tool.status != "completed").then(|| format!(" ({})", tool.status));
     let status_w = status_suffix.as_deref().map_or(0, display_width);
-    let badge_reserve = right_badge
+    let badge_reserve = header
+        .right_badge
         .as_ref()
         .map_or(0, |(b, _)| display_width(b) + 2);
 
-    if let Some(s) = summary {
+    if let Some(s) = header.summary {
         let avail = opts
             .width
-            .saturating_sub(left_width + 1 + status_w + badge_reserve);
+            .saturating_sub(left_width + 1 + stats_w + status_w + badge_reserve);
         if avail > 0 {
             let truncated = truncate_chars(s, avail);
             left_width += 1 + display_width(&truncated);
@@ -1249,11 +1290,15 @@ fn push_compact_tool_header(
             ));
         }
     }
+    if let Some(st) = header.stats {
+        left_width += 1 + display_width(st);
+        push_edit_stats_spans(&mut header_spans, st, theme);
+    }
     if let Some(st) = status_suffix {
         left_width += display_width(&st);
         header_spans.push(Span::styled(st, fg_style(color)));
     }
-    if let Some((badge, badge_color)) = right_badge
+    if let Some((badge, badge_color)) = header.right_badge
         && left_width + 1 + display_width(&badge) <= opts.width
     {
         append_right_aligned_span(&mut header_spans, left_width, opts.width, badge, badge_color);
@@ -1282,22 +1327,21 @@ fn render_repo_search_block(
     } else {
         None
     };
-    push_compact_tool_header(lines, tool, summary, badge, opts);
+    push_compact_tool_header(
+        lines,
+        tool,
+        CompactToolHeader {
+            title_override: None,
+            summary,
+            stats: None,
+            right_badge: badge,
+        },
+        opts,
+    );
 
     if matches!(tool.status, "failed" | "error") {
         if let Some(out) = tool.output_preview {
-            render_bounded_multiline_output(
-                lines,
-                out,
-                MultilineOutputOpts {
-                    gutter: color,
-                    first_prefix: "  ",
-                    max_lines: MAX_GENERIC_OUTPUT_LINES,
-                    text_style: fg_style(theme.status_error.color()),
-                    muted_color: theme.ui_muted.color(),
-                    wrap_w: opts.width.saturating_sub(2),
-                },
-            );
+            render_tool_error_output(lines, color, out, opts);
         }
         return;
     }
@@ -1368,6 +1412,440 @@ fn render_repo_search_block(
     }
 }
 
+fn push_git_stat_summary_spans(spans: &mut Vec<Span<'static>>, summary: &str, theme: &Theme) {
+    let mut run = String::new();
+    let mut run_kind = 0u8; // 0 = other, 1 = '+', 2 = '-'
+    let flush = |spans: &mut Vec<Span<'static>>, run: &mut String, kind: u8| {
+        if run.is_empty() {
+            return;
+        }
+        let color = match kind {
+            1 => theme.diff_added.color(),
+            2 => theme.diff_removed.color(),
+            _ => theme.ui_muted.color(),
+        };
+        spans.push(Span::styled(std::mem::take(run), fg_style(color)));
+    };
+    for ch in summary.chars() {
+        let kind = match ch {
+            '+' => 1,
+            '-' => 2,
+            _ => 0,
+        };
+        if kind != run_kind {
+            flush(spans, &mut run, run_kind);
+            run_kind = kind;
+        }
+        run.push(ch);
+    }
+    flush(spans, &mut run, run_kind);
+}
+
+fn render_git_stat_file_line(
+    lines: &mut Vec<Line<'static>>,
+    color: Color,
+    entry: &GitStatFileLine,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let max_w = opts.width.saturating_sub(2);
+    if max_w == 0 {
+        return;
+    }
+    let sep = " | ";
+    let sum_w = display_width(&entry.summary);
+    if sum_w + display_width(sep) + 6 <= max_w {
+        let path_avail = max_w - sum_w - display_width(sep);
+        let path_trunc = truncate_chars(&entry.path, path_avail);
+        let mut spans = vec![
+            Span::styled(
+                format!("  {path_trunc}"),
+                fg_style(theme.tool_input.color()),
+            ),
+            Span::styled(sep.to_string(), fg_style(theme.ui_muted.color())),
+        ];
+        push_git_stat_summary_spans(&mut spans, &entry.summary, theme);
+        lines.push(gutter_line(Some(color), spans));
+    } else {
+        let combined = truncate_chars(&format!("{} | {}", entry.path, entry.summary), max_w);
+        lines.push(gutter_line(
+            Some(color),
+            vec![Span::styled(
+                format!("  {combined}"),
+                fg_style(theme.tool_input.color()),
+            )],
+        ));
+    }
+}
+
+fn render_repo_git_status_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    summary: Option<&str>,
+    parsed: Option<&ParsedGitStatusOutput>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let color = tool_status_color(tool.status, theme);
+    let branch_opt = parsed
+        .map(|p| p.branch.as_str())
+        .filter(|b| !b.is_empty());
+    let header_summary = match (summary, branch_opt) {
+        (Some(arg), Some(branch)) => Some(format!("{arg} · {branch}")),
+        (Some(arg), None) => Some(arg.to_string()),
+        (None, Some(branch)) => Some(branch.to_string()),
+        (None, None) => None,
+    };
+    let badge = if tool.status == "completed" {
+        parsed.map(|p| {
+            let mut counts = Vec::new();
+            if p.staged_count > 0 {
+                counts.push(format!("{} staged", p.staged_count));
+            }
+            if p.unstaged_count > 0 {
+                counts.push(format!("{} unstaged", p.unstaged_count));
+            }
+            if p.untracked_count > 0 {
+                counts.push(format!("{} untracked", p.untracked_count));
+            }
+            if counts.is_empty() {
+                ("clean".to_string(), theme.ui_muted.color())
+            } else {
+                (counts.join(" · "), theme.status_warning.color())
+            }
+        })
+    } else {
+        None
+    };
+
+    push_compact_tool_header(
+        lines,
+        tool,
+        CompactToolHeader {
+            title_override: None,
+            summary: header_summary.as_deref(),
+            stats: None,
+            right_badge: badge,
+        },
+        opts,
+    );
+
+    if matches!(tool.status, "failed" | "error") {
+        if let Some(out) = tool.output_preview {
+            render_tool_error_output(lines, color, out, opts);
+        }
+        return;
+    }
+    if tool.status != "completed" {
+        return;
+    }
+    let Some(parsed) = parsed else {
+        return;
+    };
+
+    let mut rows: Vec<(&'static str, &str, Color, &str)> = Vec::new();
+    for (code, path) in &parsed.staged {
+        let code_color = if code == "D" {
+            theme.diff_removed.color()
+        } else {
+            theme.diff_added.color()
+        };
+        rows.push(("  staged    ", code.as_str(), code_color, path.as_str()));
+    }
+    for (code, path) in &parsed.unstaged {
+        let code_color = if code == "D" {
+            theme.diff_removed.color()
+        } else {
+            theme.status_warning.color()
+        };
+        rows.push(("  unstaged  ", code.as_str(), code_color, path.as_str()));
+    }
+    for path in &parsed.untracked {
+        rows.push(("  untracked ", "?", theme.ui_muted.color(), path.as_str()));
+    }
+    if rows.is_empty() {
+        return;
+    }
+
+    let shown = rows.len().min(MAX_GIT_PREVIEW_LINES);
+    for &(label, code, code_color, path) in rows.iter().take(shown) {
+        let code_prefix = format!("{code} ");
+        let used = display_width(label) + display_width(&code_prefix);
+        let path_avail = opts.width.saturating_sub(used);
+        lines.push(gutter_line(
+            Some(color),
+            vec![
+                Span::styled(label.to_string(), fg_style(theme.ui_muted.color())),
+                Span::styled(code_prefix, fg_style(code_color)),
+                Span::styled(
+                    truncate_chars(path, path_avail),
+                    fg_style(theme.tool_output.color()),
+                ),
+            ],
+        ));
+    }
+
+    let total = (parsed.staged_count + parsed.unstaged_count + parsed.untracked_count).max(rows.len());
+    if total > shown {
+        let hidden = total - shown;
+        lines.push(gutter_line(
+            Some(color),
+            vec![Span::styled(
+                format!("  … (+{hidden} more files)"),
+                fg_style(theme.ui_muted.color()),
+            )],
+        ));
+    }
+}
+
+fn render_repo_git_log_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    summary: Option<&str>,
+    parsed: Option<&ParsedGitLogOutput>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let color = tool_status_color(tool.status, theme);
+    let badge = if tool.status == "completed" {
+        parsed.map(|p| {
+            if p.no_commits {
+                ("no commits".to_string(), theme.status_warning.color())
+            } else {
+                let n = p.commits.len();
+                let word = if n == 1 { "commit" } else { "commits" };
+                (format!("{n} {word}"), theme.ui_muted.color())
+            }
+        })
+    } else {
+        None
+    };
+
+    push_compact_tool_header(
+        lines,
+        tool,
+        CompactToolHeader {
+            title_override: None,
+            summary,
+            stats: None,
+            right_badge: badge,
+        },
+        opts,
+    );
+
+    if matches!(tool.status, "failed" | "error") {
+        if let Some(out) = tool.output_preview {
+            render_tool_error_output(lines, color, out, opts);
+        }
+        return;
+    }
+    if tool.status != "completed" {
+        return;
+    }
+    let Some(parsed) = parsed else {
+        return;
+    };
+    if parsed.commits.is_empty() {
+        return;
+    }
+
+    let shown = parsed.commits.len().min(MAX_GIT_PREVIEW_LINES);
+    for entry in parsed.commits.iter().take(shown) {
+        let hash_col = format!("  {} ", entry.hash);
+        let date_col = format!("{} ", entry.date);
+        let used = display_width(&hash_col) + display_width(&date_col);
+        let subj_avail = opts.width.saturating_sub(used);
+        let mut spans = vec![
+            Span::styled(hash_col, fg_style(theme.tool_input.color())),
+            Span::styled(date_col, fg_style(theme.ui_muted.color())),
+        ];
+        if subj_avail > 0 {
+            spans.push(Span::styled(
+                truncate_chars(&entry.subject, subj_avail),
+                fg_style(theme.tool_output.color()),
+            ));
+        }
+        lines.push(gutter_line(Some(color), spans));
+    }
+
+    if parsed.commits.len() > shown {
+        let hidden = parsed.commits.len() - shown;
+        lines.push(gutter_line(
+            Some(color),
+            vec![Span::styled(
+                format!("  … (+{hidden} more commits)"),
+                fg_style(theme.ui_muted.color()),
+            )],
+        ));
+    }
+}
+
+fn render_repo_git_diff_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    summary: Option<&str>,
+    parsed: Option<&ParsedGitDiffOutput>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let color = tool_status_color(tool.status, theme);
+    let stats_str = (tool.status == "completed")
+        .then_some(parsed)
+        .flatten()
+        .filter(|p| !p.no_diff)
+        .map(|p| format!("(+{}/-{})", p.added, p.removed));
+    let badge = if tool.status == "completed" {
+        parsed.and_then(|p| {
+            if p.no_diff {
+                Some(("no changes".to_string(), theme.ui_muted.color()))
+            } else if p.file_count > 0 {
+                let word = if p.file_count == 1 { "file" } else { "files" };
+                Some((format!("{} {word}", p.file_count), theme.ui_muted.color()))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    push_compact_tool_header(
+        lines,
+        tool,
+        CompactToolHeader {
+            title_override: None,
+            summary,
+            stats: stats_str.as_deref(),
+            right_badge: badge,
+        },
+        opts,
+    );
+
+    if matches!(tool.status, "failed" | "error") {
+        if let Some(out) = tool.output_preview {
+            render_tool_error_output(lines, color, out, opts);
+        }
+        return;
+    }
+    if tool.status != "completed" {
+        return;
+    }
+    let Some(parsed) = parsed else {
+        return;
+    };
+    if !parsed.lines.is_empty() {
+        render_diff_preview_lines(lines, color, &parsed.lines, opts);
+    }
+}
+
+fn render_repo_git_commit_block(
+    lines: &mut Vec<Line<'static>>,
+    tool: &ToolCallRenderArgs<'_>,
+    summary: Option<&str>,
+    parsed: Option<&ParsedGitCommitOutput>,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let color = tool_status_color(tool.status, theme);
+    let is_commit_tool = display_tool_title(tool.title) == "repo_git_commit";
+
+    let stats_str = (tool.status == "completed")
+        .then_some(parsed)
+        .flatten()
+        .filter(|p| !p.empty && (p.insertions.is_some() || p.deletions.is_some()))
+        .map(|p| format!("(+{}/-{})", p.insertions.unwrap_or(0), p.deletions.unwrap_or(0)));
+
+    let badge = if tool.status == "completed" {
+        parsed.and_then(|p| {
+            if p.empty {
+                return Some(("empty".to_string(), theme.ui_muted.color()));
+            }
+            let mut parts = Vec::new();
+            if let Some(hash) = p.short_hash.as_deref()
+                && !summary.is_some_and(|s| s.contains(hash))
+            {
+                parts.push(hash.to_string());
+            }
+            if let Some(fc) = p.files_changed {
+                let word = if fc == 1 { "file" } else { "files" };
+                parts.push(format!("{fc} {word}"));
+            }
+            (!parts.is_empty()).then(|| (parts.join(" · "), theme.ui_muted.color()))
+        })
+    } else {
+        None
+    };
+
+    push_compact_tool_header(
+        lines,
+        tool,
+        CompactToolHeader {
+            title_override: None,
+            summary,
+            stats: stats_str.as_deref(),
+            right_badge: badge,
+        },
+        opts,
+    );
+
+    if matches!(tool.status, "failed" | "error") {
+        if let Some(out) = tool.output_preview {
+            render_tool_error_output(lines, color, out, opts);
+        }
+        return;
+    }
+    if tool.status != "completed" {
+        return;
+    }
+    let Some(parsed) = parsed else {
+        return;
+    };
+
+    let show_subject = !is_commit_tool || !summary.is_some_and(|s| s.contains('"'));
+    if show_subject && let Some(subj) = parsed.subject.as_deref() {
+        let mut spans = Vec::new();
+        let mut used = 2usize;
+        if let Some(hash) = parsed.short_hash.as_deref() {
+            let prefix = format!("  {hash} ");
+            used = display_width(&prefix);
+            spans.push(Span::styled(prefix, fg_style(theme.tool_input.color())));
+        } else {
+            spans.push(Span::styled("  ".to_string(), fg_style(theme.tool_input.color())));
+        }
+        let avail = opts.width.saturating_sub(used);
+        if avail > 0 {
+            spans.push(Span::styled(
+                truncate_chars(subj, avail),
+                fg_style(theme.tool_output.color()),
+            ));
+        }
+        lines.push(gutter_line(Some(color), spans));
+    }
+
+    if !parsed.diff_lines.is_empty() {
+        render_diff_preview_lines(lines, color, &parsed.diff_lines, opts);
+    } else if !parsed.stat_files.is_empty() {
+        let shown = parsed.stat_files.len().min(MAX_GIT_PREVIEW_LINES);
+        for entry in parsed.stat_files.iter().take(shown) {
+            render_git_stat_file_line(lines, color, entry, opts);
+        }
+        let total = parsed
+            .files_changed
+            .unwrap_or(parsed.stat_files.len())
+            .max(parsed.stat_files.len());
+        if total > shown {
+            let hidden = total - shown;
+            lines.push(gutter_line(
+                Some(color),
+                vec![Span::styled(
+                    format!("  … (+{hidden} more files)"),
+                    fg_style(theme.ui_muted.color()),
+                )],
+            ));
+        }
+    }
+}
+
 fn render_tool_call_block(
     lines: &mut Vec<Line<'static>>,
     tool: ToolCallRenderArgs<'_>,
@@ -1406,24 +1884,73 @@ fn render_tool_call_block(
         } else {
             None
         };
-        push_compact_tool_header(lines, &tool, arg_summary.as_deref(), badge, opts);
+        push_compact_tool_header(
+            lines,
+            &tool,
+            CompactToolHeader {
+                title_override: None,
+                summary: arg_summary.as_deref(),
+                stats: None,
+                right_badge: badge,
+            },
+            opts,
+        );
         if matches!(tool.status, "failed" | "error")
             && let Some(out) = tool.output_preview
         {
-            render_bounded_multiline_output(
-                lines,
-                out,
-                MultilineOutputOpts {
-                    gutter: color,
-                    first_prefix: "  ",
-                    max_lines: MAX_GENERIC_OUTPUT_LINES,
-                    text_style: fg_style(theme.status_error.color()),
-                    muted_color: theme.ui_muted.color(),
-                    wrap_w: opts.width.saturating_sub(2),
-                },
-            );
+            render_tool_error_output(lines, color, out, opts);
         }
         return;
+    }
+
+    match short_title {
+        "repo_git_status" => {
+            let parsed = tool
+                .output_preview
+                .and_then(parse_repo_git_status_output);
+            render_repo_git_status_block(
+                lines,
+                &tool,
+                arg_summary.as_deref(),
+                parsed.as_ref(),
+                opts,
+            );
+            return;
+        }
+        "repo_git_log" => {
+            let parsed = tool.output_preview.and_then(parse_repo_git_log_output);
+            render_repo_git_log_block(
+                lines,
+                &tool,
+                arg_summary.as_deref(),
+                parsed.as_ref(),
+                opts,
+            );
+            return;
+        }
+        "repo_git_diff" => {
+            let parsed = tool.output_preview.and_then(parse_repo_git_diff_output);
+            render_repo_git_diff_block(
+                lines,
+                &tool,
+                arg_summary.as_deref(),
+                parsed.as_ref(),
+                opts,
+            );
+            return;
+        }
+        "repo_git_show" | "repo_git_commit" => {
+            let parsed = tool.output_preview.and_then(parse_repo_git_commit_output);
+            render_repo_git_commit_block(
+                lines,
+                &tool,
+                arg_summary.as_deref(),
+                parsed.as_ref(),
+                opts,
+            );
+            return;
+        }
+        _ => {}
     }
 
     let compact_readonly = tool.status == "completed"
@@ -1431,7 +1958,17 @@ fn render_tool_call_block(
         && (arg_summary.is_some() || tool.input_preview.is_none());
 
     if compact_readonly {
-        push_compact_tool_header(lines, &tool, arg_summary.as_deref(), None, opts);
+        push_compact_tool_header(
+            lines,
+            &tool,
+            CompactToolHeader {
+                title_override: None,
+                summary: arg_summary.as_deref(),
+                stats: None,
+                right_badge: None,
+            },
+            opts,
+        );
         return;
     }
 
@@ -1442,6 +1979,56 @@ fn render_tool_call_block(
 
     if is_sandbox_exec_title(tool.title) || is_sandbox_job_status_title(tool.title) {
         render_sandbox_tool_block(lines, &tool, &kind_badge, arg_summary.as_deref(), opts);
+        return;
+    }
+
+    if let Some(file_read) =
+        parse_agent_file_read(tool.title, tool.kind, tool.input_preview, tool.output_preview)
+    {
+        match file_read {
+            ParsedAgentFileRead::McpSchema {
+                server,
+                tool: tool_name,
+            } => {
+                let badge = Some((
+                    server.unwrap_or_else(|| "schema".to_string()),
+                    theme.ui_muted.color(),
+                ));
+                push_compact_tool_header(
+                    lines,
+                    &tool,
+                    CompactToolHeader {
+                        title_override: Some("mcp_schema"),
+                        summary: Some(&tool_name),
+                        stats: None,
+                        right_badge: badge,
+                    },
+                    opts,
+                );
+            }
+            ParsedAgentFileRead::FileRead { summary, badge } => {
+                let right_badge = (tool.status == "completed")
+                    .then_some(badge)
+                    .flatten()
+                    .map(|b| (b, theme.ui_muted.color()));
+                push_compact_tool_header(
+                    lines,
+                    &tool,
+                    CompactToolHeader {
+                        title_override: Some("File"),
+                        summary: Some(&summary),
+                        stats: None,
+                        right_badge,
+                    },
+                    opts,
+                );
+            }
+        }
+        if matches!(tool.status, "failed" | "error")
+            && let Some(out) = tool.output_preview
+        {
+            render_tool_error_output(lines, color, out, opts);
+        }
         return;
     }
 
