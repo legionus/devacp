@@ -192,7 +192,9 @@ pub(crate) async fn handle_modal_key(
             }
             let count = app.available_agents.len();
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
-                app.available_agents.get(idx).map(|a| a.name.clone())
+                app.available_agents
+                    .get(idx)
+                    .map(|a| format!("{} {}", a.name, a.runtime.as_str()))
             }) {
                 app.modal = Some(modal);
                 return None;
@@ -222,7 +224,13 @@ pub(crate) async fn handle_modal_key(
             }
             let count = app.available_sandboxes.len();
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
-                app.available_sandboxes.get(idx).map(|s| s.name.clone().unwrap_or_else(|| "(none)".to_string()))
+                app.available_sandboxes.get(idx).map(|s| {
+                    let name = s.name.as_deref().unwrap_or("(none)");
+                    match s.driver {
+                        Some(driver) => format!("{name} {}", driver.as_str()),
+                        None => name.to_string(),
+                    }
+                })
             }) {
                 app.modal = Some(modal);
                 return None;

@@ -21,12 +21,12 @@ use crate::acp::protocol::{
     PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult, SessionPromptResult,
     SessionUpdate,
 };
-use crate::config::{McpAccessMode, MessageFormat};
+use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
-use crate::sandbox::{AtomicSandboxState, SandboxLiveState};
+use crate::sandbox::{AtomicSandboxState, SandboxDriverKind, SandboxLiveState};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
@@ -397,6 +397,7 @@ impl MemoryEditorState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentOption {
     pub name: String,
+    pub runtime: AgentRuntime,
     pub description: Option<String>,
     pub command_summary: String,
 }
@@ -404,6 +405,7 @@ pub struct AgentOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxOption {
     pub name: Option<String>,
+    pub driver: Option<SandboxDriverKind>,
     pub description: Option<String>,
 }
 

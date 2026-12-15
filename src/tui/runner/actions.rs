@@ -35,7 +35,7 @@ pub fn build_agent_catalog(
 }
 
 pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>) -> Vec<AgentOption> {
-    presets
+    let mut out: Vec<AgentOption> = presets
         .iter()
         .map(|(name, preset)| {
             let cmd = if preset.args.is_empty() {
@@ -45,11 +45,14 @@ pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>
             };
             AgentOption {
                 name: name.clone(),
+                runtime: preset.runtime,
                 description: preset.description.clone(),
                 command_summary: sanitize_single_line(&cmd),
             }
         })
-        .collect()
+        .collect();
+    out.sort_by(|a, b| a.runtime.cmp(&b.runtime).then_with(|| a.name.cmp(&b.name)));
+    out
 }
 
 pub(crate) fn sandbox_options_from_presets(
@@ -61,12 +64,15 @@ pub(crate) fn sandbox_options_from_presets(
     let mut out = Vec::with_capacity(presets.len() + 1);
     out.push(SandboxOption {
         name: None,
+        driver: None,
         description: Some("Disable sandbox".to_string()),
     });
     out.extend(presets.iter().map(|(name, cfg)| SandboxOption {
         name: Some(name.clone()),
+        driver: Some(cfg.driver),
         description: cfg.description.as_deref().map(sanitize_single_line),
     }));
+    out[1..].sort_by(|a, b| a.driver.cmp(&b.driver).then_with(|| a.name.cmp(&b.name)));
     out
 }
 

@@ -4,6 +4,7 @@
 //! memory editor, and full-screen help overlay.
 
 use super::*;
+use crate::tui::picker_filter::PickerFilter;
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
 
@@ -428,55 +429,17 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::AgentPicker { filter } => {
-            let popup = centered_rect(60, 50, area);
-            // Content width inside the panel: two columns are consumed by the
-            // accent bar and its spacer (see `render_panel`).
-            let inner_width = popup.width.saturating_sub(2) as usize;
-            let name_col = app
+            let items: Vec<TaggedPickerRow<'_>> = app
                 .available_agents
                 .iter()
-                .map(|a| a.name.chars().count())
-                .max()
-                .unwrap_or(0)
-                .min(inner_width.saturating_sub(12));
-            // The selected *original* index, derived from the filter mapping.
-            let sel_orig = filter.selected_original().unwrap_or(0);
-            let rows: Vec<Row> = app
-                .available_agents
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| filter.matches.contains(i))
-                .map(|(orig_i, a)| {
-                    // Cell styles are applied over the row style during
-                    // rendering, so the selected row must use the selection
-                    // foreground for its cells to stay readable on the accent
-                    // background.
-                    let is_sel = orig_i == sel_orig;
-                    let name_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color())
-                            .bg(theme.modal_mode.color())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
-                    };
-                    let desc_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_mode.color())
-                    } else {
-                        fg_style(theme.ui_muted.color())
-                    };
-                    let mark = if a.name == app.agent_label { "*" } else { " " };
-                    Row::new(vec![
-                        // Right-align the name column via cell-level alignment.
-                        Cell::from(
-                            Line::from(format!("{mark} {}", a.name)).alignment(Alignment::Right),
-                        )
-                        .style(name_style),
-                        Cell::from(a.description.as_deref().unwrap_or(&a.command_summary))
-                            .style(desc_style),
-                    ])
+                .map(|a| TaggedPickerRow {
+                    name: &a.name,
+                    active: a.name == app.agent_label,
+                    tag: a.runtime.as_str(),
+                    detail: a.description.as_deref().unwrap_or(&a.command_summary),
                 })
                 .collect();
-            render_picker_table(
+            render_tagged_picker_table(
                 frame,
                 area,
                 PickerSpec {
@@ -487,65 +450,23 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     filter_active: filter.active,
                     filter_query: &filter.query,
                 },
-                rows,
-                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                filter,
+                &items,
                 theme,
             );
         }
         ActiveModal::SandboxPicker { filter } => {
-            let popup = centered_rect(60, 50, area);
-            // Content width inside the panel: two columns are consumed by the
-            // accent bar and its spacer (see `render_panel`).
-            let inner_width = popup.width.saturating_sub(2) as usize;
-            let name_col = app
+            let items: Vec<TaggedPickerRow<'_>> = app
                 .available_sandboxes
                 .iter()
-                .map(|s| s.name.as_deref().unwrap_or("(none)").chars().count())
-                .max()
-                .unwrap_or(0)
-                .min(inner_width.saturating_sub(12));
-            // The selected *original* index, derived from the filter mapping.
-            let sel_orig = filter.selected_original().unwrap_or(0);
-            let rows: Vec<Row> = app
-                .available_sandboxes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| filter.matches.contains(i))
-                .map(|(orig_i, s)| {
-                    // Cell styles are applied over the row style during
-                    // rendering, so the selected row must use the selection
-                    // foreground for its cells to stay readable on the accent
-                    // background.
-                    let is_sel = orig_i == sel_orig;
-                    let name_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color())
-                            .bg(theme.modal_model.color())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
-                    };
-                    let desc_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_model.color())
-                    } else {
-                        fg_style(theme.ui_muted.color())
-                    };
-                    let mark = if s.name.as_deref() == app.sandbox_name.as_deref() {
-                        "*"
-                    } else {
-                        " "
-                    };
-                    let label = s.name.as_deref().unwrap_or("(none)");
-                    Row::new(vec![
-                        // Right-align the name column via cell-level alignment.
-                        Cell::from(
-                            Line::from(format!("{mark} {label}")).alignment(Alignment::Right),
-                        )
-                        .style(name_style),
-                        Cell::from(s.description.as_deref().unwrap_or("")).style(desc_style),
-                    ])
+                .map(|s| TaggedPickerRow {
+                    name: s.name.as_deref().unwrap_or("(none)"),
+                    active: s.name.as_deref() == app.sandbox_name.as_deref(),
+                    tag: s.driver.map_or("", |d| d.as_str()),
+                    detail: s.description.as_deref().unwrap_or(""),
                 })
                 .collect();
-            render_picker_table(
+            render_tagged_picker_table(
                 frame,
                 area,
                 PickerSpec {
@@ -556,8 +477,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     filter_active: filter.active,
                     filter_query: &filter.query,
                 },
-                rows,
-                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                filter,
+                &items,
                 theme,
             );
         }
@@ -625,7 +546,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     filter_query: &filter.query,
                 },
                 rows,
-                [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
                 theme,
             );
         }
@@ -1506,6 +1427,116 @@ fn render_picker_list(
     render_filter_overlay(frame, popup, spec, theme);
 }
 
+struct TaggedPickerRow<'a> {
+    name: &'a str,
+    active: bool,
+    tag: &'a str,
+    detail: &'a str,
+}
+
+/// Render a table-backed picker whose rows carry a right-aligned name, an
+/// optional middle tag column (agent runtime or sandbox driver), and a
+/// left-aligned description column.
+fn render_tagged_picker_table(
+    frame: &mut Frame,
+    area: Rect,
+    spec: PickerSpec<'_>,
+    filter: &PickerFilter,
+    items: &[TaggedPickerRow<'_>],
+    theme: &Theme,
+) {
+    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    // Content width inside the panel: two columns are consumed by the
+    // accent bar and its spacer (see `render_panel`).
+    let inner_width = popup.width.saturating_sub(2) as usize;
+    let tag_col = items
+        .iter()
+        .map(|item| item.tag.chars().count())
+        .max()
+        .unwrap_or(0);
+    let reserved = if tag_col > 0 { tag_col + 14 } else { 12 };
+    let name_col = items
+        .iter()
+        .map(|item| item.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(inner_width.saturating_sub(reserved));
+
+    let rows: Vec<Row> = filter
+        .matches
+        .iter()
+        .enumerate()
+        .filter_map(|(vis_i, &orig_i)| {
+            let item = items.get(orig_i)?;
+            // Cell styles are applied over the row style during rendering, so
+            // the selected row must use the selection foreground for its cells
+            // to stay readable on the accent background.
+            let is_sel = vis_i == filter.selected;
+            let name_style = if is_sel {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(spec.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
+            };
+            let tag_style = if is_sel {
+                fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+            } else {
+                fg_style(spec.accent)
+            };
+            let desc_style = if is_sel {
+                fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+            } else {
+                fg_style(theme.ui_muted.color())
+            };
+            let mark = if item.active { "*" } else { " " };
+            let name_cell =
+                Cell::from(Line::from(format!("{mark} {}", item.name)).alignment(Alignment::Right))
+                    .style(name_style);
+            let detail_cell = Cell::from(item.detail).style(desc_style);
+            let cells = if tag_col > 0 {
+                vec![
+                    name_cell,
+                    Cell::from(item.tag).style(tag_style),
+                    detail_cell,
+                ]
+            } else {
+                vec![name_cell, detail_cell]
+            };
+            let row = Row::new(cells);
+            Some(if is_sel {
+                row.style(fg_style(theme.ui_selected_fg.color()).bg(spec.accent))
+            } else {
+                row
+            })
+        })
+        .collect();
+
+    if tag_col > 0 {
+        render_picker_table(
+            frame,
+            area,
+            spec,
+            rows,
+            &[
+                Constraint::Length(name_col as u16 + 2),
+                Constraint::Length(tag_col as u16),
+                Constraint::Min(0),
+            ],
+            theme,
+        );
+    } else {
+        render_picker_table(
+            frame,
+            area,
+            spec,
+            rows,
+            &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+            theme,
+        );
+    }
+}
+
 /// Render a picker modal backed by a real [`Table`] with the given column
 /// constraints. The selected row is highlighted; per-cell styles set at build
 /// time are overridden for the selection only via row-level styling.
@@ -1514,7 +1545,7 @@ fn render_picker_table(
     area: Rect,
     spec: PickerSpec<'_>,
     rows: Vec<Row>,
-    widths: [Constraint; 2],
+    widths: &[Constraint],
     theme: &Theme,
 ) {
     let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
@@ -1535,7 +1566,7 @@ fn render_picker_table(
         .skip(scroll)
         .take(inner.height as usize)
         .collect();
-    let table = Table::new(table_rows, widths).column_spacing(2);
+    let table = Table::new(table_rows, widths.iter().copied()).column_spacing(2);
     frame.render_widget(table, inner);
     render_filter_overlay(frame, popup, spec, theme);
 }

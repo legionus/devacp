@@ -52,13 +52,23 @@ impl MessageFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentRuntime {
     #[default]
     Host,
     Podman,
     Ssh,
+}
+
+impl AgentRuntime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Podman => "podman",
+            Self::Ssh => "ssh",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

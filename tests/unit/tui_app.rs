@@ -301,11 +301,13 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
+            runtime: AgentRuntime::Host,
             description: None,
             command_summary: "agy acp".into(),
         },
         AgentOption {
             name: "opencode".into(),
+            runtime: AgentRuntime::Host,
             description: None,
             command_summary: "opencode acp".into(),
         },

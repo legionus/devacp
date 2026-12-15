@@ -1111,6 +1111,7 @@ fn renders_assistant_message_respecting_markdown_vs_raw_format() {
 
 #[test]
 fn renders_agent_picker_modal_and_index_help_shortcut() {
+    use crate::config::AgentRuntime;
     use crate::status_bar::StatusBarConfig;
     use crate::tui::app::AgentOption;
 
@@ -1126,11 +1127,13 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
+            runtime: AgentRuntime::Host,
             description: Some("Antigravity CLI over ACP".into()),
             command_summary: "agy acp".into(),
         },
         AgentOption {
             name: "opencode".into(),
+            runtime: AgentRuntime::Podman,
             description: Some("OpenCode CLI over ACP".into()),
             command_summary: "opencode acp".into(),
         },
@@ -1145,13 +1148,13 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(picker_full.contains("Select Agent"), "got:\n{picker_full}");
-    // Two-column table: name column right-aligned, description left-aligned.
+    // Three-column table: name right-aligned, runtime left-aligned, description left-aligned.
     assert!(
-        picker_full.contains("* opencode  OpenCode CLI over ACP"),
+        picker_full.contains("* opencode  podman  OpenCode CLI over ACP"),
         "got:\n{picker_full}"
     );
     assert!(
-        picker_full.contains("      agy  Antigravity CLI over ACP"),
+        picker_full.contains("      agy  host    Antigravity CLI over ACP"),
         "got:\n{picker_full}"
     );
 
@@ -1419,6 +1422,7 @@ fn renders_scrollable_error_dialog_with_summary_and_multiline_details() {
 
 #[test]
 fn sandbox_picker_renders_none_option_and_marks_active() {
+    use crate::sandbox::SandboxDriverKind;
     use crate::tui::app::SandboxOption;
 
     let (_tmp, mut app) = make_test_app();
@@ -1426,11 +1430,18 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
     app.available_sandboxes = vec![
         SandboxOption {
             name: None,
+            driver: None,
             description: Some("Disable sandbox".into()),
         },
         SandboxOption {
             name: Some("rust".into()),
+            driver: Some(SandboxDriverKind::Local),
             description: Some("Rust toolchain".into()),
+        },
+        SandboxOption {
+            name: Some("fedora".into()),
+            driver: Some(SandboxDriverKind::Podman),
+            description: Some("Fedora box".into()),
         },
     ];
     app.open_sandbox_picker();
@@ -1446,9 +1457,18 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(rendered.contains("* (none)"));
-    assert!(rendered.contains("Disable sandbox"));
-    assert!(rendered.contains("  rust"));
+    assert!(
+        rendered.contains("* (none)          Disable sandbox"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("    rust  local   Rust toolchain"),
+        "got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("  fedora  podman  Fedora box"),
+        "got:\n{rendered}"
+    );
 
     // Activating the filter must show the overlay window even with an empty
     // query, so keystrokes visibly go to the filter instead of shortcuts.

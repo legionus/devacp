@@ -12,7 +12,8 @@ use super::runtime::{
 use super::{ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode};
 use crate::repo::RepoContext;
 use crate::config::{
-    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
+    AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat,
+    SessionsConfig,
 };
 use crate::keybindings::KeyBindings;
 use crate::mcp::tools::McpStoreContext;
@@ -119,8 +120,62 @@ fn builds_sorted_catalog_including_adhoc_agent() {
     let opts = agent_options_from_presets(&catalog);
     assert_eq!(opts.len(), 3);
     assert_eq!(opts[0].name, "agy");
+    assert_eq!(opts[0].runtime, AgentRuntime::Host);
     assert_eq!(opts[0].command_summary, "agy acp");
     assert_eq!(opts[1].command_summary, "/usr/local/bin/custom-acp --stdio");
+}
+
+#[test]
+fn agent_options_from_presets_sorts_by_runtime_then_name() {
+    use std::collections::BTreeMap;
+
+    let mut presets = BTreeMap::new();
+    presets.insert(
+        "zeta".to_string(),
+        AgentPreset::host("zeta", vec!["acp".into()]),
+    );
+    presets.insert(
+        "alpha-ssh".to_string(),
+        AgentPreset {
+            runtime: AgentRuntime::Ssh,
+            host: Some("dev-box".into()),
+            ..AgentPreset::host("agy", vec!["acp".into()])
+        },
+    );
+    presets.insert(
+        "beta-podman".to_string(),
+        AgentPreset {
+            runtime: AgentRuntime::Podman,
+            image: Some("localhost/agy:latest".into()),
+            ..AgentPreset::host("agy", vec!["acp".into()])
+        },
+    );
+    presets.insert(
+        "alpha-podman".to_string(),
+        AgentPreset {
+            runtime: AgentRuntime::Podman,
+            image: Some("localhost/claude:latest".into()),
+            ..AgentPreset::host("claude", vec!["acp".into()])
+        },
+    );
+    presets.insert(
+        "agy".to_string(),
+        AgentPreset::host("agy", vec!["acp".into()]),
+    );
+
+    let opts = agent_options_from_presets(&presets);
+    let summary: Vec<(&str, AgentRuntime)> =
+        opts.iter().map(|o| (o.name.as_str(), o.runtime)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("agy", AgentRuntime::Host),
+            ("zeta", AgentRuntime::Host),
+            ("alpha-podman", AgentRuntime::Podman),
+            ("beta-podman", AgentRuntime::Podman),
+            ("alpha-ssh", AgentRuntime::Ssh),
+        ]
+    );
 }
 
 #[test]
@@ -377,13 +432,45 @@ fn runtime_boot_error_splits_summary_and_strips_ansi_details() {
 }
 
 #[test]
-fn sandbox_options_from_presets_prepends_none_when_non_empty() {
+fn sandbox_options_from_presets_prepends_none_and_sorts_by_driver_then_name() {
     use crate::sandbox::{SandboxConfig, SandboxDriverKind};
     use std::collections::BTreeMap;
 
     assert!(sandbox_options_from_presets(&BTreeMap::new()).is_empty());
 
     let mut presets = BTreeMap::new();
+    presets.insert(
+        "vm-a".to_string(),
+        SandboxConfig {
+            description: Some("QEMU VM".to_string()),
+            driver: SandboxDriverKind::Qemu,
+            ..Default::default()
+        },
+    );
+    presets.insert(
+        "fedora".to_string(),
+        SandboxConfig {
+            description: Some("Fedora container".to_string()),
+            driver: SandboxDriverKind::Podman,
+            ..Default::default()
+        },
+    );
+    presets.insert(
+        "arch".to_string(),
+        SandboxConfig {
+            description: Some("Arch container".to_string()),
+            driver: SandboxDriverKind::Podman,
+            ..Default::default()
+        },
+    );
+    presets.insert(
+        "remote".to_string(),
+        SandboxConfig {
+            description: Some("SSH box".to_string()),
+            driver: SandboxDriverKind::Ssh,
+            ..Default::default()
+        },
+    );
     presets.insert(
         "rust".to_string(),
         SandboxConfig {
@@ -393,10 +480,22 @@ fn sandbox_options_from_presets_prepends_none_when_non_empty() {
         },
     );
     let opts = sandbox_options_from_presets(&presets);
-    assert_eq!(opts.len(), 2);
-    assert_eq!(opts[0].name, None);
+    let summary: Vec<(Option<&str>, Option<SandboxDriverKind>)> = opts
+        .iter()
+        .map(|o| (o.name.as_deref(), o.driver))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (None, None),
+            (Some("rust"), Some(SandboxDriverKind::Local)),
+            (Some("arch"), Some(SandboxDriverKind::Podman)),
+            (Some("fedora"), Some(SandboxDriverKind::Podman)),
+            (Some("remote"), Some(SandboxDriverKind::Ssh)),
+            (Some("vm-a"), Some(SandboxDriverKind::Qemu)),
+        ]
+    );
     assert_eq!(opts[0].description.as_deref(), Some("Disable sandbox"));
-    assert_eq!(opts[1].name.as_deref(), Some("rust"));
     assert_eq!(opts[1].description.as_deref(), Some("Rust toolchain"));
 }
 
