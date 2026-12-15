@@ -1357,3 +1357,90 @@ fn recovers_legacy_truncated_repo_edit_json_from_saved_sessions() {
         ]
     );
 }
+
+#[test]
+fn parses_repo_search_and_read_context_summaries_and_badges() {
+    assert_eq!(
+        format_tool_arg_summary(
+            "devacp-repo_repo_search",
+            Some(r#"{"query":"fn\\s+render_","is_regex":true,"case_sensitive":true,"path":"src/tui","glob":"*.rs"}"#)
+        )
+        .as_deref(),
+        Some(r"/fn\s+render_/ (src/tui *.rs case)")
+    );
+    assert_eq!(
+        format_tool_arg_summary(
+            "repo_search",
+            Some(r#"{"query":"SandboxLiveState","files_only":true}"#)
+        )
+        .as_deref(),
+        Some("\"SandboxLiveState\" (files)")
+    );
+
+    let search_out = "\
+Found 4 matches across 2 files:
+=== src/sandbox/mod.rs ===
+   37- #[derive(Debug)]
+   38: pub enum SandboxLiveState {
+   39-     Idle = 0,
+  146:     live_state.store(SandboxLiveState::Error);
+
+=== src/status_bar.rs ===
+  668:     SandboxLiveState::Error => {
+  669-         fg_style(...)
+
+... truncated at 4 matches (narrow with path or glob)
+";
+    let parsed = parse_repo_search_output(search_out).expect("parsed search");
+    assert_eq!(parsed.badge, "4+ hits · 2 files");
+    assert!(!parsed.no_hits);
+    assert_eq!(parsed.total_matches, 4);
+    assert_eq!(parsed.matches.len(), 3);
+    assert_eq!(parsed.matches[0].location, "src/sandbox/mod.rs:38");
+    assert_eq!(parsed.matches[0].text, "pub enum SandboxLiveState {");
+    assert_eq!(parsed.matches[2].location, "src/status_bar.rs:668");
+
+    let no_hits = parse_repo_search_output("No matches for 'missing_symbol'.").unwrap();
+    assert!(no_hits.no_hits);
+    assert_eq!(no_hits.badge, "no hits");
+    assert!(no_hits.matches.is_empty());
+
+    let files_only = parse_repo_search_output(
+        "Matching files (2 files, 5 matches):\n  src/a.rs (3)\n  src/b.rs (2)\n",
+    )
+    .unwrap();
+    assert_eq!(files_only.badge, "5 hits · 2 files");
+    assert_eq!(files_only.matches[0].location, "src/a.rs");
+    assert_eq!(files_only.matches[0].text, "(3)");
+
+    // repo_read_context badges for implicit range, explicit range, symbol, and empty file.
+    assert_eq!(
+        parse_read_context_badge(
+            Some("src/chat.rs"),
+            Some("src/chat.rs [lines 1-120 | total 1005 lines]:\n    1 | fn main()")
+        )
+        .as_deref(),
+        Some("L1-120 / 1005")
+    );
+    assert_eq!(
+        parse_read_context_badge(
+            Some("src/chat.rs:10-40"),
+            Some("src/chat.rs [lines 10-40 | total 1005 lines]:\n   10 | let x = 1;")
+        )
+        .as_deref(),
+        Some("31 lines / 1005")
+    );
+    assert_eq!(
+        parse_read_context_badge(
+            Some("src/chat.rs::render_input"),
+            Some("src/chat.rs [symbol render_input (function, lines 864-953) | total 1005 lines]:\n")
+        )
+        .as_deref(),
+        Some("L864-953 / 1005")
+    );
+    assert_eq!(
+        parse_read_context_badge(Some("empty.rs"), Some("empty.rs (empty file, 0 lines)"))
+            .as_deref(),
+        Some("empty")
+    );
+}

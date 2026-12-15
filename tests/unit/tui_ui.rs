@@ -2110,3 +2110,92 @@ fn renders_legacy_truncated_repo_edit_from_saved_session_cleanly() {
     assert!(modal_text.contains("+ let live = if self.spawn_watcher"), "{modal_text}");
     assert!(!modal_text.contains("{\"new_text\":"), "{modal_text}");
 }
+
+#[test]
+fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    let mut search_out = String::from("Found 8 matches across 2 files:\n=== src/a.rs ===\n");
+    for i in 1..=8 {
+        search_out.push_str(&format!("  {:>3}- context before {i}\n", i * 10 - 1));
+        search_out.push_str(&format!("  {:>3}: let hit_{i} = true;\n", i * 10));
+        search_out.push_str(&format!("  {:>3}- context after {i}\n", i * 10 + 1));
+    }
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "srch-1".into(),
+        title: "devacp-repo_repo_search".into(),
+        kind: Some("search".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"query":"hit_","path":"src"}"#.into()),
+        output_preview: Some(search_out),
+    });
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(2),
+        id: "srch-0".into(),
+        title: "repo_search".into(),
+        kind: Some("search".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"query":"nope"}"#.into()),
+        output_preview: Some("No matches for 'nope'.".into()),
+    });
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(3),
+        id: "read-1".into(),
+        title: "devacp-repo_repo_read_context".into(),
+        kind: Some("read".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"path":"src/chat.rs","symbol":"render_input"}"#.into()),
+        output_preview: Some(
+            "src/chat.rs [symbol render_input (function, lines 864-953) | total 1005 lines]:\n  864 | fn render_input()".into(),
+        ),
+    });
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(4),
+        id: "read-err".into(),
+        title: "repo_read_context".into(),
+        kind: Some("read".into()),
+        status: "failed".into(),
+        input_preview: Some(r#"{"path":"src/missing.rs"}"#.into()),
+        output_preview: Some("File does not exist: src/missing.rs".into()),
+    });
+
+    // Default cap (search_preview_lines = 6): shows 6 match rows, skips context lines,
+    // shows "+2 more matches", no-hits 1-liner, and read_context right badge + error.
+    let backend = TestBackend::new(90, 22);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let capped: String = (0..19)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(capped.contains("✓ repo_search \"hit_\" (src)"), "{capped}");
+    assert!(capped.contains("8 hits · 2 files"), "{capped}");
+    assert!(capped.contains("src/a.rs:10: let hit_1 = true;"), "{capped}");
+    assert!(capped.contains("src/a.rs:60: let hit_6 = true;"), "{capped}");
+    assert!(!capped.contains("hit_7"), "{capped}");
+    assert!(!capped.contains("context before"), "{capped}");
+    assert!(capped.contains("… (+2 more matches)"), "{capped}");
+    assert!(capped.contains("✓ repo_search \"nope\"") && capped.contains("no hits"), "{capped}");
+    assert!(
+        capped.contains("✓ repo_read_context src/chat.rs::render_input")
+            && capped.contains("L864-953 / 1005"),
+        "{capped}"
+    );
+    assert!(
+        capped.contains("✗ repo_read_context src/missing.rs (failed)")
+            && capped.contains("File does not exist: src/missing.rs"),
+        "{capped}"
+    );
+
+    // search_preview_lines = 0 expands all 8 matches without collapsing.
+    app.search_preview_lines = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let all_text: String = (0..19)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all_text.contains("src/a.rs:80: let hit_8 = true;"), "{all_text}");
+    assert!(!all_text.contains("more matches"), "{all_text}");
+}

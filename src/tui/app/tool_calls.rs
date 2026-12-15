@@ -25,6 +25,20 @@ pub(crate) struct ParsedEditPreview {
     pub lines: Vec<DiffPreviewLine>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchMatchLine {
+    pub location: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedRepoSearchOutput {
+    pub badge: String,
+    pub no_hits: bool,
+    pub total_matches: usize,
+    pub matches: Vec<SearchMatchLine>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ParsedSandboxOutput {
     pub job_id: Option<String>,
@@ -492,6 +506,9 @@ pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) 
         }
         "repo_search" => {
             let query = str_field(&map, "query")?;
+            let is_regex = map.get("is_regex").and_then(Value::as_bool) == Some(true);
+            let case_sensitive = map.get("case_sensitive").and_then(Value::as_bool) == Some(true);
+            let files_only = map.get("files_only").and_then(Value::as_bool) == Some(true);
             let mut filters = Vec::new();
             if let Some(repo) = str_field(&map, "repo") {
                 filters.push(format!("repo:{repo}"));
@@ -502,10 +519,21 @@ pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) 
             if let Some(glob) = str_field(&map, "glob") {
                 filters.push(glob.to_string());
             }
-            if filters.is_empty() {
-                format!("\"{query}\"")
+            if case_sensitive {
+                filters.push("case".to_string());
+            }
+            if files_only {
+                filters.push("files".to_string());
+            }
+            let rendered_q = if is_regex {
+                format!("/{query}/")
             } else {
-                format!("\"{query}\" ({})", filters.join(" "))
+                format!("\"{query}\"")
+            };
+            if filters.is_empty() {
+                rendered_q
+            } else {
+                format!("{rendered_q} ({})", filters.join(" "))
             }
         }
         "repo_tree" => {
@@ -1466,6 +1494,134 @@ pub(crate) fn parse_sandbox_output(raw: &str) -> Option<ParsedSandboxOutput> {
     trim_empty_edge_lines(&mut parsed.stdout_lines);
     trim_empty_edge_lines(&mut parsed.stderr_lines);
     Some(parsed)
+}
+
+fn format_search_hit_badge(matches: usize, files: usize, truncated: bool) -> String {
+    let hit_word = if matches == 1 { "hit" } else { "hits" };
+    let file_word = if files == 1 { "file" } else { "files" };
+    let plus = if truncated { "+" } else { "" };
+    format!("{matches}{plus} {hit_word} · {files} {file_word}")
+}
+
+pub(crate) fn parse_repo_search_output(raw: &str) -> Option<ParsedRepoSearchOutput> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("No matches for '") {
+        return Some(ParsedRepoSearchOutput {
+            badge: "no hits".to_string(),
+            no_hits: true,
+            total_matches: 0,
+            matches: Vec::new(),
+        });
+    }
+
+    let mut lines = trimmed.lines();
+    let first = lines.next()?.trim();
+    let truncated = trimmed.contains("\n... truncated at ");
+
+    if let Some(inner) = first
+        .strip_prefix("Matching files (")
+        .and_then(|s| s.strip_suffix("):"))
+        && let Some((f_part, m_part)) = inner.split_once(", ")
+    {
+        let files: usize = f_part.split_whitespace().next()?.parse().ok()?;
+        let total_matches: usize = m_part.split_whitespace().next()?.parse().ok()?;
+        let mut matches = Vec::new();
+        for line in lines {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with("... truncated at ") {
+                continue;
+            }
+            if let Some((path, cnt)) = l.rsplit_once(" (")
+                && cnt.ends_with(')')
+            {
+                matches.push(SearchMatchLine {
+                    location: path.trim().to_string(),
+                    text: format!("({cnt}"),
+                });
+            }
+        }
+        return Some(ParsedRepoSearchOutput {
+            badge: format_search_hit_badge(total_matches, files, truncated),
+            no_hits: false,
+            total_matches,
+            matches,
+        });
+    }
+
+    let rest = first.strip_prefix("Found ")?;
+    let (m_str, after_m) = rest.split_once(" matches across ")?;
+    let f_str = after_m.strip_suffix(" files:")?;
+    let total_matches: usize = m_str.trim().parse().ok()?;
+    let files: usize = f_str.trim().parse().ok()?;
+
+    let mut matches = Vec::new();
+    let mut current_file = String::new();
+    for line in lines {
+        if let Some(hdr) = line
+            .strip_prefix("=== ")
+            .and_then(|s| s.strip_suffix(" ==="))
+        {
+            current_file = hdr.trim().to_string();
+            continue;
+        }
+        if line.trim().starts_with("... truncated at ") {
+            continue;
+        }
+        let s = line.trim_start();
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && let Some(text) = s[digits..].strip_prefix(": ")
+        {
+            let line_no = &s[..digits];
+            let location = if current_file.is_empty() {
+                line_no.to_string()
+            } else {
+                format!("{current_file}:{line_no}")
+            };
+            matches.push(SearchMatchLine {
+                location,
+                text: text.trim().to_string(),
+            });
+        }
+    }
+
+    Some(ParsedRepoSearchOutput {
+        badge: format_search_hit_badge(total_matches, files, truncated),
+        no_hits: false,
+        total_matches,
+        matches,
+    })
+}
+
+pub(crate) fn parse_read_context_badge(
+    arg_summary: Option<&str>,
+    output_preview: Option<&str>,
+) -> Option<String> {
+    let first = output_preview?.lines().next()?.trim();
+    if first.ends_with("(empty file, 0 lines)") {
+        return Some("empty".to_string());
+    }
+    let (_, bracket) = first.split_once('[')?;
+    let (inside, _) = bracket.split_once(']')?;
+    let (range_part, total_part) = inside.split_once(" | total ")?;
+    let total = total_part.strip_suffix(" lines")?.trim();
+
+    if range_part.starts_with("symbol ") {
+        let (_, range) = range_part.rsplit_once(", lines ")?;
+        let range = range.strip_suffix(')')?.trim();
+        return Some(format!("L{range} / {total}"));
+    }
+    if let Some(range) = range_part.strip_prefix("lines ") {
+        let range = range.trim();
+        if arg_summary.is_some_and(|s| s.ends_with(&format!(":{range}")))
+            && let Some((s_str, e_str)) = range.split_once('-')
+            && let (Ok(s), Ok(e)) = (s_str.parse::<usize>(), e_str.parse::<usize>())
+        {
+            return Some(format!("{} lines / {total}", e.saturating_sub(s) + 1));
+        }
+        return Some(format!("L{range} / {total}"));
+    }
+    None
 }
 
 pub(crate) fn compact_json_preview_bounded(

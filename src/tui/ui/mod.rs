@@ -19,10 +19,11 @@ pub use crate::status_bar::format_compact_tokens;
 pub(super) use crate::theme::Theme;
 pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, DiffPreviewLine, MemoryEditorField,
-    MemoryEditorState, ParsedEditPreview, TextBuffer, compact_edit_output_footer,
-    compact_json_preview, display_tool_title, extract_elapsed_label, format_tool_arg_summary,
-    is_compact_readonly_mcp_tool, is_sandbox_exec_title, is_sandbox_job_status_title,
-    parse_edit_preview, parse_sandbox_output,
+    MemoryEditorState, ParsedEditPreview, ParsedRepoSearchOutput, TextBuffer,
+    compact_edit_output_footer, compact_json_preview, display_tool_title, extract_elapsed_label,
+    format_tool_arg_summary, is_compact_readonly_mcp_tool, is_sandbox_exec_title,
+    is_sandbox_job_status_title, parse_edit_preview, parse_read_context_badge,
+    parse_repo_search_output, parse_sandbox_output,
 };
 pub(super) use crate::tui::index::{AppView, IndexFocus, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;

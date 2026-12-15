@@ -9,10 +9,11 @@ pub use text_buffer::TextBuffer;
 use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
-    DiffPreviewLine, ParsedEditPreview, compact_edit_output_footer, compact_json_preview_bounded,
-    display_tool_title, extract_elapsed_label, format_parsed_edit_for_viewer,
-    format_tool_arg_summary, format_tool_input_preview, is_compact_readonly_mcp_tool,
-    is_sandbox_exec_title, is_sandbox_job_status_title, parse_edit_preview, parse_sandbox_output,
+    DiffPreviewLine, ParsedEditPreview, ParsedRepoSearchOutput, compact_edit_output_footer,
+    compact_json_preview_bounded, display_tool_title, extract_elapsed_label,
+    format_parsed_edit_for_viewer, format_tool_arg_summary, format_tool_input_preview,
+    is_compact_readonly_mcp_tool, is_sandbox_exec_title, is_sandbox_job_status_title,
+    parse_edit_preview, parse_read_context_badge, parse_repo_search_output, parse_sandbox_output,
 };
 
 use crate::acp::protocol::{
@@ -485,6 +486,7 @@ pub struct AppState {
     pub show_thoughts: bool,
     pub message_format: MessageFormat,
     pub edit_preview_lines: usize,
+    pub search_preview_lines: usize,
     pub tick: usize,
     pub items: Vec<ChatItem>,
     /// Per-item rendered-line cache for the virtualized transcript view.
@@ -706,6 +708,7 @@ impl AppState {
             show_thoughts: true,
             message_format: MessageFormat::Markdown,
             edit_preview_lines: crate::config::DEFAULT_EDIT_PREVIEW_LINES,
+            search_preview_lines: crate::config::DEFAULT_SEARCH_PREVIEW_LINES,
             tick: 0,
             items: Vec::new(),
             transcript_cache: TranscriptRenderCache::new(),
@@ -1867,6 +1870,9 @@ impl AppState {
                 let mut subtitle = format!("status: {status}");
                 if let Some(k) = kind.as_deref().filter(|k| *k != "other") {
                     subtitle.push_str(&format!(" | kind: {k}"));
+                }
+                if let Some(summary) = format_tool_arg_summary(title, input_preview.as_deref()) {
+                    subtitle.push_str(&format!(" | {summary}"));
                 }
                 let mut body = String::new();
                 if let Some(inp) = input_preview {

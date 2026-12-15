@@ -22,6 +22,7 @@ struct CacheKey {
     show_thoughts: bool,
     message_format: MessageFormat,
     edit_preview_lines: usize,
+    search_preview_lines: usize,
     theme: Theme,
 }
 
@@ -71,6 +72,7 @@ impl TranscriptRenderCache {
         show_thoughts: bool,
         message_format: MessageFormat,
         edit_preview_lines: usize,
+        search_preview_lines: usize,
         theme: &Theme,
     ) -> bool {
         let key = CacheKey {
@@ -78,6 +80,7 @@ impl TranscriptRenderCache {
             show_thoughts,
             message_format,
             edit_preview_lines,
+            search_preview_lines,
             theme: theme.clone(),
         };
         if self.key.as_ref() == Some(&key) {

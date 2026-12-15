@@ -604,6 +604,9 @@ pub struct AppConfig {
     /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
     #[serde(default = "default_edit_preview_lines")]
     pub edit_preview_lines: usize,
+    /// Maximum inline match lines rendered for `repo_search` (`0` = show all matches).
+    #[serde(default = "default_search_preview_lines")]
+    pub search_preview_lines: usize,
     #[serde(default)]
     pub clipboard_command: Option<ClipboardCommand>,
     #[serde(default)]
@@ -644,9 +647,14 @@ pub struct AppConfig {
 }
 
 pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
+pub const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
 
 fn default_edit_preview_lines() -> usize {
     DEFAULT_EDIT_PREVIEW_LINES
+}
+
+fn default_search_preview_lines() -> usize {
+    DEFAULT_SEARCH_PREVIEW_LINES
 }
 
 fn default_agent_name() -> String {
@@ -698,6 +706,7 @@ impl Default for AppConfig {
             default_agent: default_agent_name(),
             message_format: MessageFormat::default(),
             edit_preview_lines: DEFAULT_EDIT_PREVIEW_LINES,
+            search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
             clipboard_command: None,
             mcp: McpConfig::default(),
             keybindings: KeyBindings::default(),
