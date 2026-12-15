@@ -488,6 +488,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         "repo_refs_list",
         "repo_edit",
         "repo_apply_patch",
+        "repo_git_commit",
         "sandbox_exec",
         "sandbox_job_status",
         "sandbox_job_cancel",

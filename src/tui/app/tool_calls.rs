@@ -647,6 +647,34 @@ pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) 
             let repo = str_field(&map, "repo")?;
             format!("repo={repo}")
         }
+        "repo_git_commit" => {
+            let mut parts = Vec::new();
+            for (key, flag) in [
+                ("amend", "--amend"),
+                ("signoff", "--signoff"),
+                ("all", "--all"),
+                ("no_edit", "--no-edit"),
+                ("allow_empty", "--allow-empty"),
+            ] {
+                if map.get(key).and_then(Value::as_bool) == Some(true) {
+                    parts.push(flag.to_string());
+                }
+            }
+            if let Some(msg) = str_field(&map, "message")
+                && let Some(first) = msg.lines().map(str::trim).find(|l| !l.is_empty())
+            {
+                parts.push(format!("\"{}\"", truncate_chars(first, 64)));
+            }
+            if let Some(paths) = map.get("paths").and_then(Value::as_array)
+                && !paths.is_empty()
+            {
+                parts.push(format!("({} path(s))", paths.len()));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            parts.join(" ")
+        }
         "repo_session_search" | "repo_memory_search" => {
             let q = str_field(&map, "query")?;
             format!("\"{q}\"")

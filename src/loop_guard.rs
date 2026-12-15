@@ -247,6 +247,7 @@ pub fn is_mutating_tool(name: &str) -> bool {
         "repo_write_file"
             | "repo_edit"
             | "repo_apply_patch"
+            | "repo_git_commit"
             | "sandbox_exec"
             | "sandbox_job_cancel"
             | "repo_memory_save"

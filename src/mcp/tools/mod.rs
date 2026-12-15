@@ -8,7 +8,9 @@ mod repo;
 mod sandbox;
 mod store;
 
-pub use git::{RepoGitDiffArgs, RepoGitLogArgs, RepoGitShowArgs, RepoGitStatusArgs};
+pub use git::{
+    RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitShowArgs, RepoGitStatusArgs,
+};
 pub use repo::{
     RepoOverviewArgs, RepoReadContextArgs, RepoRefsListArgs, RepoRelatedFilesArgs,
     RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
@@ -387,6 +389,11 @@ impl ToolRegistry {
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
             });
+            list.push(ToolDescriptor {
+                name: "repo_git_commit",
+                description: "Create or amend a git commit in the primary repository with optional path staging, --all, --signoff, --amend, --no-edit, and --allow-empty (requires user approval for every commit).",
+                input_schema: schema_json::<RepoGitCommitArgs>(),
+            });
             // Always advertise sandbox tools in Edit mode so hot-swapping a
             // sandbox via Ctrl+S works without restarting the agent.
             list.push(ToolDescriptor {
@@ -435,6 +442,13 @@ impl ToolRegistry {
         }
         if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
             let res = self.call_gated_repo_write(name, args).await;
+            if res.is_ok() {
+                self.reset_loop_tracker();
+            }
+            return res;
+        }
+        if name == "repo_git_commit" {
+            let res = self.call_gated_git_commit(args).await;
             if res.is_ok() {
                 self.reset_loop_tracker();
             }

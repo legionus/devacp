@@ -291,7 +291,7 @@ max_tree_entries = 200
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
   adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`) and `sandbox_exec`/`sandbox_job_status`/`sandbox_job_cancel`
+  `repo_apply_patch`), `repo_git_commit`, and `sandbox_exec`/`sandbox_job_status`/`sandbox_job_cancel`
   (hot-swappable via `Ctrl+S`, including `(none)` to disable). Every mutating
   or `sandbox_exec` call requires interactive confirmation in the TUI permission
   modal (never auto-approved in code; polling `sandbox_job_status` or calling
@@ -325,9 +325,9 @@ tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold (>= mcp_err
   turn, the divider shows a warning badge (`status_warning`); with
   `mode = "cancel"`, `devacp` automatically cancels the ACP turn.
 - **Automatic resets & polling exclusion:** State-mutating tools (`repo_edit`,
-  `repo_write_file`, `repo_apply_patch`, `sandbox_exec`, `sandbox_job_cancel`,
-  `repo_memory_save`/`delete`) reset the sliding window, while `sandbox_job_status`
-  polling is excluded completely.
+  `repo_write_file`, `repo_apply_patch`, `repo_git_commit`, `sandbox_exec`,
+  `sandbox_job_cancel`, `repo_memory_save`/`delete`) reset the sliding window,
+  while `sandbox_job_status` polling is excluded completely.
 
 ## CLI Options & Subcommands
 
@@ -394,6 +394,7 @@ and per-call user approval):
 | `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
+| `repo_git_commit` | Create or amend a git commit in primary `repo.root` with optional `paths`, `all`, `signoff`, `amend`, `no_edit`, and `allow_empty` (always requires per-commit user approval) |
 | `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires a sandbox configured |
 | `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |
 | `sandbox_job_cancel` | Cancel a running background `sandbox_exec` job by `job_id` (kills the host process and recreates owned Podman containers or QEMU VMs to clean up orphaned children; no additional approval needed) |

@@ -799,3 +799,355 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         assert!(!status.contains(LOOP_ERROR_PREFIX), "got: {status}");
     }
 }
+
+#[tokio::test]
+async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
+    let (_dir, repo) = init_git_dir();
+
+    // ReadOnly hides and rejects repo_git_commit.
+    let ro = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext::default(),
+    ));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_git_commit"));
+    assert!(matches!(
+        ro.call_tool_async("repo_git_commit", json!({ "message": "test" }))
+            .await,
+        Err(ToolError::UnknownTool(_))
+    ));
+
+    // Edit mode advertises repo_git_commit, and DenyAllGate rejects without mutating index or HEAD.
+    std::fs::write(repo.root.join("src/new.rs"), "pub fn n() {}\n").unwrap();
+    let head_before = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let gate = Arc::new(crate::mcp::gate::ChannelPermissionGate::new(tx));
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: gate,
+            ..Default::default()
+        },
+    ));
+    assert!(reg.descriptors().iter().any(|d| d.name == "repo_git_commit"));
+
+    let call_reg = Arc::clone(&reg);
+    let handle = tokio::spawn(async move {
+        call_reg
+            .call_tool_async(
+                "repo_git_commit",
+                json!({
+                    "message": "feat: add new helper",
+                    "paths": ["src/new.rs"],
+                    "signoff": true
+                }),
+            )
+            .await
+    });
+
+    let (req, reply) = rx.recv().await.unwrap();
+    assert_eq!(req.tool_name, "repo_git_commit");
+    assert_eq!(req.target, crate::mcp::gate::McpApprovalTarget::Generic);
+    assert!(req.title.contains("--signoff"));
+    assert!(req.title.contains("feat: add new helper"));
+    assert!(req.preview.contains("Options: --signoff"));
+    assert!(req.preview.contains("src/new.rs"));
+    reply
+        .send(McpApprovalDecision::Denied("not ready".to_string()))
+        .unwrap();
+
+    let err = handle.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("User denied repo_git_commit"));
+    assert_eq!(repo.run_git(&["rev-parse", "HEAD"]).unwrap(), head_before);
+    // Index must remain untouched (src/new.rs still untracked, not staged).
+    let status = repo.run_git(&["status", "--porcelain=v1"]).unwrap();
+    assert!(status.contains("?? src/new.rs"), "got: {status}");
+}
+
+#[tokio::test]
+async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
+    let (_dir, repo) = init_git_dir();
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+
+    // Pre-stage an unrelated file and create an unrelated untracked file.
+    std::fs::write(repo.root.join("src/prestaged.rs"), "pub fn pre() {}\n").unwrap();
+    repo.run_git(&["add", "--", "src/prestaged.rs"]).unwrap();
+    std::fs::write(repo.root.join("untracked.txt"), "keep untracked\n").unwrap();
+
+    // Modify tracked file and create a new file to commit via explicit `paths` + `signoff`.
+    std::fs::write(
+        repo.root.join("src/lib.rs"),
+        "pub fn a() -> i32 { 10 }\npub fn b() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(repo.root.join("src/added.rs"), "pub fn added() {}\n").unwrap();
+
+    let out = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({
+                "message": "core: update lib and add helper\n\nDetailed body explaining motivation.",
+                "paths": ["src/lib.rs", "src/added.rs"],
+                "signoff": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(out.contains("core: update lib and add helper"), "got: {out}");
+    assert!(out.contains("Signed-off-by: Test <test@example.com>"), "got: {out}");
+    assert!(out.contains("src/lib.rs"), "got: {out}");
+    assert!(out.contains("src/added.rs"), "got: {out}");
+    assert!(!out.contains("src/prestaged.rs"), "unrelated staged file leaked: {out}");
+    assert!(!out.contains("untracked.txt"), "unrelated untracked file leaked: {out}");
+
+    // Verify unrelated staged file is still staged and untracked file is still untracked.
+    let status = repo.run_git(&["status", "--porcelain=v1"]).unwrap();
+    assert!(status.contains("A  src/prestaged.rs"), "got: {status}");
+    assert!(status.contains("?? untracked.txt"), "got: {status}");
+
+    // Default mode (no paths, all=false) commits the currently staged index (src/prestaged.rs).
+    let staged_out = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "message": "core: commit prestaged file" }),
+        )
+        .await
+        .unwrap();
+    assert!(staged_out.contains("src/prestaged.rs"), "got: {staged_out}");
+    assert!(!staged_out.contains("Signed-off-by:"), "got: {staged_out}");
+
+    // Amend HEAD without message (`amend=true`, omitted message -> --no-edit) and add --signoff.
+    let head_before_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
+    let amend_no_edit = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "amend": true, "signoff": true }),
+        )
+        .await
+        .unwrap();
+    let head_after_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
+    assert_ne!(head_before_amend, head_after_amend);
+    assert!(amend_no_edit.contains("core: commit prestaged file"), "got: {amend_no_edit}");
+    assert!(
+        amend_no_edit.contains("Signed-off-by: Test <test@example.com>"),
+        "got: {amend_no_edit}"
+    );
+
+    // Amend HEAD with a new message and explicit path change.
+    std::fs::write(repo.root.join("src/prestaged.rs"), "pub fn pre() -> i32 { 7 }\n").unwrap();
+    let amend_with_msg = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({
+                "message": "core: refine prestaged helper",
+                "paths": ["src/prestaged.rs"],
+                "amend": true,
+                "signoff": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        amend_with_msg.contains("core: refine prestaged helper"),
+        "got: {amend_with_msg}"
+    );
+    assert!(
+        amend_with_msg.contains("Signed-off-by: Test <test@example.com>"),
+        "got: {amend_with_msg}"
+    );
+
+    // `all=true` stages modified and deleted tracked files while skipping untracked.txt.
+    std::fs::remove_file(repo.root.join("src/added.rs")).unwrap();
+    std::fs::write(
+        repo.root.join("src/lib.rs"),
+        "pub fn a() -> i32 { 42 }\npub fn b() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let all_out = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({
+                "message": "core: update lib and drop added helper",
+                "all": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(all_out.contains("src/lib.rs"), "got: {all_out}");
+    assert!(all_out.contains("src/added.rs"), "got: {all_out}");
+    assert!(!all_out.contains("untracked.txt"), "got: {all_out}");
+
+    // `allow_empty=true` allows a commit with no tree changes.
+    let empty_out = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({
+                "message": "chore: empty marker commit",
+                "allow_empty": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(empty_out.contains("chore: empty marker commit"), "got: {empty_out}");
+}
+
+#[tokio::test]
+async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
+    let (_dir, repo) = init_git_dir();
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+
+    // Missing message without amend
+    let err = reg
+        .call_tool_async("repo_git_commit", json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // Blank message
+    let err = reg
+        .call_tool_async("repo_git_commit", json!({ "message": "   \n  " }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // Control character (ANSI escape) in message
+    let err = reg
+        .call_tool_async("repo_git_commit", json!({ "message": "bad \x1b[31mmsg" }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // Conflicting all + paths
+    let err = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "message": "m", "all": true, "paths": ["src/lib.rs"] }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // no_edit without amend
+    let err = reg
+        .call_tool_async("repo_git_commit", json!({ "no_edit": true }))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // no_edit combined with message
+    let err = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "amend": true, "no_edit": true, "message": "m" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
+
+    // Path traversal and .git internals rejected
+    let err = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "message": "m", "paths": ["../escape.txt"] }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("escapes"), "got: {err}");
+
+    let err = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "message": "m", "paths": [".git/config"] }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains(".git"), "got: {err}");
+
+    // Nothing staged fails before approval
+    let err = reg
+        .call_tool_async("repo_git_commit", json!({ "message": "m" }))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("No staged changes"), "got: {err}");
+
+    // Non-git directory fails cleanly
+    let non_git = tempfile::tempdir().unwrap();
+    let non_git_repo = Arc::new(RepoContext::discover(Some(non_git.path())).unwrap());
+    let non_git_reg = Arc::new(ToolRegistry::with_tool_context(
+        non_git_repo,
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+    let err = non_git_reg
+        .call_tool_async("repo_git_commit", json!({ "message": "m", "allow_empty": true }))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not a git repository"), "got: {err}");
+}
+
+#[tokio::test]
+async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for args in [
+        &["init"][..],
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+    ] {
+        let out = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success());
+    }
+    std::fs::write(root.join("README.md"), "# hello\n").unwrap();
+    let repo = Arc::new(RepoContext::discover(Some(root)).unwrap());
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+
+    // Amending on unborn branch fails cleanly before approval.
+    let err = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "amend": true, "message": "nope" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no commits yet"), "got: {err}");
+
+    // Initial commit with explicit paths and --signoff succeeds.
+    let out = reg
+        .call_tool_async(
+            "repo_git_commit",
+            json!({
+                "message": "init: add readme",
+                "paths": ["README.md"],
+                "signoff": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(out.contains("init: add readme"), "got: {out}");
+    assert!(out.contains("Signed-off-by: Test <test@example.com>"), "got: {out}");
+}

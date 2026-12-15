@@ -1036,6 +1036,14 @@ fn formats_tool_titles_and_argument_summaries() {
         format_tool_arg_summary("repo_search", Some("q=alpha")),
         None
     );
+    assert_eq!(
+        format_tool_arg_summary(
+            "devacp-repo_repo_git_commit",
+            Some(r#"{"message":"mcp: add repo_git_commit\n\nBody","signoff":true,"amend":true,"paths":["src/a.rs","src/b.rs"]}"#)
+        )
+        .as_deref(),
+        Some("--amend --signoff \"mcp: add repo_git_commit\" (2 path(s))")
+    );
 }
 
 #[test]

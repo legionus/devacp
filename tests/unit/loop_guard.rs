@@ -219,6 +219,7 @@ fn classifies_read_only_mutating_and_excluded_polling_tools() {
         "repo_write_file",
         "repo_edit",
         "repo_apply_patch",
+        "repo_git_commit",
         "sandbox_exec",
         "sandbox_job_cancel",
         "repo_memory_save",

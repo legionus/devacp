@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use anyhow::{Context, Result, anyhow};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GitWorktreeStatus {
@@ -234,25 +235,74 @@ impl RepoContext {
 
     /// Execute `git -C <root> <args...>` and return stdout on success.
     pub fn run_git(&self, args: &[&str]) -> Result<String> {
+        self.run_git_with_stdin(args, None)
+    }
+
+    /// Execute `git -C <root> <args...>` non-interactively, optionally piping
+    /// `stdin_data` to `stdin`, and return stdout on success.
+    pub fn run_git_with_stdin(&self, args: &[&str], stdin_data: Option<&[u8]>) -> Result<String> {
         if !self.is_git {
             return Err(anyhow!(
                 "Directory '{}' is not a git repository",
                 self.root.display()
             ));
         }
-        let output = Command::new("git")
-            .arg("-C")
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
             .arg(&self.root)
             .args(args)
-            .output()
-            .with_context(|| format!("Failed to execute git {:?}", args))?;
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", ":")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let output = if let Some(bytes) = stdin_data {
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("Failed to spawn git {:?}", args))?;
+            let stdin = child.stdin.take();
+            let mut write_err: Option<std::io::Error> = None;
+            let output = std::thread::scope(|s| {
+                let writer = s.spawn(|| {
+                    if let Some(mut handle) = stdin
+                        && let Err(err) = handle.write_all(bytes)
+                        && err.kind() != std::io::ErrorKind::BrokenPipe
+                    {
+                        return Some(err);
+                    }
+                    None
+                });
+                let wait_res = child.wait_with_output();
+                if let Ok(err) = writer.join() {
+                    write_err = err;
+                }
+                wait_res
+            })
+            .with_context(|| format!("Failed to wait for git {:?}", args))?;
+            if let Some(err) = write_err {
+                return Err(err).with_context(|| format!("Failed to write stdin for git {:?}", args));
+            }
+            output
+        } else {
+            cmd.stdin(Stdio::null())
+                .output()
+                .with_context(|| format!("Failed to execute git {:?}", args))?
+        };
+
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let detail = match (stderr.is_empty(), stdout.is_empty()) {
+                (false, _) => stderr,
+                (true, false) => stdout,
+                (true, true) => "(no output)".to_string(),
+            };
             return Err(anyhow!(
                 "git {} failed (code {:?}): {}",
                 args.join(" "),
                 output.status.code(),
-                stderr
+                detail
             ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
