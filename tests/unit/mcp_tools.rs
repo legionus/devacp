@@ -525,3 +525,100 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     let ref_canon = std::fs::canonicalize(ref_dir.path()).unwrap();
     assert!(store.get_memory(&ref_canon, "note").unwrap().is_none());
 }
+
+#[test]
+fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edits() {
+    use crate::loop_guard::{LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardMode};
+
+    let (dir, repo) = setup_sample_git_repo();
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+    let repo_arc = Arc::new(repo);
+    let reg = ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                false,
+                MemoryConfig::default(),
+                "test",
+            )),
+            ..Default::default()
+        },
+    );
+
+    // 1. Period-1 repeats: 1st raw, 2nd soft warning + content, 3rd Loop detected error without body.
+    let read_args = json!({ "path": "src/main.rs" });
+    let first = reg.call_tool("repo_read_context", read_args.clone()).unwrap();
+    assert!(!first.contains(LOOP_WARN_PREFIX), "got: {first}");
+    assert!(first.contains("compute_answer"));
+
+    let second = reg.call_tool("repo_read_context", read_args.clone()).unwrap();
+    assert!(second.starts_with(LOOP_WARN_PREFIX), "got: {second}");
+    assert!(second.contains("compute_answer"));
+
+    let err = reg
+        .call_tool("repo_read_context", read_args.clone())
+        .unwrap_err();
+    let err_msg = err.to_string();
+    assert!(err_msg.starts_with(LOOP_ERROR_PREFIX), "got: {err_msg}");
+    assert!(!err_msg.contains("compute_answer"));
+
+    // 2. Period-2 cycle (search A -> read B -> A -> B -> A): warns on 2nd cycle, blocks on 3rd.
+    let search_args = json!({ "query": "compute_answer" });
+    let helper_args = json!({ "path": "src/helper.rs" });
+    let s1 = reg.call_tool("repo_search", search_args.clone()).unwrap();
+    assert!(!s1.starts_with(LOOP_WARN_PREFIX));
+    let h1 = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    assert!(!h1.starts_with(LOOP_WARN_PREFIX));
+
+    let s2 = reg.call_tool("repo_search", search_args.clone()).unwrap();
+    assert!(s2.starts_with(LOOP_WARN_PREFIX));
+    let h2 = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    assert!(h2.starts_with(LOOP_WARN_PREFIX));
+
+    let s3 = reg
+        .call_tool("repo_search", search_args.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(s3.starts_with(LOOP_ERROR_PREFIX), "got: {s3}");
+    assert!(!s3.contains("src/helper.rs"));
+
+    // 3. External file modification changes out_hash -> returns fresh content cleanly.
+    std::fs::write(
+        dir.path().join("src/helper.rs"),
+        "pub fn compute_answer() -> i32 {\n    99\n}\n",
+    )
+    .unwrap();
+    let fresh = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    assert!(!fresh.starts_with(LOOP_WARN_PREFIX), "got: {fresh}");
+    assert!(fresh.contains("99"));
+
+    // 4. Mutating tool (`repo_memory_save`) resets the loop tracker.
+    reg.call_tool(
+        "repo_memory_save",
+        json!({ "key": "reset-check", "content": "ok" }),
+    )
+    .unwrap();
+    let after_reset = reg.call_tool("repo_read_context", read_args).unwrap();
+    assert!(!after_reset.starts_with(LOOP_WARN_PREFIX));
+    assert!(after_reset.contains("compute_answer"));
+
+    // 5. LoopGuardMode::Off disables warning/blocking completely.
+    let reg_off = ToolRegistry::with_tool_context(
+        repo_arc,
+        McpToolContext {
+            loop_guard: crate::loop_guard::LoopGuardConfig {
+                mode: LoopGuardMode::Off,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let args = json!({ "path": "src/main.rs" });
+    for _ in 0..4 {
+        let out = reg_off.call_tool("repo_read_context", args.clone()).unwrap();
+        assert!(!out.starts_with(LOOP_WARN_PREFIX));
+        assert!(out.contains("compute_answer"));
+    }
+}

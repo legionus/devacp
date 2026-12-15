@@ -24,6 +24,10 @@ pub use store::{
 use crate::mcp::edit::{RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs};
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
+use crate::loop_guard::{
+    LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig, LoopVerdict, ReadOnlyLoopTracker,
+    is_mutating_tool, is_tracked_read_only_tool,
+};
 use crate::mcp::gate::{DenyAllGate, McpPermissionGate};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -38,6 +42,7 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -117,6 +122,7 @@ pub struct McpToolContext {
     pub sandbox: SharedSandbox,
     pub sandbox_exec_approval_wait: Duration,
     pub sandbox_job_status_wait: Duration,
+    pub loop_guard: LoopGuardConfig,
 }
 
 impl Default for McpToolContext {
@@ -130,6 +136,7 @@ impl Default for McpToolContext {
             sandbox: new_shared_sandbox(None),
             sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
             sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
+            loop_guard: LoopGuardConfig::default(),
         }
     }
 }
@@ -145,6 +152,7 @@ pub struct ToolRegistry {
     sandbox_exec_approval_wait: Duration,
     sandbox_job_status_wait: Duration,
     call_count: Arc<AtomicU64>,
+    loop_tracker: Mutex<ReadOnlyLoopTracker>,
 }
 
 impl ToolRegistry {
@@ -176,6 +184,13 @@ impl ToolRegistry {
             sandbox_exec_approval_wait: ctx.sandbox_exec_approval_wait,
             sandbox_job_status_wait: ctx.sandbox_job_status_wait,
             call_count: Arc::new(AtomicU64::new(0)),
+            loop_tracker: Mutex::new(ReadOnlyLoopTracker::new(ctx.loop_guard)),
+        }
+    }
+
+    fn reset_loop_tracker(&self) {
+        if let Ok(mut guard) = self.loop_tracker.lock() {
+            guard.reset();
         }
     }
 
@@ -402,16 +417,28 @@ impl ToolRegistry {
         args: Value,
     ) -> Result<String, ToolError> {
         if name == "sandbox_exec" {
-            return self.call_sandbox_exec(args).await;
+            let res = self.call_sandbox_exec(args).await;
+            if res.is_ok() {
+                self.reset_loop_tracker();
+            }
+            return res;
         }
         if name == "sandbox_job_status" {
             return self.call_sandbox_job_status(args).await;
         }
         if name == "sandbox_job_cancel" {
-            return self.call_sandbox_job_cancel(args).await;
+            let res = self.call_sandbox_job_cancel(args).await;
+            if res.is_ok() {
+                self.reset_loop_tracker();
+            }
+            return res;
         }
         if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
-            return self.call_gated_repo_write(name, args).await;
+            let res = self.call_gated_repo_write(name, args).await;
+            if res.is_ok() {
+                self.reset_loop_tracker();
+            }
+            return res;
         }
 
         let reg = Arc::clone(self);
@@ -451,7 +478,8 @@ impl ToolRegistry {
             return Err(ToolError::UnknownTool(name.to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
-        match name {
+        let args_for_hash = is_tracked_read_only_tool(name).then(|| normalized_args.clone());
+        let result = match name {
             "repo_refs_list" => {
                 let parsed: RepoRefsListArgs = parse_args(normalized_args)?;
                 self.repo_refs_list(parsed)
@@ -521,7 +549,33 @@ impl ToolRegistry {
                 self.repo_memory_delete(parsed)
             }
             _ => unreachable!("tool name validated above"),
+        };
+
+        if result.is_ok() && is_mutating_tool(name) {
+            self.reset_loop_tracker();
+            return result;
         }
+
+        if let (Ok(raw_output), Some(args_val)) = (&result, args_for_hash)
+            && let Ok(mut guard) = self.loop_tracker.lock()
+        {
+            let (verdict, _) = guard.record_read_only(name, &args_val, raw_output);
+            match verdict {
+                LoopVerdict::Allow => {}
+                LoopVerdict::Warn { count, ago } => {
+                    return Ok(format!(
+                        "{LOOP_WARN_PREFIX} identical call #{count} to '{name}' ({ago} calls ago) with unchanged output. Avoid repeating the same read-only query.\n\n{raw_output}"
+                    ));
+                }
+                LoopVerdict::Block { count } => {
+                    return Err(ToolError::Execution(format!(
+                        "{LOOP_ERROR_PREFIX} '{name}' was called {count} times in the last window with identical arguments and unchanged output, with no intervening edits or sandbox_exec runs. Stop repeating this call; use information already in context, broaden/change your query, or ask the user."
+                    )));
+                }
+            }
+        }
+
+        result
     }
 }
 

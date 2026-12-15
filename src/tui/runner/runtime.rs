@@ -593,6 +593,7 @@ impl RuntimeManager {
             store: self.store_ctx.clone(),
             refs: Arc::clone(&self.refs),
             access_mode: self.mcp_opts.access,
+            loop_guard: self.mcp_opts.loop_guard.clone(),
             ..Default::default()
         };
         let sandbox_cfg = self.sandbox_cfg.clone();

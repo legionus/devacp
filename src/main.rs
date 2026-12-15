@@ -142,7 +142,11 @@ impl CommonAgentArgs {
         resolve_override_dir(&self.projects_dir, "DEVACP_CONFIG_PROJECTS_DIR")
     }
 
-    fn resolve_mcp_options(&self, cfg: &McpConfig) -> TuiMcpOptions {
+    fn resolve_mcp_options(
+        &self,
+        cfg: &McpConfig,
+        loop_guard: &crate::loop_guard::LoopGuardConfig,
+    ) -> TuiMcpOptions {
         TuiMcpOptions {
             enabled: cfg.enabled && !self.no_mcp,
             transport: self.mcp_transport.unwrap_or(cfg.transport),
@@ -152,6 +156,7 @@ impl CommonAgentArgs {
                 .mcp_advertise_url
                 .clone()
                 .or_else(|| cfg.advertise_url.clone()),
+            loop_guard: loop_guard.clone(),
         }
     }
 }
@@ -434,6 +439,7 @@ async fn main() -> Result<()> {
                 store: store_ctx,
                 refs: ref_registry,
                 access_mode: mcp_access.unwrap_or(cfg.mcp.access),
+                loop_guard: cfg.loop_guard.clone(),
                 ..Default::default()
             };
             mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await
@@ -497,7 +503,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         cfg.resolve_effective_sandbox(args.common.sandbox.as_deref(), initial_repo)?;
     let (agent_label, preset) =
         cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
-    let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp);
+    let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
 
     let agents = tui::runner::build_agent_catalog(cfg.agents, &agent_label, &preset);
     let project_defaults = ProjectRuntimeDefaults {
@@ -592,7 +598,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
     let matched_project = cfg.match_project(&repo_ctx).map(|(n, _)| n.to_string());
     let (agent_label, preset) =
         cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
-    let mcp_opts = common.resolve_mcp_options(&cfg.mcp);
+    let mcp_opts = common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
 
     println!("Repository root : {}", repo_ctx.root.display());
     println!(
@@ -647,6 +653,7 @@ async fn run_check(common: CommonAgentArgs) -> Result<()> {
         store: mcp_store_ctx,
         refs: Arc::new(ref_registry),
         access_mode: mcp_opts.access,
+        loop_guard: cfg.loop_guard.clone(),
         ..Default::default()
     };
     let booted = tokio::select! {

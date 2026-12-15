@@ -63,6 +63,7 @@ pub struct TuiMcpOptions {
     pub access: McpAccessMode,
     pub bind: String,
     pub advertise_url: Option<String>,
+    pub loop_guard: crate::loop_guard::LoopGuardConfig,
 }
 
 pub struct TuiUiConfig {

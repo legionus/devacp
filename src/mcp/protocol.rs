@@ -167,7 +167,7 @@ async fn handle_request(
                         "name": "devacp-repo",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, inspect git state/history/commits/related files with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files, call repo_refs_list (if available) and pass `repo: \"<name>\"` to read-only tools to inspect attached reference repositories, search or read past repository sessions with repo_session_search and repo_session_read, and use repo_memory_* tools to consult or record persistent repository notes when enabled."
+                    "instructions": "Use devacp-repo tools to navigate the repository efficiently and minimize context bloat: start with repo_overview or repo_tree, locate symbols with repo_symbols or repo_search, inspect targeted sections via repo_read_context, inspect git state/history/commits/related files with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files, call repo_refs_list (if available) and pass `repo: \"<name>\"` to read-only tools to inspect attached reference repositories, search or read past repository sessions with repo_session_search and repo_session_read, and use repo_memory_* tools to consult or record persistent repository notes when enabled. Do not repeat identical read-only tool calls when files have not changed; reuse prior tool outputs already in context."
                 }
             })
         }

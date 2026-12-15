@@ -726,3 +726,76 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
     assert!(cancel_out.contains("status=cancelled"), "got: {cancel_out}");
     assert!(reply3.is_closed());
 }
+
+#[tokio::test]
+async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling() {
+    use crate::loop_guard::{LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX};
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+
+    let (_dir, repo) = init_git_dir();
+    let sandbox_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo.clone(),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local".into(),
+                sandbox_cfg,
+                repo,
+                Arc::new(RefRepoRegistry::default()),
+            ))),
+            ..Default::default()
+        },
+    ));
+
+    // 1. Warn on 2nd read, then edit via repo_edit -> next read resets cleanly.
+    let read_args = json!({ "path": "src/lib.rs" });
+    let r1 = reg
+        .call_tool_async("repo_read_context", read_args.clone())
+        .await
+        .unwrap();
+    assert!(!r1.starts_with(LOOP_WARN_PREFIX));
+    let r2 = reg
+        .call_tool_async("repo_read_context", read_args.clone())
+        .await
+        .unwrap();
+    assert!(r2.starts_with(LOOP_WARN_PREFIX));
+
+    reg.call_tool_async(
+        "repo_edit",
+        json!({
+            "path": "src/lib.rs",
+            "old_text": "pub fn a() -> i32 { 1 }",
+            "new_text": "pub fn a() -> i32 { 99 }"
+        }),
+    )
+    .await
+    .unwrap();
+
+    let r_after_edit = reg
+        .call_tool_async("repo_read_context", read_args)
+        .await
+        .unwrap();
+    assert!(!r_after_edit.starts_with(LOOP_WARN_PREFIX), "got: {r_after_edit}");
+    assert!(r_after_edit.contains("{ 99 }"));
+
+    // 2. Polling sandbox_job_status repeatedly with identical args never triggers loop guard.
+    let exec_out = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "poll-test"] }))
+        .await
+        .unwrap();
+    let job_id = extract_job_id(&exec_out);
+    for _ in 0..5 {
+        let status = reg
+            .call_tool_async("sandbox_job_status", json!({ "job_id": job_id, "wait_sec": 1 }))
+            .await
+            .unwrap();
+        assert!(!status.starts_with(LOOP_WARN_PREFIX), "got: {status}");
+        assert!(!status.contains(LOOP_ERROR_PREFIX), "got: {status}");
+    }
+}

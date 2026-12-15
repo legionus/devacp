@@ -1224,3 +1224,51 @@ sandbox_allow_commands = [["cargo", "check"], ["make"]]
     .unwrap_err();
     assert!(format!("{err:#}").contains("cannot define sandbox_allow_commands"));
 }
+
+#[test]
+fn parses_layers_and_validates_loop_guard_in_config() {
+    use crate::loop_guard::{LoopGuardConfig, LoopGuardMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let global = tmp.path().join("global.toml");
+    std::fs::write(
+        &global,
+        r#"
+[loop_guard]
+mode = "cancel"
+window_size = 20
+mcp_warn_after = 2
+mcp_error_after = 3
+tui_trigger_after = 6
+"#,
+    )
+    .unwrap();
+
+    let project = tmp.path().join("project.toml");
+    std::fs::write(
+        &project,
+        r#"
+[loop_guard]
+tui_trigger_after = 4
+"#,
+    )
+    .unwrap();
+
+    let merged = AppConfig::load_with_layers(&[&global, &project]).unwrap();
+    assert_eq!(merged.loop_guard.mode, LoopGuardMode::Cancel);
+    assert_eq!(merged.loop_guard.window_size, 20);
+    assert_eq!(merged.loop_guard.mcp_warn_after, 2);
+    assert_eq!(merged.loop_guard.mcp_error_after, 3);
+    assert_eq!(merged.loop_guard.tui_trigger_after, 4);
+
+    assert_eq!(AppConfig::default().loop_guard, LoopGuardConfig::default());
+
+    for bad_toml in [
+        "[loop_guard]\nmcp_error_after = 2\nmcp_warn_after = 3\n",
+        "[loop_guard]\nwindow_size = 3\ntui_trigger_after = 5\n",
+    ] {
+        let bad = tmp.path().join("bad_loop.toml");
+        std::fs::write(&bad, bad_toml).unwrap();
+        assert!(AppConfig::from_file(&bad).is_err(), "expected validation failure for:\n{bad_toml}");
+    }
+}

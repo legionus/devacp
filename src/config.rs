@@ -4,6 +4,7 @@ use crate::sandbox::{
     SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
 };
 use crate::keybindings::KeyBindings;
+use crate::loop_guard::LoopGuardConfig;
 use crate::mcp::gate::validate_sandbox_allow_commands;
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
@@ -612,6 +613,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub mcp: McpConfig,
     #[serde(default)]
+    pub loop_guard: LoopGuardConfig,
+    #[serde(default)]
     pub keybindings: KeyBindings,
     #[serde(default)]
     pub theme: Theme,
@@ -709,6 +712,7 @@ impl Default for AppConfig {
             search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
             clipboard_command: None,
             mcp: McpConfig::default(),
+            loop_guard: LoopGuardConfig::default(),
             keybindings: KeyBindings::default(),
             theme: Theme::default(),
             theme_file: None,
@@ -872,6 +876,10 @@ impl AppConfig {
             .keybindings
             .validate()
             .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
+        parsed
+            .loop_guard
+            .validate()
+            .with_context(|| format!("Invalid loop_guard config: {display_path}"))?;
 
         for name in parsed.refs.keys() {
             validate_ref_name(name)?;
