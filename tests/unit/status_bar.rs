@@ -100,22 +100,43 @@ fn evaluates_conditionals_negation_nesting_and_escapes() {
         "calls=3"
     );
 
-    ctx.sandbox_state = SandboxLiveState::Starting;
+    let theme = Theme::default();
+
+    ctx.sandbox_state = SandboxLiveState::Active;
     let s_fmt = ChatStatusBarFormat::parse("#{sandbox}|#{sandbox_state}").unwrap();
-    let starting: String = s_fmt.render_sections(&ctx, &Theme::default())[0]
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let active_spans = &s_fmt.render_sections(&ctx, &theme)[0];
+    assert_eq!(
+        active_spans[0].style,
+        fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD)
+    );
+    assert_eq!(
+        active_spans[2].style,
+        fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD)
+    );
+
+    ctx.sandbox_state = SandboxLiveState::Starting;
+    let starting_spans = &s_fmt.render_sections(&ctx, &theme)[0];
+    let starting: String = starting_spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(starting, "sandbox:rust (starting)|starting");
+    assert_eq!(starting_spans[0].style, fg_style(theme.status_running.color()));
+    assert_eq!(starting_spans[2].style, fg_style(theme.status_running.color()));
+
+    ctx.sandbox_state = SandboxLiveState::Idle;
+    let idle_spans = &s_fmt.render_sections(&ctx, &theme)[0];
+    assert_eq!(idle_spans[0].style, fg_style(theme.status_pending.color()));
+    assert_eq!(idle_spans[2].style, fg_style(theme.status_pending.color()));
 
     ctx.sandbox_state = SandboxLiveState::Error;
-    let theme = Theme::default();
     let err_spans = &s_fmt.render_sections(&ctx, &theme)[0];
     let err_text: String = err_spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(err_text, "sandbox:rust (error)|error");
     assert_eq!(
         err_spans[0].style,
-        fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+        fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
+    );
+    assert_eq!(
+        err_spans[2].style,
+        fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
     );
 }
 

@@ -65,7 +65,7 @@ fn sync_key_resets_cache_on_setting_change() {
     cache.sync_len(1);
     cache.store(0, block(1));
     let mut other = theme.clone();
-    other.divider = crate::theme::ThemeColor(ratatui::style::Color::Red);
+    other.ui_divider = crate::theme::ThemeColor(ratatui::style::Color::Red);
     assert!(cache.sync_key(79, false, MessageFormat::Raw, 0, 0, &other));
     assert!(cache.get(0).is_none());
 }

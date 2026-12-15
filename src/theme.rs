@@ -181,257 +181,86 @@ impl<'de> Deserialize<'de> for ThemeColor {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Theme {
-    #[serde(default = "default_divider")]
-    pub divider: ThemeColor,
-    #[serde(default = "default_prompt_gutter")]
-    pub prompt_gutter: ThemeColor,
-    #[serde(default = "default_agent_gutter")]
-    pub agent_gutter: ThemeColor,
-    #[serde(default = "default_thinking_gutter")]
-    pub thinking_gutter: ThemeColor,
-    #[serde(default = "default_plan_gutter")]
-    pub plan_gutter: ThemeColor,
-    #[serde(default = "default_system_gutter")]
-    pub system_gutter: ThemeColor,
-    #[serde(default = "default_selected_gutter")]
-    pub selected_gutter: ThemeColor,
+    // General UI chrome & selection
+    pub ui_divider: ThemeColor,
+    pub ui_text: ThemeColor,
+    pub ui_muted: ThemeColor,
+    pub ui_accent: ThemeColor,
+    pub ui_panel_bg: ThemeColor,
+    pub ui_selected_fg: ThemeColor,
+    pub ui_selected_bg: ThemeColor,
+    pub ui_selected_gutter: ThemeColor,
 
-    #[serde(default = "default_user_text")]
-    pub user_text: ThemeColor,
-    #[serde(default = "default_agent_text")]
-    pub agent_text: ThemeColor,
-    #[serde(default = "default_thinking_text")]
-    pub thinking_text: ThemeColor,
-    #[serde(default = "default_plan_text")]
-    pub plan_text: ThemeColor,
-    #[serde(default = "default_system_text")]
-    pub system_text: ThemeColor,
-    #[serde(default = "default_markdown_heading")]
-    pub markdown_heading: ThemeColor,
-    #[serde(default = "default_markdown_code")]
-    pub markdown_code: ThemeColor,
-    #[serde(default = "default_markdown_fence")]
-    pub markdown_fence: ThemeColor,
+    // Semantic UI statuses
+    pub status_ok: ThemeColor,
+    pub status_running: ThemeColor,
+    pub status_pending: ThemeColor,
+    pub status_warning: ThemeColor,
+    pub status_error: ThemeColor,
 
-    // Syntax-highlighting colors for fenced code blocks.
-    #[serde(default = "default_syntax_keyword")]
-    pub syntax_keyword: ThemeColor,
-    #[serde(default = "default_syntax_type")]
-    pub syntax_type: ThemeColor,
-    #[serde(default = "default_syntax_function")]
-    pub syntax_function: ThemeColor,
-    #[serde(default = "default_syntax_string")]
-    pub syntax_string: ThemeColor,
-    #[serde(default = "default_syntax_number")]
-    pub syntax_number: ThemeColor,
-    #[serde(default = "default_syntax_constant")]
-    pub syntax_constant: ThemeColor,
+    // Chat transcript & input zone
+    pub chat_bg: ThemeColor,
+    pub chat_input_bg: ThemeColor,
+    pub chat_user_gutter: ThemeColor,
+    pub chat_user_text: ThemeColor,
+    pub chat_agent_gutter: ThemeColor,
+    pub chat_agent_text: ThemeColor,
+    pub chat_thinking_gutter: ThemeColor,
+    pub chat_thinking_text: ThemeColor,
+    pub chat_plan_gutter: ThemeColor,
+    pub chat_plan_text: ThemeColor,
+    pub chat_system_gutter: ThemeColor,
+    pub chat_system_text: ThemeColor,
 
-    #[serde(default = "default_tool_completed")]
-    pub tool_completed: ThemeColor,
-    #[serde(default = "default_tool_failed")]
-    pub tool_failed: ThemeColor,
-    #[serde(default = "default_tool_running")]
-    pub tool_running: ThemeColor,
-    #[serde(default = "default_tool_title")]
+    // Tool call content (status gutter/label uses `status_*`)
     pub tool_title: ThemeColor,
-    #[serde(default = "default_tool_input")]
     pub tool_input: ThemeColor,
-    #[serde(default = "default_tool_output")]
     pub tool_output: ThemeColor,
 
-    #[serde(default = "default_status_idle")]
-    pub status_idle: ThemeColor,
-    #[serde(default = "default_status_busy")]
-    pub status_busy: ThemeColor,
-    #[serde(default = "default_status_separator")]
-    pub status_separator: ThemeColor,
-    #[serde(default = "default_status_agent")]
-    pub status_agent: ThemeColor,
-    #[serde(default = "default_status_model")]
-    pub status_model: ThemeColor,
-    #[serde(default = "default_status_mode")]
-    pub status_mode: ThemeColor,
-    #[serde(default = "default_status_repo")]
-    pub status_repo: ThemeColor,
-    #[serde(default = "default_status_mcp")]
-    pub status_mcp: ThemeColor,
-    #[serde(default = "default_status_ctx")]
-    pub status_ctx: ThemeColor,
-    #[serde(default = "default_status_help")]
-    pub status_help: ThemeColor,
+    // Status bar chrome & sections
+    pub status_bar_bg: ThemeColor,
+    pub status_bar_separator: ThemeColor,
+    pub status_bar_agent: ThemeColor,
+    pub status_bar_model: ThemeColor,
+    pub status_bar_mode: ThemeColor,
+    pub status_bar_repo: ThemeColor,
+    pub status_bar_mcp: ThemeColor,
+    pub status_bar_ctx: ThemeColor,
+    pub status_bar_help: ThemeColor,
 
-    #[serde(default = "default_modal_permission")]
+    // Modals & floating popups
+    pub modal_bg: ThemeColor,
     pub modal_permission: ThemeColor,
-    #[serde(default = "default_modal_mode")]
     pub modal_mode: ThemeColor,
-    #[serde(default = "default_modal_model")]
     pub modal_model: ThemeColor,
-    #[serde(default = "default_modal_help")]
     pub modal_help: ThemeColor,
-    #[serde(default = "default_modal_selected_fg")]
-    pub modal_selected_fg: ThemeColor,
 
-    // Background colors. `reset` means "leave the terminal default", which
-    // keeps old configs and light-terminal setups working unchanged.
-    #[serde(default = "default_bg_base")]
-    pub bg_base: ThemeColor,
-    #[serde(default = "default_bg_panel")]
-    pub bg_panel: ThemeColor,
-    #[serde(default = "default_bg_input")]
-    pub bg_input: ThemeColor,
-    #[serde(default = "default_bg_status_bar")]
-    pub bg_status_bar: ThemeColor,
-    #[serde(default = "default_bg_selected")]
-    pub bg_selected: ThemeColor,
-    #[serde(default = "default_bg_popup")]
-    pub bg_popup: ThemeColor,
-}
+    // Content highlighting: Markdown
+    pub markdown_heading: ThemeColor,
+    pub markdown_code: ThemeColor,
+    pub markdown_fence: ThemeColor,
+    pub markdown_link: ThemeColor,
+    pub markdown_muted: ThemeColor,
+    pub markdown_check: ThemeColor,
 
-const fn default_divider() -> ThemeColor {
-    rgb(0x45, 0x47, 0x5a)
-}
-const fn default_prompt_gutter() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_agent_gutter() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_thinking_gutter() -> ThemeColor {
-    rgb(0x6c, 0x70, 0x86)
-}
-const fn default_plan_gutter() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_system_gutter() -> ThemeColor {
-    rgb(0x6c, 0x70, 0x86)
-}
-const fn default_selected_gutter() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_user_text() -> ThemeColor {
-    rgb(0xcd, 0xd6, 0xf4)
-}
-const fn default_agent_text() -> ThemeColor {
-    rgb(0xc1, 0xc6, 0xd6)
-}
-const fn default_thinking_text() -> ThemeColor {
-    rgb(0x93, 0x99, 0xb2)
-}
-const fn default_plan_text() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_system_text() -> ThemeColor {
-    rgb(0x6c, 0x70, 0x86)
-}
-const fn default_markdown_heading() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_markdown_code() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_markdown_fence() -> ThemeColor {
-    rgb(0x6c, 0x70, 0x86)
-}
-const fn default_syntax_keyword() -> ThemeColor {
-    rgb(0xf5, 0xc2, 0xe7)
-}
-const fn default_syntax_type() -> ThemeColor {
-    rgb(0x94, 0xe2, 0xd5)
-}
-const fn default_syntax_function() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_syntax_string() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_syntax_number() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_syntax_constant() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_tool_completed() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_tool_failed() -> ThemeColor {
-    rgb(0xf3, 0x8b, 0xa8)
-}
-const fn default_tool_running() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_tool_title() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_tool_input() -> ThemeColor {
-    rgb(0x6c, 0x70, 0x86)
-}
-const fn default_tool_output() -> ThemeColor {
-    rgb(0x93, 0x99, 0xb2)
-}
-const fn default_status_idle() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_status_busy() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_status_separator() -> ThemeColor {
-    rgb(0x45, 0x47, 0x5a)
-}
-const fn default_status_agent() -> ThemeColor {
-    rgb(0xcd, 0xd6, 0xf4)
-}
-const fn default_status_model() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_status_mode() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_status_repo() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_status_mcp() -> ThemeColor {
-    rgb(0xf5, 0xc2, 0xe7)
-}
-const fn default_status_ctx() -> ThemeColor {
-    rgb(0x93, 0x99, 0xb2)
-}
-const fn default_status_help() -> ThemeColor {
-    rgb(0x89, 0xd4, 0xfa)
-}
-const fn default_modal_permission() -> ThemeColor {
-    rgb(0xf9, 0xe2, 0xaf)
-}
-const fn default_modal_mode() -> ThemeColor {
-    rgb(0xa6, 0xe3, 0xa1)
-}
-const fn default_modal_model() -> ThemeColor {
-    rgb(0x89, 0xb4, 0xfa)
-}
-const fn default_modal_help() -> ThemeColor {
-    rgb(0x89, 0xd4, 0xfa)
-}
-const fn default_modal_selected_fg() -> ThemeColor {
-    rgb(0x1e, 0x1e, 0x2e)
-}
-const fn default_bg_base() -> ThemeColor {
-    rgb(0x1e, 0x1e, 0x2e)
-}
-const fn default_bg_panel() -> ThemeColor {
-    rgb(0x31, 0x32, 0x44)
-}
-const fn default_bg_input() -> ThemeColor {
-    rgb(0x28, 0x28, 0x3a)
-}
-const fn default_bg_status_bar() -> ThemeColor {
-    rgb(0x18, 0x18, 0x25)
-}
-const fn default_bg_selected() -> ThemeColor {
-    rgb(0x45, 0x47, 0x5a)
-}
-const fn default_bg_popup() -> ThemeColor {
-    rgb(0x31, 0x32, 0x44)
+    // Content highlighting: Fenced code syntax
+    pub syntax_plain: ThemeColor,
+    pub syntax_comment: ThemeColor,
+    pub syntax_keyword: ThemeColor,
+    pub syntax_type: ThemeColor,
+    pub syntax_function: ThemeColor,
+    pub syntax_string: ThemeColor,
+    pub syntax_number: ThemeColor,
+    pub syntax_constant: ThemeColor,
+
+    // Content highlighting: Diffs (fenced diffs & edit previews)
+    pub diff_added: ThemeColor,
+    pub diff_removed: ThemeColor,
+    pub diff_hunk: ThemeColor,
+    pub diff_header: ThemeColor,
+    pub diff_context: ThemeColor,
 }
 
 impl Default for Theme {
@@ -444,23 +273,63 @@ impl Theme {
     /// Catppuccin Muted palette used as the built-in default theme.
     pub fn catppuccin_muted() -> Self {
         Self {
-            divider: rgb(0x45, 0x47, 0x5a),
-            prompt_gutter: rgb(0xa6, 0xe3, 0xa1),
-            agent_gutter: rgb(0x89, 0xb4, 0xfa),
-            thinking_gutter: rgb(0x6c, 0x70, 0x86),
-            plan_gutter: rgb(0x89, 0xb4, 0xfa),
-            system_gutter: rgb(0x6c, 0x70, 0x86),
-            selected_gutter: rgb(0xf9, 0xe2, 0xaf),
+            ui_divider: rgb(0x45, 0x47, 0x5a),
+            ui_text: rgb(0xcd, 0xd6, 0xf4),
+            ui_muted: rgb(0x6c, 0x70, 0x86),
+            ui_accent: rgb(0xa6, 0xe3, 0xa1),
+            ui_panel_bg: rgb(0x31, 0x32, 0x44),
+            ui_selected_fg: rgb(0x1e, 0x1e, 0x2e),
+            ui_selected_bg: rgb(0x45, 0x47, 0x5a),
+            ui_selected_gutter: rgb(0xf9, 0xe2, 0xaf),
 
-            user_text: rgb(0xcd, 0xd6, 0xf4),
-            agent_text: rgb(0xc1, 0xc6, 0xd6),
-            thinking_text: rgb(0x93, 0x99, 0xb2),
-            plan_text: rgb(0x89, 0xb4, 0xfa),
-            system_text: rgb(0x6c, 0x70, 0x86),
+            status_ok: rgb(0xa6, 0xe3, 0xa1),
+            status_running: rgb(0xf9, 0xe2, 0xaf),
+            status_pending: rgb(0x89, 0xb4, 0xfa),
+            status_warning: rgb(0xfa, 0xb3, 0x87),
+            status_error: rgb(0xf3, 0x8b, 0xa8),
+
+            chat_bg: rgb(0x1e, 0x1e, 0x2e),
+            chat_input_bg: rgb(0x28, 0x28, 0x3a),
+            chat_user_gutter: rgb(0xa6, 0xe3, 0xa1),
+            chat_user_text: rgb(0xcd, 0xd6, 0xf4),
+            chat_agent_gutter: rgb(0x89, 0xb4, 0xfa),
+            chat_agent_text: rgb(0xc1, 0xc6, 0xd6),
+            chat_thinking_gutter: rgb(0x6c, 0x70, 0x86),
+            chat_thinking_text: rgb(0x93, 0x99, 0xb2),
+            chat_plan_gutter: rgb(0x89, 0xb4, 0xfa),
+            chat_plan_text: rgb(0x89, 0xb4, 0xfa),
+            chat_system_gutter: rgb(0x6c, 0x70, 0x86),
+            chat_system_text: rgb(0x6c, 0x70, 0x86),
+
+            tool_title: rgb(0xf9, 0xe2, 0xaf),
+            tool_input: rgb(0x6c, 0x70, 0x86),
+            tool_output: rgb(0x93, 0x99, 0xb2),
+
+            status_bar_bg: rgb(0x18, 0x18, 0x25),
+            status_bar_separator: rgb(0x45, 0x47, 0x5a),
+            status_bar_agent: rgb(0xcd, 0xd6, 0xf4),
+            status_bar_model: rgb(0xf9, 0xe2, 0xaf),
+            status_bar_mode: rgb(0xa6, 0xe3, 0xa1),
+            status_bar_repo: rgb(0x89, 0xb4, 0xfa),
+            status_bar_mcp: rgb(0xf5, 0xc2, 0xe7),
+            status_bar_ctx: rgb(0x93, 0x99, 0xb2),
+            status_bar_help: rgb(0x89, 0xd4, 0xfa),
+
+            modal_bg: rgb(0x31, 0x32, 0x44),
+            modal_permission: rgb(0xf9, 0xe2, 0xaf),
+            modal_mode: rgb(0xa6, 0xe3, 0xa1),
+            modal_model: rgb(0x89, 0xb4, 0xfa),
+            modal_help: rgb(0x89, 0xd4, 0xfa),
+
             markdown_heading: rgb(0x89, 0xb4, 0xfa),
             markdown_code: rgb(0xf9, 0xe2, 0xaf),
             markdown_fence: rgb(0x6c, 0x70, 0x86),
+            markdown_link: rgb(0x89, 0xb4, 0xfa),
+            markdown_muted: rgb(0x6c, 0x70, 0x86),
+            markdown_check: rgb(0xa6, 0xe3, 0xa1),
 
+            syntax_plain: rgb(0xc1, 0xc6, 0xd6),
+            syntax_comment: rgb(0x6c, 0x70, 0x86),
             syntax_keyword: rgb(0xf5, 0xc2, 0xe7),
             syntax_type: rgb(0x94, 0xe2, 0xd5),
             syntax_function: rgb(0x89, 0xb4, 0xfa),
@@ -468,36 +337,11 @@ impl Theme {
             syntax_number: rgb(0xf9, 0xe2, 0xaf),
             syntax_constant: rgb(0xf9, 0xe2, 0xaf),
 
-            tool_completed: rgb(0xa6, 0xe3, 0xa1),
-            tool_failed: rgb(0xf3, 0x8b, 0xa8),
-            tool_running: rgb(0xf9, 0xe2, 0xaf),
-            tool_title: rgb(0xf9, 0xe2, 0xaf),
-            tool_input: rgb(0x6c, 0x70, 0x86),
-            tool_output: rgb(0x93, 0x99, 0xb2),
-
-            status_idle: rgb(0xa6, 0xe3, 0xa1),
-            status_busy: rgb(0xf9, 0xe2, 0xaf),
-            status_separator: rgb(0x45, 0x47, 0x5a),
-            status_agent: rgb(0xcd, 0xd6, 0xf4),
-            status_model: rgb(0xf9, 0xe2, 0xaf),
-            status_mode: rgb(0xa6, 0xe3, 0xa1),
-            status_repo: rgb(0x89, 0xb4, 0xfa),
-            status_mcp: rgb(0xf5, 0xc2, 0xe7),
-            status_ctx: rgb(0x93, 0x99, 0xb2),
-            status_help: rgb(0x89, 0xd4, 0xfa),
-
-            modal_permission: rgb(0xf9, 0xe2, 0xaf),
-            modal_mode: rgb(0xa6, 0xe3, 0xa1),
-            modal_model: rgb(0x89, 0xb4, 0xfa),
-            modal_help: rgb(0x89, 0xd4, 0xfa),
-            modal_selected_fg: rgb(0x1e, 0x1e, 0x2e),
-
-            bg_base: rgb(0x1e, 0x1e, 0x2e),
-            bg_panel: rgb(0x31, 0x32, 0x44),
-            bg_input: rgb(0x28, 0x28, 0x3a),
-            bg_status_bar: rgb(0x18, 0x18, 0x25),
-            bg_selected: rgb(0x45, 0x47, 0x5a),
-            bg_popup: rgb(0x31, 0x32, 0x44),
+            diff_added: rgb(0xa6, 0xe3, 0xa1),
+            diff_removed: rgb(0xf3, 0x8b, 0xa8),
+            diff_hunk: rgb(0x89, 0xb4, 0xfa),
+            diff_header: rgb(0xf9, 0xe2, 0xaf),
+            diff_context: rgb(0x93, 0x99, 0xb2),
         }
     }
 }

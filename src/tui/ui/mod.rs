@@ -91,7 +91,7 @@ pub(super) fn render_status_sections(
     // Paint the status-bar background first; section spans keep their own fg.
     frame.render_widget(
         Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
-            .style(Style::default().bg(theme.bg_status_bar.color())),
+            .style(Style::default().bg(theme.status_bar_bg.color())),
         area,
     );
     match sections.len() {
@@ -151,7 +151,7 @@ pub(super) fn render_status_sections(
 /// theme popup background, and draw an accent-colored title row at the top.
 /// A one-column accent bar runs down the left edge (followed by one spacer
 /// column) so the panel stays visually distinct from same-colored backgrounds
-/// underneath (e.g. the bg_panel index sidebar). Returns the content rect
+/// underneath (e.g. the ui_panel_bg index sidebar). Returns the content rect
 /// below the title row, inset past the accent bar (empty when the panel is
 /// too small to show anything).
 pub(super) fn render_panel(
@@ -163,7 +163,7 @@ pub(super) fn render_panel(
 ) -> Rect {
     frame.render_widget(Clear, area);
 
-    let bg = theme.bg_popup.color();
+    let bg = theme.modal_bg.color();
     // Paint the whole panel background first so every column (including the
     // spacer next to the accent bar) uses the window background color.
     frame.render_widget(
@@ -254,9 +254,9 @@ pub(super) fn render_bottom_prompt(
     let line = Line::from(vec![
         Span::styled(
             prompt,
-            fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+            fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(body, fg_style(theme.user_text.color())),
+        Span::styled(body, fg_style(theme.ui_text.color())),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 

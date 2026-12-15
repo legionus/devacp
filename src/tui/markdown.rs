@@ -54,10 +54,10 @@ struct MdRenderer<'a> {
 
 impl<'a> MdRenderer<'a> {
     fn new(theme: &'a Theme, width: usize) -> Self {
-        let base_style = fg_style(theme.agent_text.color());
+        let base_style = fg_style(theme.chat_agent_text.color());
         Self {
             theme,
-            gutter: theme.agent_gutter.color(),
+            gutter: theme.chat_agent_gutter.color(),
             width,
             lines: Vec::new(),
             style_stack: vec![base_style],
@@ -141,7 +141,7 @@ impl<'a> MdRenderer<'a> {
         let prefix_w = quote_w + base_list_w + cont_indent_w;
         let wrap_w = self.width.saturating_sub(prefix_w).max(8);
 
-        let base_style = fg_style(self.theme.agent_text.color());
+        let base_style = fg_style(self.theme.chat_agent_text.color());
         let wrapped = if spans.is_empty() {
             vec![Vec::new()]
         } else {
@@ -153,7 +153,7 @@ impl<'a> MdRenderer<'a> {
             if let Some(ref qp) = quote_prefix {
                 prefix_spans.push(Span::styled(
                     qp.clone(),
-                    fg_style(self.theme.divider.color()),
+                    fg_style(self.theme.markdown_fence.color()),
                 ));
             }
             if !base_list_indent.is_empty() {
@@ -212,20 +212,20 @@ impl<'a> MdRenderer<'a> {
                         Some(self.gutter),
                         vec![Span::styled(
                             "─".repeat(self.width),
-                            fg_style(self.theme.divider.color()),
+                            fg_style(self.theme.markdown_fence.color()),
                         )],
                     ));
                     self.need_blank_line = true;
                 }
                 Event::Html(html) | Event::InlineHtml(html) => {
                     let clean = html.replace('\t', " ");
-                    self.push_text_span(clean, fg_style(self.theme.system_text.color()));
+                    self.push_text_span(clean, fg_style(self.theme.markdown_muted.color()));
                 }
                 Event::TaskListMarker(checked) => {
                     let (label, color) = if checked {
-                        ("[x] ", self.theme.tool_completed.color())
+                        ("[x] ", self.theme.markdown_check.color())
                     } else {
-                        ("[ ] ", self.theme.system_text.color())
+                        ("[ ] ", self.theme.markdown_muted.color())
                     };
                     self.pending_task_prefix = Some(Span::styled(
                         label,
@@ -235,7 +235,7 @@ impl<'a> MdRenderer<'a> {
                 Event::FootnoteReference(name) => {
                     self.push_text_span(
                         format!("[^{name}]"),
-                        fg_style(self.theme.system_text.color()),
+                        fg_style(self.theme.markdown_muted.color()),
                     );
                 }
                 Event::InlineMath(math) | Event::DisplayMath(math) => {
@@ -343,14 +343,14 @@ impl<'a> MdRenderer<'a> {
                 self.link_stack
                     .push((dest_url.into_string(), String::new()));
                 self.style_stack.push(
-                    fg_style(self.theme.status_repo.color()).add_modifier(Modifier::UNDERLINED),
+                    fg_style(self.theme.markdown_link.color()).add_modifier(Modifier::UNDERLINED),
                 );
             }
             Tag::Image { dest_url, .. } => {
                 self.link_stack
                     .push((dest_url.into_string(), String::new()));
                 self.style_stack
-                    .push(fg_style(self.theme.status_repo.color()));
+                    .push(fg_style(self.theme.markdown_link.color()));
             }
             Tag::Table(alignments) => {
                 self.flush_pending_spans();
@@ -470,7 +470,7 @@ impl<'a> MdRenderer<'a> {
                 {
                     self.push_text_span(
                         format!(" ({url})"),
-                        fg_style(self.theme.system_text.color()),
+                        fg_style(self.theme.markdown_muted.color()),
                     );
                 }
             }
@@ -559,7 +559,7 @@ impl<'a> MdRenderer<'a> {
         }
         if !tbl.head.is_empty() {
             let mut sep_spans = Vec::with_capacity(ncols * 2);
-            let sep_style = fg_style(self.theme.divider.color());
+            let sep_style = fg_style(self.theme.markdown_fence.color());
             for (c, &w) in col_widths.iter().enumerate() {
                 if c > 0 {
                     sep_spans.push(Span::styled("─┼─", sep_style));
@@ -579,7 +579,7 @@ impl<'a> MdRenderer<'a> {
         col_widths: &[usize],
         alignments: &[Alignment],
     ) {
-        let base_style = fg_style(self.theme.agent_text.color());
+        let base_style = fg_style(self.theme.chat_agent_text.color());
         let wrapped_cols: Vec<Vec<Vec<Span<'static>>>> = col_widths
             .iter()
             .enumerate()
@@ -589,7 +589,7 @@ impl<'a> MdRenderer<'a> {
             })
             .collect();
         let row_height = wrapped_cols.iter().map(Vec::len).max().unwrap_or(1);
-        let div_style = fg_style(self.theme.divider.color());
+        let div_style = fg_style(self.theme.markdown_fence.color());
 
         for line_i in 0..row_height {
             let mut spans: Vec<Span<'static>> = Vec::new();

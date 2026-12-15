@@ -51,7 +51,7 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
         // Divider row above the prompt bar.
         frame.render_widget(
             Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
-                .style(Style::default().bg(app.theme.divider.color())),
+                .style(Style::default().bg(app.theme.ui_divider.color())),
             v_chunks[1],
         );
         if app.index.tag_editing {
@@ -89,7 +89,7 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
         // Divider row above the status bar.
         frame.render_widget(
             Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[3].width as usize))))
-                .style(Style::default().bg(app.theme.divider.color())),
+                .style(Style::default().bg(app.theme.ui_divider.color())),
             v_chunks[3],
         );
         render_index_status_bar(frame, v_chunks[4], app);
@@ -97,7 +97,7 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
         // Divider row above the status bar.
         frame.render_widget(
             Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
-                .style(Style::default().bg(app.theme.divider.color())),
+                .style(Style::default().bg(app.theme.ui_divider.color())),
             v_chunks[1],
         );
         render_index_status_bar(frame, v_chunks[2], app);
@@ -111,7 +111,7 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     // Borderless sidebar: fill the whole area with the panel background color.
     frame.render_widget(
         Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
-            .style(Style::default().bg(theme.bg_panel.color())),
+            .style(Style::default().bg(theme.ui_panel_bg.color())),
         area,
     );
 
@@ -120,11 +120,11 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
     }
 
     let hdr_style = if focused {
-        fg_style(theme.modal_selected_fg.color())
-            .bg(theme.modal_mode.color())
+        fg_style(theme.ui_selected_fg.color())
+            .bg(theme.ui_accent.color())
             .add_modifier(Modifier::BOLD)
     } else {
-        fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
     };
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
     let hdr = format!("{:<width$}", " Folders (Tab)", width = area.width as usize);
@@ -171,13 +171,13 @@ fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
         let padded = format!("{:<width$}", clipped, width = area.width as usize);
 
         let style = if is_cursor && focused {
-            fg_style(theme.modal_selected_fg.color())
-                .bg(theme.bg_selected.color())
+            fg_style(theme.ui_selected_fg.color())
+                .bg(theme.ui_selected_bg.color())
                 .add_modifier(Modifier::BOLD)
         } else if is_active {
-            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+            fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
         } else {
-            fg_style(theme.user_text.color())
+            fg_style(theme.ui_text.color())
         };
         lines.push(Line::from(Span::styled(padded, style)));
     }
@@ -199,8 +199,8 @@ fn index_header_line(hdr_text: &str, width: usize, theme: &Theme) -> Line<'stati
         truncate_chars(hdr_text, width),
         width = width
     );
-    let hdr_style = fg_style(theme.status_agent.color())
-        .bg(theme.bg_panel.color())
+    let hdr_style = fg_style(theme.ui_text.color())
+        .bg(theme.ui_panel_bg.color())
         .add_modifier(Modifier::BOLD);
     Line::from(Span::styled(hdr_padded, hdr_style))
 }
@@ -213,17 +213,17 @@ fn index_row_style(
     theme: &Theme,
 ) -> Style {
     if is_selected && focused_list {
-        fg_style(theme.modal_selected_fg.color())
-            .bg(theme.bg_selected.color())
+        fg_style(theme.ui_selected_fg.color())
+            .bg(theme.ui_selected_bg.color())
             .add_modifier(Modifier::BOLD)
     } else if is_marked_del {
-        fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
+        fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
     } else if is_selected {
-        fg_style(theme.user_text.color()).bg(theme.bg_selected.color())
+        fg_style(theme.ui_text.color()).bg(theme.ui_selected_bg.color())
     } else if is_highlighted {
-        fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD)
+        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
     } else {
-        fg_style(theme.user_text.color())
+        fg_style(theme.ui_text.color())
     }
 }
 
@@ -478,7 +478,7 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 clipped,
-                fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+                fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD),
             ))),
             area,
         );

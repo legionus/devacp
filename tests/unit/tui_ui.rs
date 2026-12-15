@@ -494,15 +494,15 @@ fn renders_custom_theme_colors_across_transcript_prompt_and_backgrounds() {
     let (_tmp, mut app) = make_test_app();
     app.theme = toml::from_str(
         r##"
-prompt_gutter = "#112233"
-agent_gutter = "magenta"
-thinking_gutter = 240
-thinking_text = "gray"
-divider = "blue"
+chat_user_gutter = "#112233"
+chat_agent_gutter = "magenta"
+chat_thinking_gutter = 240
+chat_thinking_text = "gray"
+ui_divider = "blue"
 markdown_code = "#abcdef"
-bg_base = "#0a0a14"
-bg_input = "#16162a"
-bg_status_bar = "#05050c"
+chat_bg = "#0a0a14"
+chat_input_bg = "#16162a"
+status_bar_bg = "#05050c"
 "##,
     )
     .unwrap();
@@ -865,7 +865,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .join("\n");
 
     // Row 0: user message; row 1 is a blank spacer line; rows 2..=4: selected
-    // excluded message (highlighted with bg_selected across the full width).
+    // excluded message (highlighted with ui_selected_bg across the full width).
     assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
     assert!(!full.contains('▶'));
     assert!(full.contains("  [excluded from context]"), "got: {full}");
@@ -895,9 +895,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert_eq!((cursor.x, cursor.y), (9 + "cat > /tmp/z".len() as u16, 13));
     app.close_pipe_prompt();
 
-    // Custom bg_selected theme override applies to the selection highlight
+    // Custom ui_selected_bg theme override applies to the selection highlight
     // (gutter cell keeps its own color, so check column 1).
-    app.theme = toml::from_str("bg_selected = \"magenta\"").unwrap();
+    app.theme = toml::from_str("ui_selected_bg = \"magenta\"").unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf2 = terminal.backend().buffer();
     assert_eq!(buf2[(1, 2)].bg, Color::Magenta);
@@ -915,7 +915,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert_eq!(buf3[(0, 6)].bg, Color::Rgb(0x6c, 0x70, 0x86));
     assert_eq!(buf3[(1, 6)].bg, Color::Rgb(0x45, 0x47, 0x5a));
 
-    // Selected ToolCallBlock highlights header, in:, and out: lines with bg_selected
+    // Selected ToolCallBlock highlights header, in:, and out: lines with ui_selected_bg
     app.items.push(ChatItem::ToolCallBlock {
         seq: Some(4),
         id: "tc1".into(),
@@ -1671,7 +1671,7 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(full.contains("✓ repo_read_context src/main.rs:10-40"), "got:\n{full}");
+    assert!(full.contains("repo_read_context src/main.rs:10-40"), "got:\n{full}");
     assert!(!full.contains("devacp-repo_"), "got:\n{full}");
     assert!(!full.contains("in: "), "got:\n{full}");
     assert!(!full.contains("out: "), "got:\n{full}");
@@ -1999,7 +1999,7 @@ fn renders_repo_edit_diff_preview_with_configurable_line_cap_and_zero_unlimited(
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen_capped.contains("✓ repo_edit src/sandbox/mod.rs (+10/-10)"), "{screen_capped}");
+    assert!(screen_capped.contains("repo_edit src/sandbox/mod.rs (+10/-10)"), "{screen_capped}");
     assert!(screen_capped.contains("- old_stmt_1();"), "{screen_capped}");
     assert!(screen_capped.contains("- old_stmt_8();"), "{screen_capped}");
     assert!(!screen_capped.contains("new_stmt_10();"), "{screen_capped}");
@@ -2045,7 +2045,7 @@ fn renders_sandbox_exec_output_tail_and_metadata_footer_below_output() {
     let rows: Vec<String> = (0..15).map(|y| row_text(buf, y)).collect();
     let full = rows.join("\n");
 
-    assert!(full.contains("✓ sandbox_exec (completed)"), "{full}");
+    assert!(full.contains("sandbox_exec (completed)"), "{full}");
     assert!(full.contains("$ cargo test"), "{full}");
     assert!(full.contains("… (3 earlier lines hidden)"), "{full}");
     assert!(full.contains("stdout line 4"), "{full}");
@@ -2092,7 +2092,7 @@ fn renders_legacy_truncated_repo_edit_from_saved_session_cleanly() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(full.contains("✓ repo_edit src/sandbox/mod.rs"), "{full}");
+    assert!(full.contains("repo_edit src/sandbox/mod.rs"), "{full}");
     assert!(full.contains("+ let live = if self.spawn_watcher(&container_name) {"), "{full}");
     assert!(full.contains("… (truncated in saved session)"), "{full}");
     assert!(full.contains("checkpoint #2"), "{full}");
@@ -2170,24 +2170,27 @@ fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(capped.contains("✓ repo_search \"hit_\" (src)"), "{capped}");
+    assert!(capped.contains("repo_search \"hit_\" (src)"), "{capped}");
     assert!(capped.contains("8 hits · 2 files"), "{capped}");
     assert!(capped.contains("src/a.rs:10: let hit_1 = true;"), "{capped}");
     assert!(capped.contains("src/a.rs:60: let hit_6 = true;"), "{capped}");
     assert!(!capped.contains("hit_7"), "{capped}");
     assert!(!capped.contains("context before"), "{capped}");
     assert!(capped.contains("… (+2 more matches)"), "{capped}");
-    assert!(capped.contains("✓ repo_search \"nope\"") && capped.contains("no hits"), "{capped}");
+    assert!(capped.contains("repo_search \"nope\"") && capped.contains("no hits"), "{capped}");
     assert!(
-        capped.contains("✓ repo_read_context src/chat.rs::render_input")
+        capped.contains("repo_read_context src/chat.rs::render_input")
             && capped.contains("L864-953 / 1005"),
         "{capped}"
     );
     assert!(
-        capped.contains("✗ repo_read_context src/missing.rs (failed)")
+        capped.contains("repo_read_context src/missing.rs (failed)")
             && capped.contains("File does not exist: src/missing.rs"),
         "{capped}"
     );
+    for icon in ['✓', '✗', '⚙', '⏳'] {
+        assert!(!capped.contains(icon), "unexpected status icon {icon} in:\n{capped}");
+    }
 
     // search_preview_lines = 0 expands all 8 matches without collapsing.
     app.search_preview_lines = 0;

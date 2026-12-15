@@ -5,6 +5,25 @@ All TUI colors are configured under the `[theme]` table in `./devacp.toml` or
 The built-in default theme is the **Catppuccin Muted** palette. Partial
 overrides preserve default colors for all omitted keys.
 
+## Theme Architecture & Naming Conventions
+
+Theme keys are organized into **9 strictly scoped categories** grouped into two
+layers — **UI Chrome & Statuses** and **Content Highlighting** — so UI colors
+never bleed into rendered code, diffs, or prose, and vice versa:
+
+- **Every UI area uses its own prefix:** `ui_*`, `status_*`, `chat_*`,
+  `tool_*`, `status_bar_*`, and `modal_*`.
+- **Every content-highlighting format uses its own prefix:** `markdown_*`,
+  `syntax_*`, and `diff_*`.
+- **Backgrounds live inside the category they paint** using a `*_bg` suffix
+  (`chat_bg`, `chat_input_bg`, `status_bar_bg`, `modal_bg`, `ui_panel_bg`,
+  `ui_selected_bg`) rather than a separate global `bg_*` group.
+- **No cross-layer reuse:** semantic UI states (`status_*`) are never used for
+  Markdown links/checklists, syntax comments, or diff `+/-` lines, and content
+  keys are never used for UI error dialogs or status bars.
+- **No hardcoded colors in code:** every color rendered by the TUI originates
+  from `Theme`; `"reset"` leaves the terminal's own foreground or background.
+
 ## Separate Theme File (`theme_file`)
 
 The recommended way to customize colors is a dedicated theme file:
@@ -27,9 +46,9 @@ example:
 
 ```toml
 # theme.toml
-prompt_gutter = "#a6e3a1"
-agent_text = "#c1c6d6"
-bg_base = "#1e1e2e"
+chat_user_gutter = "#a6e3a1"
+chat_agent_text = "#c1c6d6"
+chat_bg = "#1e1e2e"
 ```
 
 ## Supported Color Formats
@@ -44,106 +63,132 @@ bg_base = "#1e1e2e"
 
 ## Theme Keys & Defaults
 
-### Layout & Left Gutters
+### UI Chrome & Selection (`ui_*`)
 
 | Key | Default | Element |
 |---|---|---|
-| `divider` | `"#45475a"` | Divider row above the input zone and index-view divider rows |
-| `prompt_gutter` | `"#a6e3a1"` | Left gutter for prompt input and sent user messages |
-| `agent_gutter` | `"#89b4fa"` | Left gutter for agent responses |
-| `thinking_gutter` | `"#6c7086"` | Left gutter for agent thinking blocks |
-| `plan_gutter` | `"#89b4fa"` | Left gutter and `Plan` header for plan blocks |
-| `system_gutter` | `"#6c7086"` | Left gutter for system notices and excluded messages |
-| `selected_gutter` | `"#f9e2af"` | Left gutter and transcript divider accent for the selected message in `Tab` transcript mode |
+| `ui_divider` | `"#45475a"` | Divider row above the input zone and index-view divider rows |
+| `ui_text` | `"#cdd6f4"` | General UI text in pickers, modals, bottom prompts, and index tables |
+| `ui_muted` | `"#6c7086"` | Muted UI metadata, timestamps, hints, placeholders, and collapsed-line footers |
+| `ui_accent` | `"#a6e3a1"` | Focused popup/index highlights, flash notices, and bottom prompt labels |
+| `ui_panel_bg` | `"#313244"` | Folders sidebar and table header background in the index view |
+| `ui_selected_fg` | `"#1e1e2e"` | Foreground color of highlighted/selected rows in popups, modals, and index lists |
+| `ui_selected_bg` | `"#45475a"` | Background color of the selected message in chat and selected rows in index lists |
+| `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when `Tab` transcript mode is focused |
 
-### Transcript Text & Markdown
-
-| Key | Default | Element |
-|---|---|---|
-| `user_text` | `"#cdd6f4"` | User message text and unselected modal items |
-| `agent_text` | `"#c1c6d6"` | Regular and bold agent prose |
-| `thinking_text` | `"#9399b2"` | Thinking block text (kept readable, distinct from gutter) |
-| `plan_text` | `"#89b4fa"` | Plan entry text |
-| `system_text` | `"#6c7086"` | System notices and modal hint text |
-| `markdown_heading` | `"#89b4fa"` | Markdown `#` headings |
-| `markdown_code` | `"#f9e2af"` | Fenced code blocks and inline `` `code` `` spans |
-| `markdown_fence` | `"#6c7086"` | Markdown ```` ``` ```` fence lines |
-
-### Syntax Highlighting (Fenced Code Blocks)
+### Semantic UI Statuses (`status_*`)
 
 | Key | Default | Element |
 |---|---|---|
+| `status_ok` | `"#a6e3a1"` | `completed` tool gutter/status, idle `●` indicator, and `active` sandbox status |
+| `status_running` | `"#f9e2af"` | `in_progress` tool gutter/status, active turn spinner, `busy` / `cancel_key`, and `starting` sandbox status |
+| `status_pending` | `"#89b4fa"` | `pending` / `pending_approval` tool gutter/status and `idle` sandbox status |
+| `status_warning` | `"#fab387"` | Non-fatal warnings (`no hits`, `truncated`, `new output`, `edit` access mode, filter marker, `#{del}`) |
+| `status_error` | `"#f38ba8"` | `failed` / `error` tool gutter/status, `error` sandbox status, non-zero exit codes, error dialogs, and delete marks |
+
+### Chat Transcript & Input Zone (`chat_*`)
+
+| Key | Default | Element |
+|---|---|---|
+| `chat_bg` | `"#1e1e2e"` | Transcript area background |
+| `chat_input_bg` | `"#28283a"` | Chat input zone and scrollbar background |
+| `chat_user_gutter` | `"#a6e3a1"` | Left gutter for the prompt input and sent user messages |
+| `chat_user_text` | `"#cdd6f4"` | Sent user message text |
+| `chat_agent_gutter` | `"#89b4fa"` | Left gutter for agent responses |
+| `chat_agent_text` | `"#c1c6d6"` | Regular and bold agent prose |
+| `chat_thinking_gutter` | `"#6c7086"` | Left gutter for agent thinking blocks |
+| `chat_thinking_text` | `"#9399b2"` | Thinking block text |
+| `chat_plan_gutter` | `"#89b4fa"` | Left gutter and `Plan` header for plan blocks |
+| `chat_plan_text` | `"#89b4fa"` | Plan entry text |
+| `chat_system_gutter` | `"#6c7086"` | Left gutter for system notices and excluded messages |
+| `chat_system_text` | `"#6c7086"` | System notices and excluded message text |
+
+### Tool Call Content (`tool_*`)
+
+Tool call status colors come from `status_*`; `tool_*` styles the block content itself:
+
+| Key | Default | Element |
+|---|---|---|
+| `tool_title` | `"#f9e2af"` | Tool call title |
+| `tool_input` | `"#6c7086"` | Tool `[kind]` badge, argument summary, search locations, and `in:` lines |
+| `tool_output` | `"#9399b2"` | Tool `out:` preview lines and detail/permission input previews |
+
+### Status Bar (`status_bar_*`)
+
+| Key | Default | Element |
+|---|---|---|
+| `status_bar_bg` | `"#181825"` | Status bar background |
+| `status_bar_separator` | `"#45475a"` | Literal text and `" \| "` separators in status bar format |
+| `status_bar_agent` | `"#cdd6f4"` | `#{agent}`, `#{agent_version}`, and `#{agent_status}` |
+| `status_bar_model` | `"#f9e2af"` | `#{model}` and `#{sort}` |
+| `status_bar_mode` | `"#a6e3a1"` | `#{mode}`, `#{git_status}`, `#{checkpoints}`, and `#{limit}` |
+| `status_bar_repo` | `"#89b4fa"` | `#{repo}`, `#{branch}`, `#{git_branch}`, and `#{folder}` |
+| `status_bar_mcp` | `"#f5c2e7"` | `#{mcp}`, `#{mcp_mode}`, `#{mcp_calls}`, `#{refs}`, `#{refs_count}`, and `ro` `#{access}` |
+| `status_bar_ctx` | `"#9399b2"` | `#{ctx}`, `#{ctx_used}`, `#{ctx_size}`, `#{ctx_pct}`, `#{sandbox_name}`, `#{session}`, `#{thoughts}`, and `#{messages}` |
+| `status_bar_help` | `"#89d4fa"` | `#{help}` and `#{help_key}` |
+
+### Modals & Floating Popups (`modal_*`)
+
+| Key | Default | Element |
+|---|---|---|
+| `modal_bg` | `"#313244"` | Floating modal, picker, and autocomplete popup background |
+| `modal_permission` | `"#f9e2af"` | Permission popup border and selected row background |
+| `modal_mode` | `"#a6e3a1"` | Mode and agent picker border and selected row background |
+| `modal_model` | `"#89b4fa"` | Model, sandbox, refs, folder, detail viewer, and memory editor border |
+| `modal_help` | `"#89d4fa"` | Help popup border and section headers |
+
+### Markdown Highlighting (`markdown_*`)
+
+| Key | Default | Element |
+|---|---|---|
+| `markdown_heading` | `"#89b4fa"` | Markdown `#` headings, list bullets, and table headers |
+| `markdown_code` | `"#f9e2af"` | Inline `` `code` `` spans, math, and unhighlighted code blocks |
+| `markdown_fence` | `"#6c7086"` | Markdown ```` ``` ```` fences, blockquote `│`, horizontal rules, and table borders |
+| `markdown_link` | `"#89b4fa"` | Link text and image labels |
+| `markdown_muted` | `"#6c7086"` | Unchecked `[ ]` boxes, link URLs, footnotes, and inline HTML |
+| `markdown_check` | `"#a6e3a1"` | Checked `[x]` task list markers |
+
+### Code Syntax Highlighting (`syntax_*`)
+
+| Key | Default | Element |
+|---|---|---|
+| `syntax_plain` | `"#c1c6d6"` | Identifiers, punctuation, and operators in fenced code blocks |
+| `syntax_comment` | `"#6c7086"` | Comments in fenced code blocks |
 | `syntax_keyword` | `"#f5c2e7"` | Keywords (`fn`, `let`, `if`, ...) |
 | `syntax_type` | `"#94e2d5"` | Type names (structs, enums, traits) |
 | `syntax_function` | `"#89b4fa"` | Function and method names |
 | `syntax_string` | `"#a6e3a1"` | String literals |
-| `syntax_number` | `"#f9e2af"` | Numeric literals, attributes, diff headers |
+| `syntax_number` | `"#f9e2af"` | Numeric literals and attributes |
 | `syntax_constant` | `"#f9e2af"` | Language constants (`true`, `None`, ...) |
 
-### Tool Calls
+### Diff Highlighting (`diff_*`)
+
+Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` / `repo_apply_patch` previews:
 
 | Key | Default | Element |
 |---|---|---|
-| `tool_completed` | `"#a6e3a1"` | Gutter, icon, and status label for `completed` tools |
-| `tool_failed` | `"#f38ba8"` | Gutter, icon, and status label for `failed` / `error` tools |
-| `tool_running` | `"#f9e2af"` | Gutter, icon, and status label for pending/in-progress tools |
-| `tool_title` | `"#f9e2af"` | Tool call title |
-| `tool_input` | `"#6c7086"` | Tool `[kind]` badge and `in:` parameter lines |
-| `tool_output` | `"#9399b2"` | Tool `out:` preview lines and permission input summary |
-
-### Status Bar
-
-| Key | Default | Element |
-|---|---|---|
-| `status_idle` | `"#a6e3a1"` | Idle `●` indicator (`#{status}`) |
-| `status_busy` | `"#f9e2af"` | Active spinner / stop hint (`#{status}`, `#{spinner}`, `#{busy}`, `#{cancel_key}`) |
-| `status_separator` | `"#45475a"` | Literal text and `" \| "` separators in status bar format |
-| `status_agent` | `"#cdd6f4"` | `#{agent}` and `#{agent_version}` |
-| `status_model` | `"#f9e2af"` | `#{model}` |
-| `status_mode` | `"#a6e3a1"` | `#{mode}` and agent commands header in help |
-| `status_repo` | `"#89b4fa"` | `#{repo}`, `#{branch}`, `#{git_branch}` |
-| `status_mcp` | `"#f5c2e7"` | `#{mcp}`, `#{mcp_mode}`, `#{mcp_calls}` |
-| `status_ctx` | `"#9399b2"` | `#{ctx}`, `#{ctx_used}`, `#{ctx_size}`, `#{ctx_pct}`, `#{session}`, `#{thoughts}` |
-| `status_help` | `"#89d4fa"` | `#{help}` and `#{help_key}` |
-
-### Modals
-
-| Key | Default | Element |
-|---|---|---|
-| `modal_permission` | `"#f9e2af"` | Permission popup border and selected row background |
-| `modal_mode` | `"#a6e3a1"` | Mode picker border and selected row background |
-| `modal_model` | `"#89b4fa"` | Model picker border and selected row background |
-| `modal_help` | `"#89d4fa"` | Help popup border and section headers |
-| `modal_selected_fg` | `"#1e1e2e"` | Foreground color of highlighted list rows in modals |
-
-### Backgrounds
-
-Background colors paint whole zones (transcript, input area, status bar,
-popups). Use `"reset"` to leave the terminal default background.
-
-| Key | Default | Element |
-|---|---|---|
-| `bg_base` | `"#1e1e2e"` | Transcript background |
-| `bg_panel` | `"#313244"` | Folders sidebar and table headers in the index view |
-| `bg_input` | `"#28283a"` | Input zone background |
-| `bg_status_bar` | `"#181825"` | Status bar background |
-| `bg_selected` | `"#45475a"` | Selected message/row highlight background |
-| `bg_popup` | `"#313244"` | Floating popup panels (slash menu, pickers) |
+| `diff_added` | `"#a6e3a1"` | Added lines (`+`) and addition counts in edit stats |
+| `diff_removed` | `"#f38ba8"` | Removed lines (`-`) and deletion counts in edit stats |
+| `diff_hunk` | `"#89b4fa"` | Hunk headers (`@@ ... @@`) |
+| `diff_header` | `"#f9e2af"` | Diff file headers (`diff --git`, `---`, `+++`) |
+| `diff_context` | `"#9399b2"` | Unchanged context lines around diff hunks |
 
 ## Example Override (Light Terminal)
 
 ```toml
 [theme]
-user_text = "reset"
-agent_text = "reset"
-thinking_text = "reset"
-divider = "gray"
+ui_text = "black"
+ui_divider = "gray"
+ui_panel_bg = "reset"
+ui_selected_bg = "light_gray"
+chat_bg = "reset"
+chat_input_bg = "reset"
+chat_user_text = "reset"
+chat_agent_text = "reset"
+chat_thinking_text = "reset"
+status_bar_bg = "reset"
+status_bar_agent = "black"
+status_bar_model = "blue"
 markdown_code = "#875f00"
-status_agent = "black"
-status_model = "blue"
-bg_base = "reset"
-bg_panel = "reset"
-bg_input = "reset"
-bg_status_bar = "reset"
-bg_selected = "light_gray"
+syntax_plain = "reset"
 ```

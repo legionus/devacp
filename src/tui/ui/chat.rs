@@ -104,7 +104,7 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         (
             " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Enter:view  /:find  n/N  Esc:input) "
                 .to_string(),
-            app.theme.selected_gutter.color(),
+            app.theme.ui_selected_gutter.color(),
         )
     } else if app.is_generating {
         let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
@@ -116,15 +116,15 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
             ),
             None => format!(" {spinner} Working…  ({cancel}: cancel)"),
         };
-        (text, app.theme.tool_running.color())
+        (text, app.theme.status_running.color())
     } else {
-        (String::new(), app.theme.system_text.color())
+        (String::new(), app.theme.ui_muted.color())
     };
 
     if left_label.is_empty() && right_badge.is_none() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::raw(" ".repeat(width))))
-                .style(Style::default().bg(app.theme.divider.color())),
+                .style(Style::default().bg(app.theme.ui_divider.color())),
             area,
         );
         return;
@@ -153,7 +153,7 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         }
         spans.push(Span::styled(
             badge,
-            fg_style(app.theme.tool_running.color()).add_modifier(Modifier::BOLD),
+            fg_style(app.theme.status_warning.color()).add_modifier(Modifier::BOLD),
         ));
     } else {
         spans.push(Span::styled(
@@ -163,7 +163,7 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     }
 
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(app.theme.divider.color())),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(app.theme.ui_divider.color())),
         area,
     );
 }
@@ -196,7 +196,7 @@ fn render_popup_anchor(
         height: popup.height,
     };
     frame.render_widget(
-        Block::default().style(Style::default().bg(theme.bg_popup.color())),
+        Block::default().style(Style::default().bg(theme.modal_bg.color())),
         margin,
     );
     Some(popup)
@@ -251,16 +251,16 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
             // to stay readable on the accent background.
             let selected = i == state.selected;
             let name_style = if selected {
-                fg_style(app.theme.modal_selected_fg.color())
-                    .bg(app.theme.status_mode.color())
+                fg_style(app.theme.ui_selected_fg.color())
+                    .bg(app.theme.ui_accent.color())
                     .add_modifier(Modifier::BOLD)
             } else {
-                fg_style(app.theme.user_text.color()).add_modifier(Modifier::BOLD)
+                fg_style(app.theme.ui_text.color()).add_modifier(Modifier::BOLD)
             };
             let desc_style = if selected {
-                fg_style(app.theme.modal_selected_fg.color()).bg(app.theme.status_mode.color())
+                fg_style(app.theme.ui_selected_fg.color()).bg(app.theme.ui_accent.color())
             } else {
-                fg_style(app.theme.agent_text.color())
+                fg_style(app.theme.ui_muted.color())
             };
             Row::new(vec![
                 Cell::from(label_of(cmd)).style(name_style),
@@ -292,7 +292,7 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
         [Constraint::Length(label_col as u16 + 2), Constraint::Min(0)],
     )
     .column_spacing(2)
-    .style(Style::default().bg(app.theme.bg_popup.color()));
+    .style(Style::default().bg(app.theme.modal_bg.color()));
     frame.render_widget(table, popup);
 }
 
@@ -317,17 +317,17 @@ fn render_file_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppStat
         .map(|(i, &idx)| {
             let path = app.file_matcher.path(idx).unwrap_or("");
             let style = if i == state.selected {
-                fg_style(app.theme.modal_selected_fg.color())
-                    .bg(app.theme.status_mode.color())
+                fg_style(app.theme.ui_selected_fg.color())
+                    .bg(app.theme.ui_accent.color())
                     .add_modifier(Modifier::BOLD)
             } else {
-                fg_style(app.theme.user_text.color())
+                fg_style(app.theme.ui_text.color())
             };
             ListItem::new(format!("@ {path}")).style(style)
         })
         .collect();
     frame.render_widget(
-        List::new(items).style(Style::default().bg(app.theme.bg_popup.color())),
+        List::new(items).style(Style::default().bg(app.theme.modal_bg.color())),
         popup,
     );
 }
@@ -509,7 +509,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     // gutter/text colors on top of it).
     frame.render_widget(
         Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
-            .style(Style::default().bg(theme.bg_base.color())),
+            .style(Style::default().bg(theme.chat_bg.color())),
         area,
     );
 
@@ -559,14 +559,14 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
         } => {
             msg_start = lines.len();
             let gutter = if *excluded {
-                theme.system_gutter.color()
+                theme.chat_system_gutter.color()
             } else {
-                theme.prompt_gutter.color()
+                theme.chat_user_gutter.color()
             };
             let text_color = if *excluded {
-                theme.system_text.color()
+                theme.chat_system_text.color()
             } else {
-                theme.user_text.color()
+                theme.chat_user_text.color()
             };
             let ts_label = ts.map(format_unix_datetime);
             let wrapped = wrap_plain_lines(text, width);
@@ -574,7 +574,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 let badge = "[excluded from context]";
                 let mut header = vec![Span::styled(
                     badge,
-                    fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                    fg_style(theme.chat_system_text.color()).add_modifier(Modifier::ITALIC),
                 )];
                 if let Some(label) = ts_label {
                     if display_width(badge) + 1 + display_width(&label) <= width {
@@ -583,7 +583,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                             display_width(badge),
                             width,
                             label,
-                            theme.system_text.color(),
+                            theme.ui_muted.color(),
                         );
                     } else {
                         let mut ts_spans = Vec::new();
@@ -592,7 +592,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                             0,
                             width,
                             label,
-                            theme.system_text.color(),
+                            theme.ui_muted.color(),
                         );
                         lines.push(gutter_line(Some(gutter), ts_spans));
                     }
@@ -618,7 +618,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                         left_w,
                         width,
                         label,
-                        theme.system_text.color(),
+                        theme.ui_muted.color(),
                     );
                     lines.push(gutter_line(Some(gutter), spans));
                     for l in iter {
@@ -634,7 +634,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                         0,
                         width,
                         label,
-                        theme.system_text.color(),
+                        theme.ui_muted.color(),
                     );
                     lines.push(gutter_line(Some(gutter), ts_spans));
                     for l in wrapped {
@@ -669,13 +669,13 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             msg_start = lines.len();
             for l in wrap_plain_lines(text, width) {
                 lines.push(gutter_line(
-                    Some(theme.thinking_gutter.color()),
-                    vec![Span::styled(l, fg_style(theme.thinking_text.color()))],
+                    Some(theme.chat_thinking_gutter.color()),
+                    vec![Span::styled(l, fg_style(theme.chat_thinking_text.color()))],
                 ));
             }
             if lines.len() == msg_start {
                 lines.push(gutter_line(
-                    Some(theme.thinking_gutter.color()),
+                    Some(theme.chat_thinking_gutter.color()),
                     Vec::new(),
                 ));
             }
@@ -704,7 +704,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             msg_end = lines.len();
         }
         ChatItem::PlanBlock(entries) => {
-            let plan_gutter = theme.plan_gutter.color();
+            let plan_gutter = theme.chat_plan_gutter.color();
             lines.push(gutter_line(
                 Some(plan_gutter),
                 vec![Span::styled(
@@ -716,7 +716,7 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 for l in wrap_plain_lines(entry, width) {
                     lines.push(gutter_line(
                         Some(plan_gutter),
-                        vec![Span::styled(l, fg_style(theme.plan_text.color()))],
+                        vec![Span::styled(l, fg_style(theme.chat_plan_text.color()))],
                     ));
                 }
             }
@@ -724,41 +724,41 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
         ChatItem::AssistantMessage { excluded, text, .. } => {
             msg_start = lines.len();
             if *excluded {
-                let gutter = theme.system_gutter.color();
+                let gutter = theme.chat_system_gutter.color();
                 lines.push(gutter_line(
                     Some(gutter),
                     vec![Span::styled(
                         "[excluded from context]",
-                        fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+                        fg_style(theme.chat_system_text.color()).add_modifier(Modifier::ITALIC),
                     )],
                 ));
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
                         Some(gutter),
-                        vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                        vec![Span::styled(l, fg_style(theme.chat_system_text.color()))],
                     ));
                 }
             } else if message_format == MessageFormat::Raw {
-                let gutter = theme.agent_gutter.color();
+                let gutter = theme.chat_agent_gutter.color();
                 for l in wrap_plain_lines(text, width) {
                     lines.push(gutter_line(
                         Some(gutter),
-                        vec![Span::styled(l, fg_style(theme.agent_text.color()))],
+                        vec![Span::styled(l, fg_style(theme.chat_agent_text.color()))],
                     ));
                 }
             } else {
                 render_markdown_lines(text, width, theme, &mut lines);
             }
             if lines.len() == msg_start {
-                lines.push(gutter_line(Some(theme.agent_gutter.color()), Vec::new()));
+                lines.push(gutter_line(Some(theme.chat_agent_gutter.color()), Vec::new()));
             }
             msg_end = lines.len();
         }
         ChatItem::SystemNotice(text) => {
             for l in wrap_plain_lines(text, width) {
                 lines.push(gutter_line(
-                    Some(theme.system_gutter.color()),
-                    vec![Span::styled(l, fg_style(theme.system_text.color()))],
+                    Some(theme.chat_system_gutter.color()),
+                    vec![Span::styled(l, fg_style(theme.chat_system_text.color()))],
                 ));
             }
         }
@@ -774,12 +774,12 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
 const MAX_SANDBOX_PREVIEW_LINES: usize = 6;
 const MAX_GENERIC_OUTPUT_LINES: usize = 4;
 
-fn tool_status_visuals(status: &str, theme: &Theme) -> (&'static str, Color) {
+fn tool_status_color(status: &str, theme: &Theme) -> Color {
     match status {
-        "completed" => ("✓", theme.tool_completed.color()),
-        "failed" | "error" => ("✗", theme.tool_failed.color()),
-        "in_progress" => ("⚙", theme.tool_running.color()),
-        _ => ("⏳", theme.tool_running.color()),
+        "completed" => theme.status_ok.color(),
+        "failed" | "error" => theme.status_error.color(),
+        "in_progress" => theme.status_running.color(),
+        _ => theme.status_pending.color(),
     }
 }
 
@@ -811,7 +811,7 @@ fn push_wrapped_prefixed(
 }
 
 fn push_edit_stats_spans(spans: &mut Vec<Span<'static>>, stats: &str, theme: &Theme) {
-    let muted = fg_style(theme.system_text.color());
+    let muted = fg_style(theme.ui_muted.color());
     spans.push(Span::styled(" ".to_string(), muted));
     if let Some(inner) = stats.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
         let (counts, rest) = inner.split_once(", ").map_or((inner, None), |(c, r)| (c, Some(r)));
@@ -822,12 +822,12 @@ fn push_edit_stats_spans(spans: &mut Vec<Span<'static>>, stats: &str, theme: &Th
             spans.push(Span::styled("(", muted));
             spans.push(Span::styled(
                 plus.to_string(),
-                fg_style(theme.tool_completed.color()),
+                fg_style(theme.diff_added.color()),
             ));
             spans.push(Span::styled("/", muted));
             spans.push(Span::styled(
                 minus.to_string(),
-                fg_style(theme.tool_failed.color()),
+                fg_style(theme.diff_removed.color()),
             ));
             if let Some(extra) = rest {
                 spans.push(Span::styled(format!(", {extra})"), muted));
@@ -847,22 +847,16 @@ fn render_edit_tool_block(
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
-    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let color = tool_status_color(tool.status, theme);
     let short_title = display_tool_title(tool.title);
 
-    let mut header_spans = vec![
-        Span::styled(
-            format!("{icon} "),
-            fg_style(color).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            short_title.to_string(),
-            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut header_spans = vec![Span::styled(
+        short_title.to_string(),
+        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+    )];
     let target_avail = opts
         .width
-        .saturating_sub(display_width(short_title) + 6)
+        .saturating_sub(display_width(short_title) + 4)
         .max(12);
     header_spans.push(Span::styled(
         format!(" {}", truncate_chars(&preview.target, target_avail)),
@@ -890,7 +884,7 @@ fn render_edit_tool_block(
                 "  - ",
                 "    ",
                 s,
-                fg_style(theme.tool_failed.color()),
+                fg_style(theme.diff_removed.color()),
                 wrap_w,
             ),
             DiffPreviewLine::Added(s) => push_wrapped_prefixed(
@@ -899,7 +893,7 @@ fn render_edit_tool_block(
                 "  + ",
                 "    ",
                 s,
-                fg_style(theme.tool_completed.color()),
+                fg_style(theme.diff_added.color()),
                 wrap_w,
             ),
             DiffPreviewLine::Hunk(s) => push_wrapped_prefixed(
@@ -908,7 +902,7 @@ fn render_edit_tool_block(
                 "  ",
                 "  ",
                 s,
-                fg_style(theme.markdown_heading.color()),
+                fg_style(theme.diff_hunk.color()),
                 wrap_w,
             ),
             DiffPreviewLine::Context(s) => push_wrapped_prefixed(
@@ -917,7 +911,7 @@ fn render_edit_tool_block(
                 "    ",
                 "    ",
                 s,
-                fg_style(theme.tool_output.color()),
+                fg_style(theme.diff_context.color()),
                 wrap_w,
             ),
         }
@@ -928,7 +922,7 @@ fn render_edit_tool_block(
             Some(color),
             vec![Span::styled(
                 format!("  … (+{hidden} more lines)"),
-                fg_style(theme.system_text.color()),
+                fg_style(theme.ui_muted.color()),
             )],
         ));
     }
@@ -942,7 +936,7 @@ fn render_edit_tool_block(
                     "  ",
                     "  ",
                     &footer,
-                    fg_style(theme.system_text.color()),
+                    fg_style(theme.ui_muted.color()),
                     opts.width.saturating_sub(2),
                 );
             }
@@ -954,8 +948,8 @@ fn render_edit_tool_block(
                     gutter: color,
                     first_prefix: "  ",
                     max_lines: MAX_GENERIC_OUTPUT_LINES,
-                    text_style: fg_style(theme.tool_failed.color()),
-                    muted_color: opts.theme.system_text.color(),
+                    text_style: fg_style(theme.status_error.color()),
+                    muted_color: opts.theme.ui_muted.color(),
                     wrap_w: opts.width.saturating_sub(2),
                 },
             );
@@ -979,7 +973,7 @@ fn push_sandbox_stream_tail(
             Some(gutter),
             vec![Span::styled(
                 format!("  … ({hidden} earlier lines hidden)"),
-                fg_style(opts.theme.system_text.color()),
+                fg_style(opts.theme.ui_muted.color()),
             )],
         ));
         &stream_lines[stream_lines.len() - keep..]
@@ -999,16 +993,11 @@ fn render_sandbox_tool_block(
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
-    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let color = tool_status_color(tool.status, theme);
     let short_title = display_tool_title(tool.title);
-    let icon_prefix = format!("{icon} ");
     let status_suffix = format!(" ({})", tool.status);
 
     let mut header_spans = vec![
-        Span::styled(
-            icon_prefix.clone(),
-            fg_style(color).add_modifier(Modifier::BOLD),
-        ),
         Span::styled(
             short_title.to_string(),
             fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
@@ -1017,10 +1006,8 @@ fn render_sandbox_tool_block(
         Span::styled(status_suffix.clone(), fg_style(color)),
     ];
     if let Some(elapsed) = extract_elapsed_label(tool.output_preview) {
-        let left_width = display_width(&icon_prefix)
-            + display_width(short_title)
-            + display_width(kind_badge)
-            + display_width(&status_suffix);
+        let left_width =
+            display_width(short_title) + display_width(kind_badge) + display_width(&status_suffix);
         append_right_aligned_span(&mut header_spans, left_width, opts.width, elapsed, color);
     }
     lines.push(gutter_line(Some(color), header_spans));
@@ -1050,7 +1037,7 @@ fn render_sandbox_tool_block(
                 first_prefix: "  ",
                 max_lines: MAX_SANDBOX_PREVIEW_LINES,
                 text_style: fg_style(theme.tool_output.color()),
-                muted_color: theme.system_text.color(),
+                muted_color: theme.ui_muted.color(),
                 wrap_w: opts.width.saturating_sub(2),
             },
         );
@@ -1064,16 +1051,16 @@ fn render_sandbox_tool_block(
             "  error: ",
             "         ",
             err,
-            fg_style(theme.tool_failed.color()),
+            fg_style(theme.status_error.color()),
             opts.width.saturating_sub(9),
         );
     }
 
     let stderr_color =
         if tool.status == "failed" || parsed.exit_code.as_deref().is_some_and(|c| c != "0") {
-            theme.tool_failed.color()
+            theme.status_error.color()
         } else {
-            theme.tool_running.color()
+            theme.status_warning.color()
         };
     match (
         !parsed.stdout_lines.is_empty(),
@@ -1121,13 +1108,13 @@ fn render_sandbox_tool_block(
     }
 
     // Muted metadata footer line below output.
-    let muted = fg_style(theme.system_text.color());
+    let muted = fg_style(theme.ui_muted.color());
     let mut meta_items: Vec<Span<'static>> = Vec::new();
     if let Some(code) = parsed.exit_code.as_deref() {
         let style = if code == "0" {
             muted
         } else {
-            fg_style(theme.tool_failed.color())
+            fg_style(theme.status_error.color())
         };
         meta_items.push(Span::styled(format!("exit={code}"), style));
     } else if let Some(st) = parsed.status.as_deref()
@@ -1138,13 +1125,13 @@ fn render_sandbox_tool_block(
     if parsed.timed_out {
         meta_items.push(Span::styled(
             "timed_out".to_string(),
-            fg_style(theme.tool_failed.color()),
+            fg_style(theme.status_error.color()),
         ));
     }
     if parsed.truncated {
         meta_items.push(Span::styled(
             "truncated".to_string(),
-            fg_style(theme.tool_running.color()),
+            fg_style(theme.status_warning.color()),
         ));
     }
     if let Some(sb) = parsed.sandbox.as_deref() {
@@ -1230,20 +1217,13 @@ fn push_compact_tool_header(
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
-    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let color = tool_status_color(tool.status, theme);
     let short_title = display_tool_title(tool.title);
-    let icon_prefix = format!("{icon} ");
-    let mut header_spans = vec![
-        Span::styled(
-            icon_prefix.clone(),
-            fg_style(color).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            short_title.to_string(),
-            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-        ),
-    ];
-    let mut left_width = display_width(&icon_prefix) + display_width(short_title);
+    let mut header_spans = vec![Span::styled(
+        short_title.to_string(),
+        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+    )];
+    let mut left_width = display_width(short_title);
 
     let status_suffix = (tool.status != "completed").then(|| format!(" ({})", tool.status));
     let status_w = status_suffix.as_deref().map_or(0, display_width);
@@ -1284,13 +1264,13 @@ fn render_repo_search_block(
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
-    let (_, color) = tool_status_visuals(tool.status, theme);
+    let color = tool_status_color(tool.status, theme);
     let badge = if tool.status == "completed" {
         parsed.map(|p| {
             let badge_color = if p.no_hits {
-                theme.tool_running.color()
+                theme.status_warning.color()
             } else {
-                theme.system_text.color()
+                theme.ui_muted.color()
             };
             (p.badge.clone(), badge_color)
         })
@@ -1308,8 +1288,8 @@ fn render_repo_search_block(
                     gutter: color,
                     first_prefix: "  ",
                     max_lines: MAX_GENERIC_OUTPUT_LINES,
-                    text_style: fg_style(theme.tool_failed.color()),
-                    muted_color: theme.system_text.color(),
+                    text_style: fg_style(theme.status_error.color()),
+                    muted_color: theme.ui_muted.color(),
                     wrap_w: opts.width.saturating_sub(2),
                 },
             );
@@ -1377,7 +1357,7 @@ fn render_repo_search_block(
             Some(color),
             vec![Span::styled(
                 format!("  … (+{hidden} more matches)"),
-                fg_style(theme.system_text.color()),
+                fg_style(theme.ui_muted.color()),
             )],
         ));
     }
@@ -1389,7 +1369,7 @@ fn render_tool_call_block(
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
-    let (icon, color) = tool_status_visuals(tool.status, theme);
+    let color = tool_status_color(tool.status, theme);
     let short_title = display_tool_title(tool.title);
     let kind_badge = tool
         .kind
@@ -1417,7 +1397,7 @@ fn render_tool_call_block(
     {
         let badge = if tool.status == "completed" {
             parse_read_context_badge(arg_summary.as_deref(), tool.output_preview)
-                .map(|b| (b, theme.system_text.color()))
+                .map(|b| (b, theme.ui_muted.color()))
         } else {
             None
         };
@@ -1432,8 +1412,8 @@ fn render_tool_call_block(
                     gutter: color,
                     first_prefix: "  ",
                     max_lines: MAX_GENERIC_OUTPUT_LINES,
-                    text_style: fg_style(theme.tool_failed.color()),
-                    muted_color: theme.system_text.color(),
+                    text_style: fg_style(theme.status_error.color()),
+                    muted_color: theme.ui_muted.color(),
                     wrap_w: opts.width.saturating_sub(2),
                 },
             );
@@ -1461,10 +1441,6 @@ fn render_tool_call_block(
     }
 
     let header_spans = vec![
-        Span::styled(
-            format!("{icon} "),
-            fg_style(color).add_modifier(Modifier::BOLD),
-        ),
         Span::styled(
             short_title.to_string(),
             fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
@@ -1494,7 +1470,7 @@ fn render_tool_call_block(
                 first_prefix: " out: ",
                 max_lines: MAX_GENERIC_OUTPUT_LINES,
                 text_style: fg_style(theme.tool_output.color()),
-                muted_color: theme.system_text.color(),
+                muted_color: theme.ui_muted.color(),
                 wrap_w: opts.width.saturating_sub(6),
             },
         );
@@ -1508,13 +1484,13 @@ fn highlight_selected_message(
     theme: &Theme,
     width: usize,
 ) {
-    // Paint the selected message band with `bg_selected`, but keep the first
+    // Paint the selected message band with `ui_selected_bg`, but keep the first
     // (gutter) cell in its own per-message color so the type indicator stays
     // visible. Cells are painted left-to-right, so appending a filler span
     // alone would not cover cells already owned by gutter/text spans: patch
     // every span's background and append a full-width filler for the empty
     // tail (Paragraph clips it at the render area width).
-    let bg = theme.bg_selected.color();
+    let bg = theme.ui_selected_bg.color();
     for line in &mut lines[msg_start..msg_end] {
         let mut first_cell_kept = false;
         for span in &mut line.spans {
@@ -1546,7 +1522,7 @@ fn render_input(
     // The whole input zone sits on its own background color across every row,
     // separating it from the transcript without a border.
     frame.render_widget(
-        Block::default().style(Style::default().bg(app.theme.bg_input.color())),
+        Block::default().style(Style::default().bg(app.theme.chat_input_bg.color())),
         area,
     );
 
@@ -1573,7 +1549,7 @@ fn render_input(
 
     // The prompt gutter keeps its own color in both focus modes; the mode
     // hint lives on the divider row above instead.
-    let input_gutter_color = app.theme.prompt_gutter.color();
+    let input_gutter_color = app.theme.chat_user_gutter.color();
     let gutter_lines: Vec<Line<'static>> = (0..area.height)
         .map(|_| Line::from(Span::styled(" ", Style::default().bg(input_gutter_color))))
         .collect();
@@ -1595,11 +1571,11 @@ fn render_input(
 
     if app.input.is_empty() && app.read_only {
         let hint = Paragraph::new("(read-only archive: repository directory missing on disk)")
-            .style(fg_style(app.theme.system_text.color()));
+            .style(fg_style(app.theme.ui_muted.color()));
         frame.render_widget(hint, text_area);
     } else if app.input.is_empty() && app.session_id.is_empty() {
         let hint = Paragraph::new(format!("(agent: {})", app.agent_status))
-            .style(fg_style(app.theme.system_text.color()));
+            .style(fg_style(app.theme.ui_muted.color()));
         frame.render_widget(hint, text_area);
     } else {
         let visible_lines: Vec<Line<'_>> = layout
@@ -1615,7 +1591,7 @@ fn render_input(
     if has_scrollbar {
         let mut sb_state = ScrollbarState::new(max_scroll).position(app.input_viewport.scroll);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .style(Style::default().bg(app.theme.bg_input.color()));
+            .style(Style::default().bg(app.theme.chat_input_bg.color()));
         frame.render_stateful_widget(scrollbar, area, &mut sb_state);
     }
 

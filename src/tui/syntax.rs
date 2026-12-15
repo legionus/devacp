@@ -35,20 +35,18 @@ pub type HighlightedLines = Vec<Vec<(String, TokenKind)>>;
 
 pub fn style_for_token(kind: TokenKind, theme: &Theme) -> Style {
     match kind {
-        TokenKind::Plain | TokenKind::Operator => fg_style(theme.agent_text.color()),
-        TokenKind::Comment => fg_style(theme.system_text.color()).add_modifier(Modifier::ITALIC),
+        TokenKind::Plain | TokenKind::Operator => fg_style(theme.syntax_plain.color()),
+        TokenKind::Comment => fg_style(theme.syntax_comment.color()).add_modifier(Modifier::ITALIC),
         TokenKind::Keyword => fg_style(theme.syntax_keyword.color()).add_modifier(Modifier::BOLD),
         TokenKind::Type => fg_style(theme.syntax_type.color()),
         TokenKind::Function => fg_style(theme.syntax_function.color()),
         TokenKind::String => fg_style(theme.syntax_string.color()),
         TokenKind::Number | TokenKind::Attribute => fg_style(theme.syntax_number.color()),
         TokenKind::Constant => fg_style(theme.syntax_constant.color()),
-        TokenKind::DiffAdded => fg_style(theme.tool_completed.color()),
-        TokenKind::DiffRemoved => fg_style(theme.tool_failed.color()),
-        TokenKind::DiffHunk => {
-            fg_style(theme.markdown_heading.color()).add_modifier(Modifier::BOLD)
-        }
-        TokenKind::DiffHeader => fg_style(theme.syntax_number.color()).add_modifier(Modifier::BOLD),
+        TokenKind::DiffAdded => fg_style(theme.diff_added.color()),
+        TokenKind::DiffRemoved => fg_style(theme.diff_removed.color()),
+        TokenKind::DiffHunk => fg_style(theme.diff_hunk.color()).add_modifier(Modifier::BOLD),
+        TokenKind::DiffHeader => fg_style(theme.diff_header.color()).add_modifier(Modifier::BOLD),
     }
 }
 

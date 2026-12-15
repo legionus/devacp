@@ -123,3 +123,12 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 - Unused items (functions, methods, structs, enum variants, fields) must be deleted — or gated with `#[cfg(test)]` if used solely by unit tests — rather than silenced with `#[allow(dead_code)]`.
 - Introducing `#[allow(dead_code)]` (or `#![allow(dead_code)]`) is permitted **only after explicit approval** from the user/project maintainer.
 - Every approved `#[allow(dead_code)]` attribute **must** be accompanied by an adjacent comment explaining why the exception was approved and why deleting or gating the item is not appropriate.
+
+---
+
+## 10. No Hardcoded Colors in UI (`Theme` Only)
+
+- **Hardcoded `ratatui::style::Color::*` literals in TUI and rendering code outside [`src/theme.rs`](src/theme.rs) are forbidden** (only `Color::Reset` sentinel comparisons are permitted).
+- Every color displayed in the TUI must come from [`Theme`](src/theme.rs) under the appropriate category prefix (`ui_*`, `status_*`, `chat_*`, `tool_*`, `status_bar_*`, `modal_*`, `markdown_*`, `syntax_*`, `diff_*`), with zone backgrounds using `*_bg` inside their owning category.
+- Keep UI chrome/status styles strictly separated from content highlighting (`markdown_*`, `syntax_*`, `diff_*`).
+- Whenever a color key is added or renamed in `Theme`, update [`theme.toml.example`](theme.toml.example) and [`docs/theme.md`](docs/theme.md) in the same change.

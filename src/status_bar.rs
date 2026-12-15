@@ -188,7 +188,7 @@ impl<V: FormatVar> FormatTemplate<V> {
         F: Fn(V) -> (String, Style),
     {
         let mut sections: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-        let sep_style = fg_style(theme.status_separator.color());
+        let sep_style = fg_style(theme.status_bar_separator.color());
         eval_nodes(&self.nodes, &eval, sep_style, &mut sections);
         sections
     }
@@ -516,15 +516,28 @@ fn eval_help_var(help_label: Option<&str>, theme: &Theme) -> (String, Style) {
     };
     (
         label,
-        fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
+        fg_style(theme.status_bar_help.color()).add_modifier(Modifier::BOLD),
     )
 }
 
 fn eval_help_key_var(help_label: Option<&str>, theme: &Theme) -> (String, Style) {
     (
         help_label.unwrap_or("").to_string(),
-        fg_style(theme.status_help.color()).add_modifier(Modifier::BOLD),
+        fg_style(theme.status_bar_help.color()).add_modifier(Modifier::BOLD),
     )
+}
+
+fn sandbox_state_style(state: SandboxLiveState, theme: &Theme) -> Style {
+    match state {
+        SandboxLiveState::Active => {
+            fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD)
+        }
+        SandboxLiveState::Starting => fg_style(theme.status_running.color()),
+        SandboxLiveState::Idle => fg_style(theme.status_pending.color()),
+        SandboxLiveState::Error => {
+            fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
+        }
+    }
 }
 
 fn eval_index_var(
@@ -535,25 +548,25 @@ fn eval_index_var(
     match var {
         IndexStatusVar::Mode => (
             ctx.mode.to_string(),
-            fg_style(theme.status_mode.color()).add_modifier(Modifier::BOLD),
+            fg_style(theme.status_bar_mode.color()).add_modifier(Modifier::BOLD),
         ),
         IndexStatusVar::Messages => (
             ctx.messages.to_string(),
-            fg_style(theme.status_ctx.color()),
+            fg_style(theme.status_bar_ctx.color()),
         ),
         IndexStatusVar::Folder => (
             ctx.folder_name.to_string(),
-            fg_style(theme.status_repo.color()),
+            fg_style(theme.status_bar_repo.color()),
         ),
         IndexStatusVar::Sort => (
             ctx.sort.to_string(),
-            fg_style(theme.status_model.color()),
+            fg_style(theme.status_bar_model.color()),
         ),
         IndexStatusVar::Del => {
             if ctx.marked_delete > 0 {
                 (
                     ctx.marked_delete.to_string(),
-                    fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD),
                 )
             } else {
                 (String::new(), Style::default())
@@ -561,15 +574,15 @@ fn eval_index_var(
         }
         IndexStatusVar::Limit => (
             ctx.limit_query.to_string(),
-            fg_style(theme.status_mode.color()),
+            fg_style(theme.status_bar_mode.color()),
         ),
         IndexStatusVar::Agent => (
             ctx.agent_name.to_string(),
-            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD),
+            fg_style(theme.status_bar_agent.color()).add_modifier(Modifier::BOLD),
         ),
         IndexStatusVar::AgentStatus => (
             ctx.agent_status.to_string(),
-            fg_style(theme.status_agent.color()),
+            fg_style(theme.status_bar_agent.color()),
         ),
         IndexStatusVar::Help => eval_help_var(ctx.help_label, theme),
         IndexStatusVar::HelpKey => eval_help_key_var(ctx.help_label, theme),
@@ -582,17 +595,17 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             if ctx.is_generating {
                 (
                     format!("{} {}:stop", ctx.spinner, ctx.cancel_label),
-                    fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
                 )
             } else {
-                ("●".to_string(), fg_style(theme.status_idle.color()))
+                ("●".to_string(), fg_style(theme.status_ok.color()))
             }
         }
         StatusVar::Spinner => {
             if ctx.is_generating {
                 (
                     ctx.spinner.to_string(),
-                    fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
                 )
             } else {
                 (String::new(), Style::default())
@@ -602,7 +615,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             if ctx.is_generating {
                 (
                     "busy".to_string(),
-                    fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD),
+                    fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
                 )
             } else {
                 (String::new(), Style::default())
@@ -610,11 +623,11 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         }
         StatusVar::Agent => (
             ctx.agent_name.to_string(),
-            fg_style(theme.status_agent.color()).add_modifier(Modifier::BOLD),
+            fg_style(theme.status_bar_agent.color()).add_modifier(Modifier::BOLD),
         ),
         StatusVar::AgentVersion => (
             ctx.agent_version.to_string(),
-            fg_style(theme.status_agent.color()),
+            fg_style(theme.status_bar_agent.color()),
         ),
         StatusVar::Model => {
             let label = if ctx.model.is_empty() {
@@ -622,15 +635,15 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 ctx.model
             };
-            (label.to_string(), fg_style(theme.status_model.color()))
+            (label.to_string(), fg_style(theme.status_bar_model.color()))
         }
         StatusVar::Mode => (
             ctx.mode.to_string(),
-            fg_style(theme.status_mode.color()),
+            fg_style(theme.status_bar_mode.color()),
         ),
         StatusVar::Repo => (
             ctx.repo_name.to_string(),
-            fg_style(theme.status_repo.color()),
+            fg_style(theme.status_bar_repo.color()),
         ),
         StatusVar::Branch => {
             let label = if ctx.is_git {
@@ -638,7 +651,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 "dir".to_string()
             };
-            (label, fg_style(theme.status_repo.color()))
+            (label, fg_style(theme.status_bar_repo.color()))
         }
         StatusVar::GitBranch => {
             let label = if ctx.is_git {
@@ -646,11 +659,11 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 String::new()
             };
-            (label, fg_style(theme.status_repo.color()))
+            (label, fg_style(theme.status_bar_repo.color()))
         }
         StatusVar::GitStatus => (
             ctx.git_status.unwrap_or("").to_string(),
-            fg_style(theme.status_mode.color()),
+            fg_style(theme.status_bar_mode.color()),
         ),
         StatusVar::Sandbox => {
             let label = match ctx.sandbox_name {
@@ -659,28 +672,18 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 }
                 _ => String::new(),
             };
-            let style = match ctx.sandbox_state {
-                SandboxLiveState::Active => {
-                    fg_style(theme.status_idle.color()).add_modifier(Modifier::BOLD)
-                }
-                SandboxLiveState::Starting => fg_style(theme.status_mode.color()),
-                SandboxLiveState::Idle => fg_style(theme.status_ctx.color()),
-                SandboxLiveState::Error => {
-                    fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD)
-                }
-            };
-            (label, style)
+            (label, sandbox_state_style(ctx.sandbox_state, theme))
         }
         StatusVar::SandboxName => (
             ctx.sandbox_name.unwrap_or("").to_string(),
-            fg_style(theme.status_ctx.color()),
+            fg_style(theme.status_bar_ctx.color()),
         ),
         StatusVar::SandboxState => {
             let label = match ctx.sandbox_name {
                 Some(name) if !name.is_empty() => ctx.sandbox_state.as_str().to_string(),
                 _ => String::new(),
             };
-            (label, fg_style(theme.status_ctx.color()))
+            (label, sandbox_state_style(ctx.sandbox_state, theme))
         }
         StatusVar::Refs => {
             let label = if ctx.refs_count > 0 {
@@ -688,7 +691,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 String::new()
             };
-            (label, fg_style(theme.status_mcp.color()))
+            (label, fg_style(theme.status_bar_mcp.color()))
         }
         StatusVar::RefsCount => {
             let label = if ctx.refs_count > 0 {
@@ -696,7 +699,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 String::new()
             };
-            (label, fg_style(theme.status_mcp.color()))
+            (label, fg_style(theme.status_bar_mcp.color()))
         }
         StatusVar::Mcp => {
             let label = if ctx.mcp_mode == "off" {
@@ -707,15 +710,15 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 format!("MCP:devacp-repo({})", ctx.mcp_mode)
             };
             let style = if ctx.mcp_calls.unwrap_or(0) > 0 {
-                fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD)
+                fg_style(theme.status_bar_mcp.color()).add_modifier(Modifier::BOLD)
             } else {
-                fg_style(theme.status_mcp.color())
+                fg_style(theme.status_bar_mcp.color())
             };
             (label, style)
         }
         StatusVar::McpMode => (
             ctx.mcp_mode.to_string(),
-            fg_style(theme.status_mcp.color()),
+            fg_style(theme.status_bar_mcp.color()),
         ),
         StatusVar::McpCalls => {
             let label = ctx
@@ -723,17 +726,17 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 .map(|c| c.to_string())
                 .unwrap_or_default();
             let style = if ctx.mcp_calls.unwrap_or(0) > 0 {
-                fg_style(theme.status_mcp.color()).add_modifier(Modifier::BOLD)
+                fg_style(theme.status_bar_mcp.color()).add_modifier(Modifier::BOLD)
             } else {
-                fg_style(theme.status_mcp.color())
+                fg_style(theme.status_bar_mcp.color())
             };
             (label, style)
         }
         StatusVar::Access => {
             let style = if ctx.mcp_access == "edit" {
-                fg_style(theme.status_busy.color()).add_modifier(Modifier::BOLD)
+                fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD)
             } else {
-                fg_style(theme.status_mcp.color())
+                fg_style(theme.status_bar_mcp.color())
             };
             (ctx.mcp_access.to_string(), style)
         }
@@ -743,7 +746,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             } else {
                 String::new()
             };
-            (label, fg_style(theme.status_mode.color()))
+            (label, fg_style(theme.status_bar_mode.color()))
         }
         StatusVar::Ctx => {
             if ctx.usage_size > 0 {
@@ -754,7 +757,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                         format_compact_tokens(ctx.usage_used),
                         format_compact_tokens(ctx.usage_size)
                     ),
-                    fg_style(theme.status_ctx.color()),
+                    fg_style(theme.status_bar_ctx.color()),
                 )
             } else {
                 (String::new(), Style::default())
@@ -764,7 +767,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             if ctx.usage_size > 0 {
                 (
                     format_compact_tokens(ctx.usage_used),
-                    fg_style(theme.status_ctx.color()),
+                    fg_style(theme.status_bar_ctx.color()),
                 )
             } else {
                 (String::new(), Style::default())
@@ -774,7 +777,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             if ctx.usage_size > 0 {
                 (
                     format_compact_tokens(ctx.usage_size),
-                    fg_style(theme.status_ctx.color()),
+                    fg_style(theme.status_bar_ctx.color()),
                 )
             } else {
                 (String::new(), Style::default())
@@ -783,7 +786,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::CtxPct => {
             if ctx.usage_size > 0 {
                 let pct = (ctx.usage_used as f64 / ctx.usage_size as f64) * 100.0;
-                (format!("{pct:.1}%"), fg_style(theme.status_ctx.color()))
+                (format!("{pct:.1}%"), fg_style(theme.status_bar_ctx.color()))
             } else {
                 (String::new(), Style::default())
             }
@@ -792,15 +795,15 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::HelpKey => eval_help_key_var(ctx.help_label, theme),
         StatusVar::CancelKey => (
             ctx.cancel_label.to_string(),
-            fg_style(theme.status_busy.color()),
+            fg_style(theme.status_running.color()),
         ),
         StatusVar::Session => (
             ctx.session_title.unwrap_or("").to_string(),
-            fg_style(theme.status_ctx.color()),
+            fg_style(theme.status_bar_ctx.color()),
         ),
         StatusVar::Thoughts => (
             if ctx.show_thoughts { "on" } else { "" }.to_string(),
-            fg_style(theme.status_ctx.color()),
+            fg_style(theme.status_bar_ctx.color()),
         ),
     }
 }

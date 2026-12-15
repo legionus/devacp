@@ -124,25 +124,28 @@ fn parses_and_validates_theme_in_config() {
         tmp.path(),
         r##"
 [theme]
-prompt_gutter = "#123456"
-agent_gutter = "magenta"
-thinking_gutter = 240
+chat_user_gutter = "#123456"
+chat_agent_gutter = "magenta"
+chat_thinking_gutter = 240
 "##,
     )
     .unwrap();
 
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert_eq!(
-        cfg.theme.prompt_gutter.color(),
+        cfg.theme.chat_user_gutter.color(),
         ratatui::style::Color::Rgb(0x12, 0x34, 0x56)
     );
-    assert_eq!(cfg.theme.agent_gutter.color(), ratatui::style::Color::Magenta);
     assert_eq!(
-        cfg.theme.thinking_gutter.color(),
+        cfg.theme.chat_agent_gutter.color(),
+        ratatui::style::Color::Magenta
+    );
+    assert_eq!(
+        cfg.theme.chat_thinking_gutter.color(),
         ratatui::style::Color::Indexed(240)
     );
     assert_eq!(
-        cfg.theme.divider.color(),
+        cfg.theme.ui_divider.color(),
         ratatui::style::Color::Rgb(0x45, 0x47, 0x5a)
     );
 
@@ -151,7 +154,7 @@ thinking_gutter = 240
         bad.path(),
         r#"
 [theme]
-prompt_gutter = "not_a_color"
+chat_user_gutter = "not_a_color"
 "#,
     )
     .unwrap();
@@ -165,8 +168,8 @@ fn theme_file_overrides_inline_theme_and_resolves_relative_paths() {
     std::fs::write(
         &theme_path,
         r##"
-prompt_gutter = "#abcdef"
-agent_text = "red"
+chat_user_gutter = "#abcdef"
+chat_agent_text = "red"
 "##,
     )
     .unwrap();
@@ -180,7 +183,7 @@ agent_text = "red"
 theme_file = "{}"
 
 [theme]
-prompt_gutter = "#123456"
+chat_user_gutter = "#123456"
 "##,
             theme_path.display()
         ),
@@ -188,10 +191,13 @@ prompt_gutter = "#123456"
     .unwrap();
     let cfg = AppConfig::from_file(&cfg_path).unwrap();
     assert_eq!(
-        cfg.theme.prompt_gutter.color(),
+        cfg.theme.chat_user_gutter.color(),
         ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
     );
-    assert_eq!(cfg.theme.agent_text.color(), ratatui::style::Color::Red);
+    assert_eq!(
+        cfg.theme.chat_agent_text.color(),
+        ratatui::style::Color::Red
+    );
 
     // Relative theme_file resolves against the config file directory.
     let cfg_path2 = dir.path().join("config2.toml");
@@ -204,7 +210,7 @@ theme_file = "theme.toml"
     .unwrap();
     let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
     assert_eq!(
-        cfg2.theme.prompt_gutter.color(),
+        cfg2.theme.chat_user_gutter.color(),
         ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
     );
 
@@ -215,7 +221,7 @@ theme_file = "theme.toml"
 
     // Invalid theme file TOML is a hard error.
     let bad_theme = dir.path().join("bad_theme.toml");
-    std::fs::write(&bad_theme, "prompt_gutter = \"not_a_color\"\n").unwrap();
+    std::fs::write(&bad_theme, "chat_user_gutter = \"not_a_color\"\n").unwrap();
     let cfg_path4 = dir.path().join("config4.toml");
     std::fs::write(
         &cfg_path4,
@@ -231,7 +237,7 @@ fn theme_toml_auto_discovered_next_to_config_file() {
     std::fs::write(
         dir.path().join("theme.toml"),
         r##"
-prompt_gutter = "#654321"
+chat_user_gutter = "#654321"
 "##,
     )
     .unwrap();
@@ -240,7 +246,7 @@ prompt_gutter = "#654321"
     std::fs::write(&cfg_path, "default_agent = \"opencode\"\n").unwrap();
     let cfg = AppConfig::from_file(&cfg_path).unwrap();
     assert_eq!(
-        cfg.theme.prompt_gutter.color(),
+        cfg.theme.chat_user_gutter.color(),
         ratatui::style::Color::Rgb(0x65, 0x43, 0x21)
     );
 
@@ -250,7 +256,7 @@ prompt_gutter = "#654321"
     std::fs::write(&cfg_path2, "default_agent = \"opencode\"\n").unwrap();
     let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
     assert_eq!(
-        cfg2.theme.prompt_gutter.color(),
+        cfg2.theme.chat_user_gutter.color(),
         ratatui::style::Color::Rgb(0xa6, 0xe3, 0xa1)
     );
 }
@@ -478,7 +484,7 @@ fn layers_global_and_project_configs_with_relative_theme_files() {
     let project_dir = tempfile::tempdir().unwrap();
 
     let global_theme = global_dir.path().join("global-theme.toml");
-    std::fs::write(&global_theme, "prompt_gutter = \"#112233\"\n").unwrap();
+    std::fs::write(&global_theme, "chat_user_gutter = \"#112233\"\n").unwrap();
 
     let global_cfg = global_dir.path().join("config.toml");
     std::fs::write(
@@ -526,13 +532,13 @@ max_search_matches = 12
     assert_eq!(merged.mcp.max_tree_entries, 150);
     assert_eq!(merged.keybindings.help.display_joined(), "F2");
     assert_eq!(
-        merged.theme.prompt_gutter,
+        merged.theme.chat_user_gutter,
         crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x11, 0x22, 0x33))
     );
 
     // Project theme_file overrides global theme_file and resolves relative to project_dir.
     let project_theme = project_dir.path().join("proj-theme.toml");
-    std::fs::write(&project_theme, "prompt_gutter = \"#445566\"\n").unwrap();
+    std::fs::write(&project_theme, "chat_user_gutter = \"#445566\"\n").unwrap();
     std::fs::write(
         &devacp_toml,
         r#"
@@ -544,7 +550,7 @@ theme_file = "proj-theme.toml"
     let merged_proj_theme =
         AppConfig::load_with_layers(&[&global_cfg, &dot_devacp, &devacp_toml]).unwrap();
     assert_eq!(
-        merged_proj_theme.theme.prompt_gutter,
+        merged_proj_theme.theme.chat_user_gutter,
         crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x44, 0x55, 0x66))
     );
 }

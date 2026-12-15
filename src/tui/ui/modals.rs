@@ -42,7 +42,7 @@ fn render_text_viewer_modal(
         }
         view_lines.push(Line::from(Span::styled(
             "─".repeat(inner.width as usize),
-            fg_style(theme.divider.color()),
+            fg_style(theme.ui_divider.color()),
         )));
     }
     let body_style = fg_style(theme.tool_output.color());
@@ -102,7 +102,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let mut info_lines = vec![
                 Line::from(Span::styled(
                     format!("Tool: {title} [{kind}]"),
-                    fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD),
+                    fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
                 )),
                 Line::default(),
             ];
@@ -149,7 +149,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             if reason_input.is_some() {
                 info_lines.push(Line::from(Span::styled(
                     "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):",
-                    fg_style(theme.system_text.color()),
+                    fg_style(theme.ui_muted.color()),
                 )));
             } else {
                 let hint = if req.options.iter().any(|o| o.option_id == "deny_reason") {
@@ -159,7 +159,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 };
                 info_lines.push(Line::from(Span::styled(
                     hint,
-                    fg_style(theme.system_text.color()),
+                    fg_style(theme.ui_muted.color()),
                 )));
             }
 
@@ -174,7 +174,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     )),
                     Line::from(vec![
                         Span::styled("> ", fg_style(perm_color).add_modifier(Modifier::BOLD)),
-                        Span::styled(buf.text.clone(), fg_style(theme.user_text.color())),
+                        Span::styled(buf.text.clone(), fg_style(theme.ui_text.color())),
                     ]),
                 ];
                 frame.render_widget(Paragraph::new(prompt_lines), chunks[1]);
@@ -193,11 +193,11 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     .map(|(i, opt)| {
                         let prefix = if i == *selected { "▶ " } else { "  " };
                         let style = if i == *selected {
-                            fg_style(theme.modal_selected_fg.color())
+                            fg_style(theme.ui_selected_fg.color())
                                 .bg(perm_color)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            fg_style(theme.user_text.color())
+                            fg_style(theme.ui_text.color())
                         };
                         ListItem::new(format!("{prefix}{}. {}", i + 1, opt.name)).style(style)
                     })
@@ -288,16 +288,16 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // background.
                     let is_sel = orig_i == sel_orig;
                     let name_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color())
+                        fg_style(theme.ui_selected_fg.color())
                             .bg(theme.modal_mode.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
                     };
                     let desc_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_mode.color())
+                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_mode.color())
                     } else {
-                        fg_style(theme.agent_text.color())
+                        fg_style(theme.ui_muted.color())
                     };
                     let mark = if a.name == app.agent_label { "*" } else { " " };
                     Row::new(vec![
@@ -353,16 +353,16 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // background.
                     let is_sel = orig_i == sel_orig;
                     let name_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color())
+                        fg_style(theme.ui_selected_fg.color())
                             .bg(theme.modal_model.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
                     };
                     let desc_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
+                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_model.color())
                     } else {
-                        fg_style(theme.agent_text.color())
+                        fg_style(theme.ui_muted.color())
                     };
                     let mark = if s.name.as_deref() == app.sandbox_name.as_deref() {
                         "*"
@@ -422,16 +422,16 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // background.
                     let is_sel = orig_i == sel_orig;
                     let name_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color())
+                        fg_style(theme.ui_selected_fg.color())
                             .bg(theme.modal_model.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        fg_style(theme.user_text.color()).add_modifier(Modifier::BOLD)
+                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
                     };
                     let desc_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
+                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_model.color())
                     } else {
-                        fg_style(theme.agent_text.color())
+                        fg_style(theme.ui_muted.color())
                     };
                     let mut detail = r.git_summary.clone();
                     if let Some(mount) = &r.mount {
@@ -558,11 +558,11 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         format_unix_datetime(s.updated_ts),
                         tags_str
                     ),
-                    fg_style(theme.system_text.color()),
+                    fg_style(theme.ui_muted.color()),
                 )),
                 Line::from(Span::styled(
                     "─".repeat(inner.width as usize),
-                    fg_style(theme.divider.color()),
+                    fg_style(theme.ui_divider.color()),
                 )),
             ];
             let md_width = inner.width.saturating_sub(3).max(10) as usize;
@@ -594,9 +594,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     size_pct: (82, 75),
                     title,
                     controls: DEFAULT_TEXT_VIEWER_CONTROLS,
-                    accent: theme.tool_failed.color(),
+                    accent: theme.status_error.color(),
                     header: summary,
-                    header_style: fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+                    header_style: fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
                     body: details,
                     scroll: *scroll,
                 },
@@ -611,9 +611,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     size_pct: (82, 75),
                     title: &format!("Sandbox '{name}' failed to start"),
                     controls: "r=retry, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close",
-                    accent: theme.tool_failed.color(),
+                    accent: theme.status_error.color(),
                     header: "Press 'r' to retry starting the sandbox, or Esc/Enter/q to dismiss.",
-                    header_style: fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+                    header_style: fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
                     body: message,
                     scroll: *scroll,
                 },
@@ -635,7 +635,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     controls: DEFAULT_TEXT_VIEWER_CONTROLS,
                     accent: theme.modal_model.color(),
                     header: subtitle,
-                    header_style: fg_style(theme.system_text.color()),
+                    header_style: fg_style(theme.ui_muted.color()),
                     body,
                     scroll: *scroll,
                 },
@@ -653,7 +653,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
     // Full-screen help: a floating panel would blend into the
-    // bg_panel-colored index sidebar, so cover the whole screen.
+    // ui_panel_bg-colored index sidebar, so cover the whole screen.
     let popup = area;
     let help_color = theme.modal_help.color();
     let help_key = app
@@ -1076,7 +1076,7 @@ fn render_memory_editor(
     let hdr_style = if ed.focus == MemoryEditorField::Content {
         fg_style(theme.modal_mode.color()).add_modifier(Modifier::BOLD)
     } else {
-        fg_style(theme.divider.color())
+        fg_style(theme.ui_divider.color())
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -1115,11 +1115,11 @@ fn render_memory_editor(
 
     if ed.content.text.is_empty() && ed.focus != MemoryEditorField::Content {
         frame.render_widget(
-            Paragraph::new("(Markdown note content)").style(fg_style(theme.system_text.color())),
+            Paragraph::new("(Markdown note content)").style(fg_style(theme.ui_muted.color())),
             text_area,
         );
     } else {
-        let content_style = fg_style(theme.user_text.color());
+        let content_style = fg_style(theme.ui_text.color());
         let visible_lines: Vec<Line<'_>> = layout
             .lines
             .iter()
@@ -1153,7 +1153,7 @@ fn render_memory_editor(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 clean,
-                fg_style(theme.tool_failed.color()).add_modifier(Modifier::BOLD),
+                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
             ))),
             rows[5],
         );
@@ -1180,7 +1180,7 @@ pub(super) fn render_editor_field_row(
     let label_style = if focused {
         fg_style(theme.modal_mode.color()).add_modifier(Modifier::BOLD)
     } else {
-        fg_style(theme.system_text.color())
+        fg_style(theme.ui_muted.color())
     };
     frame.render_widget(Paragraph::new(label).style(label_style), cols[0]);
 
@@ -1191,13 +1191,13 @@ pub(super) fn render_editor_field_row(
 
     if buf.text.is_empty() && !focused {
         frame.render_widget(
-            Paragraph::new(placeholder).style(fg_style(theme.system_text.color())),
+            Paragraph::new(placeholder).style(fg_style(theme.ui_muted.color())),
             cols[1],
         );
     } else {
         frame.render_widget(
             Paragraph::new(buf.text.as_str())
-                .style(fg_style(theme.user_text.color()))
+                .style(fg_style(theme.ui_text.color()))
                 .scroll((0, scroll_x as u16)),
             cols[1],
         );
@@ -1231,7 +1231,7 @@ fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, t
     if !spec.filter_active || popup.width < 6 || popup.height < 2 {
         return;
     }
-    // Yellow marker column first, then the filter text in white.
+    // Warning marker column first, then the filter text.
     let text = format!(" Filter: {}", spec.filter_query);
     // One border column on each side plus the text and the marker column.
     let width = (text.chars().count() as u16 + 3).min(popup.width);
@@ -1245,13 +1245,13 @@ fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, t
     frame.render_widget(Clear, overlay);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" ", Style::default().bg(Color::Yellow)),
+            Span::styled(" ", Style::default().bg(theme.status_warning.color())),
             Span::styled(
                 truncate_chars(&text, width.saturating_sub(1) as usize),
-                fg_style(Color::White).add_modifier(Modifier::BOLD),
+                fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
             ),
         ]))
-        .style(Style::default().bg(theme.bg_popup.color())),
+        .style(Style::default().bg(theme.modal_bg.color())),
         overlay,
     );
 }
@@ -1302,7 +1302,7 @@ fn render_picker_list(
             // absolute selection index.
             if i + scroll == spec.selected {
                 item.style(
-                    fg_style(theme.modal_selected_fg.color())
+                    fg_style(theme.ui_selected_fg.color())
                         .bg(spec.accent)
                         .add_modifier(Modifier::BOLD),
                 )
