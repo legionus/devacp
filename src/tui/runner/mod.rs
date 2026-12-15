@@ -585,6 +585,9 @@ async fn event_loop(
                     Some(Ok(Event::Paste(raw))) => {
                         handle_paste_event(app, &raw);
                     }
+                    Some(Ok(Event::Resize(_, _) | Event::FocusGained)) => {
+                        terminal.invalidate();
+                    }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         app.items.push(ChatItem::SystemNotice(format!("Terminal error: {e}")));

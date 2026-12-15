@@ -21,9 +21,9 @@
 //! [`AppState::cursor_pos`](crate::tui::app::AppState::cursor_pos) and the
 //! caller passes it to [`FixedDiffTerminal::draw`].
 
-use crate::tui::diff::BufferDiff;
+use crate::tui::diff::{BufferDiff, is_skip};
 use ratatui::backend::{Backend, ClearType};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
 
@@ -54,12 +54,20 @@ impl<B: Backend> FixedDiffTerminal<B> {
     where
         F: FnOnce(&mut Frame) -> Option<Position>,
     {
-        // Step 1: autoresize. On a size change ratatui clears the screen and
-        // resets its back buffer, so the previous frame's clone is stale and
-        // must be dropped to force a full redraw.
-        let area_before = self.terminal.size()?;
+        // Step 1: autoresize. `Terminal::size()` queries the OS backend (which
+        // already reports the new dimensions), whereas `current_buffer_mut().area`
+        // holds ratatui's cached buffer dimensions before resize. When `autoresize()`
+        // resizes buffers it clears the terminal screen, so `prev_buffer` is stale
+        // and must be dropped to force a full redraw.
+        let area_before = self.terminal.current_buffer_mut().area;
         self.terminal.autoresize()?;
-        if self.terminal.size()? != area_before {
+        let area_after = self.terminal.current_buffer_mut().area;
+        if area_after != area_before
+            || self
+                .prev_buffer
+                .as_ref()
+                .is_some_and(|prev| prev.area != area_after)
+        {
             self.prev_buffer = None;
         }
 
@@ -73,21 +81,14 @@ impl<B: Backend> FixedDiffTerminal<B> {
         let current_buffer = self.terminal.current_buffer_mut().clone();
 
         // Step 4: send the diff (or every cell on the first frame / after a
-        // resize) to the backend.
+        // resize / after invalidate) to the backend.
         match &self.prev_buffer {
             Some(prev) => {
                 let updates = BufferDiff::new(prev, &current_buffer);
                 self.terminal.backend_mut().draw(updates)?;
             }
             None => {
-                let area = current_buffer.area;
-                let mut updates = Vec::with_capacity(area.area() as usize);
-                for y in 0..area.height {
-                    for x in 0..area.width {
-                        let idx = (y * area.width + x) as usize;
-                        updates.push((x, y, &current_buffer.content[idx]));
-                    }
-                }
+                let updates = full_redraw_updates(&current_buffer);
                 self.terminal.backend_mut().draw(updates.into_iter())?;
             }
         }
@@ -107,6 +108,12 @@ impl<B: Backend> FixedDiffTerminal<B> {
         self.terminal.backend_mut().flush()
     }
 
+    /// Marks the previous-frame diff baseline as stale so the next `draw()`
+    /// repaints every cell in place without clearing the screen first.
+    pub fn invalidate(&mut self) {
+        self.prev_buffer = None;
+    }
+
     /// Clears the terminal screen and forces a full redraw on the next frame.
     ///
     /// Deliberately avoids [`Terminal::clear`], which snapshots the backend
@@ -121,3 +128,49 @@ impl<B: Backend> FixedDiffTerminal<B> {
         Ok(())
     }
 }
+
+fn full_redraw_updates(buf: &Buffer) -> Vec<(u16, u16, &Cell)> {
+    let area = buf.area;
+    let w = area.width as usize;
+    let h = area.height as usize;
+    let mut updates = Vec::with_capacity(area.area() as usize);
+    for y in 0..h {
+        let row_start = y * w;
+        let row_end = row_start + w;
+        let mut x = 0usize;
+        while x < w {
+            let idx = row_start + x;
+            let cell = &buf.content[idx];
+            if is_skip(cell) {
+                x += 1;
+                continue;
+            }
+            let cell_width = (cell.cell_width() as usize).max(1);
+            let contains_vs16 =
+                cell_width > 1 && cell.symbol().chars().any(|c| c == '\u{FE0F}');
+            if contains_vs16 {
+                // Clear reserved trailing columns first, then repaint the leading
+                // cell so wide VS16 clusters render cleanly, matching BufferDiff.
+                let trailing_end = (idx + cell_width).min(row_end);
+                let mut tx = x + 1;
+                while row_start + tx < trailing_end {
+                    let tcell = &buf.content[row_start + tx];
+                    if !is_skip(tcell) {
+                        updates.push((area.x + tx as u16, area.y + y as u16, tcell));
+                    }
+                    tx += (tcell.cell_width() as usize).max(1);
+                }
+                updates.push((area.x + x as u16, area.y + y as u16, cell));
+                x = trailing_end - row_start;
+            } else {
+                updates.push((area.x + x as u16, area.y + y as u16, cell));
+                x += cell_width;
+            }
+        }
+    }
+    updates
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/tui_render_pipeline.rs"]
+mod tests;
