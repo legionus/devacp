@@ -219,40 +219,13 @@ fn canonicalize_json(val: &Value) -> Value {
 /// loop guard. Excludes `sandbox_job_status` because agents legitimately poll it
 /// with identical `job_id` arguments.
 pub fn is_tracked_read_only_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "repo_overview"
-            | "repo_tree"
-            | "repo_search"
-            | "repo_symbols"
-            | "repo_read_context"
-            | "repo_git_status"
-            | "repo_git_diff"
-            | "repo_git_show"
-            | "repo_git_log"
-            | "repo_related_files"
-            | "repo_refs_list"
-            | "repo_session_search"
-            | "repo_session_read"
-            | "repo_memory_list"
-            | "repo_memory_search"
-    )
+    crate::mcp::tools::READ_ONLY_MCP_TOOLS.contains(&name)
 }
 
 /// Returns `true` for state-mutating tools whose execution invalidates the
 /// read-only loop window. Excludes `sandbox_job_status`.
 pub fn is_mutating_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "repo_write_file"
-            | "repo_edit"
-            | "repo_apply_patch"
-            | "repo_git_commit"
-            | "sandbox_exec"
-            | "sandbox_job_cancel"
-            | "repo_memory_save"
-            | "repo_memory_delete"
-    )
+    crate::mcp::tools::MUTATING_MCP_TOOLS.contains(&name)
 }
 
 #[cfg(test)]

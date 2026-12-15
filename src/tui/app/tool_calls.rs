@@ -4,6 +4,7 @@
 
 use super::{AppState, ChatItem};
 use crate::loop_guard::{LoopGuardMode, is_mutating_tool, is_tracked_read_only_tool};
+use crate::mcp::tools::{EDIT_MCP_TOOLS, canonical_mcp_tool_name, normalize_mcp_tool_title};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::util::truncate_chars;
 use serde_json::{Value, json};
@@ -99,7 +100,10 @@ impl AppState {
         } = &mut self.items[idx]
         {
             *existing_id = patch.id;
-            if let Some(t) = patch.title {
+            if let Some(t) = patch.title
+                && (canonical_mcp_tool_name(existing_title).is_none()
+                    || canonical_mcp_tool_name(&t).is_some())
+            {
                 *existing_title = t;
             }
             if patch.kind.is_some() {
@@ -362,22 +366,12 @@ struct ToolCallPatch {
     output_preview: Option<String>,
 }
 
-fn is_mcp_tool_title(title: &str, tool_name: &str) -> bool {
-    let base = title.trim();
-    if base == tool_name {
-        return true;
-    }
-    base.strip_suffix(tool_name).is_some_and(|prefix| {
-        prefix.ends_with(['_', '/', ':', '.', ' '])
-    })
-}
-
 pub(crate) fn is_sandbox_exec_title(title: &str) -> bool {
-    is_mcp_tool_title(title, "sandbox_exec")
+    display_tool_title(title) == "sandbox_exec"
 }
 
 pub(crate) fn is_sandbox_job_status_title(title: &str) -> bool {
-    is_mcp_tool_title(title, "sandbox_job_status")
+    display_tool_title(title) == "sandbox_job_status"
 }
 
 fn extract_elapsed_token(text: &str) -> Option<&str> {
@@ -481,47 +475,18 @@ fn extract_sandbox_job_id(
     None
 }
 
+/// Normalize an ACP tool-call `title` to its canonical `devacp-repo` MCP tool
+/// name when possible.
 pub(crate) fn display_tool_title(title: &str) -> &str {
-    let trimmed = title.trim();
-    for prefix in [
-        "mcp__devacp-repo__",
-        "devacp-repo_",
-        "devacp-repo/",
-        "devacp-repo:",
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest;
-        }
-    }
-    trimmed
+    normalize_mcp_tool_title(title)
 }
 
 pub(crate) fn is_edit_mcp_tool(title: &str) -> bool {
-    matches!(
-        display_tool_title(title),
-        "repo_edit" | "repo_write_file" | "repo_apply_patch"
-    )
+    EDIT_MCP_TOOLS.contains(&display_tool_title(title))
 }
 
 pub(crate) fn is_compact_readonly_mcp_tool(title: &str) -> bool {
-    matches!(
-        display_tool_title(title),
-        "repo_overview"
-            | "repo_tree"
-            | "repo_search"
-            | "repo_symbols"
-            | "repo_read_context"
-            | "repo_git_status"
-            | "repo_git_diff"
-            | "repo_git_show"
-            | "repo_git_log"
-            | "repo_related_files"
-            | "repo_refs_list"
-            | "repo_session_search"
-            | "repo_session_read"
-            | "repo_memory_list"
-            | "repo_memory_search"
-    )
+    is_tracked_read_only_tool(display_tool_title(title))
 }
 
 pub(crate) fn format_tool_arg_summary(title: &str, input_preview: Option<&str>) -> Option<String> {

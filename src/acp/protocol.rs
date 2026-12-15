@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::mcp::tools::canonical_mcp_tool_name;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -471,7 +472,7 @@ impl SessionUpdate {
             "user_message_chunk" => SessionUpdate::UserMessageChunk,
             "tool_call" => SessionUpdate::ToolCall {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                title: str_field(update, "title").unwrap_or_else(|| "tool".to_string()),
+                title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
                 kind: str_field(update, "kind"),
                 status: str_field(update, "status"),
                 raw_input: update.get("rawInput").cloned(),
@@ -479,7 +480,7 @@ impl SessionUpdate {
             },
             "tool_call_update" => SessionUpdate::ToolCallUpdate {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                title: str_field(update, "title"),
+                title: resolve_tool_call_title(update),
                 kind: str_field(update, "kind"),
                 status: str_field(update, "status"),
                 raw_input: update.get("rawInput").cloned(),
@@ -526,6 +527,29 @@ impl SessionUpdate {
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(|x| x.as_str()).map(|s| s.to_string())
+}
+
+fn extract_tool_meta_name(update: &Value) -> Option<&str> {
+    [
+        update.get("name"),
+        update.pointer("/_meta/toolName"),
+        update.pointer("/_meta/tool_name"),
+        update.pointer("/_meta/claudeCode/toolName"),
+        update.pointer("/_meta/mcp/toolName"),
+        update.pointer("/_meta/mcp/name"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+}
+
+fn resolve_tool_call_title(update: &Value) -> Option<String> {
+    if let Some(canonical) = extract_tool_meta_name(update).and_then(canonical_mcp_tool_name) {
+        return Some(canonical.to_string());
+    }
+    str_field(update, "title").map(|t| canonical_mcp_tool_name(&t).map_or(t, str::to_string))
 }
 
 fn extract_chunk_text(update: &Value) -> String {

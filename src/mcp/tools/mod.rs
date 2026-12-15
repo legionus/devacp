@@ -143,6 +143,147 @@ impl Default for McpToolContext {
     }
 }
 
+/// Read-only `devacp-repo` MCP tools tracked by the loop guard and rendered
+/// with compact read-only headers in the TUI.
+pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
+    "repo_overview",
+    "repo_tree",
+    "repo_search",
+    "repo_symbols",
+    "repo_read_context",
+    "repo_git_status",
+    "repo_git_diff",
+    "repo_git_show",
+    "repo_git_log",
+    "repo_related_files",
+    "repo_refs_list",
+    "repo_session_search",
+    "repo_session_read",
+    "repo_memory_list",
+    "repo_memory_search",
+];
+
+/// Repository file-editing MCP tools gated by approval and rendered with diff previews.
+pub const EDIT_MCP_TOOLS: &[&str] = &[
+    "repo_write_file",
+    "repo_edit",
+    "repo_apply_patch",
+];
+
+/// State-mutating `devacp-repo` MCP tools that reset the read-only loop window.
+pub const MUTATING_MCP_TOOLS: &[&str] = &[
+    "repo_write_file",
+    "repo_edit",
+    "repo_apply_patch",
+    "repo_git_commit",
+    "sandbox_exec",
+    "sandbox_job_cancel",
+    "repo_memory_save",
+    "repo_memory_delete",
+];
+
+/// Complete canonical list of `devacp-repo` MCP tool names.
+pub const ALL_MCP_TOOLS: &[&str] = &[
+    "repo_overview",
+    "repo_tree",
+    "repo_search",
+    "repo_symbols",
+    "repo_read_context",
+    "repo_git_status",
+    "repo_git_diff",
+    "repo_git_show",
+    "repo_git_log",
+    "repo_related_files",
+    "repo_refs_list",
+    "repo_session_search",
+    "repo_session_read",
+    "repo_memory_list",
+    "repo_memory_search",
+    "repo_write_file",
+    "repo_edit",
+    "repo_apply_patch",
+    "repo_git_commit",
+    "sandbox_exec",
+    "sandbox_job_status",
+    "sandbox_job_cancel",
+    "repo_memory_save",
+    "repo_memory_delete",
+];
+
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+}
+
+/// Normalize an ACP tool-call `title` (or raw tool identifier) to its
+/// canonical `devacp-repo` MCP tool name when possible, stripping client
+/// wrapper prefixes (`"MCP Tool ..."`) and server prefixes (`devacp-repo_`,
+/// `mcp__devacp-repo__`, etc.).
+pub fn normalize_mcp_tool_title(title: &str) -> &str {
+    let mut s = title.trim();
+
+    if let Some(rest) = strip_ascii_prefix_ignore_case(s, "mcp tool")
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == ':')
+    {
+        let after_ws = rest.trim_start();
+        let after_sep = after_ws
+            .strip_prefix(':')
+            .or_else(|| after_ws.strip_prefix('-'))
+            .unwrap_or(after_ws)
+            .trim_start();
+        if !after_sep.is_empty() {
+            s = after_sep;
+        }
+    }
+
+    for prefix in [
+        "mcp__devacp-repo__",
+        "devacp-repo::",
+        "devacp-repo_",
+        "devacp-repo/",
+        "devacp-repo:",
+        "devacp-repo.",
+        "devacp-repo ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let trimmed = rest.trim_start();
+            if !trimmed.is_empty() {
+                s = trimmed;
+            }
+            break;
+        }
+    }
+
+    if ALL_MCP_TOOLS.contains(&s) {
+        return s;
+    }
+
+    if !s.chars().any(char::is_whitespace)
+        && let Some(tool) = ALL_MCP_TOOLS
+            .iter()
+            .copied()
+            .filter(|&tool| {
+                s.strip_suffix(tool)
+                    .is_some_and(|prefix| prefix.ends_with(['_', '/', ':', '.']))
+            })
+            .max_by_key(|t| t.len())
+    {
+        return tool;
+    }
+
+    s
+}
+
+/// Return the canonical `devacp-repo` MCP tool name if `raw` normalizes to a
+/// known tool in [`ALL_MCP_TOOLS`].
+pub fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
+    let normalized = normalize_mcp_tool_title(raw);
+    ALL_MCP_TOOLS.iter().copied().find(|&t| t == normalized)
+}
+
 pub struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
@@ -440,7 +581,7 @@ impl ToolRegistry {
             }
             return res;
         }
-        if matches!(name, "repo_write_file" | "repo_edit" | "repo_apply_patch") {
+        if EDIT_MCP_TOOLS.contains(&name) {
             let res = self.call_gated_repo_write(name, args).await;
             if res.is_ok() {
                 self.reset_loop_tracker();

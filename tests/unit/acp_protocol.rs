@@ -328,3 +328,70 @@ fn parses_auth_methods_serializes_authenticate_and_detects_auth_required() {
     });
     assert!(!is_auth_required_error(&other_err));
 }
+
+#[test]
+fn resolves_mcp_tool_title_from_name_meta_or_wrapped_title() {
+    // 1. Top-level `name` wins over a descriptive human `title`.
+    let by_name = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-1",
+        "title": "Editing src/main.rs",
+        "name": "mcp__devacp-repo__repo_edit",
+        "kind": "edit",
+        "status": "in_progress"
+    });
+    match SessionUpdate::parse(&by_name) {
+        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "repo_edit"),
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    // 2. `_meta.claudeCode.toolName` wins over descriptive `title`.
+    let by_meta = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-2",
+        "title": "Searching repo",
+        "_meta": { "claudeCode": { "toolName": "devacp-repo_repo_search" } }
+    });
+    match SessionUpdate::parse(&by_meta) {
+        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "repo_search"),
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    // 3. `tool_call_update` with `title: None` resolves from `_meta.toolName`.
+    let update_meta = serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tc-3",
+        "status": "completed",
+        "_meta": { "toolName": "MCP Tool sandbox_exec" }
+    });
+    match SessionUpdate::parse(&update_meta) {
+        SessionUpdate::ToolCallUpdate { title, .. } => {
+            assert_eq!(title.as_deref(), Some("sandbox_exec"));
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    // 4. Wrapped `title` without `name`/`_meta` normalizes via canonical fallback.
+    let wrapped_title = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-4",
+        "title": "MCP Tool repo_read_context"
+    });
+    match SessionUpdate::parse(&wrapped_title) {
+        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "repo_read_context"),
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    // 5. Non-devacp tools preserve their human-readable `title`.
+    let non_mcp = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-5",
+        "title": "Run cargo test",
+        "name": "bash",
+        "_meta": { "claudeCode": { "toolName": "Bash" } }
+    });
+    match SessionUpdate::parse(&non_mcp) {
+        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "Run cargo test"),
+        other => panic!("Unexpected update: {other:?}"),
+    }
+}

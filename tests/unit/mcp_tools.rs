@@ -622,3 +622,67 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
         assert!(out.contains("compute_answer"));
     }
 }
+
+#[test]
+fn canonical_tool_lists_match_full_registry_descriptors() {
+    use crate::refs::RefRepoConfig;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (_dir, primary_repo) = setup_sample_git_repo();
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(ref_dir.path().join("ref.txt"), "reference\n").unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "ref1".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: None,
+            mount_in_sandbox: false,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+
+    let reg = ToolRegistry::with_tool_context(
+        Arc::new(primary_repo),
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                true,
+                MemoryConfig {
+                    enabled: true,
+                    allow_agent_write: true,
+                    ..Default::default()
+                },
+                "test",
+            )),
+            refs,
+            access_mode: McpAccessMode::Edit,
+            ..Default::default()
+        },
+    );
+
+    let descriptors = reg.descriptors();
+    let desc_names: Vec<&str> = descriptors.iter().map(|d| d.name).collect();
+    let desc_set: BTreeSet<&str> = desc_names.iter().copied().collect();
+    assert_eq!(desc_set.len(), desc_names.len(), "duplicate descriptors");
+
+    let all_set: BTreeSet<&str> = ALL_MCP_TOOLS.iter().copied().collect();
+    assert_eq!(all_set.len(), ALL_MCP_TOOLS.len(), "duplicate ALL_MCP_TOOLS");
+    assert_eq!(desc_set, all_set);
+
+    let ro_set: BTreeSet<&str> = READ_ONLY_MCP_TOOLS.iter().copied().collect();
+    let mut_set: BTreeSet<&str> = MUTATING_MCP_TOOLS.iter().copied().collect();
+    let edit_set: BTreeSet<&str> = EDIT_MCP_TOOLS.iter().copied().collect();
+
+    assert_eq!(ro_set.len(), READ_ONLY_MCP_TOOLS.len());
+    assert_eq!(mut_set.len(), MUTATING_MCP_TOOLS.len());
+    assert_eq!(edit_set.len(), EDIT_MCP_TOOLS.len());
+    assert!(ro_set.is_disjoint(&mut_set));
+    assert!(edit_set.is_subset(&mut_set));
+
+    let mut partitioned: BTreeSet<&str> = ro_set.union(&mut_set).copied().collect();
+    assert!(partitioned.insert("sandbox_job_status"));
+    assert_eq!(partitioned, all_set);
+}

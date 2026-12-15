@@ -2309,3 +2309,84 @@ fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
     assert!(wait_text.contains("https://accounts.google.com/auth?code=123"), "{wait_text}");
     assert!(wait_text.contains("press 'c' to copy to clipboard"), "{wait_text}");
 }
+
+#[test]
+fn renders_mcp_tool_prefixed_calls_identically_to_canonical_titles() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+
+    // 1. MCP Tool repo_edit with raw JSON input preview (matching saved sessions).
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "mcp-edit".into(),
+        title: "MCP Tool repo_edit".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(
+            r#"{"path":"src/lib.rs","old_text":"old_call();","new_text":"new_call();"}"#.into(),
+        ),
+        output_preview: Some("Wrote: src/lib.rs | checkpoint #1".into()),
+    });
+
+    // 2. MCP Tool repo_search.
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(2),
+        id: "mcp-search".into(),
+        title: "MCP Tool repo_search".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"query":"new_call","path":"src"}"#.into()),
+        output_preview: Some(
+            "Found 1 matches across 1 files:\n=== src/lib.rs ===\n  10: new_call();\n".into(),
+        ),
+    });
+
+    // 3. MCP Tool repo_read_context.
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(3),
+        id: "mcp-read".into(),
+        title: "MCP Tool repo_read_context".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"path":"src/lib.rs","start_line":1,"end_line":20}"#.into()),
+        output_preview: Some("src/lib.rs [lines 1-20 | total 100 lines]\n1: fn a() {}".into()),
+    });
+
+    // 4. MCP Tool sandbox_exec.
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(4),
+        id: "mcp-exec".into(),
+        title: "MCP Tool sandbox_exec".into(),
+        kind: Some("other".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"argv":["cargo","test"]}"#.into()),
+        output_preview: Some(
+            "job_id=job-9-abcd | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=2.1s | exit_code=0\n\n[stdout]\ntest result: ok.\n"
+                .into(),
+        ),
+    });
+
+    let backend = TestBackend::new(96, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let full: String = (0..26)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!full.contains("MCP Tool"), "{full}");
+    assert!(full.contains("repo_edit src/lib.rs (+1/-1)"), "{full}");
+    assert!(full.contains("- old_call();"), "{full}");
+    assert!(full.contains("+ new_call();"), "{full}");
+
+    assert!(full.contains("repo_search \"new_call\" (src)"), "{full}");
+    assert!(full.contains("1 hit · 1 file"), "{full}");
+    assert!(full.contains("src/lib.rs:10: new_call();"), "{full}");
+
+    assert!(full.contains("repo_read_context src/lib.rs:1-20"), "{full}");
+    assert!(full.contains("20 lines / 100"), "{full}");
+
+    assert!(full.contains("sandbox_exec (completed)"), "{full}");
+    assert!(full.contains("$ cargo test"), "{full}");
+    assert!(full.contains("exit=0 · 2.1s · job-9-abcd"), "{full}");
+}

@@ -1810,3 +1810,153 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
         _ => panic!("Expected AuthDialog"),
     }
 }
+
+#[test]
+fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
+    use crate::acp::protocol::SessionUpdate;
+
+    // Positive normalization across client wrappers and server prefixes.
+    assert_eq!(display_tool_title("MCP Tool repo_edit"), "repo_edit");
+    assert_eq!(display_tool_title("MCP Tool sandbox_exec"), "sandbox_exec");
+    assert_eq!(display_tool_title("MCP Tool repo_search"), "repo_search");
+    assert_eq!(
+        display_tool_title("MCP Tool repo_read_context"),
+        "repo_read_context"
+    );
+    assert_eq!(
+        display_tool_title("MCP Tool sandbox_job_status"),
+        "sandbox_job_status"
+    );
+    assert_eq!(
+        display_tool_title("MCP Tool: repo_git_commit"),
+        "repo_git_commit"
+    );
+    assert_eq!(
+        display_tool_title("MCP Tool - devacp-repo_repo_tree"),
+        "repo_tree"
+    );
+    assert_eq!(
+        display_tool_title("MCP Tool mcp__devacp-repo__repo_overview"),
+        "repo_overview"
+    );
+    assert_eq!(display_tool_title("mcp tool repo_edit"), "repo_edit");
+    assert_eq!(display_tool_title("custom_srv:repo_symbols"), "repo_symbols");
+
+    // Negative / non-false-positive cases must stay untouched.
+    assert_eq!(display_tool_title("rg repo_search"), "rg repo_search");
+    assert_eq!(
+        display_tool_title("cargo test sandbox_exec"),
+        "cargo test sandbox_exec"
+    );
+    assert_eq!(display_tool_title("mcptool_foo"), "mcptool_foo");
+    assert_eq!(display_tool_title("MCP Tool"), "MCP Tool");
+    assert_eq!(display_tool_title("MCP Tool: "), "MCP Tool:");
+
+    // Predicates and formatters work identically for "MCP Tool ..." titles.
+    assert!(tool_calls::is_edit_mcp_tool("MCP Tool repo_edit"));
+    assert!(is_compact_readonly_mcp_tool("MCP Tool repo_search"));
+    assert!(is_compact_readonly_mcp_tool("MCP Tool repo_read_context"));
+    assert!(is_sandbox_exec_title("MCP Tool sandbox_exec"));
+    assert!(is_sandbox_job_status_title("MCP Tool sandbox_job_status"));
+    assert!(!is_sandbox_exec_title("cargo test sandbox_exec"));
+    assert!(!is_compact_readonly_mcp_tool("rg repo_search"));
+
+    let raw_edit = serde_json::json!({
+        "path": "src/lib.rs",
+        "old_text": "let a = 1;",
+        "new_text": "let a = 2;",
+    });
+    let formatted_edit = format_tool_input_preview(Some("MCP Tool repo_edit"), &raw_edit);
+    assert!(formatted_edit.starts_with("path: src/lib.rs (+1/-1)\n"), "{formatted_edit}");
+    let parsed_edit =
+        parse_edit_preview("MCP Tool repo_edit", Some(&formatted_edit), None).expect("formatted edit");
+    assert_eq!(parsed_edit.target, "src/lib.rs");
+
+    // Raw JSON stored in saved sessions is also recovered cleanly for "MCP Tool repo_edit".
+    let raw_edit_str = raw_edit.to_string();
+    let parsed_raw =
+        parse_edit_preview("MCP Tool repo_edit", Some(&raw_edit_str), None).expect("raw json edit");
+    assert_eq!(parsed_raw.target, "src/lib.rs");
+    assert_eq!(parsed_raw.stats.as_deref(), Some("(+1/-1)"));
+
+    assert_eq!(
+        format_tool_arg_summary(
+            "MCP Tool sandbox_exec",
+            Some(r#"{"argv":["cargo","test"],"cwd":"crates/foo"}"#)
+        )
+        .as_deref(),
+        Some("cargo test (crates/foo)")
+    );
+    assert_eq!(
+        format_tool_arg_summary(
+            "MCP Tool repo_search",
+            Some(r#"{"query":"needle","path":"src"}"#)
+        )
+        .as_deref(),
+        Some("\"needle\" (src)")
+    );
+
+    // Loop guard recognizes "MCP Tool ..." calls by normalized tool name even without `kind`.
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.start_turn();
+    for i in 1..=5 {
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: format!("mcp-ro-{i}"),
+            title: "MCP Tool repo_read_context".into(),
+            kind: Some("other".into()),
+            status: Some("completed".into()),
+            raw_input: Some(serde_json::json!({"path": "src/lib.rs"})),
+            raw_output: Some(Value::String("line 1".into())),
+        });
+    }
+    let warn = app.loop_warning.as_deref().expect("loop warning expected");
+    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
+
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "mcp-edit-1".into(),
+        title: "MCP Tool repo_edit".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(raw_edit),
+        raw_output: Some(Value::String("Wrote: src/lib.rs".into())),
+    });
+    assert!(app.loop_warning.is_none());
+
+    // Descriptive ToolCallUpdate title must not overwrite an already-canonical devacp-repo title.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "keep-canonical".into(),
+        title: "repo_edit".into(),
+        kind: Some("edit".into()),
+        status: Some("in_progress".into()),
+        raw_input: Some(serde_json::json!({
+            "path": "src/lib.rs",
+            "old_text": "a",
+            "new_text": "b",
+        })),
+        raw_output: None,
+    });
+    app.apply_session_update(SessionUpdate::ToolCallUpdate {
+        tool_call_id: "keep-canonical".into(),
+        title: Some("Edited src/lib.rs".into()),
+        kind: None,
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("Wrote: src/lib.rs".into()),
+    });
+    match app.items.last() {
+        Some(ChatItem::ToolCallBlock { title, status, .. }) => {
+            assert_eq!(title, "repo_edit");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected ToolCallBlock, got {other:?}"),
+    }
+}
