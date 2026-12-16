@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::{AcpClient, AcpEvent, McpAttachOptions, boot_agent_reusing_mcp};
+use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp};
+use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::protocol::{InitializeResult, McpServerConfig};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{

@@ -247,7 +247,8 @@ async fn http_mcp_substitutes_port_in_advertise_url_and_allows_its_host() {
 #[ignore = "requires opencode binary and network access"]
 #[tokio::test]
 async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() {
-    use crate::acp::client::{AcpClient, AcpEvent, McpAttachOptions, attach_embedded_mcp};
+    use crate::acp::boot::{McpAttachOptions, attach_embedded_mcp};
+    use crate::acp::client::{AcpClient, AcpEvent};
     use crate::acp::protocol::SessionUpdate;
     use crate::config::{AgentPreset, McpTransportMode};
     use crate::mcp::tools::McpToolContext;

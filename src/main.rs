@@ -24,7 +24,8 @@ mod util;
 mod validate;
 mod worktree;
 
-use crate::acp::client::{AcpEvent, McpAttachOptions, boot_agent_with_mcp};
+use crate::acp::boot::{McpAttachOptions, boot_agent_with_mcp};
+use crate::acp::client::AcpEvent;
 use crate::config::{AppConfig, McpAccessMode, McpConfig, McpTransportMode};
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
