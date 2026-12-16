@@ -8,6 +8,7 @@ use crate::acp::protocol::{
     PermissionRequestParams, PromptContentBlock, SessionCancelParams, SessionDeleteParams,
     SessionLoadParams, SessionNewParams, SessionNewResult, SessionPromptParams,
     SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
+    parse_config_options,
 };
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
@@ -359,10 +360,7 @@ impl AcpClient {
             .transpose()?;
         let config_options = val
             .get("configOptions")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .map(serde_json::from_value)
-            .transpose()?
+            .map(|v| parse_config_options(v, "session/load"))
             .unwrap_or_default();
         Ok(SessionNewResult {
             session_id: resolved_id,

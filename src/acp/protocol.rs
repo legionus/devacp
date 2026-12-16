@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::mcp::tools::canonical_mcp_tool_name;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -205,7 +206,7 @@ pub struct SessionNewResult {
     pub models: Option<SessionModelsState>,
     #[serde(default)]
     pub modes: Option<SessionModesState>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_config_options")]
     pub config_options: Vec<SessionConfigOption>,
 }
 
@@ -225,11 +226,10 @@ impl SessionNewResult {
         if let Some(opt) = self
             .config_options
             .iter()
-            .find(|o| o.category.as_deref() == Some("mode") || o.id == "mode")
+            .find(|o| !o.is_boolean() && (o.category.as_deref() == Some("mode") || o.id == "mode"))
         {
             let modes = opt
-                .options
-                .iter()
+                .select_options()
                 .map(|c| ModeInfo {
                     id: c.value.clone(),
                     name: c.name.clone(),
@@ -238,8 +238,10 @@ impl SessionNewResult {
                 .collect();
             return (
                 opt.current_value
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string()),
+                    .as_ref()
+                    .and_then(ConfigOptionValue::as_str)
+                    .unwrap_or("default")
+                    .to_string(),
                 modes,
             );
         }
@@ -259,18 +261,24 @@ impl SessionNewResult {
         if let Some(opt) = self
             .config_options
             .iter()
-            .find(|o| o.category.as_deref() == Some("model") || o.id == "model")
+            .find(|o| !o.is_boolean() && (o.category.as_deref() == Some("model") || o.id == "model"))
         {
             let models = opt
-                .options
-                .iter()
+                .select_options()
                 .map(|c| ModelInfo {
                     model_id: c.value.clone(),
                     name: c.name.clone(),
                     description: c.description.clone(),
                 })
                 .collect();
-            return (opt.current_value.clone().unwrap_or_default(), models);
+            return (
+                opt.current_value
+                    .as_ref()
+                    .and_then(ConfigOptionValue::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                models,
+            );
         }
         (String::new(), Vec::new())
     }
@@ -312,25 +320,225 @@ pub struct ModeInfo {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionConfigOption {
-    pub id: String,
-    #[serde(default)]
-    pub category: Option<String>,
-    #[serde(default)]
-    pub current_value: Option<String>,
-    #[serde(default)]
-    pub options: Vec<ConfigOptionChoice>,
+/// Discriminator for `SessionConfigOption.type` in the ACP wire protocol.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConfigOptionType {
+    Select,
+    Boolean,
+    /// Any other (or missing/non-string) `type` value; treated as a select-like option.
+    #[default]
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ConfigOptionType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            Some("select") => Self::Select,
+            Some("boolean") => Self::Boolean,
+            _ => Self::Other,
+        })
+    }
+}
+
+/// `currentValue` of a session config option: a string for `select`, a bool for `boolean`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigOptionValue {
+    String(String),
+    Bool(bool),
+}
+
+fn deserialize_opt_config_option_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ConfigOptionValue>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::String(s) => Some(ConfigOptionValue::String(s)),
+        Value::Bool(b) => Some(ConfigOptionValue::Bool(b)),
+        Value::Number(n) => Some(ConfigOptionValue::String(n.to_string())),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    })
+}
+
+fn deserialize_tolerant_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::String(s) => s,
+        _ => String::new(),
+    })
+}
+
+fn deserialize_tolerant_opt_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value {
+        Value::String(s) => Some(s),
+        _ => None,
+    })
+}
+
+impl ConfigOptionValue {
+    /// Borrow the value as a string, if it is one.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            ConfigOptionValue::String(s) => Some(s),
+            ConfigOptionValue::Bool(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConfigOptionChoice {
-    pub value: String,
+pub struct SessionConfigOption {
+    pub id: String,
+    #[cfg(test)]
+    #[serde(default, deserialize_with = "deserialize_tolerant_string")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
+    pub category: Option<String>,
+    #[cfg(test)]
+    #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
     pub description: Option<String>,
+    #[serde(rename = "type", default)]
+    pub option_type: ConfigOptionType,
+    #[serde(default, deserialize_with = "deserialize_opt_config_option_value")]
+    pub current_value: Option<ConfigOptionValue>,
+    #[serde(default, deserialize_with = "deserialize_config_option_entries")]
+    pub options: Vec<SessionConfigOptionEntry>,
+}
+
+impl SessionConfigOption {
+    /// Flat iteration over select options, flattening `SessionConfigSelectGroup`s.
+    pub fn select_options(&self) -> impl Iterator<Item = &SessionConfigSelectOption> {
+        self.options.iter().flat_map(|entry| match entry {
+            SessionConfigOptionEntry::Option(opt) => std::slice::from_ref(opt).iter(),
+            SessionConfigOptionEntry::Group(group) => group.options.iter(),
+        })
+    }
+
+    /// Whether this option is a boolean toggle.
+    pub fn is_boolean(&self) -> bool {
+        self.option_type == ConfigOptionType::Boolean
+    }
+}
+
+/// A single selectable value of a `select`-type config option.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfigSelectOption {
+    pub value: String,
+    #[serde(default, deserialize_with = "deserialize_tolerant_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
+    pub description: Option<String>,
+}
+
+/// A named group of select options (`SessionConfigSelectGroup` in the ACP spec).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfigSelectGroup {
+    #[cfg(test)]
+    #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
+    pub group: Option<String>,
+    #[cfg(test)]
+    #[serde(default, deserialize_with = "deserialize_tolerant_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_select_options")]
+    pub options: Vec<SessionConfigSelectOption>,
+}
+
+fn parse_tolerant_vec<T: DeserializeOwned>(value: Value, context: &str) -> Vec<T> {
+    match value {
+        Value::Array(items) => {
+            let total = items.len();
+            let parsed: Vec<T> = items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value::<T>(item).ok())
+                .collect();
+            let dropped = total - parsed.len();
+            if dropped > 0 {
+                tracing::debug!(
+                    "ACP {}: dropped {} malformed config option(s)",
+                    context,
+                    dropped
+                );
+            }
+            parsed
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn deserialize_select_options<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SessionConfigSelectOption>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_tolerant_vec(value, "session config select options"))
+}
+
+impl SessionConfigSelectGroup {
+    /// Group label for UI rendering; falls back to the `group` field when `name` is empty.
+    #[cfg(test)]
+    pub fn display_name(&self) -> Option<&str> {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return Some(name);
+        }
+        self.group.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+}
+
+/// One element of `SessionConfigOption.options`: either a flat option or a group.
+#[derive(Debug, Clone)]
+pub enum SessionConfigOptionEntry {
+    Option(SessionConfigSelectOption),
+    Group(SessionConfigSelectGroup),
+}
+
+impl<'de> Deserialize<'de> for SessionConfigOptionEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Some(map) = value.as_object() else {
+            return Err(serde::de::Error::custom(
+                "session config option entry must be an object",
+            ));
+        };
+        let looks_like_group = match map.get("options") {
+            Some(Value::Array(_)) => true,
+            Some(_) => map.contains_key("group") && !map.contains_key("value"),
+            None => false,
+        };
+        if looks_like_group {
+            return SessionConfigSelectGroup::deserialize(&value)
+                .map(SessionConfigOptionEntry::Group)
+                .map_err(serde::de::Error::custom);
+        }
+        SessionConfigSelectOption::deserialize(&value)
+            .map(SessionConfigOptionEntry::Option)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn deserialize_config_option_entries<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SessionConfigOptionEntry>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_tolerant_vec(value, "session config options"))
+}
+
+fn deserialize_config_options<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SessionConfigOption>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_tolerant_vec(value, "session config options"))
+}
+
+/// Tolerant parse of a `configOptions` array: broken elements are skipped.
+pub(crate) fn parse_config_options(value: &Value, context: &str) -> Vec<SessionConfigOption> {
+    parse_tolerant_vec(value.clone(), context)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -592,9 +800,7 @@ impl SessionUpdate {
             "config_option_update" => {
                 let opts = update
                     .get("configOptions")
-                    .and_then(|v| {
-                        serde_json::from_value::<Vec<SessionConfigOption>>(v.clone()).ok()
-                    })
+                    .map(|v| parse_config_options(v, "config_option_update"))
                     .unwrap_or_default();
                 SessionUpdate::ConfigOptionUpdate(opts)
             }

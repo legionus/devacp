@@ -645,3 +645,302 @@ fn json_rpc_error_formats_sanitized_bounded_data_and_detects_acp_codes() {
     });
     assert!(!is_resource_not_found_error(&not_found_other));
 }
+
+#[test]
+fn parses_flat_grouped_and_boolean_session_config_options() {
+    let sess_json = r#"{
+        "sessionId": "s1",
+        "configOptions": [
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "build",
+                "options": [
+                    {"value": "build", "name": "Build"},
+                    {"value": "plan", "name": "Plan", "description": "Planning"}
+                ]
+            },
+            {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-sonnet",
+                "options": [
+                    {"group": "anthropic", "name": "Anthropic", "options": [
+                        {"value": "claude-haiku", "name": "Haiku", "description": "Fast model"},
+                        {"value": "claude-sonnet", "name": "Sonnet", "description": null}
+                    ]},
+                    {"group": "openai", "name": "OpenAI", "options": [
+                        {"value": "gpt-5", "name": "GPT-5"}
+                    ]}
+                ]
+            },
+            {
+                "id": "thinking",
+                "name": "Thinking level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                    {"group": "reasoning", "name": "Reasoning", "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High"}
+                    ]},
+                    {"group": "off", "name": "Off", "options": [
+                        {"value": "none", "name": "None"}
+                    ]}
+                ]
+            },
+            {
+                "id": "autoApprove",
+                "name": "Auto-approve edits",
+                "category": "behavior",
+                "type": "boolean",
+                "currentValue": true
+            },
+            {
+                "id": "legacy",
+                "name": "Legacy option",
+                "type": "weird-type",
+                "currentValue": 42,
+                "options": [null, {"value": "ok", "name": "Ok"}]
+            }
+        ]
+    }"#;
+    let sess: SessionNewResult = serde_json::from_str(sess_json).unwrap();
+    assert_eq!(sess.config_options.len(), 5);
+
+    let mode = &sess.config_options[0];
+    assert_eq!(mode.name, "Mode");
+    assert!(!mode.is_boolean());
+    assert_eq!(
+        mode.current_value.as_ref().and_then(ConfigOptionValue::as_str),
+        Some("build")
+    );
+    assert_eq!(mode.select_options().next().and_then(|o| o.description.as_deref()), None);
+    assert_eq!(
+        mode.select_options()
+            .nth(1)
+            .and_then(|o| o.description.as_deref()),
+        Some("Planning")
+    );
+    assert_eq!(mode.select_options().count(), 2);
+
+    let (resolved_mode, resolved_modes) = sess.resolved_modes();
+    assert_eq!(resolved_mode, "build");
+    assert_eq!(
+        resolved_modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["build", "plan"]
+    );
+
+    let model = &sess.config_options[1];
+    assert!(!model.is_boolean());
+    let (resolved_model, resolved_models) = sess.resolved_models();
+    assert_eq!(resolved_model, "claude-sonnet");
+    assert_eq!(
+        resolved_models
+            .iter()
+            .map(|m| (m.model_id.as_str(), m.description.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("claude-haiku", Some("Fast model")),
+            ("claude-sonnet", None),
+            ("gpt-5", None),
+        ]
+    );
+
+    let thinking = &sess.config_options[2];
+    assert!(!thinking.is_boolean());
+    let groups: Vec<Option<&str>> = thinking
+        .options
+        .iter()
+        .map(|entry| match entry {
+            SessionConfigOptionEntry::Group(g) => g.display_name(),
+            SessionConfigOptionEntry::Option(_) => None,
+        })
+        .collect();
+    assert_eq!(groups, vec![Some("Reasoning"), Some("Off")]);
+    let flat: Vec<&str> = thinking
+        .select_options()
+        .map(|o| o.value.as_str())
+        .collect();
+    assert_eq!(flat, vec!["low", "high", "none"]);
+
+    let boolean = &sess.config_options[3];
+    assert!(boolean.is_boolean());
+    assert!(boolean.options.is_empty());
+    assert_eq!(
+        boolean.current_value,
+        Some(ConfigOptionValue::Bool(true))
+    );
+    assert_eq!(boolean.current_value.as_ref().and_then(ConfigOptionValue::as_str), None);
+
+    let legacy = &sess.config_options[4];
+    assert!(!legacy.is_boolean());
+    assert_eq!(
+        legacy.current_value.as_ref().and_then(ConfigOptionValue::as_str),
+        Some("42")
+    );
+    assert_eq!(legacy.select_options().count(), 1);
+    assert_eq!(legacy.description, None);
+}
+
+#[test]
+fn tolerates_null_and_non_scalar_config_option_fields() {
+    let json = r#"{
+        "sessionId": "s1",
+        "configOptions": [
+            {
+                "id": "opt-null-type",
+                "name": null,
+                "description": 123,
+                "category": 99,
+                "type": null,
+                "currentValue": null,
+                "options": [
+                    {"group": 123, "name": null, "options": [{"value": "v", "name": null}]}
+                ]
+            },
+            {
+                "id": "opt-num-type",
+                "type": 123,
+                "currentValue": {"nested": 1}
+            },
+            {
+                "id": "opt-arr-val",
+                "currentValue": [1, 2]
+            },
+            {
+                "id": "opt-num-val",
+                "currentValue": 42
+            }
+        ]
+    }"#;
+    let sess: SessionNewResult = serde_json::from_str(json).unwrap();
+    assert_eq!(sess.config_options.len(), 4);
+
+    let opt0 = &sess.config_options[0];
+    assert_eq!(opt0.id, "opt-null-type");
+    assert_eq!(opt0.name, "");
+    assert_eq!(opt0.description, None);
+    assert_eq!(opt0.category, None);
+    assert_eq!(opt0.option_type, ConfigOptionType::Other);
+    assert_eq!(opt0.current_value, None);
+    assert_eq!(opt0.options.len(), 1);
+    match &opt0.options[0] {
+        SessionConfigOptionEntry::Group(g) => {
+            assert_eq!(g.group, None);
+            assert_eq!(g.name, "");
+            assert_eq!(g.options.len(), 1);
+            assert_eq!(g.options[0].value, "v");
+            assert_eq!(g.options[0].name, "");
+        }
+        other => panic!("Expected group, got: {other:?}"),
+    }
+
+    let opt1 = &sess.config_options[1];
+    assert_eq!(opt1.option_type, ConfigOptionType::Other);
+    assert_eq!(opt1.current_value, None);
+
+    let opt2 = &sess.config_options[2];
+    assert_eq!(opt2.current_value, None);
+
+    let opt3 = &sess.config_options[3];
+    assert_eq!(
+        opt3.current_value.as_ref().and_then(ConfigOptionValue::as_str),
+        Some("42")
+    );
+}
+
+#[test]
+fn tolerates_broken_config_options_in_session_new_and_updates() {
+    let sess_json = r#"{
+        "sessionId": "s1",
+        "configOptions": [
+            {"id": "mode", "category": "mode", "type": "boolean", "currentValue": true},
+            {"id": "bool_model", "category": "model", "type": "boolean", "currentValue": false},
+            {"id": "mode", "category": "mode", "currentValue": "build",
+             "options": [{"value": "build", "name": "Build"}]},
+            {},
+            {"category": "model", "currentValue": "m1"},
+            "not-an-object",
+            null,
+            {"id": 5}
+        ]
+    }"#;
+    let sess: SessionNewResult = serde_json::from_str(sess_json).unwrap();
+    assert_eq!(sess.config_options.len(), 3);
+    assert_eq!(sess.config_options[2].id, "mode");
+    assert!(!sess.config_options[2].is_boolean());
+
+    let (resolved_mode, resolved_modes) = sess.resolved_modes();
+    assert_eq!(resolved_mode, "build");
+    assert_eq!(resolved_modes.len(), 1);
+    assert_eq!(resolved_modes[0].id, "build");
+
+    let (resolved_model, resolved_models) = sess.resolved_models();
+    assert_eq!(resolved_model, "");
+    assert!(resolved_models.is_empty());
+
+    let update = serde_json::json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            {"id": "model", "category": "model", "type": "select", "currentValue": "m1",
+             "options": [{"group": "g", "name": "G", "options": [{"value": "m1", "name": "M1"}]}]},
+            "not-an-object",
+            42
+        ]
+    });
+    match SessionUpdate::parse(&update) {
+        SessionUpdate::ConfigOptionUpdate(opts) => {
+            assert_eq!(opts.len(), 1);
+            assert_eq!(opts[0].id, "model");
+            assert_eq!(opts[0].select_options().count(), 1);
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    let bad_update = serde_json::json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": "not-an-array"
+    });
+    match SessionUpdate::parse(&bad_update) {
+        SessionUpdate::ConfigOptionUpdate(opts) => assert!(opts.is_empty()),
+        other => panic!("Unexpected update: {other:?}"),
+    }
+}
+
+#[test]
+fn keeps_flat_options_with_group_field_and_groups_with_broken_options() {
+    let json = r#"{
+        "sessionId": "s1",
+        "configOptions": [
+            {
+                "id": "thinking",
+                "options": [
+                    {"group": "reasoning", "name": "Reasoning", "options": [{"value": "low", "name": "Low"}]},
+                    {"group": "broken", "options": "not-an-array"},
+                    {"value": "flat", "name": "Flat", "group": "accidental"},
+                    {"group": "solo", "name": "Flat without value"},
+                    {"name": "No value"},
+                    {}
+                ]
+            }
+        ]
+    }"#;
+    let sess: SessionNewResult = serde_json::from_str(json).unwrap();
+    let opt = &sess.config_options[0];
+    assert_eq!(opt.options.len(), 3);
+    assert!(matches!(opt.options[0], SessionConfigOptionEntry::Group(_)));
+    assert!(matches!(opt.options[1], SessionConfigOptionEntry::Group(_)));
+    assert!(matches!(opt.options[2], SessionConfigOptionEntry::Option(_)));
+
+    let values: Vec<&str> = opt
+        .select_options()
+        .map(|o| o.value.as_str())
+        .collect();
+    assert_eq!(values, ["low", "flat"]);
+}

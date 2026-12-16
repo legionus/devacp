@@ -1537,8 +1537,13 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::ConfigOptionUpdate(vec![
         SessionConfigOption {
             id: "model".into(),
+            name: String::new(),
             category: Some("model".into()),
-            current_value: Some("model-a".into()),
+            description: None,
+            option_type: crate::acp::protocol::ConfigOptionType::Select,
+            current_value: Some(crate::acp::protocol::ConfigOptionValue::String(
+                "model-a".into(),
+            )),
             options: vec![],
         },
     ]));
@@ -1547,8 +1552,13 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::ConfigOptionUpdate(vec![
         SessionConfigOption {
             id: "model".into(),
+            name: String::new(),
             category: Some("model".into()),
-            current_value: Some("model-b".into()),
+            description: None,
+            option_type: crate::acp::protocol::ConfigOptionType::Select,
+            current_value: Some(crate::acp::protocol::ConfigOptionValue::String(
+                "model-b".into(),
+            )),
             options: vec![],
         },
     ]));

@@ -13,9 +13,9 @@ pub(crate) use tool_calls::{
 };
 
 use crate::acp::protocol::{
-    AcpDiffContent, AgentInfo, AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo,
-    PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult,
-    SessionPromptResult, SessionUpdate, ToolCallLocation,
+    AcpDiffContent, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue, InitializeResult,
+    ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption,
+    SessionNewResult, SessionPromptResult, SessionUpdate, ToolCallLocation,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -1964,13 +1964,16 @@ impl AppState {
             SessionUpdate::ConfigOptionUpdate(opts) => {
                 self.config_options = opts;
                 for opt in &self.config_options {
+                    if opt.is_boolean() {
+                        continue;
+                    }
                     if opt.id == "mode"
-                        && let Some(v) = &opt.current_value
+                        && let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str)
                     {
                         self.current_mode = sanitize_single_line(v);
                     }
                     if opt.id == "model"
-                        && let Some(v) = &opt.current_value
+                        && let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str)
                     {
                         let clean = sanitize_single_line(v);
                         if !self.current_model.is_empty()

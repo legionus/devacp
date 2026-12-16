@@ -167,3 +167,70 @@ async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
 
     client.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_load_tolerates_grouped_boolean_and_broken_config_options() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-session-load.sh",
+        concat!(
+            "IFS= read -r _req\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"configOptions\":[",
+            "{\"id\":\"model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m2\",",
+            "\"options\":[{\"group\":\"p1\",\"name\":\"Provider 1\",\"options\":[{\"value\":\"m1\",\"name\":\"Model 1\"},{\"value\":\"m2\",\"name\":\"Model 2\"}]}]},",
+            "{\"id\":\"autoApprove\",\"category\":\"behavior\",\"type\":\"boolean\",\"currentValue\":true},",
+            "\"not-an-object\",null,{\"id\":5}",
+            "]}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let sess = client
+        .session_load("sess-1".to_string(), &repo, vec![])
+        .await
+        .unwrap();
+    assert_eq!(sess.session_id, "sess-1");
+    assert_eq!(sess.config_options.len(), 2);
+    assert!(!sess.config_options[0].is_boolean());
+    assert!(sess.config_options[1].is_boolean());
+    let (current_model, models) = sess.resolved_models();
+    assert_eq!(current_model, "m2");
+    assert_eq!(
+        models.iter().map(|m| m.model_id.as_str()).collect::<Vec<_>>(),
+        vec!["m1", "m2"]
+    );
+    client.shutdown().await;
+
+    let bad_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-session-load-bad-opts.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sessionId\":\"sess-2\",\"configOptions\":\"not-an-array\"}}'\nIFS= read -r _hold || true\n",
+    );
+    let bad_spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![bad_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+    let (bad_client, _rx) = AcpClient::spawn_spec(&bad_spec).unwrap();
+    let bad_sess = bad_client
+        .session_load("sess-old".to_string(), &repo, vec![])
+        .await
+        .unwrap();
+    assert_eq!(bad_sess.session_id, "sess-2");
+    assert!(bad_sess.config_options.is_empty());
+    bad_client.shutdown().await;
+}
