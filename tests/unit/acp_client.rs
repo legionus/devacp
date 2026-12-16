@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
+use std::collections::HashMap;
 
 #[cfg(unix)]
 fn write_mock_acp_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
@@ -31,14 +32,14 @@ async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() 
     let msg = err.to_string();
     assert!(msg.contains("Unsupported ACP protocol version 2"), "got: {msg}");
 
-    let status = client.child.lock().await.try_wait().unwrap();
-    assert!(status.is_some(), "expected agent process to be shut down");
+    let exited = client.try_wait_exited().await.unwrap();
+    assert!(exited, "expected agent process to be shut down");
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
-    use crate::acp::protocol::is_auth_required_error;
+    use crate::acp::protocol::{JsonRpcError, is_auth_required_error};
 
     let tmp = tempfile::tempdir().unwrap();
     let script = write_mock_acp_script(
