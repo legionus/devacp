@@ -248,6 +248,7 @@ pub(crate) async fn run_pending_chat_action(
                                     update,
                                     SessionUpdate::UsageUpdate { .. }
                                         | SessionUpdate::AvailableCommandsUpdate(_)
+                                        | SessionUpdate::SessionInfoUpdate { .. }
                                         | SessionUpdate::CurrentModeUpdate { .. }
                                         | SessionUpdate::ConfigOptionUpdate(_)
                                 )

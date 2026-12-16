@@ -556,12 +556,21 @@ pub struct SetSessionConfigOptionResult {
     pub config_options: Vec<SessionConfigOption>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableCommandInput {
+    #[serde(default)]
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableCommand {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub input: Option<AvailableCommandInput>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -640,12 +649,69 @@ pub struct TurnOutcome {
     pub usage: Option<PromptUsage>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanPriority {
+    High,
+    Medium,
+    Low,
+}
+
+impl PlanPriority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "med",
+            Self::Low => "low",
+        }
+    }
+}
+
+fn deserialize_opt_plan_priority<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PlanPriority>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .and_then(|raw| match raw.to_ascii_lowercase().as_str() {
+            "high" => Some(PlanPriority::High),
+            "medium" | "med" => Some(PlanPriority::Medium),
+            "low" => Some(PlanPriority::Low),
+            _ => None,
+        }))
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanEntry {
     pub content: String,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_plan_priority")]
+    pub priority: Option<PlanPriority>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageCost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+impl UsageCost {
+    pub fn format_compact(&self) -> String {
+        let cur = crate::sanitize::sanitize_single_line(&self.currency);
+        let cur_trim = cur.trim();
+        let formatted_amount = if self.amount > 0.0 && self.amount < 0.01 {
+            format!("{:.4}", self.amount)
+        } else {
+            format!("{:.2}", self.amount)
+        };
+        if cur_trim.eq_ignore_ascii_case("USD") || cur_trim == "$" || cur_trim.is_empty() {
+            format!("${formatted_amount}")
+        } else {
+            format!("{formatted_amount} {cur_trim}")
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -673,8 +739,9 @@ pub enum SessionUpdate {
         status: Option<String>,
         raw_input: Option<Value>,
         raw_output: Option<Value>,
+        text_content: Option<String>,
         locations: Vec<ToolCallLocation>,
-        diff_content: Option<AcpDiffContent>,
+        diffs: Vec<AcpDiffContent>,
         mime_types: Vec<String>,
     },
     ToolCallUpdate {
@@ -686,17 +753,20 @@ pub enum SessionUpdate {
         raw_output: Option<Value>,
         text_content: Option<String>,
         locations: Vec<ToolCallLocation>,
-        diff_content: Option<AcpDiffContent>,
+        diffs: Vec<AcpDiffContent>,
         mime_types: Vec<String>,
     },
     Plan(Vec<PlanEntry>),
     UsageUpdate {
         used: Option<u64>,
         size: Option<u64>,
+        cost: Option<UsageCost>,
     },
     AvailableCommandsUpdate(Vec<AvailableCommand>),
     SessionInfoUpdate {
-        title: Option<String>,
+        /// `None` = absent from payload, `Some(None)` = explicit `null`, `Some(Some(s))` = string value.
+        title: Option<Option<String>>,
+        updated_at: Option<String>,
     },
     CurrentModeUpdate {
         current_mode_id: String,

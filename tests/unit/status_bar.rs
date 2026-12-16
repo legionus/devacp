@@ -25,6 +25,7 @@ fn sample_ctx() -> StatusBarContext<'static> {
         checkpoint_count: 3,
         usage_used: 9_300,
         usage_size: 1_000_000,
+        usage_cost: Some("$0.04"),
         session_title: Some("Review"),
         show_thoughts: true,
     }
@@ -243,4 +244,22 @@ fn renders_used_tokens_even_when_context_size_is_unknown() {
         .map(|s| s.content.as_ref())
         .collect();
     assert_eq!(rendered, "ctx:9.3k|9.3k|||yes");
+}
+
+#[test]
+fn renders_cost_variable_and_conditional() {
+    let mut ctx = sample_ctx();
+    let fmt = ChatStatusBarFormat::parse("#{?cost,cost=#{cost},free}").unwrap();
+    let with_cost: String = fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(with_cost, "cost=$0.04");
+
+    ctx.usage_cost = None;
+    let without_cost: String = fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(without_cost, "free");
 }

@@ -71,7 +71,7 @@ fn matcher_prefix_tier_matches_commands_without_leading_slash() {
         name: "Big Pickle".into(),
         description: None,
     }];
-    let cmds = all_commands(&modes, &models);
+    let cmds = all_commands(&modes, &models, &[]);
     let mut matcher = SlashMatcher::new(cmds.clone());
 
     // Regression: the prefix tier compared `cmd.name` (with `/`) against the
@@ -106,7 +106,7 @@ fn all_commands_includes_agent_modes_and_models() {
         name: "GPT-4o".into(),
         description: None,
     }];
-    let cmds = all_commands(&modes, &models);
+    let cmds = all_commands(&modes, &models, &[]);
     assert!(cmds.iter().any(|c| c.name == "/mode plan"));
     assert!(cmds.iter().any(|c| c.name == "/model gpt-4o"));
     // Local commands still present.
@@ -127,7 +127,7 @@ fn matcher_prefix_tier_wins_and_fuzzy_ignores_arguments() {
         name: "Big Pickle".into(),
         description: None,
     }];
-    let cmds = all_commands(&modes, &models);
+    let cmds = all_commands(&modes, &models, &[]);
     let mut matcher = SlashMatcher::new(cmds.clone());
 
     // `/cl` must match only /clear — never the model via scattered letters.
@@ -160,4 +160,35 @@ fn visible_count_capped() {
         matches: (0..20).collect(),
     };
     assert_eq!(state.visible_count(), MAX_POPUP_ROWS);
+}
+
+#[test]
+fn all_commands_includes_agent_commands_hints_and_double_slash_collisions() {
+    use crate::acp::types::{AvailableCommand, AvailableCommandInput};
+
+    let agent_cmds = vec![
+        AvailableCommand {
+            name: "review".into(),
+            description: "Review changes".into(),
+            input: Some(AvailableCommandInput {
+                hint: "<target>".into(),
+            }),
+        },
+        AvailableCommand {
+            name: "help".into(),
+            description: "Agent help".into(),
+            input: None,
+        },
+    ];
+    let cmds = all_commands(&[], &[], &agent_cmds);
+    let review = cmds.iter().find(|c| c.name == "/review").unwrap();
+    assert!(review.is_agent);
+    assert_eq!(review.args_hint, "<target>");
+
+    // Collision with local `/help` gets exposed as `//help`.
+    let agent_help = cmds
+        .iter()
+        .find(|c| c.is_agent && c.description == "Agent help")
+        .unwrap();
+    assert_eq!(agent_help.name, "//help");
 }

@@ -47,6 +47,7 @@ characters) are rejected at config load time.
 | `#{ctx_used}` | Compact used token count (e.g. `9.3k`), empty if unknown | `status_bar_ctx` |
 | `#{ctx_size}` | Compact context window size (e.g. `1.0M`), empty if unknown | `status_bar_ctx` |
 | `#{ctx_pct}` | Context percentage (e.g. `0.9%`), empty if unknown | `status_bar_ctx` |
+| `#{cost}` | Cumulative session cost reported in `usage_update` (e.g. `$0.04`), empty if unavailable | `status_bar_ctx` |
 | `#{help}` | `<help_key>:help` (or `/help` if `help` is unbound) | `status_bar_help` |
 | `#{help_key}` | Primary key label for the `help` action (empty if unbound) | `status_bar_help` |
 | `#{cancel_key}` | Primary key label for `cancel` (falls back to `Esc`) | `status_running` |

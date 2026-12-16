@@ -132,10 +132,9 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
             let prev_title = app.session_title.clone();
             app.apply_session_update(update);
             if app.session_title != prev_title
-                && let Some(title) = &app.session_title
                 && let Some(log) = logger.as_mut()
             {
-                let _ = log.update_title(title);
+                let _ = log.update_title(app.session_title.as_deref().unwrap_or(""));
             }
         }
         AcpEvent::PermissionRequest { req, reply } => {

@@ -48,6 +48,7 @@ pub enum StatusVar {
     CtxUsed,
     CtxSize,
     CtxPct,
+    Cost,
     Help,
     HelpKey,
     CancelKey,
@@ -83,6 +84,7 @@ impl StatusVar {
             "ctx_used" => Ok(Self::CtxUsed),
             "ctx_size" => Ok(Self::CtxSize),
             "ctx_pct" => Ok(Self::CtxPct),
+            "cost" => Ok(Self::Cost),
             "help" => Ok(Self::Help),
             "help_key" => Ok(Self::HelpKey),
             "cancel_key" => Ok(Self::CancelKey),
@@ -263,6 +265,7 @@ pub struct StatusBarContext<'a> {
     pub checkpoint_count: usize,
     pub usage_used: u64,
     pub usage_size: u64,
+    pub usage_cost: Option<&'a str>,
     pub session_title: Option<&'a str>,
     pub show_thoughts: bool,
 }
@@ -796,6 +799,10 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                 (String::new(), Style::default())
             }
         }
+        StatusVar::Cost => (
+            ctx.usage_cost.unwrap_or("").to_string(),
+            fg_style(theme.status_bar_ctx.color()),
+        ),
         StatusVar::Help => eval_help_var(ctx.help_label, theme),
         StatusVar::HelpKey => eval_help_key_var(ctx.help_label, theme),
         StatusVar::CancelKey => (

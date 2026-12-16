@@ -1445,11 +1445,25 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         let agent_cmds: Vec<(String, String)> = app
             .available_commands
             .iter()
-            .take(10)
-            .map(|cmd| (format!("/{}", cmd.name), cmd.description.clone()))
+            .map(|cmd| {
+                let hint = cmd
+                    .input
+                    .as_ref()
+                    .map(|i| sanitize_single_line(&i.hint))
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty())
+                    .map(|h| format!(" [{h}]"))
+                    .unwrap_or_default();
+                let clean_name = sanitize_single_line(&cmd.name);
+                let bare = clean_name.trim().trim_start_matches('/');
+                (
+                    format!("/{bare}{hint}"),
+                    sanitize_single_line(&cmd.description),
+                )
+            })
             .collect();
         sections.push((
-            "Agent Slash Commands (forwarded to ACP agent):".to_string(),
+            "Agent Slash Commands (forwarded to ACP agent; use //<cmd> if shadowed):".to_string(),
             agent_cmds,
         ));
     }

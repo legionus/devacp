@@ -8,8 +8,8 @@ use crate::acp::types::{
     ModeInfo, ModelInfo, PermissionOption, PermissionOutcome, PermissionRequest,
     PermissionToolCall, PlanEntry, PromptCapabilities, PromptUsage, SessionCapabilities,
     SessionConfigOption, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
-    ToolCallLocation, TurnOutcome, deserialize_config_options, find_select_config_option,
-    parse_config_options, parse_json_u64,
+    ToolCallLocation, TurnOutcome, UsageCost, deserialize_config_options,
+    find_select_config_option, parse_config_options, parse_json_u64,
 };
 use crate::acp::wire::DecodedIncoming;
 use crate::mcp::tools::canonical_mcp_tool_name;
@@ -689,7 +689,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
         }
         "user_message_chunk" => SessionUpdate::UserMessageChunk,
         "tool_call" => {
-            let (_, diffs, mime_types) = extract_tool_content(update.get("content"));
+            let (text_content, diffs, mime_types) = extract_tool_content(update.get("content"));
             SessionUpdate::ToolCall {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
                 title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
@@ -697,8 +697,9 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
                 status: str_field(update, "status"),
                 raw_input: update.get("rawInput").cloned(),
                 raw_output: update.get("rawOutput").cloned(),
+                text_content,
                 locations: extract_tool_locations(update.get("locations")),
-                diff_content: diffs.into_iter().next(),
+                diffs,
                 mime_types,
             }
         }
@@ -714,7 +715,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
                 raw_output: update.get("rawOutput").cloned(),
                 text_content,
                 locations: extract_tool_locations(update.get("locations")),
-                diff_content: diffs.into_iter().next(),
+                diffs,
                 mime_types,
             }
         }
@@ -728,6 +729,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
         "usage_update" => SessionUpdate::UsageUpdate {
             used: update.get("used").and_then(parse_json_u64),
             size: update.get("size").and_then(parse_json_u64),
+            cost: parse_usage_cost(update.get("cost")),
         },
         "available_commands_update" => {
             let cmds = update
@@ -737,7 +739,13 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
             SessionUpdate::AvailableCommandsUpdate(cmds)
         }
         "session_info_update" => SessionUpdate::SessionInfoUpdate {
-            title: str_field(update, "title"),
+            title: match update.get("title") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::String(s)) => Some(Some(s.clone())),
+                Some(_) => None,
+            },
+            updated_at: str_field(update, "updatedAt"),
         },
         "current_mode_update" => SessionUpdate::CurrentModeUpdate {
             current_mode_id: str_field(update, "currentModeId").unwrap_or_default(),
@@ -781,12 +789,61 @@ fn resolve_tool_call_title(update: &Value) -> Option<String> {
 }
 
 fn extract_chunk_text(update: &Value) -> String {
-    update
-        .get("content")
-        .and_then(|c| c.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string()
+    let Some(content) = update.get("content") else {
+        return String::new();
+    };
+    if let Some(text) = content.get("text").and_then(Value::as_str) {
+        return text.to_string();
+    }
+    let clean_non_empty = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(crate::sanitize::sanitize_single_line)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    match content.get("type").and_then(Value::as_str) {
+        Some(ty @ ("image" | "audio")) => {
+            match clean_non_empty(content.get("mimeType")) {
+                Some(mime) => format!("[{ty}: {mime}]"),
+                None => format!("[{ty}]"),
+            }
+        }
+        Some("resource") => {
+            let detail = clean_non_empty(content.pointer("/resource/uri"))
+                .or_else(|| clean_non_empty(content.pointer("/resource/mimeType")))
+                .or_else(|| clean_non_empty(content.get("uri")));
+            match detail {
+                Some(d) => format!("[resource: {d}]"),
+                None => "[resource]".to_string(),
+            }
+        }
+        Some("resource_link") => {
+            let detail = clean_non_empty(content.get("name"))
+                .or_else(|| clean_non_empty(content.get("uri")))
+                .or_else(|| clean_non_empty(content.get("mimeType")));
+            match detail {
+                Some(d) => format!("[resource_link: {d}]"),
+                None => "[resource_link]".to_string(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn parse_usage_cost(raw: Option<&Value>) -> Option<UsageCost> {
+    let obj = raw?.as_object()?;
+    let amount = obj.get("amount").and_then(Value::as_f64)?;
+    if !amount.is_finite() || amount < 0.0 {
+        return None;
+    }
+    let currency = obj
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("USD")
+        .to_string();
+    Some(UsageCost { amount, currency })
 }
 
 fn extract_tool_locations(locations: Option<&Value>) -> Vec<ToolCallLocation> {
@@ -838,6 +895,18 @@ fn extract_tool_content(
                 new_text,
             });
             parts.push(format!("[diff: {path}]"));
+            continue;
+        }
+
+        if item_type == Some("terminal") {
+            let clean_id = str_field(item, "terminalId")
+                .map(|s| crate::sanitize::sanitize_single_line(&s))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            match clean_id {
+                Some(tid) => parts.push(format!("[terminal: {tid}]")),
+                None => parts.push("[terminal]".to_string()),
+            }
             continue;
         }
 

@@ -13,11 +13,12 @@ pub(crate) use tool_calls::{
 };
 
 use crate::acp::types::{
-    AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, ConfigOptionValue,
-    InitializeResult, ModeInfo, ModelInfo, PermissionOptionKind, PermissionOutcome,
-    PermissionRequest, PromptUsage, SessionConfigOption, SessionConfigOptionEntry,
-    SessionConfigSelectGroup, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
-    ToolCallLocation, TurnOutcome, find_select_config_option, select_config_option_id,
+    AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand,
+    AvailableCommandInput, ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo,
+    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanPriority, PromptUsage,
+    SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectGroup, SessionInitState,
+    SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, UsageCost,
+    find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -29,8 +30,9 @@ use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tool_display::{
-    McpToolEvent, ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
-    fingerprint_json_args, fingerprint_output_prefix, format_generic_json_summary,
+    DiffPreviewLine, McpToolEvent, ToolDisplay, ToolDisplayBody, build_lcs_edit_diff,
+    build_write_file_diff, fingerprint_json_args, fingerprint_output_prefix,
+    format_generic_json_summary,
 };
 use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
@@ -92,6 +94,13 @@ impl InputViewport {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanLine {
+    pub status: Option<String>,
+    pub priority: Option<PlanPriority>,
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum ChatItem {
     UserMessage {
@@ -122,7 +131,7 @@ pub enum ChatItem {
         location: Option<String>,
         mime_type: Option<String>,
     },
-    PlanBlock(Vec<String>),
+    PlanBlock(Vec<PlanLine>),
     SystemNotice(String),
 }
 
@@ -247,7 +256,23 @@ impl ChatItem {
                 }
                 Some(out)
             }
-            Self::PlanBlock(entries) => Some(entries.join("\n")),
+            Self::PlanBlock(entries) => Some(
+                entries
+                    .iter()
+                    .map(|e| {
+                        let mark = match e.status.as_deref() {
+                            Some("completed") => "[x]",
+                            Some("in_progress") => "[~]",
+                            _ => "[ ]",
+                        };
+                        match e.priority {
+                            Some(p) => format!("{mark} [{}] {}", p.label(), e.text),
+                            None => format!("{mark} {}", e.text),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             Self::SystemNotice(_) => None,
         }
     }
@@ -503,6 +528,7 @@ pub struct AppState {
     pub available_commands: Vec<AvailableCommand>,
     pub usage_used: u64,
     pub usage_size: u64,
+    pub usage_cost: Option<UsageCost>,
     pub turn_received_usage_update: bool,
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
@@ -801,6 +827,7 @@ impl AppState {
             available_commands: Vec::new(),
             usage_used: 0,
             usage_size: 0,
+            usage_cost: None,
             turn_received_usage_update: false,
             mcp_mode: sanitize_single_line(&mcp_mode),
             mcp_call_count: None,
@@ -847,7 +874,7 @@ impl AppState {
             pending_acp_permissions: VecDeque::new(),
             help_scroll: HelpScroll::default(),
             should_quit: false,
-            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
+            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[], &[])),
             slash_popup: None,
             file_matcher: FileMatcher::new(),
             file_popup: None,
@@ -901,14 +928,7 @@ impl AppState {
         self.current_model = meta.current_model;
         self.available_models = meta.available_models;
         self.config_options = sanitize_config_options(sess.config_options.clone());
-        self.available_commands = sess
-            .available_commands
-            .iter()
-            .map(|c| AvailableCommand {
-                name: sanitize_single_line(&c.name),
-                description: sanitize_single_line(&c.description),
-            })
-            .collect();
+        self.available_commands = sanitize_available_commands(sess.available_commands.clone());
         self.reset_usage();
         self.rebuild_slash_matcher();
     }
@@ -1023,6 +1043,7 @@ impl AppState {
         self.cancel_acp_permissions();
         self.session_id.clear();
         self.available_commands.clear();
+        self.rebuild_slash_matcher();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
         self.pending_sandbox_notice = None;
@@ -1144,6 +1165,7 @@ impl AppState {
     pub fn reset_usage(&mut self) {
         self.usage_used = 0;
         self.usage_size = 0;
+        self.usage_cost = None;
         self.turn_received_usage_update = false;
     }
 
@@ -1203,9 +1225,13 @@ impl AppState {
         self.tool_call_hashes.clear();
     }
 
-    /// Rebuild the slash-command matcher after the agent's modes/models change.
+    /// Rebuild the slash-command matcher after the agent's modes/models/commands change.
     pub fn rebuild_slash_matcher(&mut self) {
-        let cmds = slash_complete::all_commands(&self.available_modes, &self.available_models);
+        let cmds = slash_complete::all_commands(
+            &self.available_modes,
+            &self.available_models,
+            &self.available_commands,
+        );
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
         if self.slash_popup.is_some() {
@@ -1826,6 +1852,14 @@ impl AppState {
 
     pub fn handle_slash_or_prompt(&mut self, raw: &str) -> LocalCommandOutcome {
         let trimmed = raw.trim();
+        if let Some(after_double) = trimmed.strip_prefix("//")
+            && after_double
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace() && c != '/')
+        {
+            return LocalCommandOutcome::ForwardToAgent(format!("/{after_double}"));
+        }
         if !trimmed.starts_with('/') {
             return LocalCommandOutcome::ForwardToAgent(raw.to_string());
         }
@@ -2160,41 +2194,23 @@ impl AppState {
                 status,
                 raw_input,
                 raw_output,
+                text_content,
                 locations,
-                diff_content,
+                diffs,
                 mime_types,
             } => {
-                let status_str = sanitize_single_line(status.as_deref().unwrap_or("pending"));
-                let clean_title = sanitize_single_line(&title);
-                let args_hash = raw_input.as_ref().map(fingerprint_json_args);
-                let input_preview = raw_input
-                    .as_ref()
-                    .map(|v| compact_json_preview_bounded(v, 1024, false));
-                let output_preview = raw_output
-                    .as_ref()
-                    .map(|v| compact_json_preview_bounded(v, 4096, true));
-                let output_hash = output_preview.as_deref().map(fingerprint_output_prefix);
-                let location = format_first_location(&locations);
-                let mime_type = first_clean_mime(&mime_types);
-                let acp_display = diff_content
-                    .as_ref()
-                    .map(|d| Box::new(build_acp_diff_display(Some(&clean_title), d)));
-                if self.upsert_tool_call(ToolCallIncoming {
+                self.apply_acp_tool_event(AcpToolUpdatePayload {
                     id: tool_call_id,
-                    title: Some(clean_title),
-                    kind: kind.as_deref().map(sanitize_single_line),
-                    status: Some(status_str),
-                    input_preview,
-                    output_preview,
-                    args_hash,
-                    output_hash,
-                    acp_display,
-                    location,
-                    mime_type,
-                }) && !self.auto_scroll
-                {
-                    self.has_unseen_output = true;
-                }
+                    title: Some(title),
+                    kind,
+                    status: Some(status.unwrap_or_else(|| "pending".to_string())),
+                    raw_input,
+                    raw_output,
+                    text_content,
+                    locations,
+                    diffs,
+                    mime_types,
+                });
             }
             SessionUpdate::ToolCallUpdate {
                 tool_call_id,
@@ -2205,63 +2221,54 @@ impl AppState {
                 raw_output,
                 text_content,
                 locations,
-                diff_content,
+                diffs,
                 mime_types,
             } => {
-                let clean_title = title.as_deref().map(sanitize_single_line);
-                let args_hash = raw_input.as_ref().map(fingerprint_json_args);
-                let input_preview = raw_input
-                    .as_ref()
-                    .map(|v| compact_json_preview_bounded(v, 1024, false));
-                let output_preview = text_content
-                    .map(|t| truncate_chars(&sanitize_terminal_text(&t), 4096))
-                    .or_else(|| {
-                        raw_output
-                            .as_ref()
-                            .map(|v| compact_json_preview_bounded(v, 4096, true))
-                    });
-                let output_hash = output_preview.as_deref().map(fingerprint_output_prefix);
-                let location = format_first_location(&locations);
-                let mime_type = first_clean_mime(&mime_types);
-                let acp_display = diff_content
-                    .as_ref()
-                    .map(|d| Box::new(build_acp_diff_display(clean_title.as_deref(), d)));
-                if self.upsert_tool_call(ToolCallIncoming {
+                self.apply_acp_tool_event(AcpToolUpdatePayload {
                     id: tool_call_id,
-                    title: clean_title,
-                    kind: kind.as_deref().map(sanitize_single_line),
-                    status: status.as_deref().map(sanitize_single_line),
-                    input_preview,
-                    output_preview,
-                    args_hash,
-                    output_hash,
-                    acp_display,
-                    location,
-                    mime_type,
-                }) && !self.auto_scroll
-                {
-                    self.has_unseen_output = true;
-                }
+                    title,
+                    kind,
+                    status,
+                    raw_input,
+                    raw_output,
+                    text_content,
+                    locations,
+                    diffs,
+                    mime_types,
+                });
             }
             SessionUpdate::Plan(entries) => {
-                let lines = entries
+                let lines: Vec<PlanLine> = entries
                     .into_iter()
-                    .map(|e| {
-                        let mark = match e.status.as_deref() {
-                            Some("completed") => "[x]",
-                            Some("in_progress") => "[~]",
-                            _ => "[ ]",
-                        };
-                        format!("{mark} {}", sanitize_single_line(&e.content))
+                    .map(|e| PlanLine {
+                        status: e.status.as_deref().map(sanitize_single_line),
+                        priority: e.priority,
+                        text: sanitize_single_line(&e.content),
                     })
                     .collect();
                 if !self.auto_scroll {
                     self.has_unseen_output = true;
                 }
-                self.items.push(ChatItem::PlanBlock(lines));
+                let mut existing_idx = None;
+                for idx in (0..self.items.len()).rev() {
+                    match &self.items[idx] {
+                        ChatItem::UserMessage { .. } => break,
+                        ChatItem::PlanBlock(_) => {
+                            existing_idx = Some(idx);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(idx) = existing_idx {
+                    self.items[idx] = ChatItem::PlanBlock(lines);
+                    self.transcript_cache.invalidate_item(idx);
+                } else {
+                    self.items.push(ChatItem::PlanBlock(lines));
+                }
             }
-            SessionUpdate::UsageUpdate { used, size } => {
-                if used.is_some() || size.is_some() {
+            SessionUpdate::UsageUpdate { used, size, cost } => {
+                if used.is_some() || size.is_some() || cost.is_some() {
                     self.turn_received_usage_update = true;
                 }
                 if let Some(u) = used {
@@ -2272,22 +2279,37 @@ impl AppState {
                 {
                     self.usage_size = s;
                 }
+                if let Some(c) = cost
+                    && c.amount.is_finite()
+                    && c.amount >= 0.0
+                {
+                    self.usage_cost = Some(UsageCost {
+                        amount: c.amount,
+                        currency: sanitize_single_line(&c.currency),
+                    });
+                }
             }
             SessionUpdate::AvailableCommandsUpdate(cmds) => {
-                self.available_commands = cmds
-                    .into_iter()
-                    .map(|c| AvailableCommand {
-                        name: sanitize_single_line(&c.name),
-                        description: sanitize_single_line(&c.description),
-                    })
-                    .collect();
+                self.available_commands = sanitize_available_commands(cmds);
+                self.rebuild_slash_matcher();
             }
-            SessionUpdate::SessionInfoUpdate { title } => {
-                if let Some(t) = title {
-                    let clean = sanitize_single_line(&t);
-                    if !clean.is_empty() {
-                        self.session_title = Some(clean);
+            SessionUpdate::SessionInfoUpdate { title, updated_at } => {
+                if let Some(ts) = updated_at
+                    .as_deref()
+                    .map(sanitize_single_line)
+                    .filter(|s| !s.is_empty())
+                {
+                    tracing::debug!("ACP session_info_update updatedAt: {ts}");
+                }
+                match title {
+                    Some(None) => {
+                        self.session_title = None;
                     }
+                    Some(Some(t)) => {
+                        let clean = sanitize_single_line(&t);
+                        self.session_title = (!clean.is_empty()).then_some(clean);
+                    }
+                    None => {}
                 }
             }
             SessionUpdate::CurrentModeUpdate { current_mode_id } => {
@@ -2409,48 +2431,187 @@ impl AppState {
 }
 
 
-fn format_first_location(locations: &[ToolCallLocation]) -> Option<String> {
-    let loc = locations.first()?;
-    let path = sanitize_single_line(&loc.path);
-    if path.is_empty() {
+fn sanitize_available_commands(cmds: Vec<AvailableCommand>) -> Vec<AvailableCommand> {
+    cmds.into_iter()
+        .map(|c| AvailableCommand {
+            name: sanitize_single_line(&c.name),
+            description: sanitize_single_line(&c.description),
+            input: c.input.map(|inp| AvailableCommandInput {
+                hint: sanitize_single_line(&inp.hint),
+            }),
+        })
+        .collect()
+}
+
+struct AcpToolUpdatePayload {
+    id: String,
+    title: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    raw_input: Option<Value>,
+    raw_output: Option<Value>,
+    text_content: Option<String>,
+    locations: Vec<ToolCallLocation>,
+    diffs: Vec<AcpDiffContent>,
+    mime_types: Vec<String>,
+}
+
+impl AppState {
+    fn apply_acp_tool_event(&mut self, payload: AcpToolUpdatePayload) {
+        let clean_title = payload.title.as_deref().map(sanitize_single_line);
+        let args_hash = payload.raw_input.as_ref().map(fingerprint_json_args);
+        let input_preview = payload
+            .raw_input
+            .as_ref()
+            .map(|v| compact_json_preview_bounded(v, 1024, false));
+        let output_preview = payload
+            .text_content
+            .map(|t| truncate_chars(&sanitize_terminal_text(&t), 4096))
+            .or_else(|| {
+                payload
+                    .raw_output
+                    .as_ref()
+                    .map(|v| compact_json_preview_bounded(v, 4096, true))
+            });
+        let output_hash = output_preview.as_deref().map(fingerprint_output_prefix);
+        let location = format_all_locations(&payload.locations);
+        let mime_type = format_all_mimes(&payload.mime_types);
+        let acp_display =
+            build_acp_diff_display(clean_title.as_deref(), &payload.diffs).map(Box::new);
+        if self.upsert_tool_call(ToolCallIncoming {
+            id: payload.id,
+            title: clean_title,
+            kind: payload.kind.as_deref().map(sanitize_single_line),
+            status: payload.status.as_deref().map(sanitize_single_line),
+            input_preview,
+            output_preview,
+            args_hash,
+            output_hash,
+            acp_display,
+            location,
+            mime_type,
+        }) && !self.auto_scroll
+        {
+            self.has_unseen_output = true;
+        }
+    }
+}
+
+fn format_all_locations(locations: &[ToolCallLocation]) -> Option<String> {
+    let formatted: Vec<String> = locations
+        .iter()
+        .filter_map(|loc| {
+            let path = sanitize_single_line(&loc.path);
+            if path.is_empty() {
+                return None;
+            }
+            Some(match loc.line {
+                Some(line) => format!("{path}:{line}"),
+                None => path,
+            })
+        })
+        .collect();
+    if formatted.is_empty() {
         return None;
     }
-    Some(match loc.line {
-        Some(line) => format!("{path}:{line}"),
-        None => path,
-    })
+    const MAX_SHOWN: usize = 8;
+    if formatted.len() <= MAX_SHOWN {
+        Some(formatted.join(", "))
+    } else {
+        Some(format!(
+            "{} (+{} more)",
+            formatted[..MAX_SHOWN].join(", "),
+            formatted.len() - MAX_SHOWN
+        ))
+    }
 }
 
-fn first_clean_mime(mime_types: &[String]) -> Option<String> {
-    mime_types
-        .first()
-        .map(|m| sanitize_single_line(m))
-        .filter(|m| !m.is_empty())
+fn format_all_mimes(mime_types: &[String]) -> Option<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in mime_types {
+        let clean = sanitize_single_line(raw);
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() && !cleaned.iter().any(|m| m == trimmed) {
+            cleaned.push(trimmed.to_string());
+        }
+    }
+    (!cleaned.is_empty()).then(|| cleaned.join(", "))
 }
 
-fn build_acp_diff_display(title: Option<&str>, diff: &AcpDiffContent) -> ToolDisplay {
+fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Option<ToolDisplay> {
+    let first = diffs.first()?;
     let tool = title
         .map(display_tool_title)
         .filter(|t| !t.is_empty())
         .unwrap_or("edit")
         .to_string();
-    let path = sanitize_single_line(&diff.path);
-    let summary = (!path.is_empty()).then_some(path);
-    let (stats, lines) = match diff.old_text.as_deref() {
-        Some(old) => build_lcs_edit_diff(old, &diff.new_text, false),
-        None => build_write_file_diff(&diff.new_text),
+    let first_path = sanitize_single_line(&first.path);
+    if diffs.len() == 1 {
+        let summary = (!first_path.is_empty()).then_some(first_path);
+        let (stats, lines) = match first.old_text.as_deref() {
+            Some(old) => build_lcs_edit_diff(old, &first.new_text, false),
+            None => build_write_file_diff(&first.new_text),
+        };
+        return Some(ToolDisplay {
+            tool,
+            summary,
+            stats: Some(stats),
+            badge: None,
+            body: ToolDisplayBody::Diff {
+                header_row: None,
+                lines,
+                footer: None,
+            },
+        });
+    }
+
+    let base = if first_path.is_empty() {
+        "files"
+    } else {
+        &first_path
     };
-    ToolDisplay {
+    let summary = Some(format!("{base} (+{} more)", diffs.len() - 1));
+    let mut all_lines = Vec::new();
+    let mut total_added = 0usize;
+    let mut total_removed = 0usize;
+    for diff in diffs {
+        let (added, removed, lines) = match diff.old_text.as_deref() {
+            Some(old) => {
+                let (_, lines) = build_lcs_edit_diff(old, &diff.new_text, false);
+                let a = lines
+                    .iter()
+                    .filter(|l| matches!(l, DiffPreviewLine::Added(_)))
+                    .count();
+                let r = lines
+                    .iter()
+                    .filter(|l| matches!(l, DiffPreviewLine::Removed(_)))
+                    .count();
+                (a, r, lines)
+            }
+            None => {
+                let (_, lines) = build_write_file_diff(&diff.new_text);
+                (lines.len(), 0, lines)
+            }
+        };
+        total_added += added;
+        total_removed += removed;
+        let p = sanitize_single_line(&diff.path);
+        let label = if p.is_empty() { "file" } else { &p };
+        all_lines.push(DiffPreviewLine::Hunk(format!("--- {label} ---")));
+        all_lines.extend(lines);
+    }
+
+    Some(ToolDisplay {
         tool,
         summary,
-        stats: Some(stats),
+        stats: Some(format!("(+{total_added}/-{total_removed})")),
         badge: None,
         body: ToolDisplayBody::Diff {
             header_row: None,
-            lines,
+            lines: all_lines,
             footer: None,
         },
-    }
+    })
 }
 
 fn parse_permissions_command(rest: &str, items: &mut Vec<ChatItem>) -> LocalCommandOutcome {

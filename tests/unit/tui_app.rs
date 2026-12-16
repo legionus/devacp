@@ -784,8 +784,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("in_progress".into()),
         raw_input: Some(exec_input),
         raw_output: None,
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
@@ -797,7 +798,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_output: None,
         text_content: Some(launch_out.into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
@@ -823,8 +824,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("pending".into()),
         raw_input: None,
         raw_output: None,
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
@@ -849,7 +851,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_output: None,
         text_content: Some(poll1_out.into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
@@ -893,8 +895,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("completed".into()),
         raw_input: Some(poll2_args),
         raw_output: Some(Value::String(poll2_out.into())),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 2);
@@ -926,8 +929,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("pending".into()),
         raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
         raw_output: None,
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 3);
@@ -940,7 +944,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_output: None,
         text_content: Some("job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert_eq!(app.items.len(), 4);
@@ -1290,8 +1294,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("in_progress".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: None,
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
@@ -1305,7 +1310,7 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_output: None,
         text_content: Some("raw content".into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     // Re-delivering completed for c1 must be ignored by deduplication.
@@ -1318,7 +1323,7 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_output: None,
         text_content: Some("raw content".into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
 
@@ -1332,8 +1337,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_output: Some(Value::String(format!(
             "{LOOP_WARN_PREFIX} identical call #2\n\nraw content"
         ))),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
@@ -1347,8 +1353,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             status: Some("completed".into()),
             raw_input: Some(serde_json::json!({"job_id": "job-1"})),
             raw_output: Some(Value::String("job_id=job-1 | status=running".into())),
+            text_content: None,
             locations: vec![],
-            diff_content: None,
+            diffs: vec![],
             mime_types: vec![],
         });
     }
@@ -1365,8 +1372,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             raw_output: Some(Value::String(format!(
                 "{LOOP_ERROR_PREFIX} called {idx} times"
             ))),
+            text_content: None,
             locations: vec![],
-            diff_content: None,
+            diffs: vec![],
             mime_types: vec![],
         });
     }
@@ -1381,8 +1389,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: Some(Value::String("Wrote: src/main.rs".into())),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
@@ -1395,8 +1404,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: Some(Value::String("raw content".into())),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
@@ -1414,8 +1424,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             } else {
                 format!("{LOOP_ERROR_PREFIX} called {idx} times")
             })),
+            text_content: None,
             locations: vec![],
-            diff_content: None,
+            diffs: vec![],
             mime_types: vec![],
         });
     }
@@ -1463,6 +1474,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(12_000),
         size: Some(128_000),
+        cost: None,
     });
     assert_eq!(app.usage_used, 12_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1472,6 +1484,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(15_000),
         size: None,
+        cost: None,
     });
     assert_eq!(app.usage_used, 15_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1479,6 +1492,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(16_000),
         size: Some(0),
+        cost: None,
     });
     assert_eq!(app.usage_used, 16_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1511,6 +1525,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(24_000),
         size: Some(128_000),
+        cost: None,
     });
     assert_eq!(app.usage_used, 24_000);
 
@@ -1551,6 +1566,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(30_000),
         size: Some(200_000),
+        cost: None,
     });
     let sess2 = SessionInitState {
         session_id: "s2".into(),
@@ -1564,6 +1580,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(5_000),
         size: Some(64_000),
+        cost: None,
     });
     app.detach_agent_runtime("idle".into());
     assert_eq!(app.usage_used, 0);
@@ -1732,8 +1749,9 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
             "new_text": "b",
         })),
         raw_output: None,
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
@@ -1745,7 +1763,7 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         raw_output: None,
         text_content: Some("Wrote: src/lib.rs".into()),
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     match app.items.last() {
@@ -1802,8 +1820,9 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         status: Some("completed".into()),
         raw_input: Some(args_a),
         raw_output: Some(Value::String(out_a.into())),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(matches!(
@@ -1825,8 +1844,9 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         status: Some("completed".into()),
         raw_input: Some(args_b.clone()),
         raw_output: Some(Value::String(out_b.into())),
+        text_content: None,
         locations: vec![],
-        diff_content: None,
+        diffs: vec![],
         mime_types: vec![],
     });
     assert!(matches!(
@@ -1869,8 +1889,9 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
             status: Some("completed".into()),
             raw_input: Some(loop_args.clone()),
             raw_output: Some(Value::String(loop_out.into())),
+            text_content: None,
             locations: vec![],
-            diff_content: None,
+            diffs: vec![],
             mime_types: vec![],
         });
     }
@@ -1885,15 +1906,16 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({ "path": "src/new.rs" })),
         raw_output: None,
+        text_content: None,
         locations: vec![ToolCallLocation {
             path: "src/new.rs".into(),
             line: Some(12),
         }],
-        diff_content: Some(AcpDiffContent {
+        diffs: vec![AcpDiffContent {
             path: "src/new.rs".into(),
             old_text: Some("let x = 1;\n".into()),
             new_text: "let x = 2;\n".into(),
-        }),
+        }],
         mime_types: vec!["text/x-rust".into()],
     });
     match app.items.last() {
@@ -2458,4 +2480,173 @@ fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
         },
     );
     assert_eq!(app.current_mode, "plan");
+}
+
+#[test]
+fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multidiff() {
+    use crate::acp::types::{
+        AcpDiffContent, AvailableCommand, AvailableCommandInput, PlanEntry, PlanPriority,
+        ToolCallLocation, UsageCost,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: AgentCapabilities::default(),
+        auth_methods: vec![],
+    };
+    let sess = SessionInitState {
+        session_id: "s-lossless".into(),
+        ..Default::default()
+    };
+    let mut app = AppState::new(
+        repo,
+        "agent".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    // 1. Plan updates within the same turn replace the active PlanBlock in place.
+    app.items.push(ChatItem::user("Implement feature".into()));
+    app.apply_session_update(SessionUpdate::Plan(vec![PlanEntry {
+        content: "Step 1".into(),
+        status: Some("in_progress".into()),
+        priority: Some(PlanPriority::High),
+    }]));
+    assert_eq!(app.items.len(), 2);
+
+    app.apply_session_update(SessionUpdate::Plan(vec![
+        PlanEntry {
+            content: "Step 1".into(),
+            status: Some("completed".into()),
+            priority: Some(PlanPriority::High),
+        },
+        PlanEntry {
+            content: "Step 2".into(),
+            status: Some("pending".into()),
+            priority: Some(PlanPriority::Low),
+        },
+    ]));
+    assert_eq!(app.items.len(), 2, "plan update should replace in place");
+    let copied = app.items[1].copyable_text().unwrap();
+    assert!(copied.contains("[x] [high] Step 1"), "{copied}");
+    assert!(copied.contains("[ ] [low] Step 2"), "{copied}");
+
+    // New user turn starts a fresh PlanBlock.
+    app.items.push(ChatItem::user("Next task".into()));
+    app.apply_session_update(SessionUpdate::Plan(vec![PlanEntry {
+        content: "Next step".into(),
+        status: None,
+        priority: Some(PlanPriority::Medium),
+    }]));
+    assert_eq!(app.items.len(), 4);
+
+    // 2. AvailableCommandsUpdate rebuilds slash_matcher & `//cmd` forwards `/cmd`.
+    app.apply_session_update(SessionUpdate::AvailableCommandsUpdate(vec![
+        AvailableCommand {
+            name: "help".into(),
+            description: "Remote help".into(),
+            input: Some(AvailableCommandInput {
+                hint: "<topic>".into(),
+            }),
+        },
+    ]));
+    let hits = app.slash_matcher.match_indices("help");
+    assert!(
+        hits.iter()
+            .filter_map(|&i| app.slash_matcher.command(i))
+            .any(|c| c.name == "//help" && c.is_agent && c.args_hint == "<topic>")
+    );
+    match app.handle_slash_or_prompt("//help topics") {
+        LocalCommandOutcome::ForwardToAgent(cmd) => assert_eq!(cmd, "/help topics"),
+        _ => panic!("expected //help to forward to agent"),
+    }
+
+    // 3. SessionInfoUpdate distinguishes absent vs explicit null vs string title.
+    app.apply_session_update(SessionUpdate::SessionInfoUpdate {
+        title: Some(Some("Fix\x1b[31m Bug".into())),
+        updated_at: Some("2026-12-16T12:00:00Z".into()),
+    });
+    assert_eq!(app.session_title.as_deref(), Some("Fix Bug"));
+    app.apply_session_update(SessionUpdate::SessionInfoUpdate {
+        title: None,
+        updated_at: Some("2026-12-16T12:01:00Z".into()),
+    });
+    assert_eq!(app.session_title.as_deref(), Some("Fix Bug"));
+    app.apply_session_update(SessionUpdate::SessionInfoUpdate {
+        title: Some(None),
+        updated_at: None,
+    });
+    assert_eq!(app.session_title, None);
+
+    // 4. UsageUpdate records cost and reset_usage clears it.
+    app.apply_session_update(SessionUpdate::UsageUpdate {
+        used: Some(100),
+        size: Some(1000),
+        cost: Some(UsageCost {
+            amount: 0.05,
+            currency: "USD".into(),
+        }),
+    });
+    assert_eq!(
+        app.usage_cost.as_ref().map(UsageCost::format_compact).as_deref(),
+        Some("$0.05")
+    );
+    app.reset_usage();
+    assert!(app.usage_cost.is_none());
+
+    // 5. Initial ToolCall preserves text_content, all diffs, and all locations.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-full".into(),
+        title: "Multi edit".into(),
+        kind: Some("edit".into()),
+        status: Some("completed".into()),
+        raw_input: None,
+        raw_output: None,
+        text_content: Some("Updated 2 files".into()),
+        locations: vec![
+            ToolCallLocation {
+                path: "a.rs".into(),
+                line: Some(1),
+            },
+            ToolCallLocation {
+                path: "b.rs".into(),
+                line: Some(2),
+            },
+        ],
+        diffs: vec![
+            AcpDiffContent {
+                path: "a.rs".into(),
+                old_text: Some("1\n".into()),
+                new_text: "2\n".into(),
+            },
+            AcpDiffContent {
+                path: "b.rs".into(),
+                old_text: None,
+                new_text: "new\n".into(),
+            },
+        ],
+        mime_types: vec!["text/x-rust".into(), "text/plain".into()],
+    });
+    match app.items.last().unwrap() {
+        ChatItem::ToolCallBlock {
+            output_preview,
+            location,
+            mime_type,
+            display: Some(disp),
+            ..
+        } => {
+            assert_eq!(output_preview.as_deref(), Some("Updated 2 files"));
+            assert_eq!(location.as_deref(), Some("a.rs:1, b.rs:2"));
+            assert_eq!(mime_type.as_deref(), Some("text/x-rust, text/plain"));
+            assert_eq!(disp.summary.as_deref(), Some("a.rs (+1 more)"));
+            assert_eq!(disp.stats.as_deref(), Some("(+2/-1)"));
+        }
+        other => panic!("Expected ToolCallBlock, got {other:?}"),
+    }
 }

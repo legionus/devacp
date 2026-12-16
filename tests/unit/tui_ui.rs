@@ -2720,3 +2720,67 @@ fn renders_config_picker_modal_top_level_and_grouped_values() {
     assert!(values.contains("*   Medium (med)"), "{values}");
     assert!(values.contains("Balanced depth"), "{values}");
 }
+
+#[test]
+fn renders_plan_priorities_uncapped_agent_help_and_agent_slash_badge() {
+    use crate::acp::types::{AvailableCommand, AvailableCommandInput, PlanPriority};
+    use crate::tui::app::PlanLine;
+
+    let (_tmp, mut app) = make_test_app();
+    app.items.push(ChatItem::PlanBlock(vec![
+        PlanLine {
+            status: Some("completed".into()),
+            priority: Some(PlanPriority::High),
+            text: "Inspect parser".into(),
+        },
+        PlanLine {
+            status: Some("in_progress".into()),
+            priority: Some(PlanPriority::Low),
+            text: "Write tests".into(),
+        },
+    ]));
+
+    // Verify PlanBlock renders priority labels.
+    let backend = TestBackend::new(90, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let chat_text: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(chat_text.contains("[x] [high] Inspect parser"), "{chat_text}");
+    assert!(chat_text.contains("[~] [low] Write tests"), "{chat_text}");
+
+    // Verify slash popup shows `[agent]` and hint for dynamic commands.
+    app.available_commands = (1..=12)
+        .map(|i| AvailableCommand {
+            name: format!("cmd{i}"),
+            description: format!("Agent action {i}"),
+            input: (i == 12).then(|| AvailableCommandInput {
+                hint: "<arg>".into(),
+            }),
+        })
+        .collect();
+    app.rebuild_slash_matcher();
+    app.insert_str("/cmd12");
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let popup_text: String = (0..14)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(popup_text.contains("/cmd12 [<arg>]"), "{popup_text}");
+    assert!(popup_text.contains("Agent action 12 [agent]"), "{popup_text}");
+
+    // Verify `/help` is NOT capped at 10 agent commands (cmd11 and cmd12 appear when scrolled down).
+    app.modal = Some(ActiveModal::Help);
+    app.help_scroll.offset = usize::MAX;
+    let help_term_backend = TestBackend::new(100, 26);
+    let mut help_term = Terminal::new(help_term_backend).unwrap();
+    help_term.draw(|f| render(f, &mut app)).unwrap();
+    let help_text: String = (0..26)
+        .map(|y| row_text(help_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_text.contains("/cmd11"), "{help_text}");
+    assert!(help_text.contains("/cmd12 [<arg>]"), "{help_text}");
+}

@@ -267,9 +267,18 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
             } else {
                 fg_style(app.theme.ui_muted.color())
             };
+            let desc_text = if cmd.is_agent {
+                if cmd.description.is_empty() {
+                    "[agent]".to_string()
+                } else {
+                    format!("{} [agent]", cmd.description)
+                }
+            } else {
+                cmd.description.clone()
+            };
             Row::new(vec![
                 Cell::from(label_of(cmd)).style(name_style),
-                Cell::from(cmd.description.clone()).style(desc_style),
+                Cell::from(desc_text).style(desc_style),
             ])
         })
         .collect();
@@ -727,11 +736,50 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 )],
             ));
             for entry in entries {
-                for l in wrap_plain_lines(entry, width) {
-                    lines.push(gutter_line(
-                        Some(plan_gutter),
-                        vec![Span::styled(l, fg_style(theme.chat_plan_text.color()))],
-                    ));
+                let (mark, mark_color) = match entry.status.as_deref() {
+                    Some("completed") => ("[x]", theme.status_ok.color()),
+                    Some("in_progress") => ("[~]", theme.status_running.color()),
+                    _ => ("[ ]", theme.ui_muted.color()),
+                };
+                let prio_tag = entry.priority.map(|p| {
+                    let c = match p {
+                        crate::acp::types::PlanPriority::High => theme.status_error.color(),
+                        crate::acp::types::PlanPriority::Medium => theme.status_running.color(),
+                        crate::acp::types::PlanPriority::Low => theme.ui_muted.color(),
+                    };
+                    (format!("[{}] ", p.label()), c)
+                });
+                let prefix_w = mark.len()
+                    + 1
+                    + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
+                let wrap_w = width.saturating_sub(prefix_w).max(8);
+                let wrapped = wrap_plain_lines(&entry.text, wrap_w);
+                if wrapped.is_empty() {
+                    let mut spans = vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
+                    if let Some((tag, c)) = prio_tag {
+                        spans.push(Span::styled(tag, fg_style(c)));
+                    }
+                    lines.push(gutter_line(Some(plan_gutter), spans));
+                } else {
+                    for (idx, l) in wrapped.into_iter().enumerate() {
+                        if idx == 0 {
+                            let mut spans =
+                                vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
+                            if let Some((ref tag, c)) = prio_tag {
+                                spans.push(Span::styled(tag.clone(), fg_style(c)));
+                            }
+                            spans.push(Span::styled(l, fg_style(theme.chat_plan_text.color())));
+                            lines.push(gutter_line(Some(plan_gutter), spans));
+                        } else {
+                            lines.push(gutter_line(
+                                Some(plan_gutter),
+                                vec![Span::styled(
+                                    format!("{}{l}", " ".repeat(prefix_w)),
+                                    fg_style(theme.chat_plan_text.color()),
+                                )],
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1584,6 +1632,10 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let repo_name = sanitize_single_line(&app.repo.repo_name());
     let git_branch = app.repo.branch.as_deref().map(sanitize_single_line);
     let session_title = app.session_title.as_deref().map(sanitize_single_line);
+    let usage_cost = app
+        .usage_cost
+        .as_ref()
+        .map(crate::acp::types::UsageCost::format_compact);
 
     let ctx = StatusBarContext {
         is_generating: app.is_generating,
@@ -1607,6 +1659,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         checkpoint_count: app.checkpoint_count,
         usage_used: app.usage_used,
         usage_size: app.usage_size,
+        usage_cost: usage_cost.as_deref(),
         session_title: session_title.as_deref(),
         show_thoughts: app.show_thoughts,
     };

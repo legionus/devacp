@@ -68,9 +68,10 @@ fn parses_session_updates_and_permission_request() {
         "size": 1048576
     });
     match parse_session_update(&usage) {
-        SessionUpdate::UsageUpdate { used, size } => {
+        SessionUpdate::UsageUpdate { used, size, cost } => {
             assert_eq!(used, Some(9299));
             assert_eq!(size, Some(1048576));
+            assert_eq!(cost, None);
         }
         other => panic!("Unexpected update: {other:?}"),
     }
@@ -266,7 +267,7 @@ fn parses_tolerant_usage_updates_and_prompt_result_usage() {
         "size": 65536.0
     });
     match parse_session_update(&float_usage) {
-        SessionUpdate::UsageUpdate { used, size } => {
+        SessionUpdate::UsageUpdate { used, size, .. } => {
             assert_eq!(used, Some(14388));
             assert_eq!(size, Some(65536));
         }
@@ -278,7 +279,7 @@ fn parses_tolerant_usage_updates_and_prompt_result_usage() {
         "used": 2048
     });
     match parse_session_update(&partial_usage) {
-        SessionUpdate::UsageUpdate { used, size } => {
+        SessionUpdate::UsageUpdate { used, size, .. } => {
             assert_eq!(used, Some(2048));
             assert_eq!(size, None);
         }
@@ -291,7 +292,7 @@ fn parses_tolerant_usage_updates_and_prompt_result_usage() {
         "size": "unknown"
     });
     match parse_session_update(&invalid_usage) {
-        SessionUpdate::UsageUpdate { used, size } => {
+        SessionUpdate::UsageUpdate { used, size, .. } => {
             assert_eq!(used, None);
             assert_eq!(size, None);
         }
@@ -471,8 +472,9 @@ fn parses_tool_call_locations_diff_content_and_mime_types() {
 
     match parse_session_update(&call) {
         SessionUpdate::ToolCall {
+            text_content,
             locations,
-            diff_content,
+            diffs,
             mime_types,
             ..
         } => {
@@ -490,12 +492,17 @@ fn parses_tool_call_locations_diff_content_and_mime_types() {
                 ]
             );
             assert_eq!(
-                diff_content,
-                Some(AcpDiffContent {
+                diffs,
+                vec![AcpDiffContent {
                     path: "src/lib.rs".into(),
                     old_text: Some("let x = 1;\n".into()),
                     new_text: "let x = 2;\n".into(),
-                })
+                }]
+            );
+            assert!(
+                text_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("[diff: src/lib.rs]"))
             );
             assert_eq!(
                 mime_types,
@@ -521,7 +528,7 @@ fn parses_tool_call_locations_diff_content_and_mime_types() {
         SessionUpdate::ToolCallUpdate {
             text_content,
             locations,
-            diff_content,
+            diffs,
             mime_types,
             ..
         } => {
@@ -536,7 +543,7 @@ fn parses_tool_call_locations_diff_content_and_mime_types() {
                     line: None,
                 }]
             );
-            assert_eq!(diff_content, None);
+            assert!(diffs.is_empty());
             assert_eq!(
                 mime_types,
                 vec!["image/svg+xml".to_string(), "audio/wav".to_string()]
@@ -1418,5 +1425,118 @@ fn decodes_rich_permission_request_with_kinds_locations_and_diffs() {
             );
         }
         other => panic!("Unexpected incoming: {other:?}"),
+    }
+}
+
+#[test]
+fn parses_lossless_session_updates_diffs_terminal_plan_chunks_cost_and_info() {
+    use crate::acp::types::PlanPriority;
+
+    // 1. Multiple diffs, text_content, and terminal content on initial `tool_call`.
+    match parse_session_update(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-multi",
+        "title": "Apply changes",
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "Patch summary" } },
+            { "type": "diff", "path": "src/a.rs", "oldText": "1", "newText": "2" },
+            { "type": "diff", "path": "src/b.rs", "newText": "new" },
+            { "type": "terminal", "terminalId": "term-7\x1b[31m" }
+        ]
+    })) {
+        SessionUpdate::ToolCall {
+            text_content,
+            diffs,
+            ..
+        } => {
+            assert_eq!(diffs.len(), 2);
+            assert_eq!(diffs[0].path, "src/a.rs");
+            assert_eq!(diffs[1].path, "src/b.rs");
+            let txt = text_content.expect("text_content preserved on tool_call");
+            assert!(txt.contains("Patch summary"), "{txt}");
+            assert!(txt.contains("[terminal: term-7]"), "{txt}");
+        }
+        other => panic!("Expected ToolCall, got {other:?}"),
+    }
+
+    // 2. Non-text chunks produce sanitized placeholders.
+    for (payload, expected) in [
+        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png"}}), "[image: image/png]"),
+        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "audio", "mimeType": "audio/ogg"}}), "[audio: audio/ogg]"),
+        (json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "resource", "resource": {"uri": "file:///a.rs"}}}), "[resource: file:///a.rs]"),
+        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "spec\x1b[0m.md"}}), "[resource_link: spec.md]"),
+    ] {
+        match parse_session_update(&payload) {
+            SessionUpdate::AgentMessageChunk(s) | SessionUpdate::AgentThoughtChunk(s) => {
+                assert_eq!(s, expected);
+            }
+            other => panic!("Expected chunk update, got {other:?}"),
+        }
+    }
+
+    // 3. Plan with priority + AvailableCommands with input hint.
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan",
+        "entries": [
+            { "content": "Inspect", "status": "completed", "priority": "high" },
+            { "content": "Verify", "status": "pending", "priority": "low" }
+        ]
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].priority, Some(PlanPriority::High));
+            assert_eq!(entries[1].priority, Some(PlanPriority::Low));
+        }
+        other => panic!("Expected Plan, got {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "available_commands_update",
+        "availableCommands": [
+            { "name": "review", "description": "Code review", "input": { "hint": "<scope>" } }
+        ]
+    })) {
+        SessionUpdate::AvailableCommandsUpdate(cmds) => {
+            assert_eq!(cmds.len(), 1);
+            assert_eq!(cmds[0].input.as_ref().map(|i| i.hint.as_str()), Some("<scope>"));
+        }
+        other => panic!("Expected AvailableCommandsUpdate, got {other:?}"),
+    }
+
+    // 4. UsageUpdate with cost + SessionInfoUpdate distinguishing absent vs null title + updatedAt.
+    match parse_session_update(&json!({
+        "sessionUpdate": "usage_update",
+        "used": 1000,
+        "size": 8000,
+        "cost": { "amount": 0.0425, "currency": "USD" }
+    })) {
+        SessionUpdate::UsageUpdate { cost: Some(c), .. } => {
+            assert_eq!(c.currency, "USD");
+            assert_eq!(c.format_compact(), "$0.04");
+        }
+        other => panic!("Expected UsageUpdate with cost, got {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "session_info_update",
+        "title": null,
+        "updatedAt": "2026-12-16T12:00:00Z"
+    })) {
+        SessionUpdate::SessionInfoUpdate { title, updated_at } => {
+            assert_eq!(title, Some(None));
+            assert_eq!(updated_at.as_deref(), Some("2026-12-16T12:00:00Z"));
+        }
+        other => panic!("Expected SessionInfoUpdate, got {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "session_info_update",
+        "updatedAt": "2026-12-16T12:05:00Z"
+    })) {
+        SessionUpdate::SessionInfoUpdate { title, updated_at } => {
+            assert_eq!(title, None);
+            assert_eq!(updated_at.as_deref(), Some("2026-12-16T12:05:00Z"));
+        }
+        other => panic!("Expected SessionInfoUpdate, got {other:?}"),
     }
 }
