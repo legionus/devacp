@@ -15,10 +15,10 @@ pub(crate) use tool_calls::{
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand,
     AvailableCommandInput, ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo,
-    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanPriority, PromptUsage,
-    SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectGroup, SessionInitState,
-    SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, UsageCost,
-    find_select_config_option, select_config_option_id,
+    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanPriority, PromptBlock,
+    PromptUsage, SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectGroup,
+    SessionInitState, SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome,
+    UsageCost, find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -475,12 +475,20 @@ pub enum PermissionsCommand {
     Remove(usize),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingAttachment {
+    pub label: String,
+    pub block: PromptBlock,
+}
+
 pub enum LocalCommandOutcome {
     Handled,
     Clear,
     OpenIndex,
     OpenMemories,
     ForwardToAgent(String),
+    AttachFile(String),
+    ClearAttachments,
     SetMode(String),
     SetModel(String),
     SwitchAgent(String),
@@ -526,6 +534,7 @@ pub struct AppState {
     pub available_models: Vec<ModelInfo>,
     pub config_options: Vec<SessionConfigOption>,
     pub available_commands: Vec<AvailableCommand>,
+    pub pending_attachments: Vec<PendingAttachment>,
     pub usage_used: u64,
     pub usage_size: u64,
     pub usage_cost: Option<UsageCost>,
@@ -825,6 +834,7 @@ impl AppState {
             available_models: Vec::new(),
             config_options: Vec::new(),
             available_commands: Vec::new(),
+            pending_attachments: Vec::new(),
             usage_used: 0,
             usage_size: 0,
             usage_cost: None,
@@ -929,6 +939,7 @@ impl AppState {
         self.available_models = meta.available_models;
         self.config_options = sanitize_config_options(sess.config_options.clone());
         self.available_commands = sanitize_available_commands(sess.available_commands.clone());
+        self.pending_attachments.clear();
         self.reset_usage();
         self.rebuild_slash_matcher();
     }
@@ -1043,6 +1054,7 @@ impl AppState {
         self.cancel_acp_permissions();
         self.session_id.clear();
         self.available_commands.clear();
+        self.pending_attachments.clear();
         self.rebuild_slash_matcher();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
@@ -2001,6 +2013,32 @@ impl AppState {
                 }
             }
             "/permissions" | "/perms" => parse_permissions_command(rest, &mut self.items),
+            "/attach" => {
+                if rest.is_empty() {
+                    if self.pending_attachments.is_empty() {
+                        self.items.push(ChatItem::SystemNotice(
+                            "No staged attachments. Usage: /attach <path> or /attach clear"
+                                .to_string(),
+                        ));
+                    } else {
+                        let list = self
+                            .pending_attachments
+                            .iter()
+                            .enumerate()
+                            .map(|(i, a)| format!("  [{}] {}", i + 1, a.label))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.items.push(ChatItem::SystemNotice(format!(
+                            "Staged attachments for next prompt:\n{list}"
+                        )));
+                    }
+                    LocalCommandOutcome::Handled
+                } else if rest.eq_ignore_ascii_case("clear") {
+                    LocalCommandOutcome::ClearAttachments
+                } else {
+                    LocalCommandOutcome::AttachFile(rest.to_string())
+                }
+            }
             "/login" | "/auth" => LocalCommandOutcome::Authenticate,
             _ => LocalCommandOutcome::ForwardToAgent(raw.to_string()),
         }

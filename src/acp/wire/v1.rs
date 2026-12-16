@@ -4,12 +4,12 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AcpDiffContent, AgentCapabilities, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue,
-    InitializeResult, JSON_RPC_METHOD_NOT_FOUND, McpCapabilities, McpHttpHeader, McpServerSpec,
-    ModeInfo, ModelInfo, PermissionOption, PermissionOutcome, PermissionRequest,
-    PermissionToolCall, PlanEntry, PromptCapabilities, PromptUsage, SessionCapabilities,
-    SessionConfigOption, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
-    ToolCallLocation, TurnOutcome, UsageCost, deserialize_config_options,
-    find_select_config_option, parse_config_options, parse_json_u64,
+    EmbeddedResourceContent, InitializeResult, JSON_RPC_METHOD_NOT_FOUND, McpCapabilities,
+    McpHttpHeader, McpServerSpec, ModeInfo, ModelInfo, PermissionOption, PermissionOutcome,
+    PermissionRequest, PermissionToolCall, PlanEntry, PromptAnnotations, PromptBlock,
+    PromptCapabilities, PromptUsage, SessionCapabilities, SessionConfigOption, SessionInitState,
+    SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, UsageCost,
+    deserialize_config_options, find_select_config_option, parse_config_options, parse_json_u64,
 };
 use crate::acp::wire::DecodedIncoming;
 use crate::mcp::tools::canonical_mcp_tool_name;
@@ -290,26 +290,171 @@ pub fn normalize_session_init(
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PromptContentBlock {
-    #[serde(rename = "type")]
-    pub block_type: String,
-    pub text: String,
+struct WirePromptAnnotations {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audience: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_modified: Option<String>,
 }
 
-impl PromptContentBlock {
-    pub fn text(text: impl Into<String>) -> Self {
+impl From<PromptAnnotations> for WirePromptAnnotations {
+    fn from(a: PromptAnnotations) -> Self {
         Self {
-            block_type: "text".to_string(),
-            text: text.into(),
+            audience: a.audience,
+            priority: a.priority,
+            last_modified: a.last_modified,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum WireEmbeddedResource {
+    Text {
+        uri: String,
+        #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+        text: String,
+    },
+    Blob {
+        uri: String,
+        #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+        blob: String,
+    },
+}
+
+impl From<EmbeddedResourceContent> for WireEmbeddedResource {
+    fn from(r: EmbeddedResourceContent) -> Self {
+        match r {
+            EmbeddedResourceContent::Text {
+                uri,
+                mime_type,
+                text,
+            } => Self::Text {
+                uri,
+                mime_type,
+                text,
+            },
+            EmbeddedResourceContent::Blob {
+                uri,
+                mime_type,
+                blob,
+            } => Self::Blob {
+                uri,
+                mime_type,
+                blob,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WirePromptContentBlock {
+    Text {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        annotations: Option<WirePromptAnnotations>,
+    },
+    ResourceLink {
+        name: String,
+        uri: String,
+        #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        annotations: Option<WirePromptAnnotations>,
+    },
+    #[serde(rename = "resource")]
+    EmbeddedResource {
+        resource: WireEmbeddedResource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        annotations: Option<WirePromptAnnotations>,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        annotations: Option<WirePromptAnnotations>,
+    },
+    Audio {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        annotations: Option<WirePromptAnnotations>,
+    },
+}
+
+fn encode_prompt_block(block: PromptBlock) -> WirePromptContentBlock {
+    match block {
+        PromptBlock::Text { text, annotations } => WirePromptContentBlock::Text {
+            text,
+            annotations: annotations.map(Into::into),
+        },
+        PromptBlock::ResourceLink {
+            name,
+            uri,
+            mime_type,
+            title,
+            description,
+            size,
+            annotations,
+        } => WirePromptContentBlock::ResourceLink {
+            name,
+            uri,
+            mime_type,
+            title,
+            description,
+            size,
+            annotations: annotations.map(Into::into),
+        },
+        PromptBlock::EmbeddedResource {
+            resource,
+            annotations,
+        } => WirePromptContentBlock::EmbeddedResource {
+            resource: resource.into(),
+            annotations: annotations.map(Into::into),
+        },
+        PromptBlock::Image {
+            data,
+            mime_type,
+            uri,
+            annotations,
+        } => WirePromptContentBlock::Image {
+            data,
+            mime_type,
+            uri,
+            annotations: annotations.map(Into::into),
+        },
+        PromptBlock::Audio {
+            data,
+            mime_type,
+            annotations,
+        } => WirePromptContentBlock::Audio {
+            data,
+            mime_type,
+            annotations: annotations.map(Into::into),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionPromptParams {
-    pub session_id: String,
-    pub prompt: Vec<PromptContentBlock>,
+struct SessionPromptParams {
+    session_id: String,
+    prompt: Vec<WirePromptContentBlock>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -526,10 +671,10 @@ pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
     )
 }
 
-pub fn encode_prompt(session_id: String, text: String) -> (&'static str, Value) {
+pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
     let params = SessionPromptParams {
         session_id,
-        prompt: vec![PromptContentBlock::text(text)],
+        prompt: prompt.into_iter().map(encode_prompt_block).collect(),
     };
     ("session/prompt", to_value_unchecked(params))
 }

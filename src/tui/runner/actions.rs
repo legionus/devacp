@@ -2,10 +2,12 @@
 
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
-    AuthMethod, ConfigOptionValue, SessionUpdate, SetSessionConfigOptionResult,
-    is_auth_required_error, is_method_not_found_error, is_resource_not_found_error,
+    AuthMethod, ConfigOptionValue, EmbeddedResourceContent, PromptAnnotations, PromptBlock,
+    PromptCapabilities, SessionUpdate, SetSessionConfigOptionResult,
+    filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
+    is_resource_not_found_error,
 };
-use crate::config::{AgentPreset, SessionsConfig};
+use crate::config::{AgentPreset, AgentRuntime, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sandbox::SandboxConfig;
@@ -13,17 +15,18 @@ use crate::sessions::{
     CreateSessionParams, ForkSessionParams, HandoffContextParams, SessionLogger, SessionRecord,
     SessionStore, build_handoff_context, build_replay_context, generate_session_id, unix_now,
 };
-use crate::tui::app::{AgentOption, AppState, ChatItem, SandboxOption};
+use crate::tui::app::{AgentOption, AppState, ChatItem, PendingAttachment, SandboxOption};
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::runtime::{
     RuntimeManager, RuntimeState, populate_app_from_loaded, resolve_saved_session_agent,
     SavedAgentResolution,
 };
 use crate::tui::index::AppView;
-use crate::util::truncate_chars;
-use anyhow::Result;
+use crate::util::{encode_base64, format_unix_iso8601, truncate_chars};
+use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Build the sorted agent catalog including any ad-hoc CLI agent.
@@ -1015,4 +1018,269 @@ pub(crate) async fn apply_model_selection(
             )));
         }
     }
+}
+
+pub(crate) const MAX_ATTACH_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PENDING_ATTACHMENTS: usize = 8;
+const MAX_MENTIONED_FILES: usize = 8;
+
+fn image_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn audio_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext {
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "ogg" => Some("audio/ogg"),
+        "flac" => Some("audio/flac"),
+        "m4a" => Some("audio/mp4"),
+        _ => None,
+    }
+}
+
+fn guess_mime_type(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    if let Some(m) = image_mime_for_ext(&ext).or_else(|| audio_mime_for_ext(&ext)) {
+        return Some(m.to_string());
+    }
+    let m = match ext.as_str() {
+        "rs" => "text/x-rust",
+        "md" | "markdown" => "text/markdown",
+        "json" => "application/json",
+        "toml" => "application/toml",
+        "yaml" | "yml" => "application/yaml",
+        "ts" | "tsx" => "text/typescript",
+        "js" | "jsx" => "text/javascript",
+        "py" => "text/x-python",
+        "c" | "h" => "text/x-c",
+        "cpp" | "hpp" | "cc" => "text/x-c++",
+        "go" => "text/x-go",
+        "txt" | "log" | "sh" => "text/plain",
+        _ => return None,
+    };
+    Some(m.to_string())
+}
+
+fn read_bounded_attachment(path: &Path) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((MAX_ATTACH_BYTES + 1) as u64)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_ATTACH_BYTES {
+        return Err(anyhow!(
+            "Attachment '{}' exceeds {} MiB limit",
+            path.display(),
+            MAX_ATTACH_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(buf)
+}
+
+fn file_mtime_iso(path: &Path) -> Option<String> {
+    let secs = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(format_unix_iso8601(secs))
+}
+
+/// Build a capability-checked `PendingAttachment` from a repository-contained file path.
+pub(crate) fn build_attachment_from_path(
+    repo: &RepoContext,
+    raw_path: &str,
+    caps: &PromptCapabilities,
+    runtime: AgentRuntime,
+) -> Result<PendingAttachment> {
+    let trimmed = raw_path.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return Err(anyhow!("Usage: /attach <path> or /attach clear"));
+    }
+    let resolved = repo.resolve_safe_path(trimmed)?;
+    if repo.is_git_internal_path(&resolved) {
+        return Err(anyhow!("Access to .git/ internals is forbidden"));
+    }
+    if !resolved.is_file() {
+        return Err(anyhow!("Not a regular file: {}", repo.relative_display(&resolved)));
+    }
+    let rel = repo.relative_display(&resolved);
+    let uri = format!("file://{}", resolved.display());
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let annotations = Some(PromptAnnotations {
+        audience: Some(vec!["assistant".to_string()]),
+        priority: Some(0.8),
+        last_modified: file_mtime_iso(&resolved),
+    });
+
+    if let Some(mime) = image_mime_for_ext(&ext) {
+        if !caps.image {
+            return Err(anyhow!(
+                "Active ACP agent does not advertise promptCapabilities.image"
+            ));
+        }
+        let bytes = read_bounded_attachment(&resolved)?;
+        return Ok(PendingAttachment {
+            label: format!("{rel} (image, {} bytes)", bytes.len()),
+            block: PromptBlock::Image {
+                data: encode_base64(&bytes),
+                mime_type: mime.to_string(),
+                uri: Some(uri),
+                annotations,
+            },
+        });
+    }
+
+    if let Some(mime) = audio_mime_for_ext(&ext) {
+        if !caps.audio {
+            return Err(anyhow!(
+                "Active ACP agent does not advertise promptCapabilities.audio"
+            ));
+        }
+        let bytes = read_bounded_attachment(&resolved)?;
+        return Ok(PendingAttachment {
+            label: format!("{rel} (audio, {} bytes)", bytes.len()),
+            block: PromptBlock::Audio {
+                data: encode_base64(&bytes),
+                mime_type: mime.to_string(),
+                annotations,
+            },
+        });
+    }
+
+    if caps.embedded_context {
+        let bytes = read_bounded_attachment(&resolved)?;
+        let len = bytes.len();
+        let mime_type = guess_mime_type(&resolved);
+        let resource = match String::from_utf8(bytes) {
+            Ok(text) => EmbeddedResourceContent::Text {
+                uri,
+                mime_type: mime_type.or_else(|| Some("text/plain".to_string())),
+                text,
+            },
+            Err(e) => EmbeddedResourceContent::Blob {
+                uri,
+                mime_type: mime_type.or_else(|| Some("application/octet-stream".to_string())),
+                blob: encode_base64(e.as_bytes()),
+            },
+        };
+        return Ok(PendingAttachment {
+            label: format!("{rel} (embedded, {len} bytes)"),
+            block: PromptBlock::EmbeddedResource {
+                resource,
+                annotations,
+            },
+        });
+    }
+
+    if runtime == AgentRuntime::Host {
+        let size = std::fs::metadata(&resolved).ok().map(|m| m.len());
+        return Ok(PendingAttachment {
+            label: format!("{rel} (resource_link)"),
+            block: PromptBlock::ResourceLink {
+                name: rel.clone(),
+                uri,
+                mime_type: guess_mime_type(&resolved),
+                title: Some(rel.clone()),
+                description: Some(format!("Attached repository file {rel}")),
+                size,
+                annotations,
+            },
+        });
+    }
+
+    Err(anyhow!(
+        "Isolated agent does not advertise promptCapabilities.embeddedContext; reference @{rel} via MCP repo_read_context instead"
+    ))
+}
+
+fn collect_at_file_mentions(repo: &RepoContext, prompt_text: &str) -> Vec<(String, PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    for tok in prompt_text.split_whitespace() {
+        let Some(after_at) = tok.strip_prefix('@') else {
+            continue;
+        };
+        let clean = after_at.trim_end_matches([',', '.', ':', ';', ')', '>', ']']);
+        if clean.is_empty() {
+            continue;
+        }
+        let Ok(resolved) = repo.resolve_safe_path(clean) else {
+            continue;
+        };
+        if repo.is_git_internal_path(&resolved) || !resolved.is_file() {
+            continue;
+        }
+        let rel = repo.relative_display(&resolved);
+        if seen.contains(&rel) {
+            continue;
+        }
+        let size = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
+        seen.push(rel.clone());
+        out.push((rel, resolved, size));
+        if out.len() >= MAX_MENTIONED_FILES {
+            break;
+        }
+    }
+    out
+}
+
+/// Assemble outgoing `PromptBlock` entries for `session/prompt`, handling `@path`
+/// isolation semantics (`resource_link` for host agents vs MCP `repo_read_context`
+/// guidance for isolated Podman/SSH agents), staged `/attach` items, and
+/// `PromptCapabilities` gating.
+pub(crate) fn build_prompt_blocks_for_submit(
+    app: &mut AppState,
+    prompt_text: &str,
+    mut wire_prompt: String,
+    runtime: AgentRuntime,
+    caps: &PromptCapabilities,
+) -> (Vec<PromptBlock>, Vec<String>) {
+    let mentions = collect_at_file_mentions(&app.repo, prompt_text);
+    let mut extra_links = Vec::new();
+
+    if !mentions.is_empty() {
+        if runtime == AgentRuntime::Host {
+            for (rel, resolved, size) in mentions {
+                extra_links.push(PromptBlock::ResourceLink {
+                    name: rel,
+                    uri: format!("file://{}", resolved.display()),
+                    mime_type: guess_mime_type(&resolved),
+                    title: None,
+                    description: None,
+                    size: Some(size),
+                    annotations: None,
+                });
+            }
+        } else {
+            let paths: Vec<&str> = mentions.iter().map(|(rel, _, _)| rel.as_str()).collect();
+            wire_prompt.push_str(&format!(
+                "\n\n[Referenced repository files (read via MCP `repo_read_context`): {}]",
+                paths.join(", ")
+            ));
+        }
+    }
+
+    let mut blocks = vec![PromptBlock::text(wire_prompt)];
+    blocks.extend(extra_links);
+    for att in app.pending_attachments.drain(..) {
+        blocks.push(att.block);
+    }
+
+    filter_prompt_blocks_for_capabilities(blocks, caps)
 }

@@ -714,6 +714,95 @@ impl UsageCost {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PromptAnnotations {
+    pub audience: Option<Vec<String>>,
+    pub priority: Option<f64>,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddedResourceContent {
+    Text {
+        uri: String,
+        mime_type: Option<String>,
+        text: String,
+    },
+    Blob {
+        uri: String,
+        mime_type: Option<String>,
+        blob: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptBlock {
+    Text {
+        text: String,
+        annotations: Option<PromptAnnotations>,
+    },
+    ResourceLink {
+        name: String,
+        uri: String,
+        mime_type: Option<String>,
+        title: Option<String>,
+        description: Option<String>,
+        size: Option<u64>,
+        annotations: Option<PromptAnnotations>,
+    },
+    EmbeddedResource {
+        resource: EmbeddedResourceContent,
+        annotations: Option<PromptAnnotations>,
+    },
+    Image {
+        data: String,
+        mime_type: String,
+        uri: Option<String>,
+        annotations: Option<PromptAnnotations>,
+    },
+    Audio {
+        data: String,
+        mime_type: String,
+        annotations: Option<PromptAnnotations>,
+    },
+}
+
+impl PromptBlock {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            annotations: None,
+        }
+    }
+}
+
+/// Drop prompt content blocks whose types are not enabled in `caps`, returning
+/// the kept blocks alongside human-readable drop reasons.
+pub fn filter_prompt_blocks_for_capabilities(
+    blocks: Vec<PromptBlock>,
+    caps: &PromptCapabilities,
+) -> (Vec<PromptBlock>, Vec<String>) {
+    let mut kept = Vec::with_capacity(blocks.len());
+    let mut dropped = Vec::new();
+    for block in blocks {
+        match &block {
+            PromptBlock::Image { .. } if !caps.image => {
+                dropped.push("image block skipped (agent lacks prompt.image)".to_string());
+            }
+            PromptBlock::Audio { .. } if !caps.audio => {
+                dropped.push("audio block skipped (agent lacks prompt.audio)".to_string());
+            }
+            PromptBlock::EmbeddedResource { .. } if !caps.embedded_context => {
+                dropped.push(
+                    "embedded resource skipped (agent lacks prompt.embeddedContext)".to_string(),
+                );
+            }
+            _ => kept.push(block),
+        }
+    }
+    (kept, dropped)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallLocation {
     pub path: String,

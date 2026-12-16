@@ -141,3 +141,14 @@ fn extracts_http_urls_from_lines() {
     assert_eq!(extract_http_url("Visit https://"), None);
     assert_eq!(extract_http_url("no url here"), None);
 }
+
+#[test]
+fn encodes_base64_and_iso8601_timestamps_correctly() {
+    assert_eq!(encode_base64(b""), "");
+    assert_eq!(encode_base64(b"f"), "Zg==");
+    assert_eq!(encode_base64(b"fo"), "Zm8=");
+    assert_eq!(encode_base64(b"foo"), "Zm9v");
+    assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    assert_eq!(format_unix_iso8601(0), "1970-01-01T00:00:00Z");
+    assert_eq!(format_unix_iso8601(1_700_000_005), "2023-11-14T22:13:25Z");
+}

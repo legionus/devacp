@@ -7,8 +7,8 @@ use crate::acp::launcher::build_agent_launch_spec;
 use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
-    ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, SessionInitState,
-    SetSessionConfigOptionResult,
+    ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PromptBlock,
+    SessionInitState, SetSessionConfigOptionResult,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 #[cfg(test)]
@@ -134,12 +134,12 @@ impl AcpClient {
         res.map(|_| ())
     }
 
-    pub fn prompt_async(self: &Arc<Self>, session_id: String, text: String) {
+    pub fn prompt_async(self: &Arc<Self>, session_id: String, prompt: Vec<PromptBlock>) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let sid_for_event = session_id.clone();
             let dialect = this.dialect();
-            let (method, params) = dialect.encode_prompt(session_id, text);
+            let (method, params) = dialect.encode_prompt(session_id, prompt);
             let res = match this.transport.request::<_, Value>(method, params).await {
                 Ok(val) => dialect.decode_prompt_result(val),
                 Err(e) => Err(e),

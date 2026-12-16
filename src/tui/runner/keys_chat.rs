@@ -18,7 +18,9 @@ use crate::tui::markdown::extract_last_code_block;
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
-    apply_model_selection, fork_session_and_attach, rebuild_acp_session_for_context, switch_mode,
+    MAX_PENDING_ATTACHMENTS, apply_model_selection, build_attachment_from_path,
+    build_prompt_blocks_for_submit, fork_session_and_attach, rebuild_acp_session_for_context,
+    switch_mode,
 };
 use crate::tui::runner::events::{flush_unlogged_items, switch_agent_preset};
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
@@ -311,6 +313,7 @@ pub(crate) async fn handle_chat_key(
                         app.scroll_offset = 0;
                         app.auto_scroll = true;
                         app.window_start_seq = None;
+                        app.pending_attachments.clear();
                         app.items
                             .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
                         app.flushed_item_count = app.items.len();
@@ -474,6 +477,57 @@ pub(crate) async fn handle_chat_key(
                     LocalCommandOutcome::Permissions(cmd) => {
                         handle_permissions_command(app, runtime_mgr, cmd);
                     }
+                    LocalCommandOutcome::ClearAttachments => {
+                        let count = app.pending_attachments.len();
+                        app.pending_attachments.clear();
+                        app.items.push(ChatItem::SystemNotice(format!(
+                            "Cleared {count} staged attachment(s)."
+                        )));
+                    }
+                    LocalCommandOutcome::AttachFile(path) => {
+                        if app.read_only {
+                            app.items.push(ChatItem::SystemNotice(
+                                "Session is read-only (repository directory missing on disk)."
+                                    .to_string(),
+                            ));
+                            return None;
+                        }
+                        if app.pending_attachments.len() >= MAX_PENDING_ATTACHMENTS {
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Attachment limit reached (max {MAX_PENDING_ATTACHMENTS}); send prompt or `/attach clear`."
+                            )));
+                            return None;
+                        }
+                        let RuntimeState::Ready(rt) = &runtime_mgr.state else {
+                            app.items.push(ChatItem::SystemNotice(
+                                "ACP agent is not connected yet; cannot inspect prompt capabilities for /attach."
+                                    .to_string(),
+                            ));
+                            return None;
+                        };
+                        match build_attachment_from_path(
+                            &app.repo,
+                            &path,
+                            &rt.init.agent_capabilities.prompt,
+                            rt.runtime_kind,
+                        ) {
+                            Ok(att) => {
+                                let label = att.label.clone();
+                                app.pending_attachments.push(att);
+                                app.items.push(ChatItem::SystemNotice(format!(
+                                    "Staged attachment: {label} ({} staged)",
+                                    app.pending_attachments.len()
+                                )));
+                            }
+                            Err(e) => {
+                                app.items.push(ChatItem::SystemNotice(format!(
+                                    "Cannot attach '{}': {}",
+                                    sanitize_single_line(&path),
+                                    sanitize_single_line(&e.to_string())
+                                )));
+                            }
+                        }
+                    }
                     LocalCommandOutcome::EditBrief => {
                         return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
                     }
@@ -612,13 +666,17 @@ pub(crate) async fn handle_chat_key(
                             )));
                             return None;
                         }
-                        let Some(client) = runtime_mgr.ready_client() else {
+                        let RuntimeState::Ready(rt) = &runtime_mgr.state else {
                             app.items.push(ChatItem::SystemNotice(format!(
                                 "ACP agent is not ready (status: {}).",
                                 app.agent_status
                             )));
                             return None;
                         };
+                        let client = Arc::clone(&rt.client);
+                        let runtime_kind = rt.runtime_kind;
+                        let prompt_caps = rt.init.agent_capabilities.prompt.clone();
+
                         let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
                         app.items.push(ChatItem::user_with_ts(
                             prompt_text.clone(),
@@ -635,11 +693,21 @@ pub(crate) async fn handle_chat_key(
                         let wire_prompt = compose_wire_prompt(
                             prefix,
                             app.pending_replay_context.take(),
-                            prompt_text,
+                            prompt_text.clone(),
                         );
+                        let (prompt_blocks, dropped) = build_prompt_blocks_for_submit(
+                            app,
+                            &prompt_text,
+                            wire_prompt,
+                            runtime_kind,
+                            &prompt_caps,
+                        );
+                        for reason in dropped {
+                            app.items.push(ChatItem::SystemNotice(reason));
+                        }
                         app.reset_stream_sanitizers();
                         app.start_turn();
-                        client.prompt_async(app.session_id.clone(), wire_prompt);
+                        client.prompt_async(app.session_id.clone(), prompt_blocks);
                     }
                 }
             }

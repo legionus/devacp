@@ -1953,3 +1953,78 @@ async fn permission_modal_hotkeys_y_and_n_select_allow_once_and_reject_only() {
         Ok(PermissionOutcome::Selected(ref id)) if id == "once"
     ));
 }
+
+#[test]
+fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
+    use super::actions::{MAX_ATTACH_BYTES, build_attachment_from_path, build_prompt_blocks_for_submit};
+    use crate::acp::types::{PromptBlock, PromptCapabilities};
+    use crate::config::AgentRuntime;
+
+    let (tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.repo = crate::repo::RepoContext::discover(Some(tmp.path())).unwrap();
+
+    // Create sample files inside the test repo (and a .git/config to verify containment).
+    let src_dir = tmp.path().join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("lib.rs"), "pub fn hi() {}\n").unwrap();
+    std::fs::write(tmp.path().join("img.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let git_dir = tmp.path().join(".git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::write(git_dir.join("config"), "secret=token").unwrap();
+
+    // 1. `.git/config` and path traversal are rejected by /attach.
+    let caps_all = PromptCapabilities {
+        image: true,
+        audio: true,
+        embedded_context: true,
+    };
+    assert!(build_attachment_from_path(&app.repo, ".git/config", &caps_all, AgentRuntime::Host).is_err());
+    assert!(build_attachment_from_path(&app.repo, "../outside", &caps_all, AgentRuntime::Host).is_err());
+
+    // 2. Oversized file exceeds MAX_ATTACH_BYTES.
+    let big_path = tmp.path().join("huge.bin");
+    std::fs::write(&big_path, vec![b'x'; MAX_ATTACH_BYTES + 1]).unwrap();
+    assert!(build_attachment_from_path(&app.repo, "huge.bin", &caps_all, AgentRuntime::Host).is_err());
+
+    // 3. Valid image attachment succeeds when prompt.image is enabled, fails otherwise.
+    assert!(
+        build_attachment_from_path(&app.repo, "img.png", &PromptCapabilities::default(), AgentRuntime::Host)
+            .is_err()
+    );
+    let img_att = build_attachment_from_path(&app.repo, "img.png", &caps_all, AgentRuntime::Host).unwrap();
+    assert!(matches!(img_att.block, PromptBlock::Image { .. }));
+
+    // 4. Host agent gets `ResourceLink` for `@src/lib.rs`, plus staged attachments.
+    app.pending_attachments.push(img_att);
+    let (host_blocks, dropped) = build_prompt_blocks_for_submit(
+        &mut app,
+        "Check @src/lib.rs please",
+        "Check @src/lib.rs please".into(),
+        AgentRuntime::Host,
+        &caps_all,
+    );
+    assert!(dropped.is_empty());
+    assert!(app.pending_attachments.is_empty());
+    assert!(host_blocks.iter().any(|b| matches!(b, PromptBlock::ResourceLink { name, .. } if name == "src/lib.rs")));
+    assert!(host_blocks.iter().any(|b| matches!(b, PromptBlock::Image { .. })));
+
+    // 5. Isolated (Podman) agent does NOT receive host `file://` ResourceLinks; gets MCP hint instead.
+    let (podman_blocks, _) = build_prompt_blocks_for_submit(
+        &mut app,
+        "Check @src/lib.rs and @.git/config",
+        "Check @src/lib.rs and @.git/config".into(),
+        AgentRuntime::Podman,
+        &caps_all,
+    );
+    assert_eq!(podman_blocks.len(), 1);
+    match &podman_blocks[0] {
+        PromptBlock::Text { text, .. } => {
+            assert!(
+                text.ends_with("[Referenced repository files (read via MCP `repo_read_context`): src/lib.rs]"),
+                "{text}"
+            );
+        }
+        other => panic!("Expected text block, got {other:?}"),
+    }
+}

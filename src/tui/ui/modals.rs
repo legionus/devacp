@@ -1414,6 +1414,10 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "Inspect or revoke MCP permission rules".to_string(),
                 ),
                 (
+                    "/attach <path|clear>".to_string(),
+                    "Attach repository file/image to next prompt".to_string(),
+                ),
+                (
                     "/title <text>".to_string(),
                     "Set title for current session".to_string(),
                 ),

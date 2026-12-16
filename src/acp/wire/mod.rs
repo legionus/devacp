@@ -6,7 +6,7 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
-    SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
+    PromptBlock, SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -108,9 +108,9 @@ impl AcpDialect {
         }
     }
 
-    pub fn encode_prompt(self, session_id: String, text: String) -> (&'static str, Value) {
+    pub fn encode_prompt(self, session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
         match self {
-            Self::V1 => v1::encode_prompt(session_id, text),
+            Self::V1 => v1::encode_prompt(session_id, prompt),
         }
     }
 

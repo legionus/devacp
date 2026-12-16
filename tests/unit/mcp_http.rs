@@ -279,7 +279,9 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     let sess = client.session_new(&repo, attached.servers).await.unwrap();
     client.prompt_async(
         sess.session_id,
-        "Call the devacp-repo MCP tool repo_overview and reply in one sentence stating the Repository path and whether Cargo.toml is listed in Key files.".to_string(),
+        vec![crate::acp::types::PromptBlock::text(
+            "Call the devacp-repo MCP tool repo_overview and reply in one sentence stating the Repository path and whether Cargo.toml is listed in Key files.",
+        )],
     );
 
     let mut reply = String::new();

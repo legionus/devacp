@@ -278,6 +278,37 @@ fn unix_to_utc_parts(ts: u64) -> (i64, u32, u32, u64, u64) {
     (year, m as u32, d as u32, hour, min)
 }
 
+/// Format a Unix timestamp in seconds as RFC 3339 / ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_unix_iso8601(ts: u64) -> String {
+    let (year, month, day, hour, min) = unix_to_utc_parts(ts);
+    let sec = ts % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+/// Encode arbitrary bytes as standard RFC 4648 base64 with `=` padding.
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[b2 & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 /// Reusable `SIGTERM` watcher that registers the OS signal handler once.
 pub struct SigtermWatcher {
     #[cfg(unix)]

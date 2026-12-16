@@ -224,7 +224,7 @@ async fn set_config_option_decodes_typed_response_and_set_model_sends_params() {
 #[cfg(unix)]
 #[tokio::test]
 async fn handshake_session_new_prompt_and_cancel_lifecycle() {
-    use crate::acp::types::{McpHttpHeader, SessionUpdate};
+    use crate::acp::types::{McpHttpHeader, PromptBlock, SessionUpdate};
 
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
@@ -297,7 +297,7 @@ async fn handshake_session_new_prompt_and_cancel_lifecycle() {
     assert_eq!(sess.available_commands.len(), 1);
     assert_eq!(sess.available_commands[0].name, "review");
 
-    client.prompt_async("s-life".into(), "Say hi".into());
+    client.prompt_async("s-life".into(), vec![PromptBlock::text("Say hi")]);
     let mut streamed = String::new();
     loop {
         match rx.recv().await.unwrap() {

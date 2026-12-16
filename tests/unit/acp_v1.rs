@@ -1540,3 +1540,105 @@ fn parses_lossless_session_updates_diffs_terminal_plan_chunks_cost_and_info() {
         other => panic!("Expected SessionInfoUpdate, got {other:?}"),
     }
 }
+
+#[test]
+fn serializes_all_prompt_content_blocks_with_annotations_and_filters_capabilities() {
+    use crate::acp::types::{
+        EmbeddedResourceContent, PromptAnnotations, PromptBlock, PromptCapabilities,
+        filter_prompt_blocks_for_capabilities,
+    };
+
+    let ann = PromptAnnotations {
+        audience: Some(vec!["assistant".into()]),
+        priority: Some(0.9),
+        last_modified: Some("2026-12-16T12:00:00Z".into()),
+    };
+
+    let blocks = vec![
+        PromptBlock::Text {
+            text: "Review attached files".into(),
+            annotations: Some(ann.clone()),
+        },
+        PromptBlock::ResourceLink {
+            name: "main.rs".into(),
+            uri: "file:///repo/src/main.rs".into(),
+            mime_type: Some("text/x-rust".into()),
+            title: Some("Entrypoint".into()),
+            description: Some("Main binary".into()),
+            size: Some(1234),
+            annotations: None,
+        },
+        PromptBlock::EmbeddedResource {
+            resource: EmbeddedResourceContent::Text {
+                uri: "file:///repo/Cargo.toml".into(),
+                mime_type: Some("application/toml".into()),
+                text: "[package]\nname = \"devacp\"".into(),
+            },
+            annotations: Some(ann.clone()),
+        },
+        PromptBlock::EmbeddedResource {
+            resource: EmbeddedResourceContent::Blob {
+                uri: "file:///repo/data.bin".into(),
+                mime_type: Some("application/octet-stream".into()),
+                blob: "AAEC".into(),
+            },
+            annotations: None,
+        },
+        PromptBlock::Image {
+            data: "iVBORw==".into(),
+            mime_type: "image/png".into(),
+            uri: Some("file:///repo/shot.png".into()),
+            annotations: Some(ann.clone()),
+        },
+        PromptBlock::Audio {
+            data: "UklGRg==".into(),
+            mime_type: "audio/wav".into(),
+            annotations: Some(ann),
+        },
+    ];
+
+    let (method, wire) = encode_prompt("s-multi".into(), blocks.clone());
+    assert_eq!(method, "session/prompt");
+    assert_eq!(wire["sessionId"], "s-multi");
+    let prompt_arr = wire["prompt"].as_array().unwrap();
+    assert_eq!(prompt_arr.len(), 6);
+
+    assert_eq!(prompt_arr[0]["type"], "text");
+    assert_eq!(prompt_arr[0]["annotations"]["priority"], 0.9);
+    assert_eq!(
+        prompt_arr[0]["annotations"]["lastModified"],
+        "2026-12-16T12:00:00Z"
+    );
+
+    assert_eq!(prompt_arr[1]["type"], "resource_link");
+    assert_eq!(prompt_arr[1]["uri"], "file:///repo/src/main.rs");
+    assert_eq!(prompt_arr[1]["mimeType"], "text/x-rust");
+    assert_eq!(prompt_arr[1]["size"], 1234);
+
+    assert_eq!(prompt_arr[2]["type"], "resource");
+    assert_eq!(prompt_arr[2]["resource"]["uri"], "file:///repo/Cargo.toml");
+    assert_eq!(
+        prompt_arr[2]["resource"]["text"],
+        "[package]\nname = \"devacp\""
+    );
+
+    assert_eq!(prompt_arr[3]["type"], "resource");
+    assert_eq!(prompt_arr[3]["resource"]["blob"], "AAEC");
+
+    assert_eq!(prompt_arr[4]["type"], "image");
+    assert_eq!(prompt_arr[4]["mimeType"], "image/png");
+    assert_eq!(prompt_arr[4]["uri"], "file:///repo/shot.png");
+
+    assert_eq!(prompt_arr[5]["type"], "audio");
+    assert_eq!(prompt_arr[5]["mimeType"], "audio/wav");
+
+    // Capability gating drops unsupported image/audio/embedded_context while keeping text and resource_link.
+    let caps = PromptCapabilities {
+        image: true,
+        audio: false,
+        embedded_context: false,
+    };
+    let (kept, dropped) = filter_prompt_blocks_for_capabilities(blocks, &caps);
+    assert_eq!(kept.len(), 3); // Text, ResourceLink, Image
+    assert_eq!(dropped.len(), 3); // 2 EmbeddedResource + Audio
+}
