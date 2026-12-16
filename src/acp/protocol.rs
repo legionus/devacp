@@ -14,6 +14,8 @@ pub const LATEST_PROTOCOL_VERSION: u32 = 1;
 pub const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
 /// ACP JSON-RPC error code: requested resource (e.g. session) was not found.
 pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
+/// Standard JSON-RPC error code: requested method does not exist / is not supported.
+pub const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,26 +225,14 @@ impl SessionNewResult {
                 m.available_modes.clone(),
             );
         }
-        if let Some(opt) = self
-            .config_options
-            .iter()
-            .find(|o| !o.is_boolean() && (o.category.as_deref() == Some("mode") || o.id == "mode"))
-        {
-            let modes = opt
-                .select_options()
-                .map(|c| ModeInfo {
-                    id: c.value.clone(),
-                    name: c.name.clone(),
-                    description: c.description.clone(),
-                })
-                .collect();
+        if let Some(opt) = find_select_config_option(&self.config_options, "mode") {
             return (
                 opt.current_value
                     .as_ref()
                     .and_then(ConfigOptionValue::as_str)
                     .unwrap_or("default")
                     .to_string(),
-                modes,
+                opt.to_mode_infos(),
             );
         }
         ("default".to_string(), Vec::new())
@@ -258,26 +248,14 @@ impl SessionNewResult {
                 m.available_models.clone(),
             );
         }
-        if let Some(opt) = self
-            .config_options
-            .iter()
-            .find(|o| !o.is_boolean() && (o.category.as_deref() == Some("model") || o.id == "model"))
-        {
-            let models = opt
-                .select_options()
-                .map(|c| ModelInfo {
-                    model_id: c.value.clone(),
-                    name: c.name.clone(),
-                    description: c.description.clone(),
-                })
-                .collect();
+        if let Some(opt) = find_select_config_option(&self.config_options, "model") {
             return (
                 opt.current_value
                     .as_ref()
                     .and_then(ConfigOptionValue::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                models,
+                opt.to_model_infos(),
             );
         }
         (String::new(), Vec::new())
@@ -423,6 +401,54 @@ impl SessionConfigOption {
     pub fn is_boolean(&self) -> bool {
         self.option_type == ConfigOptionType::Boolean
     }
+
+    /// Extract selectable choices as `ModeInfo` entries.
+    pub fn to_mode_infos(&self) -> Vec<ModeInfo> {
+        self.select_options()
+            .map(|c| ModeInfo {
+                id: c.value.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+            })
+            .collect()
+    }
+
+    /// Extract selectable choices as `ModelInfo` entries.
+    pub fn to_model_infos(&self) -> Vec<ModelInfo> {
+        self.select_options()
+            .map(|c| ModelInfo {
+                model_id: c.value.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+            })
+            .collect()
+    }
+}
+
+/// Find the select-type config option matching `category`, falling back to
+/// `id == category` only when `category` is absent or empty.
+pub fn find_select_config_option<'a>(
+    options: &'a [SessionConfigOption],
+    category: &str,
+) -> Option<&'a SessionConfigOption> {
+    options
+        .iter()
+        .find(|o| !o.is_boolean() && o.category.as_deref() == Some(category))
+        .or_else(|| {
+            options.iter().find(|o| {
+                !o.is_boolean()
+                    && o.category.as_deref().is_none_or(str::is_empty)
+                    && o.id == category
+            })
+        })
+}
+
+/// Return the real wire `configId` for the select config option matching `category`.
+pub fn select_config_option_id<'a>(
+    options: &'a [SessionConfigOption],
+    category: &str,
+) -> Option<&'a str> {
+    find_select_config_option(options, category).map(|o| o.id.as_str())
 }
 
 /// A single selectable value of a `select`-type config option.
@@ -647,10 +673,24 @@ pub struct SessionSetModeParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SessionSetModelParams {
+    pub session_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionSetConfigOptionParams {
     pub session_id: String,
     pub config_id: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionConfigOptionResult {
+    #[serde(default, deserialize_with = "deserialize_config_options")]
+    pub config_options: Vec<SessionConfigOption>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1101,6 +1141,13 @@ pub fn is_resource_not_found_error(err: &anyhow::Error) -> bool {
     err.chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
         .is_some_and(|rpc| rpc.code == ACP_ERROR_RESOURCE_NOT_FOUND)
+}
+
+/// Returns `true` when `err` represents a JSON-RPC `Method not found` (`-32601`) error.
+pub fn is_method_not_found_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
+        .is_some_and(|rpc| rpc.code == JSON_RPC_METHOD_NOT_FOUND)
 }
 
 #[cfg(test)]

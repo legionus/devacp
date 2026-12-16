@@ -1968,3 +1968,248 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
     );
     assert_eq!(app_fallback.agent_name, "FallbackName");
 }
+
+#[test]
+fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher() {
+    use crate::acp::protocol::{
+        ConfigOptionType, SessionConfigOptionEntry, SessionConfigSelectGroup,
+        SessionConfigSelectOption,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "agent".into(),
+            title: None,
+            version: None,
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let initial_sess = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![
+            SessionConfigOption {
+                id: "workflow_mode".into(),
+                name: "Mode".into(),
+                category: Some("mode".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("ask".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "ask".into(),
+                    name: "Ask".into(),
+                    description: None,
+                })],
+            },
+            SessionConfigOption {
+                id: "llm_model".into(),
+                name: "Model".into(),
+                category: Some("model".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("old-model".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "old-model".into(),
+                    name: "Old Model".into(),
+                    description: None,
+                })],
+            },
+        ],
+    };
+    let mut app = AppState::new(
+        repo,
+        "agent".into(),
+        &init,
+        &initial_sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+    assert_eq!(app.config_option_id("mode"), Some("workflow_mode"));
+    assert_eq!(app.config_option_id("model"), Some("llm_model"));
+    assert_eq!(app.config_option_id("thought_level"), None);
+
+    app.usage_size = 128_000;
+    app.apply_session_update(SessionUpdate::ConfigOptionUpdate(vec![
+        SessionConfigOption {
+            id: "workflow_mode_v2".into(),
+            name: "Mode".into(),
+            category: Some("mode".into()),
+            description: None,
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String("\x1b[32mplan\x1b[0m".into())),
+            options: vec![
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "plan".into(),
+                    name: "Plan".into(),
+                    description: None,
+                }),
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "build".into(),
+                    name: "Build".into(),
+                    description: None,
+                }),
+            ],
+        },
+        SessionConfigOption {
+            id: "llm_model_v2".into(),
+            name: "Model".into(),
+            category: Some("model".into()),
+            description: None,
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String("new-model".into())),
+            options: vec![SessionConfigOptionEntry::Group(SessionConfigSelectGroup {
+                group: Some("g1".into()),
+                name: "Provider".into(),
+                options: vec![SessionConfigSelectOption {
+                    value: "new-model".into(),
+                    name: "\x1b[31mNew Model\x1b[0m".into(),
+                    description: None,
+                }],
+            })],
+        },
+    ]));
+
+    assert_eq!(app.config_option_id("mode"), Some("workflow_mode_v2"));
+    assert_eq!(app.config_option_id("model"), Some("llm_model_v2"));
+    assert_eq!(app.current_mode, "plan");
+    assert_eq!(app.current_model, "new-model");
+    assert_eq!(app.usage_size, 0);
+    assert_eq!(
+        app.available_modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["plan", "build"]
+    );
+    assert_eq!(
+        app.available_models
+            .iter()
+            .map(|m| (m.model_id.as_str(), m.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("new-model", "New Model")]
+    );
+
+    let mode_cmds: Vec<String> = app
+        .slash_matcher
+        .match_indices("mode")
+        .into_iter()
+        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
+        .collect();
+    assert!(mode_cmds.contains(&"/mode plan".to_string()));
+    assert!(mode_cmds.contains(&"/mode build".to_string()));
+    assert!(!mode_cmds.contains(&"/mode ask".to_string()));
+
+    let model_cmds: Vec<String> = app
+        .slash_matcher
+        .match_indices("model")
+        .into_iter()
+        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
+        .collect();
+    assert!(model_cmds.contains(&"/model new-model".to_string()));
+    assert!(!model_cmds.contains(&"/model old-model".to_string()));
+}
+
+#[test]
+fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
+    use crate::acp::protocol::{
+        ConfigOptionType, SessionConfigOptionEntry, SessionConfigSelectOption,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![
+            SessionConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                category: None,
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("ask".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "ask".into(),
+                    name: "Ask".into(),
+                    description: None,
+                })],
+            },
+            SessionConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: None,
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("m1".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "m1".into(),
+                    name: "M1".into(),
+                    description: None,
+                })],
+            },
+        ],
+    };
+    let mut app = AppState::new(
+        repo,
+        "agent".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    // Fallback when config_options in result is empty preserves existing config_options & catalogs.
+    app.usage_size = 100_000;
+    app.apply_model_result("m2", Some(SetSessionConfigOptionResult::default()));
+    assert_eq!(app.current_model, "m2");
+    assert_eq!(app.usage_size, 0);
+    assert_eq!(app.config_options.len(), 2);
+    assert_eq!(app.available_models.len(), 1);
+
+    app.apply_mode_result("plan", None);
+    assert_eq!(app.current_mode, "plan");
+    assert_eq!(app.config_options.len(), 2);
+
+    // Full result updates current values, available catalogs, and slash_matcher.
+    app.usage_size = 50_000;
+    app.apply_model_result(
+        "m3",
+        Some(SetSessionConfigOptionResult {
+            config_options: vec![SessionConfigOption {
+                id: "custom_model".into(),
+                name: "Model".into(),
+                category: Some("model".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("m3".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "m3".into(),
+                    name: "M3".into(),
+                    description: None,
+                })],
+            }],
+        }),
+    );
+    assert_eq!(app.current_model, "m3");
+    assert_eq!(app.usage_size, 0);
+    assert_eq!(app.config_option_id("model"), Some("custom_model"));
+    assert_eq!(app.available_models[0].model_id, "m3");
+    let model_cmds: Vec<String> = app
+        .slash_matcher
+        .match_indices("model")
+        .into_iter()
+        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
+        .collect();
+    assert!(model_cmds.contains(&"/model m3".to_string()));
+}

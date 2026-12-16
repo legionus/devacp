@@ -3,11 +3,12 @@
 use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec, effective_podman_network};
 use crate::acp::protocol::{
     AcpRpcError, AuthenticateParams, ClientCapabilities, ClientInfo, FsCapabilities,
-    InitializeParams, InitializeResult, JsonRpcError, LATEST_PROTOCOL_VERSION, McpHttpHeader,
-    McpServerConfig, McpServerHttp, McpServerStdio, PermissionOutcome, PermissionRequest,
-    PermissionRequestParams, PromptContentBlock, SessionCancelParams, SessionDeleteParams,
-    SessionLoadParams, SessionNewParams, SessionNewResult, SessionPromptParams,
-    SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
+    InitializeParams, InitializeResult, JSON_RPC_METHOD_NOT_FOUND, JsonRpcError,
+    LATEST_PROTOCOL_VERSION, McpHttpHeader, McpServerConfig, McpServerHttp, McpServerStdio,
+    PermissionOutcome, PermissionRequest, PermissionRequestParams, PromptContentBlock,
+    SessionCancelParams, SessionDeleteParams, SessionLoadParams, SessionNewParams,
+    SessionNewResult, SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams,
+    SessionSetModeParams, SessionSetModelParams, SessionUpdate, SetSessionConfigOptionResult,
     parse_config_options,
 };
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
@@ -420,21 +421,40 @@ impl AcpClient {
         Ok(())
     }
 
+    pub async fn set_model(&self, session_id: String, model_id: String) -> Result<()> {
+        let _: Value = self
+            .request(
+                "session/set_model",
+                SessionSetModelParams {
+                    session_id,
+                    model_id,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn set_config_option(
         &self,
         session_id: String,
         config_id: String,
         value: String,
-    ) -> Result<Value> {
-        self.request(
-            "session/set_config_option",
-            SessionSetConfigOptionParams {
-                session_id,
-                config_id,
-                value,
-            },
-        )
-        .await
+    ) -> Result<SetSessionConfigOptionResult> {
+        let val: Value = self
+            .request(
+                "session/set_config_option",
+                SessionSetConfigOptionParams {
+                    session_id,
+                    config_id,
+                    value,
+                },
+            )
+            .await?;
+        if val.is_null() {
+            return Ok(SetSessionConfigOptionResult::default());
+        }
+        serde_json::from_value(val)
+            .context("Failed to decode response for 'session/set_config_option'")
     }
 
     pub async fn authenticate(&self, method_id: String) -> Result<()> {
@@ -555,7 +575,7 @@ fn handle_incoming_request(
         send_rpc_error(
             writer_tx,
             rpc_id,
-            -32601,
+            JSON_RPC_METHOD_NOT_FOUND,
             format!("Method not implemented by devacp client: {method}"),
         );
     }

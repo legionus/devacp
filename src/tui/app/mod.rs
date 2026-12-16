@@ -15,7 +15,8 @@ pub(crate) use tool_calls::{
 use crate::acp::protocol::{
     AcpDiffContent, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue, InitializeResult,
     ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption,
-    SessionNewResult, SessionPromptResult, SessionUpdate, ToolCallLocation,
+    SessionNewResult, SessionPromptResult, SessionUpdate, SetSessionConfigOptionResult,
+    ToolCallLocation, find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -572,6 +573,12 @@ pub struct AppState {
     pub(super) counted_loop_ids: HashSet<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppliedConfigOptions {
+    pub updated_mode: bool,
+    pub updated_model: bool,
+}
+
 struct SanitizedSessionMeta {
     agent_name: String,
     agent_version: String,
@@ -579,6 +586,28 @@ struct SanitizedSessionMeta {
     available_modes: Vec<ModeInfo>,
     current_model: String,
     available_models: Vec<ModelInfo>,
+}
+
+fn sanitize_modes(modes: Vec<ModeInfo>) -> Vec<ModeInfo> {
+    modes
+        .into_iter()
+        .map(|mode| ModeInfo {
+            id: sanitize_single_line(&mode.id),
+            name: sanitize_single_line(&mode.name),
+            description: mode.description.as_deref().map(sanitize_single_line),
+        })
+        .collect()
+}
+
+fn sanitize_models(models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    models
+        .into_iter()
+        .map(|model| ModelInfo {
+            model_id: sanitize_single_line(&model.model_id),
+            name: sanitize_single_line(&model.name),
+            description: model.description.as_deref().map(sanitize_single_line),
+        })
+        .collect()
 }
 
 fn sanitize_init_and_sess(
@@ -601,25 +630,11 @@ fn sanitize_init_and_sess(
 
     let (raw_mode, raw_modes) = sess.resolved_modes();
     let current_mode = sanitize_single_line(&raw_mode);
-    let available_modes = raw_modes
-        .into_iter()
-        .map(|mode| ModeInfo {
-            id: sanitize_single_line(&mode.id),
-            name: sanitize_single_line(&mode.name),
-            description: mode.description.as_deref().map(sanitize_single_line),
-        })
-        .collect();
+    let available_modes = sanitize_modes(raw_modes);
 
     let (raw_model, raw_models) = sess.resolved_models();
     let current_model = sanitize_single_line(&raw_model);
-    let available_models = raw_models
-        .into_iter()
-        .map(|model| ModelInfo {
-            model_id: sanitize_single_line(&model.model_id),
-            name: sanitize_single_line(&model.name),
-            description: model.description.as_deref().map(sanitize_single_line),
-        })
-        .collect();
+    let available_models = sanitize_models(raw_models);
 
     SanitizedSessionMeta {
         agent_name,
@@ -791,13 +806,21 @@ impl AppState {
         mcp_mode: String,
         mcp_call_count: Option<Arc<AtomicU64>>,
     ) {
-        let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         if self.repo.root != repo.root {
             self.file_matcher.invalidate();
             self.file_popup = None;
         }
         self.active_repo_root = Some(repo.root.clone());
         self.repo = repo;
+        self.mcp_mode = sanitize_single_line(&mcp_mode);
+        self.mcp_call_count = mcp_call_count;
+        self.agent_status = "ready".to_string();
+        self.read_only = false;
+        self.apply_session_metadata(init, sess);
+    }
+
+    pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionNewResult) {
+        let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
         self.agent_version = meta.agent_version;
         self.session_id = sess.session_id.clone();
@@ -806,12 +829,87 @@ impl AppState {
         self.current_model = meta.current_model;
         self.available_models = meta.available_models;
         self.config_options = sess.config_options.clone();
-        self.mcp_mode = sanitize_single_line(&mcp_mode);
-        self.mcp_call_count = mcp_call_count;
-        self.agent_status = "ready".to_string();
-        self.read_only = false;
         self.reset_usage();
         self.rebuild_slash_matcher();
+    }
+
+    pub fn config_option_id(&self, category: &str) -> Option<&str> {
+        select_config_option_id(&self.config_options, category)
+    }
+
+    fn set_current_model_clean(&mut self, clean: String) {
+        if !self.current_model.is_empty() && !clean.is_empty() && clean != self.current_model {
+            self.usage_size = 0;
+        }
+        self.current_model = clean;
+    }
+
+    pub fn apply_config_options(&mut self, opts: Vec<SessionConfigOption>) -> AppliedConfigOptions {
+        self.config_options = opts;
+        let mut applied = AppliedConfigOptions::default();
+        let mut catalog_changed = false;
+
+        if let Some(opt) = find_select_config_option(&self.config_options, "mode") {
+            if let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str) {
+                self.current_mode = sanitize_single_line(v);
+                applied.updated_mode = true;
+            }
+            let modes = sanitize_modes(opt.to_mode_infos());
+            if !modes.is_empty() {
+                self.available_modes = modes;
+                catalog_changed = true;
+            }
+        }
+
+        if let Some(opt) = find_select_config_option(&self.config_options, "model") {
+            let next_model = opt
+                .current_value
+                .as_ref()
+                .and_then(ConfigOptionValue::as_str)
+                .map(sanitize_single_line);
+            let models = sanitize_models(opt.to_model_infos());
+            if let Some(clean) = next_model {
+                self.set_current_model_clean(clean);
+                applied.updated_model = true;
+            }
+            if !models.is_empty() {
+                self.available_models = models;
+                catalog_changed = true;
+            }
+        }
+
+        if catalog_changed {
+            self.rebuild_slash_matcher();
+        }
+        applied
+    }
+
+    pub fn apply_mode_result(
+        &mut self,
+        requested_mode: &str,
+        result: Option<SetSessionConfigOptionResult>,
+    ) {
+        let updated = result
+            .filter(|res| !res.config_options.is_empty())
+            .map(|res| self.apply_config_options(res.config_options))
+            .is_some_and(|applied| applied.updated_mode);
+        if !updated {
+            self.current_mode = sanitize_single_line(requested_mode);
+        }
+    }
+
+    pub fn apply_model_result(
+        &mut self,
+        requested_model: &str,
+        result: Option<SetSessionConfigOptionResult>,
+    ) {
+        let updated = result
+            .filter(|res| !res.config_options.is_empty())
+            .map(|res| self.apply_config_options(res.config_options))
+            .is_some_and(|applied| applied.updated_model);
+        if !updated {
+            self.set_current_model_clean(sanitize_single_line(requested_model));
+        }
     }
 
     pub fn detach_agent_runtime(&mut self, status: String) {
@@ -1962,29 +2060,7 @@ impl AppState {
                 }
             }
             SessionUpdate::ConfigOptionUpdate(opts) => {
-                self.config_options = opts;
-                for opt in &self.config_options {
-                    if opt.is_boolean() {
-                        continue;
-                    }
-                    if opt.id == "mode"
-                        && let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str)
-                    {
-                        self.current_mode = sanitize_single_line(v);
-                    }
-                    if opt.id == "model"
-                        && let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str)
-                    {
-                        let clean = sanitize_single_line(v);
-                        if !self.current_model.is_empty()
-                            && !clean.is_empty()
-                            && clean != self.current_model
-                        {
-                            self.usage_size = 0;
-                        }
-                        self.current_model = clean;
-                    }
-                }
+                self.apply_config_options(opts);
             }
             SessionUpdate::Unknown => {}
         }

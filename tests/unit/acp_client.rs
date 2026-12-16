@@ -234,3 +234,70 @@ async fn session_load_tolerates_grouped_boolean_and_broken_config_options() {
     assert!(bad_sess.config_options.is_empty());
     bad_client.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn set_config_option_decodes_typed_response_and_set_model_sends_params() {
+    let tmp = tempfile::tempdir().unwrap();
+    let req_log = tmp.path().join("requests.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-set-config-and-model.sh",
+        &format!(
+            concat!(
+                "IFS= read -r req1\n",
+                "printf '%s\\n' \"$req1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"configOptions\":[{{\"id\":\"llm_model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m2\",\"options\":[{{\"value\":\"m1\",\"name\":\"M1\"}},{{\"value\":\"m2\",\"name\":\"M2\"}}]}}]}}}}'\n",
+                "IFS= read -r req2\n",
+                "printf '%s\\n' \"$req2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}}'\n",
+                "IFS= read -r req3\n",
+                "printf '%s\\n' \"$req3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            req_log.display(),
+            req_log.display(),
+            req_log.display()
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let res = client
+        .set_config_option("s1".into(), "llm_model".into(), "m2".into())
+        .await
+        .unwrap();
+    assert_eq!(res.config_options.len(), 1);
+    assert_eq!(res.config_options[0].id, "llm_model");
+
+    let null_res = client
+        .set_config_option("s1".into(), "llm_model".into(), "m1".into())
+        .await
+        .unwrap();
+    assert!(null_res.config_options.is_empty());
+
+    client
+        .set_model("s1".into(), "legacy-m1".into())
+        .await
+        .unwrap();
+    client.shutdown().await;
+
+    let logged = std::fs::read_to_string(&req_log).unwrap();
+    let lines: Vec<serde_json::Value> = logged
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["method"], "session/set_config_option");
+    assert_eq!(lines[0]["params"]["configId"], "llm_model");
+    assert_eq!(lines[0]["params"]["value"], "m2");
+    assert_eq!(lines[2]["method"], "session/set_model");
+    assert_eq!(lines[2]["params"]["sessionId"], "s1");
+    assert_eq!(lines[2]["params"]["modelId"], "legacy-m1");
+}

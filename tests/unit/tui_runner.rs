@@ -1233,3 +1233,356 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
     .await;
     assert_eq!(app.input, "previous prompt");
 }
+
+#[cfg(unix)]
+fn spawn_mock_acp_client(
+    dir: &std::path::Path,
+    name: &str,
+    script_body: &str,
+) -> (
+    Arc<crate::acp::client::AcpClient>,
+    mpsc::UnboundedReceiver<crate::acp::client::AcpEvent>,
+) {
+    let script_path = dir.join(name);
+    std::fs::write(&script_path, script_body).unwrap();
+    let spec = crate::acp::launcher::AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script_path.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: dir.to_path_buf(),
+        podman_container_name: None,
+    };
+    crate::acp::client::AcpClient::spawn_spec(&spec).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_options() {
+    use super::actions::{apply_model_selection, switch_mode};
+    use crate::acp::protocol::{
+        ConfigOptionType, ConfigOptionValue, InitializeResult, SessionConfigOption,
+        SessionConfigOptionEntry, SessionConfigSelectOption, SessionNewResult,
+    };
+
+    let (_tmp_store, _store, mut app, _runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let req_log = tmp.path().join("requests.jsonl");
+
+    let script = format!(
+        concat!(
+            "IFS= read -r r1\n",
+            "printf '%s\\n' \"$r1\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"configOptions\":[",
+            "{{\"id\":\"workflow_mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"plan\",\"options\":[{{\"value\":\"plan\",\"name\":\"Plan\"}}]}},",
+            "{{\"id\":\"llm_model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m2\",\"options\":[{{\"value\":\"m2\",\"name\":\"M2\"}}]}}",
+            "]}}}}'\n",
+            "IFS= read -r r2\n",
+            "printf '%s\\n' \"$r2\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"configOptions\":[",
+            "{{\"id\":\"workflow_mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"architect\",\"options\":[{{\"value\":\"architect\",\"name\":\"Architect\"}}]}},",
+            "{{\"id\":\"llm_model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m2\",\"options\":[{{\"value\":\"m2\",\"name\":\"M2\"}}]}}",
+            "]}}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        req_log.display(),
+        req_log.display(),
+    );
+    let (client, _rx) = spawn_mock_acp_client(tmp.path(), "mock-custom-ids.sh", &script);
+
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: serde_json::Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = SessionNewResult {
+        session_id: "sess-custom".into(),
+        models: None,
+        modes: None,
+        config_options: vec![
+            SessionConfigOption {
+                id: "workflow_mode".into(),
+                name: "Mode".into(),
+                category: Some("mode".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("plan".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "plan".into(),
+                    name: "Plan".into(),
+                    description: None,
+                })],
+            },
+            SessionConfigOption {
+                id: "llm_model".into(),
+                name: "Model".into(),
+                category: Some("model".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("m1".into())),
+                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "m1".into(),
+                    name: "M1".into(),
+                    description: None,
+                })],
+            },
+        ],
+    };
+    app.attach_agent_session(repo, &init, &sess, "http".into(), None);
+
+    apply_model_selection(&mut app, &client, "m2".into(), &mut logger).await;
+    assert_eq!(app.current_model, "m2");
+    assert_eq!(
+        app.available_models
+            .iter()
+            .map(|m| m.model_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m2"]
+    );
+
+    switch_mode(&mut app, &client, "architect".into(), "Architect", &mut logger).await;
+    assert_eq!(app.current_mode, "architect");
+    assert_eq!(
+        app.available_modes
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["architect"]
+    );
+    let mode_cmds: Vec<String> = app
+        .slash_matcher
+        .match_indices("mode")
+        .into_iter()
+        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
+        .collect();
+    assert!(mode_cmds.contains(&"/mode architect".to_string()));
+
+    client.shutdown().await;
+
+    let logged = std::fs::read_to_string(&req_log).unwrap();
+    let reqs: Vec<serde_json::Value> = logged
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs[0]["method"], "session/set_config_option");
+    assert_eq!(reqs[0]["params"]["configId"], "llm_model");
+    assert_eq!(reqs[0]["params"]["value"], "m2");
+    assert_eq!(reqs[1]["method"], "session/set_config_option");
+    assert_eq!(reqs[1]["params"]["configId"], "workflow_mode");
+    assert_eq!(reqs[1]["params"]["value"], "architect");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601() {
+    use super::actions::apply_model_selection;
+    use crate::acp::protocol::{
+        ConfigOptionType, ConfigOptionValue, InitializeResult, ModelInfo, SessionConfigOption,
+        SessionNewResult, SessionModelsState,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+
+    // 1. Legacy `models` without any `model` configOption calls `session/set_model` directly.
+    let (_tmp1, _store1, mut app_legacy, _rt1, mut logger1, _rx1) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let legacy_log = tmp.path().join("legacy.jsonl");
+    let legacy_script = format!(
+        concat!(
+            "IFS= read -r r1\n",
+            "printf '%s\\n' \"$r1\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        legacy_log.display(),
+    );
+    let (legacy_client, _rx) =
+        spawn_mock_acp_client(tmp.path(), "mock-legacy-model.sh", &legacy_script);
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: serde_json::Value::Null,
+        auth_methods: vec![],
+    };
+    let legacy_sess = SessionNewResult {
+        session_id: "s-legacy".into(),
+        models: Some(SessionModelsState {
+            current_model_id: Some("legacy-1".into()),
+            available_models: vec![
+                ModelInfo {
+                    model_id: "legacy-1".into(),
+                    name: "Legacy 1".into(),
+                    description: None,
+                },
+                ModelInfo {
+                    model_id: "legacy-2".into(),
+                    name: "Legacy 2".into(),
+                    description: None,
+                },
+            ],
+        }),
+        modes: None,
+        config_options: vec![],
+    };
+    app_legacy.attach_agent_session(repo.clone(), &init, &legacy_sess, "http".into(), None);
+    apply_model_selection(&mut app_legacy, &legacy_client, "legacy-2".into(), &mut logger1).await;
+    assert_eq!(app_legacy.current_model, "legacy-2");
+    legacy_client.shutdown().await;
+
+    let legacy_req: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&legacy_log).unwrap().trim()).unwrap();
+    assert_eq!(legacy_req["method"], "session/set_model");
+    assert_eq!(legacy_req["params"]["modelId"], "legacy-2");
+
+    // 2. When `session/set_config_option` returns -32601, falls back to `session/set_model`.
+    let (_tmp2, _store2, mut app_fallback, _rt2, mut logger2, _rx2) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let fb_log = tmp.path().join("fallback.jsonl");
+    let fb_script = format!(
+        concat!(
+            "IFS= read -r r1\n",
+            "printf '%s\\n' \"$r1\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":-32601,\"message\":\"Method not found\"}}}}'\n",
+            "IFS= read -r r2\n",
+            "printf '%s\\n' \"$r2\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        fb_log.display(),
+        fb_log.display(),
+    );
+    let (fb_client, _rx) = spawn_mock_acp_client(tmp.path(), "mock-fallback-model.sh", &fb_script);
+    let fb_sess = SessionNewResult {
+        session_id: "s-fb".into(),
+        models: None,
+        modes: None,
+        config_options: vec![SessionConfigOption {
+            id: "llm_model".into(),
+            name: "Model".into(),
+            category: Some("model".into()),
+            description: None,
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String("m1".into())),
+            options: vec![],
+        }],
+    };
+    app_fallback.attach_agent_session(repo, &init, &fb_sess, "http".into(), None);
+    apply_model_selection(&mut app_fallback, &fb_client, "m2".into(), &mut logger2).await;
+    assert_eq!(app_fallback.current_model, "m2");
+    fb_client.shutdown().await;
+
+    let fb_reqs: Vec<serde_json::Value> = std::fs::read_to_string(&fb_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(fb_reqs[0]["method"], "session/set_config_option");
+    assert_eq!(fb_reqs[0]["params"]["configId"], "llm_model");
+    assert_eq!(fb_reqs[1]["method"], "session/set_model");
+    assert_eq!(fb_reqs[1]["params"]["modelId"], "m2");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
+    use super::actions::rebuild_acp_session_for_context;
+    use super::runtime::{RepoRuntime, RuntimeState};
+    use crate::acp::protocol::InitializeResult;
+    use crate::checkpoint::CheckpointManager;
+    use crate::mcp::gate::McpPermissionPolicy;
+    use crate::sandbox::new_shared_sandbox;
+    use tokio::sync::Mutex;
+
+    let (_tmp, store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let req_log = tmp.path().join("rebuild.jsonl");
+
+    let script = format!(
+        concat!(
+            "IFS= read -r r1\n",
+            "printf '%s\\n' \"$r1\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"sessionId\":\"s-rebuilt\",\"configOptions\":[",
+            "{{\"id\":\"new_mode_cfg\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{{\"value\":\"default\",\"name\":\"Default\"}},{{\"value\":\"plan\",\"name\":\"Plan\"}}]}},",
+            "{{\"id\":\"new_model_cfg\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m1\",\"options\":[{{\"value\":\"m1\",\"name\":\"M1\"}},{{\"value\":\"m2\",\"name\":\"M2\"}}]}}",
+            "]}}}}'\n",
+            "IFS= read -r r2\n",
+            "printf '%s\\n' \"$r2\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"configOptions\":[",
+            "{{\"id\":\"new_mode_cfg\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"plan\",\"options\":[{{\"value\":\"default\",\"name\":\"Default\"}},{{\"value\":\"plan\",\"name\":\"Plan\"}}]}},",
+            "{{\"id\":\"new_model_cfg\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m1\",\"options\":[{{\"value\":\"m1\",\"name\":\"M1\"}},{{\"value\":\"m2\",\"name\":\"M2\"}}]}}",
+            "]}}}}'\n",
+            "IFS= read -r r3\n",
+            "printf '%s\\n' \"$r3\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"configOptions\":[",
+            "{{\"id\":\"new_mode_cfg\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"plan\",\"options\":[{{\"value\":\"default\",\"name\":\"Default\"}},{{\"value\":\"plan\",\"name\":\"Plan\"}}]}},",
+            "{{\"id\":\"new_model_cfg\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"m2\",\"options\":[{{\"value\":\"m1\",\"name\":\"M1\"}},{{\"value\":\"m2\",\"name\":\"M2\"}}]}}",
+            "]}}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        req_log.display(),
+        req_log.display(),
+        req_log.display(),
+    );
+    let (client, event_rx) = spawn_mock_acp_client(tmp.path(), "mock-rebuild.sh", &script);
+
+    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    runtime_mgr.state = RuntimeState::Ready(Box::new(RepoRuntime {
+        repo: repo.clone(),
+        agent_label: "opencode".into(),
+        runtime_kind: AgentRuntime::Host,
+        client: Arc::clone(&client),
+        event_rx,
+        mcp_approval_rx,
+        mcp_tool_rx,
+        init: InitializeResult {
+            protocol_version: 1,
+            agent_info: None,
+            agent_capabilities: serde_json::Value::Null,
+            auth_methods: vec![],
+        },
+        attached_servers: vec![],
+        mcp_label: "http".into(),
+        mcp_server: None,
+        mcp_call_count: None,
+        checkpoints: Arc::new(Mutex::new(CheckpointManager::new(Arc::new(repo)))),
+        sandbox: new_shared_sandbox(None),
+        sandbox_state: None,
+        approval_tx,
+        mcp_tool_tx,
+        mcp_policy: Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default())),
+    }));
+
+    app.current_mode = "plan".into();
+    app.current_model = "m2".into();
+    let sess_cfg = SessionsConfig::default();
+    rebuild_acp_session_for_context(&mut app, &mut runtime_mgr, &store, &sess_cfg)
+        .await
+        .unwrap();
+
+    assert_eq!(app.session_id, "s-rebuilt");
+    assert_eq!(app.current_mode, "plan");
+    assert_eq!(app.current_model, "m2");
+    assert_eq!(app.config_option_id("mode"), Some("new_mode_cfg"));
+    assert_eq!(app.config_option_id("model"), Some("new_model_cfg"));
+
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&req_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs[0]["method"], "session/new");
+    assert_eq!(reqs[1]["method"], "session/set_config_option");
+    assert_eq!(reqs[1]["params"]["configId"], "new_mode_cfg");
+    assert_eq!(reqs[1]["params"]["value"], "plan");
+    assert_eq!(reqs[2]["method"], "session/set_config_option");
+    assert_eq!(reqs[2]["params"]["configId"], "new_model_cfg");
+    assert_eq!(reqs[2]["params"]["value"], "m2");
+}

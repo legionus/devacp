@@ -2,7 +2,8 @@
 
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::protocol::{
-    AuthMethod, SessionUpdate, is_auth_required_error, is_resource_not_found_error,
+    AuthMethod, SessionUpdate, SetSessionConfigOptionResult, is_auth_required_error,
+    is_method_not_found_error, is_resource_not_found_error,
 };
 use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
@@ -174,13 +175,7 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_label.clone(),
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
-            if let Some(mode_id) = initial_mode
-                && apply_mode_selection(&rt.client, sess.session_id.clone(), mode_id.to_string())
-                    .await
-                    .is_ok()
-            {
-                app.current_mode = sanitize_single_line(mode_id);
-            }
+            apply_initial_mode(&rt.client, app, initial_mode).await;
 
             app.items.clear();
             app.transcript_cache.invalidate_all();
@@ -420,13 +415,7 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_label.clone(),
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
-            if let Some(mode_id) = initial_mode
-                && apply_mode_selection(&rt.client, sess.session_id.clone(), mode_id.to_string())
-                    .await
-                    .is_ok()
-            {
-                app.current_mode = sanitize_single_line(mode_id);
-            }
+            apply_initial_mode(&rt.client, app, initial_mode).await;
 
             let active_turns = app.active_replay_turns();
             app.pending_replay_context = match handoff_from_agent {
@@ -737,24 +726,33 @@ pub(crate) async fn rebuild_acp_session_for_context(
 
     let prev_mode = app.current_mode.clone();
     let prev_model = app.current_model.clone();
-    app.session_id = sess.session_id.clone();
-    app.reset_usage();
+    app.apply_session_metadata(&rt.init, &sess);
 
-    if !prev_mode.is_empty()
-        && apply_mode_selection(&rt.client, sess.session_id.clone(), prev_mode.clone())
-            .await
-            .is_ok()
-    {
-        app.current_mode = prev_mode;
+    if !prev_mode.is_empty() {
+        let mode_config_id = app.config_option_id("mode").map(str::to_string);
+        if let Ok(res) = apply_mode_selection(
+            &rt.client,
+            sess.session_id.clone(),
+            mode_config_id.as_deref(),
+            prev_mode.clone(),
+        )
+        .await
+        {
+            app.apply_mode_result(&prev_mode, res);
+        }
     }
-    if !prev_model.is_empty()
-        && rt
-            .client
-            .set_config_option(sess.session_id.clone(), "model".to_string(), prev_model.clone())
-            .await
-            .is_ok()
-    {
-        app.current_model = prev_model;
+    if !prev_model.is_empty() {
+        let model_config_id = app.config_option_id("model").map(str::to_string);
+        if let Ok(res) = request_model_selection(
+            &rt.client,
+            sess.session_id.clone(),
+            model_config_id.as_deref(),
+            prev_model.clone(),
+        )
+        .await
+        {
+            app.apply_model_result(&prev_model, res);
+        }
     }
 
     if sess_cfg.enabled
@@ -782,6 +780,35 @@ pub(crate) async fn rebuild_acp_session_for_context(
     Ok(())
 }
 
+fn pick_fallback_error(primary: anyhow::Error, fallback: anyhow::Error) -> anyhow::Error {
+    if is_method_not_found_error(&primary) && !is_method_not_found_error(&fallback) {
+        fallback
+    } else {
+        primary
+    }
+}
+
+async fn apply_initial_mode(
+    client: &Arc<AcpClient>,
+    app: &mut AppState,
+    initial_mode: Option<&str>,
+) {
+    let Some(mode_id) = initial_mode else {
+        return;
+    };
+    let mode_config_id = app.config_option_id("mode").map(str::to_string);
+    if let Ok(res) = apply_mode_selection(
+        client,
+        app.session_id.clone(),
+        mode_config_id.as_deref(),
+        mode_id.to_string(),
+    )
+    .await
+    {
+        app.apply_mode_result(mode_id, res);
+    }
+}
+
 /// Switch the ACP mode, logging the change.
 pub(crate) async fn switch_mode(
     app: &mut AppState,
@@ -790,22 +817,32 @@ pub(crate) async fn switch_mode(
     display_name: &str,
     logger: &mut Option<SessionLogger>,
 ) {
-    match apply_mode_selection(client, app.session_id.clone(), mode_id.clone()).await {
-        Ok(()) => {
-            app.current_mode = mode_id.clone();
+    let mode_config_id = app.config_option_id("mode").map(str::to_string);
+    match apply_mode_selection(
+        client,
+        app.session_id.clone(),
+        mode_config_id.as_deref(),
+        mode_id.clone(),
+    )
+    .await
+    {
+        Ok(res) => {
+            app.apply_mode_result(&mode_id, res);
             if let Some(log) = logger.as_mut() {
                 let _ = log.append(&SessionRecord::ModeChange {
                     ts: unix_now(),
-                    mode: mode_id,
+                    mode: app.current_mode.clone(),
                 });
             }
             app.items.push(ChatItem::SystemNotice(format!(
-                "Mode switched to '{display_name}'."
+                "Mode switched to '{}'.",
+                sanitize_single_line(display_name)
             )));
         }
         Err(e) => {
             app.items.push(ChatItem::SystemNotice(format!(
-                "Failed to switch mode: {e}"
+                "Failed to switch mode: {}",
+                sanitize_single_line(&e.to_string())
             )));
         }
     }
@@ -814,15 +851,47 @@ pub(crate) async fn switch_mode(
 pub(crate) async fn apply_mode_selection(
     client: &Arc<AcpClient>,
     session_id: String,
+    mode_config_id: Option<&str>,
     mode_id: String,
-) -> Result<()> {
-    if client.set_mode(session_id.clone(), mode_id.clone()).await.is_ok() {
-        return Ok(());
+) -> Result<Option<SetSessionConfigOptionResult>> {
+    if let Some(config_id) = mode_config_id {
+        match client
+            .set_config_option(session_id.clone(), config_id.to_string(), mode_id.clone())
+            .await
+        {
+            Ok(res) => return Ok(Some(res)),
+            Err(cfg_err) => {
+                return match client.set_mode(session_id, mode_id).await {
+                    Ok(()) => Ok(None),
+                    Err(mode_err) => Err(pick_fallback_error(cfg_err, mode_err)),
+                };
+            }
+        }
     }
-    client
-        .set_config_option(session_id, "mode".to_string(), mode_id)
-        .await
-        .map(|_| ())
+    client.set_mode(session_id, mode_id).await.map(|()| None)
+}
+
+pub(crate) async fn request_model_selection(
+    client: &Arc<AcpClient>,
+    session_id: String,
+    model_config_id: Option<&str>,
+    model_id: String,
+) -> Result<Option<SetSessionConfigOptionResult>> {
+    if let Some(config_id) = model_config_id {
+        match client
+            .set_config_option(session_id.clone(), config_id.to_string(), model_id.clone())
+            .await
+        {
+            Ok(res) => return Ok(Some(res)),
+            Err(cfg_err) => {
+                return match client.set_model(session_id, model_id).await {
+                    Ok(()) => Ok(None),
+                    Err(model_err) => Err(pick_fallback_error(cfg_err, model_err)),
+                };
+            }
+        }
+    }
+    client.set_model(session_id, model_id).await.map(|()| None)
 }
 
 /// Apply the selected agent preset to app and runtime state.
@@ -854,29 +923,32 @@ pub(crate) async fn apply_model_selection(
     model_id: String,
     logger: &mut Option<SessionLogger>,
 ) {
-    // ACP agents like agy expose `model` via configOptions (or direct model id).
-    let res = client
-        .set_config_option(app.session_id.clone(), "model".to_string(), model_id.clone())
-        .await;
+    let model_config_id = app.config_option_id("model").map(str::to_string);
+    let res = request_model_selection(
+        client,
+        app.session_id.clone(),
+        model_config_id.as_deref(),
+        model_id.clone(),
+    )
+    .await;
     match res {
-        Ok(_) => {
-            if app.current_model != model_id {
-                app.usage_size = 0;
-            }
-            app.current_model = model_id.clone();
+        Ok(opt_res) => {
+            app.apply_model_result(&model_id, opt_res);
             if let Some(log) = logger.as_mut() {
                 let _ = log.append(&SessionRecord::ModelChange {
                     ts: unix_now(),
-                    model: model_id.clone(),
+                    model: app.current_model.clone(),
                 });
             }
             app.items.push(ChatItem::SystemNotice(format!(
-                "Model switched to '{model_id}'."
+                "Model switched to '{}'.",
+                app.current_model
             )));
         }
         Err(e) => {
             app.items.push(ChatItem::SystemNotice(format!(
-                "Failed to switch model: {e}"
+                "Failed to switch model: {}",
+                sanitize_single_line(&e.to_string())
             )));
         }
     }

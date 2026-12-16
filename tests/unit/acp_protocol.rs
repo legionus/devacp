@@ -944,3 +944,155 @@ fn keeps_flat_options_with_group_field_and_groups_with_broken_options() {
         .collect();
     assert_eq!(values, ["low", "flat"]);
 }
+
+#[test]
+fn resolves_custom_config_ids_by_category_before_id_fallback() {
+    let sess_json = r#"{
+        "sessionId": "s-custom",
+        "configOptions": [
+            {
+                "id": "model",
+                "name": "Wrong category",
+                "category": "other",
+                "type": "select",
+                "currentValue": "ignored-model",
+                "options": [{"value": "ignored-model", "name": "Ignored"}]
+            },
+            {
+                "id": "bool_mode",
+                "name": "Boolean mode",
+                "category": "mode",
+                "type": "boolean",
+                "currentValue": true
+            },
+            {
+                "id": "workflow_mode",
+                "name": "Workflow Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "architect",
+                "options": [
+                    {"value": "architect", "name": "Architect"},
+                    {"value": "code", "name": "Code"}
+                ]
+            },
+            {
+                "id": "llm_model",
+                "name": "Language Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-4",
+                "options": [
+                    {"group": "anthropic", "name": "Anthropic", "options": [
+                        {"value": "claude-4", "name": "Claude 4"}
+                    ]}
+                ]
+            }
+        ]
+    }"#;
+    let sess: SessionNewResult = serde_json::from_str(sess_json).unwrap();
+    assert_eq!(
+        select_config_option_id(&sess.config_options, "mode"),
+        Some("workflow_mode")
+    );
+    assert_eq!(
+        select_config_option_id(&sess.config_options, "model"),
+        Some("llm_model")
+    );
+    assert_eq!(select_config_option_id(&sess.config_options, "missing"), None);
+
+    let (mode, modes) = sess.resolved_modes();
+    assert_eq!(mode, "architect");
+    assert_eq!(
+        modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["architect", "code"]
+    );
+
+    let (model, models) = sess.resolved_models();
+    assert_eq!(model, "claude-4");
+    assert_eq!(
+        models.iter().map(|m| m.model_id.as_str()).collect::<Vec<_>>(),
+        vec!["claude-4"]
+    );
+
+    // Explicit `category` takes priority over an earlier option that merely has `id == "model"`.
+    let priority_json = r#"[
+        {"id": "model", "type": "select", "currentValue": "legacy", "options": [{"value": "legacy", "name": "Legacy"}]},
+        {"id": "primary_model", "category": "model", "type": "select", "currentValue": "real", "options": [{"value": "real", "name": "Real"}]}
+    ]"#;
+    let priority_opts: Vec<SessionConfigOption> = serde_json::from_str(priority_json).unwrap();
+    assert_eq!(
+        select_config_option_id(&priority_opts, "model"),
+        Some("primary_model")
+    );
+
+    // When `category` is absent or empty, `id == category` still works as fallback.
+    let fallback_json = r#"[
+        {"id": "mode", "type": "select", "currentValue": "build", "options": [{"value": "build", "name": "Build"}]},
+        {"id": "model", "category": "", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}]}
+    ]"#;
+    let fallback_opts: Vec<SessionConfigOption> = serde_json::from_str(fallback_json).unwrap();
+    assert_eq!(select_config_option_id(&fallback_opts, "mode"), Some("mode"));
+    assert_eq!(select_config_option_id(&fallback_opts, "model"), Some("model"));
+}
+
+#[test]
+fn deserializes_set_config_option_result_and_serializes_set_model_params() {
+    let full: SetSessionConfigOptionResult = serde_json::from_str(
+        r#"{
+            "configOptions": [
+                {
+                    "id": "llm_model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "m2",
+                    "options": [{"group": "g", "name": "G", "options": [{"value": "m2", "name": "M2"}]}]
+                },
+                {"id": "thinking", "type": "boolean", "currentValue": false}
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(full.config_options.len(), 2);
+    assert_eq!(
+        select_config_option_id(&full.config_options, "model"),
+        Some("llm_model")
+    );
+
+    let empty: SetSessionConfigOptionResult = serde_json::from_str("{}").unwrap();
+    assert!(empty.config_options.is_empty());
+
+    let broken: SetSessionConfigOptionResult =
+        serde_json::from_str(r#"{"configOptions": "not-an-array"}"#).unwrap();
+    assert!(broken.config_options.is_empty());
+
+    let params = SessionSetModelParams {
+        session_id: "s1".to_string(),
+        model_id: "m2".to_string(),
+    };
+    let val = serde_json::to_value(params).unwrap();
+    assert_eq!(
+        val,
+        serde_json::json!({"sessionId": "s1", "modelId": "m2"})
+    );
+}
+
+#[test]
+fn detects_method_not_found_error_in_chain() {
+    let method_not_found = anyhow::Error::new(AcpRpcError {
+        method: "session/set_config_option".into(),
+        error: JsonRpcError {
+            code: JSON_RPC_METHOD_NOT_FOUND,
+            message: "Method not found".into(),
+            data: None,
+        },
+    });
+    assert!(is_method_not_found_error(&method_not_found));
+
+    let other = anyhow::Error::new(JsonRpcError {
+        code: ACP_ERROR_RESOURCE_NOT_FOUND,
+        message: "Not found".into(),
+        data: None,
+    });
+    assert!(!is_method_not_found_error(&other));
+}
