@@ -604,3 +604,46 @@ async fn session_resume_sends_rpc_and_decodes_state() {
     assert_eq!(reqs[0]["params"]["sessionId"], "ses-42");
     assert_eq!(reqs[0]["params"]["cwd"], repo.root.to_string_lossy().as_ref());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_set_title_sends_rpc_with_params() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("set_title.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-set-title.sh",
+        &format!(
+            concat!(
+                "IFS= read -r r1\n",
+                "printf '%s\\n' \"$r1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+            ),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client
+        .session_set_title("ses-77".into(), "Fix parser edge case".into())
+        .await
+        .unwrap();
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["method"], "session/set_title");
+    assert_eq!(reqs[0]["params"]["sessionId"], "ses-77");
+    assert_eq!(reqs[0]["params"]["title"], "Fix parser edge case");
+}

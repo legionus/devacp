@@ -333,9 +333,37 @@ pub(crate) async fn handle_chat_key(
                                 let _ = app.index.refresh(store);
                             }
                         }
-                        app.items.push(ChatItem::SystemNotice(format!(
-                            "Session title updated to '{clean}'."
-                        )));
+                        if !app.session_id.is_empty()
+                            && let RuntimeState::Ready(rt) = &runtime_mgr.state
+                            && rt.init.supports_session_title()
+                        {
+                            match rt
+                                .client
+                                .session_set_title(app.session_id.clone(), clean.clone())
+                                .await
+                            {
+                                Ok(()) => {
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Session title updated to '{clean}'."
+                                    )));
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "ACP session/set_title failed for '{}': {}",
+                                        app.session_id,
+                                        e
+                                    );
+                                    app.items.push(ChatItem::SystemNotice(format!(
+                                        "Session title updated locally to '{clean}' (agent sync failed: {}).",
+                                        sanitize_single_line(&e.to_string())
+                                    )));
+                                }
+                            }
+                        } else {
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Session title updated to '{clean}'."
+                            )));
+                        }
                         app.flushed_item_count = app.items.len();
                     }
                     LocalCommandOutcome::ModifyTags(raw_tags) => {

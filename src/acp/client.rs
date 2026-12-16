@@ -159,6 +159,12 @@ impl AcpClient {
         res.map(|_| ())
     }
 
+    pub async fn session_set_title(&self, session_id: String, title: String) -> Result<()> {
+        let (method, params) = self.dialect().encode_session_set_title(session_id, title);
+        let _: Value = self.transport.request(method, params).await?;
+        Ok(())
+    }
+
     pub fn prompt_async(self: &Arc<Self>, session_id: String, prompt: Vec<PromptBlock>) {
         let this = Arc::clone(self);
         tokio::spawn(async move {

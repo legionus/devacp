@@ -186,6 +186,13 @@ pub struct SessionIdParams {
     pub session_id: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionSetTitleParams {
+    session_id: String,
+    title: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireSessionModelsState {
@@ -704,6 +711,13 @@ pub fn encode_session_close(session_id: String) -> (&'static str, Value) {
     (
         "session/close",
         to_value_unchecked(SessionIdParams { session_id }),
+    )
+}
+
+pub fn encode_session_set_title(session_id: String, title: String) -> (&'static str, Value) {
+    (
+        "session/set_title",
+        to_value_unchecked(SessionSetTitleParams { session_id, title }),
     )
 }
 

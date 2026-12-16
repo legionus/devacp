@@ -1693,3 +1693,13 @@ fn encodes_and_decodes_session_resume() {
     assert_eq!(resumed.available_commands.len(), 1);
     assert_eq!(resumed.available_commands[0].name, "compact");
 }
+
+#[test]
+fn encodes_session_set_title_params() {
+    let (method, val) = encode_session_set_title("ses-title-1".into(), "Refactor auth".into());
+    assert_eq!(method, "session/set_title");
+    assert_eq!(
+        val,
+        json!({"sessionId": "ses-title-1", "title": "Refactor auth"})
+    );
+}
