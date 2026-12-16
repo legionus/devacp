@@ -1594,7 +1594,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
 
 #[test]
 fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
-    use crate::acp::protocol::AuthMethod;
+    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
 
     let (_tmp, mut app) = (
         tempfile::tempdir().unwrap(),
@@ -1618,11 +1618,26 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
         LocalCommandOutcome::Authenticate
     ));
 
-    let methods = vec![AuthMethod {
-        id: "oauth\x1b[31m-personal".into(),
-        name: "Log in with Google\x1b[0m".into(),
-        description: Some("Browser login\r\nflow".into()),
-    }];
+    let methods = vec![
+        AuthMethod {
+            id: "oauth\x1b[31m-personal".into(),
+            name: "Log in with Google\x1b[0m".into(),
+            description: Some("Browser login\r\nflow".into()),
+            kind: AuthMethodKind::Agent,
+        },
+        AuthMethod {
+            id: "cli-login".into(),
+            name: "Terminal Login".into(),
+            description: None,
+            kind: AuthMethodKind::Terminal,
+        },
+        AuthMethod {
+            id: "custom".into(),
+            name: "Custom".into(),
+            description: None,
+            kind: AuthMethodKind::Unknown("ext\x1b[31m\nkind".into()),
+        },
+    ];
     app.open_auth_dialog(&methods, true, Some("Authentication\nrequired".into()));
 
     match &app.modal {
@@ -1632,11 +1647,17 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
             error,
             ..
         }) => {
-            assert_eq!(methods.len(), 1);
+            assert_eq!(methods.len(), 3);
             assert!(*has_terminal_login);
             assert_eq!(methods[0].id, "oauth-personal");
             assert_eq!(methods[0].name, "Log in with Google");
             assert_eq!(methods[0].description.as_deref(), Some("Browser login flow"));
+            assert_eq!(methods[0].kind, AuthMethodKind::Agent);
+            assert_eq!(methods[1].kind, AuthMethodKind::Terminal);
+            assert_eq!(
+                methods[2].kind,
+                AuthMethodKind::Unknown("ext kind".to_string())
+            );
             assert_eq!(error.as_deref(), Some("Authentication required"));
         }
         _ => panic!("Expected AuthDialog"),

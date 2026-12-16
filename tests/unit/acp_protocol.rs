@@ -1103,3 +1103,83 @@ fn detects_method_not_found_error_in_chain() {
     });
     assert!(!is_method_not_found_error(&other));
 }
+
+#[test]
+fn deserializes_auth_method_kind_and_resolves_auth_actions() {
+    let methods: Vec<AuthMethod> = serde_json::from_str(
+        r#"[
+            {"id": "omitted", "name": "Legacy Agent"},
+            {"id": "explicit-agent", "name": "Agent", "type": "agent"},
+            {"id": "cli-login", "name": "CLI Login", "type": "terminal"},
+            {"id": "env-var", "name": "Env Var", "type": "env_var"},
+            {"id": "null-type", "type": null},
+            {"id": "blank-type", "type": "   "},
+            {"id": "num-type", "type": 42}
+        ]"#,
+    )
+    .unwrap();
+
+    assert_eq!(methods[0].kind, AuthMethodKind::Agent);
+    assert_eq!(methods[1].kind, AuthMethodKind::Agent);
+    assert_eq!(methods[2].kind, AuthMethodKind::Terminal);
+    assert!(methods[2].kind.is_terminal());
+    assert_eq!(methods[2].kind.badge().as_deref(), Some("terminal"));
+    assert_eq!(
+        methods[3].kind,
+        AuthMethodKind::Unknown("env_var".to_string())
+    );
+    assert_eq!(methods[3].kind.badge().as_deref(), Some("env_var"));
+    assert_eq!(methods[4].kind, AuthMethodKind::Agent);
+    assert_eq!(methods[5].kind, AuthMethodKind::Agent);
+    assert_eq!(methods[6].kind, AuthMethodKind::Agent);
+    assert_eq!(methods[0].kind.badge(), None);
+
+    let dirty = AuthMethodKind::Unknown("custom\x1b[31m-auth\n".to_string());
+    assert_eq!(dirty.badge().as_deref(), Some("custom-auth"));
+
+    // Explicit or default terminal method never picks RpcAuthenticate.
+    assert_eq!(
+        resolve_auth_action("cli-login", &methods, true).unwrap(),
+        AuthSelectionAction::RunTerminalLogin {
+            method_id: "cli-login".to_string()
+        }
+    );
+    assert_eq!(
+        resolve_auth_action("cli-login", &methods, false).unwrap(),
+        AuthSelectionAction::NeedsTerminalLoginInstruction {
+            method_id: "cli-login".to_string()
+        }
+    );
+
+    let terminal_first = vec![methods[2].clone(), methods[0].clone()];
+    assert_eq!(
+        resolve_auth_action("", &terminal_first, true).unwrap(),
+        AuthSelectionAction::RunTerminalLogin {
+            method_id: "cli-login".to_string()
+        }
+    );
+    assert_eq!(
+        resolve_auth_action("", &terminal_first, false).unwrap(),
+        AuthSelectionAction::NeedsTerminalLoginInstruction {
+            method_id: "cli-login".to_string()
+        }
+    );
+
+    // Agent & Unknown methods use RPC authenticate.
+    assert_eq!(
+        resolve_auth_action("", &methods, true).unwrap(),
+        AuthSelectionAction::RpcAuthenticate("omitted".to_string())
+    );
+    assert_eq!(
+        resolve_auth_action("env-var", &methods, false).unwrap(),
+        AuthSelectionAction::RpcAuthenticate("env-var".to_string())
+    );
+
+    // Empty advertised methods with blank request fails cleanly.
+    assert!(resolve_auth_action("", &[], true).is_err());
+
+    let msg = format_terminal_login_instruction("cli\x1b[31m-login", "opencode\n");
+    assert!(msg.contains("cli-login"));
+    assert!(msg.contains("opencode"));
+    assert!(msg.contains("login_args"));
+}

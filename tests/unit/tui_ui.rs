@@ -2440,7 +2440,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
 
 #[test]
 fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
-    use crate::acp::protocol::AuthMethod;
+    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
 
     let (_tmp, mut app) = make_test_app();
     let methods = vec![
@@ -2448,11 +2448,13 @@ fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
             id: "oauth-personal".into(),
             name: "Log in with Google".into(),
             description: Some("Personal Google account".into()),
+            kind: AuthMethodKind::Agent,
         },
         AuthMethod {
             id: "api-key".into(),
             name: "API Key".into(),
             description: None,
+            kind: AuthMethodKind::Agent,
         },
     ];
     app.open_auth_dialog(&methods, true, Some("Previous attempt timed out".into()));
@@ -2556,4 +2558,31 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
     assert!(full.contains("text/plain"), "{full}");
     assert!(!full.contains("in: {}"), "{full}");
     assert!(full.contains("out: Branch: main"), "{full}");
+}
+
+#[test]
+fn renders_auth_dialog_terminal_method_badge_and_hint() {
+    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+
+    let (_tmp, mut app) = make_test_app();
+    let methods = vec![AuthMethod {
+        id: "cli-login".into(),
+        name: "CLI Login".into(),
+        description: Some("Run interactive login".into()),
+        kind: AuthMethodKind::Terminal,
+    }];
+    app.open_auth_dialog(&methods, false, None);
+
+    let backend = TestBackend::new(100, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let rendered: String = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("CLI Login (cli-login) [terminal]"), "{rendered}");
+    assert!(
+        rendered.contains("Selected method requires terminal login"),
+        "{rendered}"
+    );
 }

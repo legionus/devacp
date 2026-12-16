@@ -48,6 +48,43 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AuthMethodKind {
+    #[default]
+    Agent,
+    Terminal,
+    Unknown(String),
+}
+
+impl<'de> Deserialize<'de> for AuthMethodKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value.as_str().map(str::trim) {
+            None | Some("") | Some("agent") => Self::Agent,
+            Some("terminal") => Self::Terminal,
+            Some(other) => Self::Unknown(other.to_string()),
+        })
+    }
+}
+
+impl AuthMethodKind {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal)
+    }
+
+    pub fn badge(&self) -> Option<String> {
+        match self {
+            Self::Agent => None,
+            Self::Terminal => Some("terminal".to_string()),
+            Self::Unknown(raw) => {
+                let clean = crate::sanitize::sanitize_single_line(raw);
+                let trimmed = clean.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthMethod {
@@ -57,6 +94,64 @@ pub struct AuthMethod {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(rename = "type", default)]
+    pub kind: AuthMethodKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthSelectionAction {
+    RpcAuthenticate(String),
+    RunTerminalLogin { method_id: String },
+    NeedsTerminalLoginInstruction { method_id: String },
+}
+
+fn terminal_auth_action(method_id: String, has_terminal_login: bool) -> AuthSelectionAction {
+    if has_terminal_login {
+        AuthSelectionAction::RunTerminalLogin { method_id }
+    } else {
+        AuthSelectionAction::NeedsTerminalLoginInstruction { method_id }
+    }
+}
+
+pub fn resolve_auth_action(
+    requested_method: &str,
+    auth_methods: &[AuthMethod],
+    has_terminal_login: bool,
+) -> anyhow::Result<AuthSelectionAction> {
+    let trimmed = requested_method.trim();
+    if !trimmed.is_empty() {
+        if let Some(m) = auth_methods.iter().find(|m| m.id == trimmed)
+            && m.kind.is_terminal()
+        {
+            return Ok(terminal_auth_action(m.id.clone(), has_terminal_login));
+        }
+        return Ok(AuthSelectionAction::RpcAuthenticate(trimmed.to_string()));
+    }
+    let first = auth_methods
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("ACP agent did not advertise any authMethods"))?;
+    if first.kind.is_terminal() {
+        return Ok(terminal_auth_action(first.id.clone(), has_terminal_login));
+    }
+    Ok(AuthSelectionAction::RpcAuthenticate(first.id.clone()))
+}
+
+pub fn format_terminal_login_instruction(method_id: &str, agent_label: &str) -> String {
+    let clean_method = crate::sanitize::sanitize_single_line(method_id);
+    let clean_agent = crate::sanitize::sanitize_single_line(agent_label);
+    let method_display = if clean_method.trim().is_empty() {
+        "terminal".to_string()
+    } else {
+        clean_method
+    };
+    let agent_display = if clean_agent.trim().is_empty() {
+        "agent".to_string()
+    } else {
+        clean_agent
+    };
+    format!(
+        "Auth method '{method_display}' requires interactive terminal login and cannot run via ACP 'authenticate'. Configure 'login_args' for agent '{agent_display}' (then run 'devacp login --agent {agent_display}') or log in directly in a terminal."
+    )
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -125,10 +125,20 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     }
 
     header_lines.push(Line::default());
+    let selected_is_terminal = view
+        .methods
+        .get(view.selected)
+        .is_some_and(|m| m.kind.is_terminal());
     let hint = if view.in_progress.is_some() {
         "Waiting for authentication... (c=copy URL, j/k/PgUp/PgDn=scroll, Esc=dismiss)"
     } else if view.methods.is_empty() && view.has_terminal_login {
         "Press Enter or 't' to run interactive terminal login, or Esc to cancel."
+    } else if selected_is_terminal {
+        if view.has_terminal_login {
+            "Selected method uses terminal login (Enter / t=terminal login, Up/Down, Esc=cancel):"
+        } else {
+            "Selected method requires terminal login (configure login_args or log in via terminal; Esc=cancel):"
+        }
     } else if view.has_terminal_login {
         "Choose an authentication method (Up/Down + Enter, 1..9, t=terminal login, Esc=cancel):"
     } else {
@@ -201,9 +211,14 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
             } else {
                 format!("{} ({})", m.name, m.id)
             };
+            let badge = m
+                .kind
+                .badge()
+                .map(|b| format!(" [{b}]"))
+                .unwrap_or_default();
             let label = match m.description.as_deref().filter(|d| !d.is_empty()) {
-                Some(desc) => format!("{prefix}{}. {title} — {desc}", i + 1),
-                None => format!("{prefix}{}. {title}", i + 1),
+                Some(desc) => format!("{prefix}{}. {title}{badge} — {desc}", i + 1),
+                None => format!("{prefix}{}. {title}{badge}", i + 1),
             };
             ListItem::new(label).style(style)
         })

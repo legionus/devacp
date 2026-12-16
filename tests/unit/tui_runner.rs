@@ -1758,3 +1758,84 @@ fn dismiss_expired_permission_modal_skips_expired_and_promotes_next_live_acp_req
     }
     assert!(app.pending_acp_permissions.is_empty());
 }
+
+#[tokio::test]
+async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
+    use super::RunnerEnv;
+    use super::keys_modal::handle_modal_key;
+    use super::terminal::TerminalExternalAction;
+    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+    use crate::tui::app::ActiveModal;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    let methods = vec![AuthMethod {
+        id: "cli-login".into(),
+        name: "CLI Login".into(),
+        description: None,
+        kind: AuthMethodKind::Terminal,
+    }];
+
+    // 1. Without login_args (`has_terminal_login = false`), selecting a terminal method shows
+    //    instructions and never triggers RPC `authenticate` (`in_progress` stays None).
+    app.open_auth_dialog(&methods, false, None);
+    let ext = handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(ext.is_none());
+    match &app.modal {
+        Some(ActiveModal::AuthDialog {
+            in_progress, error, ..
+        }) => {
+            assert!(in_progress.is_none());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("interactive terminal login") && e.contains("login_args")),
+                "unexpected error: {error:?}"
+            );
+        }
+        _ => panic!("expected AuthDialog to remain open with instructions"),
+    }
+
+    // 2. With login_args (`has_terminal_login = true`), selecting a terminal method triggers
+    //    TerminalExternalAction::AgentLogin instead of RPC `authenticate`.
+    app.open_auth_dialog(&methods, true, None);
+    let ext = handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        ext,
+        Some(TerminalExternalAction::AgentLogin { ref agent_label, .. }) if agent_label == "opencode"
+    ));
+    match &app.modal {
+        Some(ActiveModal::AuthDialog { in_progress, .. }) => {
+            assert!(in_progress.is_none());
+        }
+        _ => panic!("expected AuthDialog to remain open across external login"),
+    }
+}

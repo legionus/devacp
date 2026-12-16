@@ -579,6 +579,22 @@ async fn handle_modal_key_inner(
             if let Some(idx) = chosen_idx
                 && let Some(method) = methods.get(idx)
             {
+                if method.kind.is_terminal() {
+                    if *has_terminal_login {
+                        let action = TerminalExternalAction::AgentLogin {
+                            agent_label: runtime_mgr.agent_label.clone(),
+                            preset: runtime_mgr.active_preset().clone(),
+                        };
+                        app.modal = Some(modal);
+                        return Some(action);
+                    }
+                    *error = Some(crate::acp::protocol::format_terminal_login_instruction(
+                        &method.id,
+                        &runtime_mgr.agent_label,
+                    ));
+                    app.modal = Some(modal);
+                    return None;
+                }
                 if let Some(client) = runtime_mgr.ready_client() {
                     *in_progress = Some(method.id.clone());
                     *error = None;

@@ -13,10 +13,11 @@ pub(crate) use tool_calls::{
 };
 
 use crate::acp::protocol::{
-    AcpDiffContent, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue, InitializeResult,
-    ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption,
-    SessionNewResult, SessionPromptResult, SessionUpdate, SetSessionConfigOptionResult,
-    ToolCallLocation, find_select_config_option, select_config_option_id,
+    AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, ConfigOptionValue,
+    InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage,
+    SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
+    SetSessionConfigOptionResult, ToolCallLocation, find_select_config_option,
+    select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -1970,6 +1971,13 @@ impl AppState {
                 id: sanitize_single_line(&m.id),
                 name: sanitize_single_line(&m.name),
                 description: m.description.as_deref().map(sanitize_single_line),
+                kind: match &m.kind {
+                    AuthMethodKind::Agent => AuthMethodKind::Agent,
+                    AuthMethodKind::Terminal => AuthMethodKind::Terminal,
+                    AuthMethodKind::Unknown(raw) => {
+                        AuthMethodKind::Unknown(sanitize_single_line(raw))
+                    }
+                },
             })
             .collect();
         self.modal = Some(ActiveModal::AuthDialog {

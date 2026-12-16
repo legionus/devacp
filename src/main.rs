@@ -782,7 +782,13 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
         let method_ids: Vec<String> = init
             .auth_methods
             .iter()
-            .map(|m| sanitize::sanitize_single_line(&m.id))
+            .map(|m| {
+                let id = sanitize::sanitize_single_line(&m.id);
+                match m.kind.badge() {
+                    Some(badge) => format!("{id} ({badge})"),
+                    None => id,
+                }
+            })
             .collect();
         println!("Auth methods    : [{}]", method_ids.join(", "));
     }
@@ -793,16 +799,13 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     }
 
     if let Some(req_method) = authenticate {
-        let method_id = if !req_method.trim().is_empty() {
-            Ok(req_method.trim().to_string())
-        } else {
-            init.auth_methods
-                .first()
-                .map(|m| m.id.clone())
-                .ok_or_else(|| anyhow!("ACP agent did not advertise any authMethods"))
-        };
-        let auth_res = match method_id {
-            Ok(mid) => {
+        let auth_action = acp::protocol::resolve_auth_action(
+            req_method,
+            &init.auth_methods,
+            !preset.login_args.is_empty(),
+        );
+        let auth_res = match auth_action {
+            Ok(acp::protocol::AuthSelectionAction::RpcAuthenticate(mid)) => {
                 println!(
                     "Authenticating  : {} ...",
                     sanitize::sanitize_single_line(&mid)
@@ -814,6 +817,36 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                     }
                 }
             }
+            Ok(acp::protocol::AuthSelectionAction::RunTerminalLogin { method_id }) => {
+                println!(
+                    "Authenticating  : {} (terminal login) ...",
+                    sanitize::sanitize_single_line(&method_id)
+                );
+                let login_label = agent_label.clone();
+                let login_preset = preset.clone();
+                tokio::select! {
+                    res = tokio::task::spawn_blocking(move || {
+                        acp::launcher::run_agent_login_blocking(&login_label, &login_preset)
+                    }) => match res {
+                        Ok(Ok(true)) => Ok(()),
+                        Ok(Ok(false)) => Err(anyhow!(
+                            "Terminal login for '{}' exited with a non-zero status",
+                            sanitize::sanitize_single_line(&agent_label)
+                        )),
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => Err(anyhow!("Terminal login task failed: {e}")),
+                    },
+                    _ = wait_shutdown_signal() => {
+                        Err(anyhow!("Interrupted by signal during terminal login"))
+                    }
+                }
+            }
+            Ok(acp::protocol::AuthSelectionAction::NeedsTerminalLoginInstruction {
+                method_id,
+            }) => Err(anyhow!(acp::protocol::format_terminal_login_instruction(
+                &method_id,
+                &agent_label
+            ))),
             Err(e) => Err(e),
         };
         if let Err(err) = auth_res {
@@ -836,9 +869,15 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                     && acp::protocol::is_auth_required_error(&err);
                 let err = report_check_error(err, &stderr_lines).await;
                 if needs_auth_hint {
+                    let all_terminal = !init.auth_methods.is_empty()
+                        && init.auth_methods.iter().all(|m| m.kind.is_terminal());
                     if !preset.login_args.is_empty() {
                         eprintln!(
                             "Hint: run 'devacp login --agent {agent_label}' (or open the TUI) to authenticate."
+                        );
+                    } else if all_terminal {
+                        eprintln!(
+                            "Hint: agent requires interactive terminal login; configure 'login_args' for '{agent_label}' or log in directly in a terminal."
                         );
                     } else {
                         eprintln!(
