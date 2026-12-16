@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+pub mod v1;
+
+use crate::acp::AcpVersion;
+use crate::acp::rpc::IncomingRpc;
+use crate::acp::types::{
+    InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest, SessionInitState,
+    SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
+};
+use anyhow::Result;
+use serde_json::Value;
+
+#[derive(Debug)]
+pub enum DecodedIncoming {
+    SessionUpdate {
+        session_id: Option<String>,
+        update: SessionUpdate,
+    },
+    PermissionRequest {
+        rpc_id: Value,
+        req: PermissionRequest,
+    },
+    InvalidIncomingRequest {
+        rpc_id: Value,
+        code: i64,
+        message: String,
+    },
+    Ignored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpDialect {
+    V1,
+}
+
+impl AcpDialect {
+    pub fn encode_initialize(self) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_initialize(),
+        }
+    }
+
+    pub fn decode_initialize(self, val: Value) -> Result<(AcpVersion, InitializeResult)> {
+        match self {
+            Self::V1 => v1::decode_initialize(val),
+        }
+    }
+
+    pub fn encode_authenticate(self, method_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_authenticate(method_id),
+        }
+    }
+
+    pub fn encode_session_new(
+        self,
+        cwd: String,
+        mcp_servers: Vec<McpServerSpec>,
+    ) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_session_new(cwd, mcp_servers),
+        }
+    }
+
+    pub fn decode_session_new(self, val: Value) -> Result<SessionInitState> {
+        match self {
+            Self::V1 => v1::decode_session_new(val),
+        }
+    }
+
+    pub fn encode_session_load(
+        self,
+        session_id: String,
+        cwd: String,
+        mcp_servers: Vec<McpServerSpec>,
+    ) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_session_load(session_id, cwd, mcp_servers),
+        }
+    }
+
+    pub fn decode_session_load(
+        self,
+        requested_session_id: &str,
+        val: Value,
+    ) -> Result<SessionInitState> {
+        match self {
+            Self::V1 => v1::decode_session_load(requested_session_id, val),
+        }
+    }
+
+    pub fn encode_session_delete(self, session_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_session_delete(session_id),
+        }
+    }
+
+    pub fn encode_prompt(self, session_id: String, text: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_prompt(session_id, text),
+        }
+    }
+
+    pub fn decode_prompt_result(self, val: Value) -> Result<TurnOutcome> {
+        match self {
+            Self::V1 => v1::decode_prompt_result(val),
+        }
+    }
+
+    pub fn encode_cancel(self, session_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_cancel(session_id),
+        }
+    }
+
+    pub fn encode_set_mode(self, session_id: String, mode_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_set_mode(session_id, mode_id),
+        }
+    }
+
+    pub fn encode_set_model(self, session_id: String, model_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_set_model(session_id, model_id),
+        }
+    }
+
+    pub fn encode_set_config_option(
+        self,
+        session_id: String,
+        config_id: String,
+        value: String,
+    ) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_set_config_option(session_id, config_id, value),
+        }
+    }
+
+    pub fn decode_set_config_option(self, val: Value) -> Result<SetSessionConfigOptionResult> {
+        match self {
+            Self::V1 => v1::decode_set_config_option(val),
+        }
+    }
+
+    pub fn encode_permission_outcome(self, outcome: &PermissionOutcome) -> Value {
+        match self {
+            Self::V1 => v1::encode_permission_outcome(outcome),
+        }
+    }
+
+    pub fn decode_incoming(self, rpc: IncomingRpc) -> DecodedIncoming {
+        match self {
+            Self::V1 => v1::decode_incoming(rpc),
+        }
+    }
+}

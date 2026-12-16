@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::client::{AcpClient, AcpEvent};
-use crate::acp::protocol::{
+use crate::acp::types::{
     AuthMethod, SessionUpdate, SetSessionConfigOptionResult, is_auth_required_error,
     is_method_not_found_error, is_resource_not_found_error,
 };

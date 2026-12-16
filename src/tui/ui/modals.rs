@@ -59,7 +59,7 @@ fn render_text_viewer_modal(
 }
 
 struct AuthDialogView<'a> {
-    methods: &'a [crate::acp::protocol::AuthMethod],
+    methods: &'a [crate::acp::types::AuthMethod],
     selected: usize,
     has_terminal_login: bool,
     in_progress: Option<&'a str>,

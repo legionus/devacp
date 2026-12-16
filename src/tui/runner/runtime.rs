@@ -2,7 +2,7 @@
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp};
 use crate::acp::client::{AcpClient, AcpEvent};
-use crate::acp::protocol::{InitializeResult, McpServerConfig};
+use crate::acp::types::{InitializeResult, McpServerSpec};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
     AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, MessageFormat, ProjectConfig,
@@ -38,7 +38,7 @@ pub(crate) struct RepoRuntime {
     pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
     pub(crate) mcp_tool_rx: mpsc::UnboundedReceiver<McpToolEvent>,
     pub(crate) init: InitializeResult,
-    pub(crate) attached_servers: Vec<McpServerConfig>,
+    pub(crate) attached_servers: Vec<McpServerSpec>,
     pub(crate) mcp_label: String,
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
     pub(crate) mcp_call_count: Option<Arc<AtomicU64>>,

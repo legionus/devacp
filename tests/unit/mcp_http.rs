@@ -249,7 +249,7 @@ async fn http_mcp_substitutes_port_in_advertise_url_and_allows_its_host() {
 async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() {
     use crate::acp::boot::{McpAttachOptions, attach_embedded_mcp};
     use crate::acp::client::{AcpClient, AcpEvent};
-    use crate::acp::protocol::SessionUpdate;
+    use crate::acp::types::SessionUpdate;
     use crate::config::{AgentPreset, McpTransportMode};
     use crate::mcp::tools::McpToolContext;
     use std::sync::Arc;
@@ -298,9 +298,9 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
                 ..
             } => saw_tool = true,
             AcpEvent::PermissionRequest { reply: tx, .. } => {
-                let _ = tx.send(crate::acp::protocol::PermissionOutcome::Cancelled);
+                let _ = tx.send(crate::acp::types::PermissionOutcome::Cancelled);
             }
-            AcpEvent::PromptFinished { result: res, .. } => {
+            AcpEvent::TurnFinished { result: res, .. } => {
                 res.unwrap();
                 break;
             }

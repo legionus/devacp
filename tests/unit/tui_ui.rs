@@ -1,47 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::acp::protocol::{AgentInfo, ModeInfo, ModelInfo, SessionModelsState, SessionModesState};
+use crate::acp::types::{AgentCapabilities, AgentInfo, ModeInfo, ModelInfo, SessionInitState};
 use crate::keybindings::KeyBindings;
 use crate::repo::RepoContext;
 use crate::theme::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use serde_json::Value;
 
 fn make_test_app() -> (tempfile::TempDir, AppState) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let init = crate::acp::protocol::InitializeResult {
+    let init = crate::acp::types::InitializeResult {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "OpenCode".into(),
             title: None,
             version: Some("2.4.5".into()),
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = crate::acp::protocol::SessionNewResult {
+    let sess = SessionInitState {
         session_id: "ses_1".into(),
-        models: Some(SessionModelsState {
-            available_models: vec![ModelInfo {
-                model_id: "opencode/big-pickle".into(),
-                name: "Big Pickle".into(),
-                description: None,
-            }],
-            current_model_id: Some("opencode/big-pickle".into()),
-        }),
-        modes: Some(SessionModesState {
-            current_mode_id: Some("build".into()),
-            available_modes: vec![ModeInfo {
-                id: "build".into(),
-                name: "Build".into(),
-                description: None,
-            }],
-        }),
-        config_options: vec![],
+        current_mode: "build".into(),
+        available_modes: vec![ModeInfo {
+            id: "build".into(),
+            name: "Build".into(),
+            description: None,
+        }],
+        current_model: "opencode/big-pickle".into(),
+        available_models: vec![ModelInfo {
+            model_id: "opencode/big-pickle".into(),
+            name: "Big Pickle".into(),
+            description: None,
+        }],
+        ..Default::default()
     };
     let app = AppState::new(
         repo,
@@ -163,7 +158,7 @@ fn renders_slash_popup_above_input_with_selected_row_highlight() {
 
 #[test]
 fn slash_popup_narrows_from_m_to_mo_with_navigation() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
     
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
@@ -213,7 +208,7 @@ fn slash_popup_narrows_from_m_to_mo_with_navigation() {
 
 #[test]
 fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
     
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
@@ -281,7 +276,7 @@ fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
 
 #[test]
 fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
 
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
@@ -437,21 +432,19 @@ fn renders_live_mcp_call_counter_and_transport_variants() {
 fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let init = crate::acp::protocol::InitializeResult {
+    let init = crate::acp::types::InitializeResult {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "OpenCode".into(),
             title: None,
             version: Some("2.4.5".into()),
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = crate::acp::protocol::SessionNewResult {
+    let sess = SessionInitState {
         session_id: "ses_1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     let custom_kb: KeyBindings = toml::from_str(
         r#"
@@ -1635,7 +1628,7 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
 
 #[test]
 fn permission_modal_preserves_multiline_sandbox_exec_preview() {
-    use crate::acp::protocol::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use crate::acp::types::{PermissionOption, PermissionRequest, PermissionToolCall};
     use serde_json::json;
 
     let (_tmp, mut app) = make_test_app();
@@ -1908,7 +1901,7 @@ fn renders_divider_working_spinner_and_new_output_badge() {
 
     // Scroll up: unseen chunks while !auto_scroll trigger right-aligned badge.
     app.scroll_up(10);
-    app.apply_session_update(crate::acp::protocol::SessionUpdate::AgentMessageChunk(
+    app.apply_session_update(crate::acp::types::SessionUpdate::AgentMessageChunk(
         "new answer".into(),
     ));
     assert!(app.has_unseen_output);
@@ -1952,7 +1945,7 @@ fn renders_loop_warning_badge_in_divider_with_status_warning_color() {
 
     // Even when scrolled up with unseen output, loop warning remains visible alongside it.
     app.scroll_up(10);
-    app.apply_session_update(crate::acp::protocol::SessionUpdate::AgentMessageChunk(
+    app.apply_session_update(crate::acp::types::SessionUpdate::AgentMessageChunk(
         "chunk".into(),
     ));
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -2440,7 +2433,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
 
 #[test]
 fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
-    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+    use crate::acp::types::{AuthMethod, AuthMethodKind};
 
     let (_tmp, mut app) = make_test_app();
     let methods = vec![
@@ -2562,7 +2555,7 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
 
 #[test]
 fn renders_auth_dialog_terminal_method_badge_and_hint() {
-    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+    use crate::acp::types::{AuthMethod, AuthMethodKind};
 
     let (_tmp, mut app) = make_test_app();
     let methods = vec![AuthMethod {

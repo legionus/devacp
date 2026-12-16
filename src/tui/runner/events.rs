@@ -141,7 +141,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
         AcpEvent::PermissionRequest { req, reply } => {
             app.enqueue_acp_permission(req, reply);
         }
-        AcpEvent::PromptFinished { session_id, result } => {
+        AcpEvent::TurnFinished { session_id, result } => {
             if !session_id.is_empty()
                 && !app.session_id.is_empty()
                 && session_id != app.session_id
@@ -153,7 +153,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
                 );
                 return;
             }
-            app.apply_prompt_finished(result);
+            app.apply_turn_finished(result);
             flush_unlogged_items(app, logger);
         }
         AcpEvent::AuthFinished { .. } => {}

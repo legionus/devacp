@@ -8,9 +8,8 @@ pub(crate) mod keys_modal;
 pub(crate) mod runtime;
 pub(crate) mod terminal;
 
-use crate::acp::client::AcpEvent;
-use crate::acp::protocol::{
-    PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall,
+use crate::acp::types::{
+    AcpEvent, PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall,
 };
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
@@ -576,7 +575,7 @@ async fn event_loop(
                         }
                         let turn_finished = matches!(
                             &ev,
-                            AcpEvent::PromptFinished { session_id, .. }
+                            AcpEvent::TurnFinished { session_id, .. }
                                 if session_id.is_empty()
                                     || app.session_id.is_empty()
                                     || session_id == &app.session_id

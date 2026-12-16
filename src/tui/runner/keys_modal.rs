@@ -77,7 +77,7 @@ async fn handle_modal_key_inner(
                         reply,
                         logger,
                         tool_title,
-                        crate::acp::protocol::PermissionOutcome::Selected(opt_id),
+                        crate::acp::types::PermissionOutcome::Selected(opt_id),
                     );
                     return None;
                 }
@@ -90,7 +90,7 @@ async fn handle_modal_key_inner(
                     reply,
                     logger,
                     tool_title,
-                    crate::acp::protocol::PermissionOutcome::Cancelled,
+                    crate::acp::types::PermissionOutcome::Cancelled,
                 );
                 return None;
             }
@@ -140,7 +140,7 @@ async fn handle_modal_key_inner(
                             reply,
                             logger,
                             tool_title,
-                            crate::acp::protocol::PermissionOutcome::Cancelled,
+                            crate::acp::types::PermissionOutcome::Cancelled,
                         );
                     }
                 }
@@ -588,7 +588,7 @@ async fn handle_modal_key_inner(
                         app.modal = Some(modal);
                         return Some(action);
                     }
-                    *error = Some(crate::acp::protocol::format_terminal_login_instruction(
+                    *error = Some(crate::acp::types::format_terminal_login_instruction(
                         &method.id,
                         &runtime_mgr.agent_label,
                     ));
@@ -669,15 +669,15 @@ fn save_memory_from_editor(
 }
 
 fn submit_permission_outcome(
-    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::protocol::PermissionOutcome>>,
+    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::types::PermissionOutcome>>,
     logger: &mut Option<SessionLogger>,
     tool_title: String,
-    outcome: crate::acp::protocol::PermissionOutcome,
+    outcome: crate::acp::types::PermissionOutcome,
 ) {
     if let Some(log) = logger.as_mut() {
         let outcome_label = match &outcome {
-            crate::acp::protocol::PermissionOutcome::Selected(id) => id.clone(),
-            crate::acp::protocol::PermissionOutcome::Cancelled => "cancelled".to_string(),
+            crate::acp::types::PermissionOutcome::Selected(id) => id.clone(),
+            crate::acp::types::PermissionOutcome::Cancelled => "cancelled".to_string(),
         };
         let _ = log.append(&SessionRecord::PermissionDecision {
             ts: unix_now(),
@@ -694,7 +694,7 @@ fn submit_permission_outcome(
 /// transitioned into inline rejection-reason input mode.
 fn activate_permission_option(
     option_id: String,
-    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::protocol::PermissionOutcome>>,
+    reply: &mut Option<tokio::sync::oneshot::Sender<crate::acp::types::PermissionOutcome>>,
     reason_input: &mut Option<TextBuffer>,
     logger: &mut Option<SessionLogger>,
     tool_title: String,
@@ -707,7 +707,7 @@ fn activate_permission_option(
         reply,
         logger,
         tool_title,
-        crate::acp::protocol::PermissionOutcome::Selected(option_id),
+        crate::acp::types::PermissionOutcome::Selected(option_id),
     );
     true
 }

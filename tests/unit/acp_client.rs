@@ -39,7 +39,7 @@ async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() 
 #[cfg(unix)]
 #[tokio::test]
 async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
-    use crate::acp::protocol::{JsonRpcError, is_auth_required_error};
+    use crate::acp::types::{JsonRpcError, is_auth_required_error};
 
     let tmp = tempfile::tempdir().unwrap();
     let script = write_mock_acp_script(
@@ -113,10 +113,12 @@ async fn session_load_tolerates_grouped_boolean_and_broken_config_options() {
     assert_eq!(sess.config_options.len(), 2);
     assert!(!sess.config_options[0].is_boolean());
     assert!(sess.config_options[1].is_boolean());
-    let (current_model, models) = sess.resolved_models();
-    assert_eq!(current_model, "m2");
+    assert_eq!(sess.current_model, "m2");
     assert_eq!(
-        models.iter().map(|m| m.model_id.as_str()).collect::<Vec<_>>(),
+        sess.available_models
+            .iter()
+            .map(|m| m.model_id.as_str())
+            .collect::<Vec<_>>(),
         vec!["m1", "m2"]
     );
     client.shutdown().await;

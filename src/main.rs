@@ -764,7 +764,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let agent_name = init
         .agent_info
         .as_ref()
-        .and_then(acp::protocol::AgentInfo::display_name)
+        .and_then(acp::types::AgentInfo::display_name)
         .unwrap_or_else(|| "unknown".to_string());
     let agent_version = sanitize::sanitize_single_line(
         init.agent_info
@@ -778,6 +778,11 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
         agent_version,
         init.protocol_version
     );
+
+    let cap_labels = init.agent_capabilities.summary_labels();
+    if !cap_labels.is_empty() {
+        println!("Capabilities    : [{}]", cap_labels.join(", "));
+    }
 
     if !init.auth_methods.is_empty() {
         let method_ids: Vec<String> = init
@@ -800,13 +805,13 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     }
 
     if let Some(req_method) = authenticate {
-        let auth_action = acp::protocol::resolve_auth_action(
+        let auth_action = acp::types::resolve_auth_action(
             req_method,
             &init.auth_methods,
             !preset.login_args.is_empty(),
         );
         let auth_res = match auth_action {
-            Ok(acp::protocol::AuthSelectionAction::RpcAuthenticate(mid)) => {
+            Ok(acp::types::AuthSelectionAction::RpcAuthenticate(mid)) => {
                 println!(
                     "Authenticating  : {} ...",
                     sanitize::sanitize_single_line(&mid)
@@ -818,7 +823,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                     }
                 }
             }
-            Ok(acp::protocol::AuthSelectionAction::RunTerminalLogin { method_id }) => {
+            Ok(acp::types::AuthSelectionAction::RunTerminalLogin { method_id }) => {
                 println!(
                     "Authenticating  : {} (terminal login) ...",
                     sanitize::sanitize_single_line(&method_id)
@@ -842,9 +847,9 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                     }
                 }
             }
-            Ok(acp::protocol::AuthSelectionAction::NeedsTerminalLoginInstruction {
+            Ok(acp::types::AuthSelectionAction::NeedsTerminalLoginInstruction {
                 method_id,
-            }) => Err(anyhow!(acp::protocol::format_terminal_login_instruction(
+            }) => Err(anyhow!(acp::types::format_terminal_login_instruction(
                 &method_id,
                 &agent_label
             ))),
@@ -867,7 +872,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
             Ok(s) => s,
             Err(err) => {
                 let needs_auth_hint = authenticate.is_none()
-                    && acp::protocol::is_auth_required_error(&err);
+                    && acp::types::is_auth_required_error(&err);
                 let err = report_check_error(err, &stderr_lines).await;
                 if needs_auth_hint {
                     let all_terminal = !init.auth_methods.is_empty()
@@ -904,29 +909,28 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
         }
     };
     println!("Session created : {}", sanitize::sanitize_single_line(&sess.session_id));
-    let (current_mode, available_modes) = sess.resolved_modes();
-    if !available_modes.is_empty() {
-        let mode_ids: Vec<String> = available_modes
+    if !sess.available_modes.is_empty() {
+        let mode_ids: Vec<String> = sess
+            .available_modes
             .iter()
             .map(|m| sanitize::sanitize_single_line(&m.id))
             .collect();
         println!(
             "Modes           : current={} [{}]",
-            sanitize::sanitize_single_line(&current_mode),
+            sanitize::sanitize_single_line(&sess.current_mode),
             mode_ids.join(", ")
         );
     }
-    let (current_model, available_models) = sess.resolved_models();
-    if !available_models.is_empty() {
-        let clean_model = if current_model.is_empty() {
+    if !sess.available_models.is_empty() {
+        let clean_model = if sess.current_model.is_empty() {
             "-".to_string()
         } else {
-            sanitize::sanitize_single_line(&current_model)
+            sanitize::sanitize_single_line(&sess.current_model)
         };
         println!(
             "Models          : current={} ({} available)",
             clean_model,
-            available_models.len()
+            sess.available_models.len()
         );
     }
 

@@ -64,7 +64,7 @@ fn matcher_ranks_exact_prefix_higher() {
 
 #[test]
 fn matcher_prefix_tier_matches_commands_without_leading_slash() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
     let modes = vec![ModeInfo { id: "plan".into(), name: "Plan".into(), description: None }];
     let models = vec![ModelInfo {
         model_id: "opencode/big-pickle".into(),
@@ -95,7 +95,7 @@ fn matcher_prefix_tier_matches_commands_without_leading_slash() {
 
 #[test]
 fn all_commands_includes_agent_modes_and_models() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
     let modes = vec![ModeInfo {
         id: "plan".into(),
         name: "Plan".into(),
@@ -115,7 +115,7 @@ fn all_commands_includes_agent_modes_and_models() {
 
 #[test]
 fn matcher_prefix_tier_wins_and_fuzzy_ignores_arguments() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
     let modes = vec![ModeInfo {
         id: "plan".into(),
         name: "Plan".into(),

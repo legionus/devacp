@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::acp::protocol::{AgentInfo, ClientCapabilities};
+use crate::acp::types::{AgentCapabilities, AgentInfo};
 use crate::theme::Theme;
 
 #[test]
@@ -15,21 +15,12 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
             title: None,
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
-    };
-    let _ = ClientCapabilities {
-        fs: crate::acp::protocol::FsCapabilities {
-            read_text_file: false,
-            write_text_file: false,
-        },
-        terminal: false,
+        ..Default::default()
     };
 
     let mut app = AppState::new(
@@ -64,14 +55,12 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
             title: None,
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
 
     let mut app = AppState::new(
@@ -660,7 +649,7 @@ fn slash_popup_navigation_wraps_and_substitute_fills_input() {
 
 #[test]
 fn slash_matcher_rebuild_includes_agent_modes_and_models() {
-    use crate::acp::protocol::{ModeInfo, ModelInfo};
+    use crate::acp::types::{ModeInfo, ModelInfo};
 
     let mut app = AppState::new_standalone(
         None,
@@ -732,14 +721,12 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo,
@@ -1092,14 +1079,12 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo,
@@ -1281,7 +1266,7 @@ fn builds_tool_display_diffs_and_unified_hunks() {
 
 #[test]
 fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning() {
-    use crate::acp::protocol::SessionUpdate;
+    use crate::acp::types::SessionUpdate;
     use crate::loop_guard::{LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig};
 
     let mut app = AppState::new_standalone(
@@ -1444,9 +1429,7 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
 
 #[test]
 fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_model_change() {
-    use crate::acp::protocol::{
-        AgentInfo, PromptUsage, SessionConfigOption, SessionPromptResult,
-    };
+    use crate::acp::types::{AgentInfo, ConfigOptionType, PromptUsage, SessionConfigOption};
 
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
@@ -1457,14 +1440,12 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
             title: None,
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess1 = SessionNewResult {
+    let sess1 = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo.clone(),
@@ -1502,8 +1483,8 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     assert_eq!(app.usage_used, 16_000);
     assert_eq!(app.usage_size, 128_000);
 
-    // 2. PromptFinished must NOT overwrite an authoritative UsageUpdate in the same turn.
-    app.apply_prompt_finished(Ok(SessionPromptResult {
+    // 2. TurnFinished must NOT overwrite an authoritative UsageUpdate in the same turn.
+    app.apply_turn_finished(Ok(TurnOutcome {
         stop_reason: "end_turn".into(),
         usage: Some(PromptUsage {
             total_tokens: Some(9_000),
@@ -1513,10 +1494,10 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     assert_eq!(app.usage_used, 16_000);
     assert_eq!(app.usage_size, 128_000);
 
-    // 3. If no UsageUpdate arrived in a turn, PromptFinished falls back to PromptUsage.
+    // 3. If no UsageUpdate arrived in a turn, TurnFinished falls back to PromptUsage.
     app.start_turn();
     assert!(!app.turn_received_usage_update);
-    app.apply_prompt_finished(Ok(SessionPromptResult {
+    app.apply_turn_finished(Ok(TurnOutcome {
         stop_reason: "end_turn".into(),
         usage: Some(PromptUsage {
             total_tokens: Some(22_500),
@@ -1526,7 +1507,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
     assert_eq!(app.usage_used, 22_500);
     assert_eq!(app.usage_size, 128_000);
 
-    // Late UsageUpdate arriving after PromptFinished overrides the fallback.
+    // Late UsageUpdate arriving after TurnFinished overrides the fallback.
     app.apply_session_update(SessionUpdate::UsageUpdate {
         used: Some(24_000),
         size: Some(128_000),
@@ -1540,8 +1521,8 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
             name: String::new(),
             category: Some("model".into()),
             description: None,
-            option_type: crate::acp::protocol::ConfigOptionType::Select,
-            current_value: Some(crate::acp::protocol::ConfigOptionValue::String(
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String(
                 "model-a".into(),
             )),
             options: vec![],
@@ -1555,8 +1536,8 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
             name: String::new(),
             category: Some("model".into()),
             description: None,
-            option_type: crate::acp::protocol::ConfigOptionType::Select,
-            current_value: Some(crate::acp::protocol::ConfigOptionValue::String(
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String(
                 "model-b".into(),
             )),
             options: vec![],
@@ -1571,11 +1552,9 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(30_000),
         size: Some(200_000),
     });
-    let sess2 = SessionNewResult {
+    let sess2 = SessionInitState {
         session_id: "s2".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     app.attach_agent_session(repo, &init, &sess2, "http".into(), None);
     assert_eq!(app.usage_used, 0);
@@ -1594,7 +1573,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
 
 #[test]
 fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
-    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+    use crate::acp::types::{AuthMethod, AuthMethodKind};
 
     let (_tmp, mut app) = (
         tempfile::tempdir().unwrap(),
@@ -1692,7 +1671,7 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
 
 #[test]
 fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
-    use crate::acp::protocol::SessionUpdate;
+    use crate::acp::types::SessionUpdate;
 
     // Positive normalization across client wrappers and server prefixes.
     assert_eq!(display_tool_title("MCP Tool repo_edit"), "repo_edit");
@@ -1780,7 +1759,7 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
 
 #[test]
 fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
-    use crate::acp::protocol::{AcpDiffContent, SessionUpdate, ToolCallLocation};
+    use crate::acp::types::{AcpDiffContent, SessionUpdate, ToolCallLocation};
     use crate::tool_display::{
         McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args,
         fingerprint_output_prefix,
@@ -1940,11 +1919,9 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
 fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
 
     let init_with_title = InitializeResult {
@@ -1954,7 +1931,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
             title: Some("Pretty\n\x1b[31mAgent\x1b[0m".into()),
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
     let app_title = AppState::new(
@@ -1975,7 +1952,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
             title: Some("\x1b[31m\x1b[0m   ".into()),
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
     let app_fallback = AppState::new(
@@ -1992,7 +1969,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
 
 #[test]
 fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher() {
-    use crate::acp::protocol::{
+    use crate::acp::types::{
         ConfigOptionType, SessionConfigOptionEntry, SessionConfigSelectGroup,
         SessionConfigSelectOption,
     };
@@ -2006,13 +1983,13 @@ fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher
             title: None,
             version: None,
         }),
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let initial_sess = SessionNewResult {
+    let initial_sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
+        current_mode: "ask".into(),
+        current_model: "old-model".into(),
         config_options: vec![
             SessionConfigOption {
                 id: "workflow_mode".into(),
@@ -2041,6 +2018,7 @@ fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher
                 })],
             },
         ],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo,
@@ -2135,7 +2113,7 @@ fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher
 
 #[test]
 fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
-    use crate::acp::protocol::{
+    use crate::acp::types::{
         ConfigOptionType, SessionConfigOptionEntry, SessionConfigSelectOption,
     };
 
@@ -2144,13 +2122,23 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s1".into(),
-        models: None,
-        modes: None,
+        current_mode: "ask".into(),
+        available_modes: vec![ModeInfo {
+            id: "ask".into(),
+            name: "Ask".into(),
+            description: None,
+        }],
+        current_model: "m1".into(),
+        available_models: vec![ModelInfo {
+            model_id: "m1".into(),
+            name: "M1".into(),
+            description: None,
+        }],
         config_options: vec![
             SessionConfigOption {
                 id: "mode".into(),
@@ -2179,6 +2167,7 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
                 })],
             },
         ],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo,
@@ -2236,7 +2225,7 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
 }
 
 fn make_perm_req(session_id: Option<&str>, title: &str) -> PermissionRequest {
-    use crate::acp::protocol::{PermissionOption, PermissionToolCall};
+    use crate::acp::types::{PermissionOption, PermissionToolCall};
     PermissionRequest {
         session_id: session_id.map(str::to_string),
         tool_call: PermissionToolCall {
@@ -2258,14 +2247,12 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "s-active".into(),
-        models: None,
-        modes: None,
-        config_options: vec![],
+        ..Default::default()
     };
     let mut app = AppState::new(
         repo.clone(),

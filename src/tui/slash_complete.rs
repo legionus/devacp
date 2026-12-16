@@ -53,8 +53,8 @@ pub fn local_commands() -> Vec<SlashCommand> {
 /// Build the full command list: local commands plus agent-advertised modes
 /// and models (rendered as `/mode <id>` / `/model <id>` suggestions).
 pub fn all_commands(
-    modes: &[crate::acp::protocol::ModeInfo],
-    models: &[crate::acp::protocol::ModelInfo],
+    modes: &[crate::acp::types::ModeInfo],
+    models: &[crate::acp::types::ModelInfo],
 ) -> Vec<SlashCommand> {
     let mut cmds = local_commands();
     for mode in modes {

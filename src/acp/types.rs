@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::mcp::tools::canonical_mcp_tool_name;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-
-/// ACP wire protocol versions supported by this client.
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[1];
-/// Highest ACP wire protocol version advertised by this client during `initialize`.
-pub const LATEST_PROTOCOL_VERSION: u32 = 1;
+use tokio::sync::oneshot;
 
 /// ACP JSON-RPC error code: authentication is required before proceeding.
 pub const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
@@ -17,35 +12,58 @@ pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
 /// Standard JSON-RPC error code: requested method does not exist / is not supported.
 pub const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InitializeParams {
-    pub protocol_version: u32,
-    pub client_capabilities: ClientCapabilities,
-    pub client_info: ClientInfo,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpCapabilities {
+    pub http: bool,
+    pub sse: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientCapabilities {
-    pub fs: FsCapabilities,
-    pub terminal: bool,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptCapabilities {
+    pub image: bool,
+    pub audio: bool,
+    pub embedded_context: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FsCapabilities {
-    pub read_text_file: bool,
-    pub write_text_file: bool,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionCapabilities {
+    pub list: bool,
+    pub fork: bool,
+    pub resume: bool,
+    pub close: bool,
+    pub delete: bool,
+    pub title: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientInfo {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub version: String,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentCapabilities {
+    pub load_session: bool,
+    pub mcp: McpCapabilities,
+    pub prompt: PromptCapabilities,
+    pub session: SessionCapabilities,
+}
+
+impl AgentCapabilities {
+    pub fn summary_labels(&self) -> Vec<&'static str> {
+        let checks = [
+            (self.load_session, "loadSession"),
+            (self.mcp.http, "mcp.http"),
+            (self.mcp.sse, "mcp.sse"),
+            (self.prompt.image, "prompt.image"),
+            (self.prompt.audio, "prompt.audio"),
+            (self.prompt.embedded_context, "prompt.embeddedContext"),
+            (self.session.list, "session.list"),
+            (self.session.fork, "session.fork"),
+            (self.session.resume, "session.resume"),
+            (self.session.close, "session.close"),
+            (self.session.delete, "session.delete"),
+            (self.session.title, "session.title"),
+        ];
+        checks
+            .into_iter()
+            .filter_map(|(enabled, label)| enabled.then_some(label))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -156,60 +174,6 @@ pub fn format_terminal_login_instruction(method_id: &str, agent_label: &str) -> 
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InitializeResult {
-    pub protocol_version: u32,
-    #[serde(default)]
-    pub agent_info: Option<AgentInfo>,
-    #[serde(default)]
-    pub agent_capabilities: Value,
-    #[serde(default)]
-    pub auth_methods: Vec<AuthMethod>,
-}
-
-impl InitializeResult {
-    pub fn validate_protocol_version(&self) -> anyhow::Result<()> {
-        if SUPPORTED_PROTOCOL_VERSIONS.contains(&self.protocol_version) {
-            return Ok(());
-        }
-        let supported = SUPPORTED_PROTOCOL_VERSIONS
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        anyhow::bail!(
-            "Unsupported ACP protocol version {} negotiated by agent (supported: [{}])",
-            self.protocol_version,
-            supported
-        )
-    }
-
-    pub fn supports_http_mcp(&self) -> bool {
-        self.agent_capabilities
-            .get("mcpCapabilities")
-            .and_then(|m| m.get("http"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    }
-
-    pub fn supports_load_session(&self) -> bool {
-        self.agent_capabilities
-            .get("loadSession")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    }
-
-    pub fn supports_session_delete(&self) -> bool {
-        matches!(
-            self.agent_capabilities
-                .get("sessionCapabilities")
-                .and_then(|s| s.get("delete")),
-            Some(v) if !v.is_null() && v.as_bool() != Some(false)
-        )
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
     pub name: String,
     #[serde(default)]
@@ -234,139 +198,49 @@ impl AgentInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerStdio {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    /// ACP requires `env` as an array of `{name, value}` objects.
-    pub env: Vec<Value>,
+#[derive(Debug, Clone)]
+pub struct InitializeResult {
+    pub protocol_version: u32,
+    pub agent_info: Option<AgentInfo>,
+    pub agent_capabilities: AgentCapabilities,
+    pub auth_methods: Vec<AuthMethod>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl InitializeResult {
+    pub fn supports_http_mcp(&self) -> bool {
+        self.agent_capabilities.mcp.http
+    }
+
+    pub fn supports_load_session(&self) -> bool {
+        self.agent_capabilities.load_session
+    }
+
+    pub fn supports_session_delete(&self) -> bool {
+        self.agent_capabilities.session.delete
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpHttpHeader {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerHttp {
-    #[serde(rename = "type")]
-    pub transport_type: String,
-    pub name: String,
-    pub url: String,
-    pub headers: Vec<McpHttpHeader>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpServerSpec {
+    Stdio {
+        name: String,
+        command: String,
+        args: Vec<String>,
+    },
+    Http {
+        name: String,
+        url: String,
+        headers: Vec<McpHttpHeader>,
+    },
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-pub enum McpServerConfig {
-    Stdio(McpServerStdio),
-    Http(McpServerHttp),
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthenticateParams {
-    pub method_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionNewParams {
-    pub cwd: String,
-    pub mcp_servers: Vec<McpServerConfig>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionLoadParams {
-    pub session_id: String,
-    pub cwd: String,
-    pub mcp_servers: Vec<McpServerConfig>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionDeleteParams {
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionNewResult {
-    pub session_id: String,
-    #[serde(default)]
-    pub models: Option<SessionModelsState>,
-    #[serde(default)]
-    pub modes: Option<SessionModesState>,
-    #[serde(default, deserialize_with = "deserialize_config_options")]
-    pub config_options: Vec<SessionConfigOption>,
-}
-
-impl SessionNewResult {
-    /// Resolve modes from top-level `modes`, falling back to `configOptions` (used by agents like OpenCode).
-    pub fn resolved_modes(&self) -> (String, Vec<ModeInfo>) {
-        if let Some(m) = &self.modes
-            && !m.available_modes.is_empty()
-        {
-            return (
-                m.current_mode_id
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string()),
-                m.available_modes.clone(),
-            );
-        }
-        if let Some(opt) = find_select_config_option(&self.config_options, "mode") {
-            return (
-                opt.current_value
-                    .as_ref()
-                    .and_then(ConfigOptionValue::as_str)
-                    .unwrap_or("default")
-                    .to_string(),
-                opt.to_mode_infos(),
-            );
-        }
-        ("default".to_string(), Vec::new())
-    }
-
-    /// Resolve models from top-level `models`, falling back to `configOptions` (used by agents like OpenCode).
-    pub fn resolved_models(&self) -> (String, Vec<ModelInfo>) {
-        if let Some(m) = &self.models
-            && !m.available_models.is_empty()
-        {
-            return (
-                m.current_model_id.clone().unwrap_or_default(),
-                m.available_models.clone(),
-            );
-        }
-        if let Some(opt) = find_select_config_option(&self.config_options, "model") {
-            return (
-                opt.current_value
-                    .as_ref()
-                    .and_then(ConfigOptionValue::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                opt.to_model_infos(),
-            );
-        }
-        (String::new(), Vec::new())
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionModelsState {
-    #[serde(default)]
-    pub available_models: Vec<ModelInfo>,
-    #[serde(default)]
-    pub current_model_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub model_id: String,
@@ -375,16 +249,7 @@ pub struct ModelInfo {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionModesState {
-    #[serde(default)]
-    pub current_mode_id: Option<String>,
-    #[serde(default)]
-    pub available_modes: Vec<ModeInfo>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeInfo {
     pub id: String,
@@ -650,7 +515,7 @@ fn deserialize_config_option_entries<'de, D: Deserializer<'de>>(
     Ok(parse_tolerant_vec(value, "session config options"))
 }
 
-fn deserialize_config_options<'de, D: Deserializer<'de>>(
+pub(crate) fn deserialize_config_options<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<SessionConfigOption>, D::Error> {
     let value = Value::deserialize(deserializer)?;
@@ -662,31 +527,33 @@ pub(crate) fn parse_config_options(value: &Value, context: &str) -> Vec<SessionC
     parse_tolerant_vec(value.clone(), context)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PromptContentBlock {
-    #[serde(rename = "type")]
-    pub block_type: String,
-    pub text: String,
+pub struct SetSessionConfigOptionResult {
+    #[serde(default, deserialize_with = "deserialize_config_options")]
+    pub config_options: Vec<SessionConfigOption>,
 }
 
-impl PromptContentBlock {
-    pub fn text(text: impl Into<String>) -> Self {
-        Self {
-            block_type: "text".to_string(),
-            text: text.into(),
-        }
-    }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionPromptParams {
+#[derive(Debug, Clone, Default)]
+pub struct SessionInitState {
     pub session_id: String,
-    pub prompt: Vec<PromptContentBlock>,
+    pub current_mode: String,
+    pub available_modes: Vec<ModeInfo>,
+    pub current_model: String,
+    pub available_models: Vec<ModelInfo>,
+    pub config_options: Vec<SessionConfigOption>,
+    pub available_commands: Vec<AvailableCommand>,
 }
 
-fn parse_json_u64(v: &Value) -> Option<u64> {
+pub(crate) fn parse_json_u64(v: &Value) -> Option<u64> {
     if let Some(n) = v.as_u64() {
         return Some(n);
     }
@@ -745,55 +612,10 @@ impl PromptUsage {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionPromptResult {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnOutcome {
     pub stop_reason: String,
-    #[serde(default)]
     pub usage: Option<PromptUsage>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCancelParams {
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionSetModeParams {
-    pub session_id: String,
-    pub mode_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionSetModelParams {
-    pub session_id: String,
-    pub model_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionSetConfigOptionParams {
-    pub session_id: String,
-    pub config_id: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetSessionConfigOptionResult {
-    #[serde(default, deserialize_with = "deserialize_config_options")]
-    pub config_options: Vec<SessionConfigOption>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AvailableCommand {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -861,216 +683,6 @@ pub enum SessionUpdate {
     Unknown,
 }
 
-impl SessionUpdate {
-    pub fn parse(update: &Value) -> Self {
-        let kind = update
-            .get("sessionUpdate")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-
-        match kind {
-            "agent_message_chunk" => {
-                let text = extract_chunk_text(update);
-                SessionUpdate::AgentMessageChunk(text)
-            }
-            "agent_thought_chunk" => {
-                let text = extract_chunk_text(update);
-                SessionUpdate::AgentThoughtChunk(text)
-            }
-            "user_message_chunk" => SessionUpdate::UserMessageChunk,
-            "tool_call" => {
-                let (_, diff_content, mime_types) = extract_tool_content(update.get("content"));
-                SessionUpdate::ToolCall {
-                    tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                    title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
-                    kind: str_field(update, "kind"),
-                    status: str_field(update, "status"),
-                    raw_input: update.get("rawInput").cloned(),
-                    raw_output: update.get("rawOutput").cloned(),
-                    locations: extract_tool_locations(update.get("locations")),
-                    diff_content,
-                    mime_types,
-                }
-            }
-            "tool_call_update" => {
-                let (text_content, diff_content, mime_types) =
-                    extract_tool_content(update.get("content"));
-                SessionUpdate::ToolCallUpdate {
-                    tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                    title: resolve_tool_call_title(update),
-                    kind: str_field(update, "kind"),
-                    status: str_field(update, "status"),
-                    raw_input: update.get("rawInput").cloned(),
-                    raw_output: update.get("rawOutput").cloned(),
-                    text_content,
-                    locations: extract_tool_locations(update.get("locations")),
-                    diff_content,
-                    mime_types,
-                }
-            }
-            "plan" => {
-                let entries = update
-                    .get("entries")
-                    .and_then(|v| serde_json::from_value::<Vec<PlanEntry>>(v.clone()).ok())
-                    .unwrap_or_default();
-                SessionUpdate::Plan(entries)
-            }
-            "usage_update" => SessionUpdate::UsageUpdate {
-                used: update.get("used").and_then(parse_json_u64),
-                size: update.get("size").and_then(parse_json_u64),
-            },
-            "available_commands_update" => {
-                let cmds = update
-                    .get("availableCommands")
-                    .and_then(|v| serde_json::from_value::<Vec<AvailableCommand>>(v.clone()).ok())
-                    .unwrap_or_default();
-                SessionUpdate::AvailableCommandsUpdate(cmds)
-            }
-            "session_info_update" => SessionUpdate::SessionInfoUpdate {
-                title: str_field(update, "title"),
-            },
-            "current_mode_update" => SessionUpdate::CurrentModeUpdate {
-                current_mode_id: str_field(update, "currentModeId").unwrap_or_default(),
-            },
-            "config_option_update" => {
-                let opts = update
-                    .get("configOptions")
-                    .map(|v| parse_config_options(v, "config_option_update"))
-                    .unwrap_or_default();
-                SessionUpdate::ConfigOptionUpdate(opts)
-            }
-            _ => SessionUpdate::Unknown,
-        }
-    }
-}
-
-fn str_field(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(|x| x.as_str()).map(|s| s.to_string())
-}
-
-fn extract_tool_meta_name(update: &Value) -> Option<&str> {
-    [
-        update.get("name"),
-        update.pointer("/_meta/toolName"),
-        update.pointer("/_meta/tool_name"),
-        update.pointer("/_meta/claudeCode/toolName"),
-        update.pointer("/_meta/mcp/toolName"),
-        update.pointer("/_meta/mcp/name"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .map(str::trim)
-    .find(|s| !s.is_empty())
-}
-
-fn resolve_tool_call_title(update: &Value) -> Option<String> {
-    if let Some(canonical) = extract_tool_meta_name(update).and_then(canonical_mcp_tool_name) {
-        return Some(canonical.to_string());
-    }
-    str_field(update, "title").map(|t| canonical_mcp_tool_name(&t).map_or(t, str::to_string))
-}
-
-fn extract_chunk_text(update: &Value) -> String {
-    update
-        .get("content")
-        .and_then(|c| c.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn extract_tool_locations(locations: Option<&Value>) -> Vec<ToolCallLocation> {
-    let Some(arr) = locations.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let path = item
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let line = item.get("line").and_then(parse_json_u64);
-            Some(ToolCallLocation { path, line })
-        })
-        .collect()
-}
-
-fn push_unique_mime(mime_types: &mut Vec<String>, raw: Option<&str>) {
-    if let Some(m) = raw.map(str::trim).filter(|s| !s.is_empty()) {
-        let owned = m.to_string();
-        if !mime_types.contains(&owned) {
-            mime_types.push(owned);
-        }
-    }
-}
-
-fn extract_tool_content(
-    content: Option<&Value>,
-) -> (Option<String>, Option<AcpDiffContent>, Vec<String>) {
-    let Some(arr) = content.and_then(Value::as_array) else {
-        return (None, None, Vec::new());
-    };
-    let mut parts = Vec::new();
-    let mut diff_content = None;
-    let mut mime_types = Vec::new();
-
-    for item in arr {
-        let item_type = item.get("type").and_then(Value::as_str);
-        if item_type == Some("diff") {
-            let path = str_field(item, "path").unwrap_or_else(|| "file".to_string());
-            let old_text = str_field(item, "oldText");
-            let new_text = str_field(item, "newText").unwrap_or_default();
-            if diff_content.is_none() {
-                diff_content = Some(AcpDiffContent {
-                    path: path.clone(),
-                    old_text,
-                    new_text,
-                });
-            }
-            parts.push(format!("[diff: {path}]"));
-            continue;
-        }
-
-        push_unique_mime(
-            &mut mime_types,
-            item.get("mimeType")
-                .or_else(|| item.get("content").and_then(|c| c.get("mimeType")))
-                .or_else(|| item.get("resource").and_then(|r| r.get("mimeType")))
-                .and_then(Value::as_str),
-        );
-
-        if let Some(text) = item
-            .get("content")
-            .and_then(|c| c.get("text"))
-            .and_then(Value::as_str)
-            .or_else(|| item.get("text").and_then(Value::as_str))
-            .or_else(|| {
-                item.get("resource")
-                    .and_then(|r| r.get("text"))
-                    .and_then(Value::as_str)
-            })
-        {
-            parts.push(text.to_string());
-        } else if let Some(ty) = item_type
-            && matches!(ty, "image" | "audio" | "resource" | "resource_link")
-        {
-            let mime_note = item
-                .get("mimeType")
-                .or_else(|| item.get("resource").and_then(|r| r.get("mimeType")))
-                .and_then(Value::as_str)
-                .map(|m| format!(": {m}"))
-                .unwrap_or_default();
-            parts.push(format!("[{ty}{mime_note}]"));
-        }
-    }
-
-    let text = (!parts.is_empty()).then(|| parts.join("\n"));
-    (text, diff_content, mime_types)
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
@@ -1089,16 +701,6 @@ pub struct PermissionToolCall {
     pub raw_input: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermissionRequestParams {
-    #[serde(default)]
-    pub session_id: Option<String>,
-    pub tool_call: PermissionToolCall,
-    #[serde(default)]
-    pub options: Vec<PermissionOption>,
-}
-
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {
     pub session_id: Option<String>,
@@ -1112,22 +714,26 @@ pub enum PermissionOutcome {
     Cancelled,
 }
 
-impl PermissionOutcome {
-    pub fn to_response_json(&self) -> Value {
-        match self {
-            PermissionOutcome::Selected(option_id) => serde_json::json!({
-                "outcome": {
-                    "outcome": "selected",
-                    "optionId": option_id
-                }
-            }),
-            PermissionOutcome::Cancelled => serde_json::json!({
-                "outcome": {
-                    "outcome": "cancelled"
-                }
-            }),
-        }
-    }
+#[derive(Debug)]
+pub enum AcpEvent {
+    SessionUpdate {
+        session_id: Option<String>,
+        update: SessionUpdate,
+    },
+    PermissionRequest {
+        req: PermissionRequest,
+        reply: oneshot::Sender<PermissionOutcome>,
+    },
+    TurnFinished {
+        session_id: String,
+        result: anyhow::Result<TurnOutcome, String>,
+    },
+    AuthFinished {
+        method_id: String,
+        result: anyhow::Result<(), String>,
+    },
+    StderrLine(String),
+    AgentExited,
 }
 
 const MAX_RPC_ERROR_DATA_CHARS: usize = 240;
@@ -1247,7 +853,3 @@ pub fn is_method_not_found_error(err: &anyhow::Error) -> bool {
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
         .is_some_and(|rpc| rpc.code == JSON_RPC_METHOD_NOT_FOUND)
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/acp_protocol.rs"]
-mod tests;

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::client::{AcpClient, AcpEvent};
+use crate::acp::client::AcpClient;
 use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec, effective_podman_network};
-use crate::acp::protocol::{
-    InitializeResult, McpHttpHeader, McpServerConfig, McpServerHttp, McpServerStdio,
-};
+use crate::acp::types::{AcpEvent, InitializeResult, McpHttpHeader, McpServerSpec};
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
@@ -329,7 +327,7 @@ fn append_stderr_context(err: anyhow::Error, stderr_lines: &[String]) -> anyhow:
 }
 
 pub struct AttachedMcp {
-    pub servers: Vec<McpServerConfig>,
+    pub servers: Vec<McpServerSpec>,
     pub server: Option<EmbeddedHttpMcp>,
     pub label: String,
     pub endpoint_url: Option<String>,
@@ -338,15 +336,14 @@ pub struct AttachedMcp {
 
 fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
     let url = srv.url.clone();
-    let descriptor = McpServerConfig::Http(McpServerHttp {
-        transport_type: "http".to_string(),
+    let descriptor = McpServerSpec::Http {
         name: "devacp-repo".to_string(),
         url: url.clone(),
         headers: vec![McpHttpHeader {
             name: "Authorization".to_string(),
             value: format!("Bearer {}", srv.bearer_token()),
         }],
-    });
+    };
     let call_count = Some(srv.call_count_handle());
     AttachedMcp {
         servers: vec![descriptor],
@@ -413,13 +410,13 @@ async fn reuse_or_attach_mcp(
         .as_ref()
         .map(McpStoreContext::current_agent_label);
     Ok(AttachedMcp {
-        servers: vec![McpServerConfig::Stdio(build_embedded_mcp_descriptor(
+        servers: vec![build_embedded_mcp_descriptor(
             &repo,
             mcp.config_path,
             agent_label.as_deref(),
             &mcp.tool_ctx.refs,
             mcp.tool_ctx.access_mode,
-        )?)],
+        )?],
         server: None,
         label: "stdio".to_string(),
         endpoint_url: None,
@@ -433,7 +430,7 @@ pub fn build_embedded_mcp_descriptor(
     agent_label: Option<&str>,
     refs: &RefRepoRegistry,
     access_mode: McpAccessMode,
-) -> Result<McpServerStdio> {
+) -> Result<McpServerSpec> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
     let mut args = vec![
         "mcp-serve".to_string(),
@@ -458,11 +455,10 @@ pub fn build_embedded_mcp_descriptor(
         args.push("--ref".to_string());
         args.push(format!("{}={}", entry.name, entry.context().root.display()));
     }
-    Ok(McpServerStdio {
+    Ok(McpServerSpec::Stdio {
         name: "devacp-repo".to_string(),
         command: exe.to_string_lossy().into_owned(),
         args,
-        env: Vec::new(),
     })
 }
 

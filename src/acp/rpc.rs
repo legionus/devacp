@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::launcher::AgentLaunchSpec;
-use crate::acp::protocol::{AcpRpcError, JsonRpcError};
+use crate::acp::types::{AcpRpcError, JsonRpcError};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;

@@ -667,7 +667,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
 #[tokio::test]
 async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forwards_live_decisions() {
     use super::{build_mcp_permission_modal, dismiss_expired_permission_modal};
-    use crate::acp::protocol::PermissionOutcome;
+    use crate::acp::types::PermissionOutcome;
     use crate::mcp::gate::{
         McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
     };
@@ -745,7 +745,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
 async fn mcp_permission_modal_builds_context_options_records_session_rules_and_handles_reason() {
     use super::build_mcp_permission_modal;
     use super::keys_modal::handle_modal_key;
-    use crate::acp::protocol::PermissionOutcome;
+    use crate::acp::types::PermissionOutcome;
     use crate::config::McpAccessMode;
     use crate::mcp::gate::{
         McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
@@ -1259,9 +1259,10 @@ fn spawn_mock_acp_client(
 #[tokio::test]
 async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_options() {
     use super::actions::{apply_model_selection, switch_mode};
-    use crate::acp::protocol::{
-        ConfigOptionType, ConfigOptionValue, InitializeResult, SessionConfigOption,
-        SessionConfigOptionEntry, SessionConfigSelectOption, SessionNewResult,
+    use crate::acp::types::{
+        AgentCapabilities, ConfigOptionType, ConfigOptionValue, InitializeResult,
+        SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectOption,
+        SessionInitState,
     };
 
     let (_tmp_store, _store, mut app, _runtime_mgr, mut logger, _boot_rx) =
@@ -1294,13 +1295,11 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: serde_json::Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let sess = SessionNewResult {
+    let sess = SessionInitState {
         session_id: "sess-custom".into(),
-        models: None,
-        modes: None,
         config_options: vec![
             SessionConfigOption {
                 id: "workflow_mode".into(),
@@ -1329,6 +1328,7 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
                 })],
             },
         ],
+        ..Default::default()
     };
     app.attach_agent_session(repo, &init, &sess, "http".into(), None);
 
@@ -1378,9 +1378,9 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
 #[tokio::test]
 async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601() {
     use super::actions::apply_model_selection;
-    use crate::acp::protocol::{
-        ConfigOptionType, ConfigOptionValue, InitializeResult, ModelInfo, SessionConfigOption,
-        SessionNewResult, SessionModelsState,
+    use crate::acp::types::{
+        AgentCapabilities, ConfigOptionType, ConfigOptionValue, InitializeResult, ModelInfo,
+        SessionConfigOption, SessionInitState,
     };
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1404,28 +1404,25 @@ async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601()
     let init = InitializeResult {
         protocol_version: 1,
         agent_info: None,
-        agent_capabilities: serde_json::Value::Null,
+        agent_capabilities: AgentCapabilities::default(),
         auth_methods: vec![],
     };
-    let legacy_sess = SessionNewResult {
+    let legacy_sess = SessionInitState {
         session_id: "s-legacy".into(),
-        models: Some(SessionModelsState {
-            current_model_id: Some("legacy-1".into()),
-            available_models: vec![
-                ModelInfo {
-                    model_id: "legacy-1".into(),
-                    name: "Legacy 1".into(),
-                    description: None,
-                },
-                ModelInfo {
-                    model_id: "legacy-2".into(),
-                    name: "Legacy 2".into(),
-                    description: None,
-                },
-            ],
-        }),
-        modes: None,
-        config_options: vec![],
+        current_model: "legacy-1".into(),
+        available_models: vec![
+            ModelInfo {
+                model_id: "legacy-1".into(),
+                name: "Legacy 1".into(),
+                description: None,
+            },
+            ModelInfo {
+                model_id: "legacy-2".into(),
+                name: "Legacy 2".into(),
+                description: None,
+            },
+        ],
+        ..Default::default()
     };
     app_legacy.attach_agent_session(repo.clone(), &init, &legacy_sess, "http".into(), None);
     apply_model_selection(&mut app_legacy, &legacy_client, "legacy-2".into(), &mut logger1).await;
@@ -1455,10 +1452,8 @@ async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601()
         fb_log.display(),
     );
     let (fb_client, _rx) = spawn_mock_acp_client(tmp.path(), "mock-fallback-model.sh", &fb_script);
-    let fb_sess = SessionNewResult {
+    let fb_sess = SessionInitState {
         session_id: "s-fb".into(),
-        models: None,
-        modes: None,
         config_options: vec![SessionConfigOption {
             id: "llm_model".into(),
             name: "Model".into(),
@@ -1468,6 +1463,7 @@ async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601()
             current_value: Some(ConfigOptionValue::String("m1".into())),
             options: vec![],
         }],
+        ..Default::default()
     };
     app_fallback.attach_agent_session(repo, &init, &fb_sess, "http".into(), None);
     apply_model_selection(&mut app_fallback, &fb_client, "m2".into(), &mut logger2).await;
@@ -1490,7 +1486,7 @@ async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601()
 async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
     use super::actions::rebuild_acp_session_for_context;
     use super::runtime::{RepoRuntime, RuntimeState};
-    use crate::acp::protocol::InitializeResult;
+    use crate::acp::types::{AgentCapabilities, InitializeResult};
     use crate::checkpoint::CheckpointManager;
     use crate::mcp::gate::McpPermissionPolicy;
     use crate::sandbox::new_shared_sandbox;
@@ -1543,7 +1539,7 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
         init: InitializeResult {
             protocol_version: 1,
             agent_info: None,
-            agent_capabilities: serde_json::Value::Null,
+            agent_capabilities: AgentCapabilities::default(),
             auth_methods: vec![],
         },
         attached_servers: vec![],
@@ -1594,7 +1590,7 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
     use super::events::handle_acp_event;
     use super::keys_modal::handle_modal_key;
     use crate::acp::client::AcpEvent;
-    use crate::acp::protocol::{PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall};
+    use crate::acp::types::{PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::BTreeMap;
     use tokio::sync::oneshot;
@@ -1719,7 +1715,7 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
 fn dismiss_expired_permission_modal_skips_expired_and_promotes_next_live_acp_request() {
     use crate::tui::app::ActiveModal;
     use super::dismiss_expired_permission_modal;
-    use crate::acp::protocol::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use crate::acp::types::{PermissionOption, PermissionRequest, PermissionToolCall};
     use tokio::sync::oneshot;
 
     let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
@@ -1764,7 +1760,7 @@ async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
     use super::RunnerEnv;
     use super::keys_modal::handle_modal_key;
     use super::terminal::TerminalExternalAction;
-    use crate::acp::protocol::{AuthMethod, AuthMethodKind};
+    use crate::acp::types::{AuthMethod, AuthMethodKind};
     use crate::tui::app::ActiveModal;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::BTreeMap;

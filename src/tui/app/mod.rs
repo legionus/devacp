@@ -12,12 +12,11 @@ pub(crate) use tool_calls::{
     ToolCallIncoming, compact_json_preview_bounded, display_tool_title,
 };
 
-use crate::acp::protocol::{
+use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, ConfigOptionValue,
     InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage,
-    SessionConfigOption, SessionNewResult, SessionPromptResult, SessionUpdate,
-    SetSessionConfigOptionResult, ToolCallLocation, find_select_config_option,
-    select_config_option_id,
+    SessionConfigOption, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    ToolCallLocation, TurnOutcome, find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -632,7 +631,7 @@ fn sanitize_models(models: Vec<ModelInfo>) -> Vec<ModelInfo> {
 fn sanitize_init_and_sess(
     agent_label: &str,
     init: &InitializeResult,
-    sess: &SessionNewResult,
+    sess: &SessionInitState,
 ) -> SanitizedSessionMeta {
     let agent_name = init
         .agent_info
@@ -647,13 +646,11 @@ fn sanitize_init_and_sess(
             .unwrap_or_default(),
     );
 
-    let (raw_mode, raw_modes) = sess.resolved_modes();
-    let current_mode = sanitize_single_line(&raw_mode);
-    let available_modes = sanitize_modes(raw_modes);
+    let current_mode = sanitize_single_line(&sess.current_mode);
+    let available_modes = sanitize_modes(sess.available_modes.clone());
 
-    let (raw_model, raw_models) = sess.resolved_models();
-    let current_model = sanitize_single_line(&raw_model);
-    let available_models = sanitize_models(raw_models);
+    let current_model = sanitize_single_line(&sess.current_model);
+    let available_models = sanitize_models(sess.available_models.clone());
 
     SanitizedSessionMeta {
         agent_name,
@@ -671,7 +668,7 @@ impl AppState {
         repo: RepoContext,
         agent_label: String,
         init: &InitializeResult,
-        sess: &SessionNewResult,
+        sess: &SessionInitState,
         mcp_mode: String,
         keybindings: KeyBindings,
         theme: Theme,
@@ -822,7 +819,7 @@ impl AppState {
         &mut self,
         repo: RepoContext,
         init: &InitializeResult,
-        sess: &SessionNewResult,
+        sess: &SessionInitState,
         mcp_mode: String,
         mcp_call_count: Option<Arc<AtomicU64>>,
     ) {
@@ -839,7 +836,7 @@ impl AppState {
         self.apply_session_metadata(init, sess);
     }
 
-    pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionNewResult) {
+    pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionInitState) {
         self.cancel_acp_permissions();
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
@@ -850,6 +847,14 @@ impl AppState {
         self.current_model = meta.current_model;
         self.available_models = meta.available_models;
         self.config_options = sess.config_options.clone();
+        self.available_commands = sess
+            .available_commands
+            .iter()
+            .map(|c| AvailableCommand {
+                name: sanitize_single_line(&c.name),
+                description: sanitize_single_line(&c.description),
+            })
+            .collect();
         self.reset_usage();
         self.rebuild_slash_matcher();
     }
@@ -2203,7 +2208,7 @@ impl AppState {
         }
     }
 
-    pub fn apply_prompt_finished(&mut self, result: Result<SessionPromptResult, String>) {
+    pub fn apply_turn_finished(&mut self, result: Result<TurnOutcome, String>) {
         self.stop_turn();
         self.reset_stream_sanitizers();
         self.repo.refresh_git_meta();
