@@ -211,3 +211,274 @@ async fn set_config_option_decodes_typed_response_and_set_model_sends_params() {
     assert_eq!(lines[2]["params"]["sessionId"], "s1");
     assert_eq!(lines[2]["params"]["modelId"], "legacy-m1");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handshake_session_new_prompt_and_cancel_lifecycle() {
+    use crate::acp::types::{McpHttpHeader, SessionUpdate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let req_log = tmp.path().join("lifecycle.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-lifecycle.sh",
+        &format!(
+            concat!(
+                "IFS= read -r req1\n",
+                "printf '%s\\n' \"$req1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"mock-acp\",\"title\":\"Mock ACP\"}},\"agentCapabilities\":{{\"loadSession\":true,\"mcpCapabilities\":{{\"http\":true}},\"promptCapabilities\":{{\"image\":true}},\"sessionCapabilities\":{{\"delete\":{{}}}}}}}}}}'\n",
+                "IFS= read -r req2\n",
+                "printf '%s\\n' \"$req2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s-life\",\"modes\":{{\"currentModeId\":\"build\",\"availableModes\":[{{\"id\":\"build\",\"name\":\"Build\"}}]}},\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[{{\"modelId\":\"m1\",\"name\":\"Model 1\"}}]}},\"availableCommands\":[{{\"name\":\"review\",\"description\":\"Review\"}}]}}}}'\n",
+                "IFS= read -r req3\n",
+                "printf '%s\\n' \"$req3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-life\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"Hello\"}}}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"stopReason\":\"end_turn\",\"usage\":{{\"totalTokens\":420}}}}}}'\n",
+                "IFS= read -r req4\n",
+                "printf '%s\\n' \"$req4\" >> '{}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            req_log.display(),
+            req_log.display(),
+            req_log.display(),
+            req_log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V1);
+    assert!(init.supports_load_session());
+    assert!(init.supports_http_mcp());
+    assert!(init.agent_capabilities.prompt.image);
+    assert!(init.supports_session_delete());
+
+    let sess = client
+        .session_new(
+            &repo,
+            vec![
+                McpServerSpec::Stdio {
+                    name: "local-mcp".into(),
+                    command: "/usr/bin/mcp".into(),
+                    args: vec!["--stdio".into()],
+                },
+                McpServerSpec::Http {
+                    name: "devacp-repo".into(),
+                    url: "http://127.0.0.1:9999/mcp".into(),
+                    headers: vec![McpHttpHeader {
+                        name: "Authorization".into(),
+                        value: "Bearer secret".into(),
+                    }],
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sess.session_id, "s-life");
+    assert_eq!(sess.current_mode, "build");
+    assert_eq!(sess.current_model, "m1");
+    assert_eq!(sess.available_commands.len(), 1);
+    assert_eq!(sess.available_commands[0].name, "review");
+
+    client.prompt_async("s-life".into(), "Say hi".into());
+    let mut streamed = String::new();
+    loop {
+        match rx.recv().await.unwrap() {
+            AcpEvent::SessionUpdate {
+                session_id,
+                update: SessionUpdate::AgentMessageChunk(chunk),
+            } => {
+                assert_eq!(session_id.as_deref(), Some("s-life"));
+                streamed.push_str(&chunk);
+            }
+            AcpEvent::TurnFinished { session_id, result } => {
+                assert_eq!(session_id, "s-life");
+                let outcome = result.unwrap();
+                assert_eq!(outcome.stop_reason, "end_turn");
+                assert_eq!(
+                    outcome
+                        .usage
+                        .as_ref()
+                        .and_then(|u| u.fallback_used_tokens()),
+                    Some(420)
+                );
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(streamed, "Hello");
+
+    client.cancel("s-life".into()).unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(content) = std::fs::read_to_string(&req_log)
+            && content.lines().count() >= 4
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    client.shutdown().await;
+
+    let logged: Vec<serde_json::Value> = std::fs::read_to_string(&req_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(logged.len(), 4);
+    assert_eq!(logged[0]["method"], "initialize");
+    assert_eq!(logged[1]["method"], "session/new");
+    assert_eq!(logged[1]["params"]["mcpServers"][0]["name"], "local-mcp");
+    assert!(logged[1]["params"]["mcpServers"][0].get("type").is_none());
+    assert_eq!(logged[1]["params"]["mcpServers"][1]["type"], "http");
+    assert_eq!(logged[2]["method"], "session/prompt");
+    assert_eq!(logged[3]["method"], "session/cancel");
+    assert_eq!(logged[3]["params"]["sessionId"], "s-life");
+    assert!(logged[3].get("id").is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn incoming_permission_request_and_unknown_method_handling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("incoming.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-perm-and-unknown.sh",
+        &format!(
+            concat!(
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"s-perm\",\"toolCall\":{{\"title\":\"Run pwd\",\"kind\":\"execute\"}},\"options\":[{{\"optionId\":\"allow\",\"name\":\"Allow\"}}]}}}}'\n",
+                "IFS= read -r rep1\n",
+                "printf '%s\\n' \"$rep1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"unknown/client_op\",\"params\":{{}}}}'\n",
+                "IFS= read -r rep2\n",
+                "printf '%s\\n' \"$rep2\" >> '{}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    match rx.recv().await.unwrap() {
+        AcpEvent::PermissionRequest { req, reply } => {
+            assert_eq!(req.session_id.as_deref(), Some("s-perm"));
+            assert_eq!(req.tool_call.title.as_deref(), Some("Run pwd"));
+            reply.send(PermissionOutcome::Selected("allow".into())).unwrap();
+        }
+        other => panic!("expected PermissionRequest, got {other:?}"),
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(content) = std::fs::read_to_string(&log)
+            && content.lines().count() >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    client.shutdown().await;
+
+    let replies: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["id"], 10);
+    assert_eq!(
+        replies[0]["result"],
+        serde_json::json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+    );
+    assert_eq!(replies[1]["id"], 11);
+    assert_eq!(replies[1]["error"]["code"], -32601);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn authenticate_and_authenticate_async_emit_auth_finished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("auth.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-auth.sh",
+        &format!(
+            concat!(
+                "IFS= read -r r1\n",
+                "printf '%s\\n' \"$r1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+                "IFS= read -r r2\n",
+                "printf '%s\\n' \"$r2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\n",
+                "IFS= read -r r3\n",
+                "printf '%s\\n' \"$r3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"Bad token\"}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.authenticate("oauth-personal".into()).await.unwrap();
+
+    client.authenticate_async("api-key".into());
+    match rx.recv().await.unwrap() {
+        AcpEvent::AuthFinished { method_id, result } => {
+            assert_eq!(method_id, "api-key");
+            assert!(result.is_ok());
+        }
+        other => panic!("expected AuthFinished ok, got {other:?}"),
+    }
+
+    client.authenticate_async("bad-key".into());
+    match rx.recv().await.unwrap() {
+        AcpEvent::AuthFinished { method_id, result } => {
+            assert_eq!(method_id, "bad-key");
+            let err = result.unwrap_err();
+            assert!(err.contains("Bad token"), "got: {err}");
+        }
+        other => panic!("expected AuthFinished err, got {other:?}"),
+    }
+
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0]["method"], "authenticate");
+    assert_eq!(reqs[0]["params"]["methodId"], "oauth-personal");
+    assert_eq!(reqs[1]["params"]["methodId"], "api-key");
+    assert_eq!(reqs[2]["params"]["methodId"], "bad-key");
+}

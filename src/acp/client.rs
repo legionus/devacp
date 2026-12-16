@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::acp::AcpVersion;
 use crate::acp::launcher::AgentLaunchSpec;
 #[cfg(test)]
 use crate::acp::launcher::build_agent_launch_spec;
@@ -15,11 +16,12 @@ use crate::config::AgentPreset;
 use crate::repo::RepoContext;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot};
 
 pub struct AcpClient {
     transport: Arc<JsonRpcTransport>,
+    dialect: Arc<RwLock<AcpDialect>>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
 
@@ -38,14 +40,17 @@ impl AcpClient {
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
         let (transport, mut transport_rx) = JsonRpcTransport::spawn_spec(spec)?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let dialect = Arc::new(RwLock::new(AcpDialect::V1));
 
         let dispatch_transport = Arc::clone(&transport);
+        let dispatch_dialect = Arc::clone(&dialect);
         let dispatch_event_tx = event_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = transport_rx.recv().await {
                 match ev {
                     TransportEvent::Incoming(rpc) => {
-                        handle_incoming_rpc(&dispatch_transport, AcpDialect::V1, rpc, &dispatch_event_tx);
+                        let active = *dispatch_dialect.read().unwrap_or_else(|e| e.into_inner());
+                        handle_incoming_rpc(&dispatch_transport, active, rpc, &dispatch_event_tx);
                     }
                     TransportEvent::StderrLine(line) => {
                         let _ = dispatch_event_tx.send(AcpEvent::StderrLine(line));
@@ -60,17 +65,31 @@ impl AcpClient {
 
         let client = Arc::new(Self {
             transport,
+            dialect,
             event_tx,
         });
 
         Ok((client, event_rx))
     }
 
+    fn dialect(&self) -> AcpDialect {
+        *self.dialect.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn version(&self) -> AcpVersion {
+        self.dialect().version()
+    }
+
     pub async fn initialize(&self) -> Result<InitializeResult> {
-        let (method, params) = AcpDialect::V1.encode_initialize();
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_initialize();
         let val: Value = self.transport.request(method, params).await?;
-        match AcpDialect::V1.decode_initialize(val) {
-            Ok((_version, init)) => Ok(init),
+        match dialect.decode_initialize(val) {
+            Ok((version, init)) => {
+                *self.dialect.write().unwrap_or_else(|e| e.into_inner()) =
+                    AcpDialect::from_version(version);
+                Ok(init)
+            }
             Err(err) => {
                 self.shutdown().await;
                 Err(err)
@@ -83,10 +102,11 @@ impl AcpClient {
         repo: &RepoContext,
         mcp_servers: Vec<McpServerSpec>,
     ) -> Result<SessionInitState> {
+        let dialect = self.dialect();
         let (method, params) =
-            AcpDialect::V1.encode_session_new(repo.root.to_string_lossy().into_owned(), mcp_servers);
+            dialect.encode_session_new(repo.root.to_string_lossy().into_owned(), mcp_servers);
         let val: Value = self.transport.request(method, params).await?;
-        AcpDialect::V1.decode_session_new(val)
+        dialect.decode_session_new(val)
     }
 
     pub async fn session_load(
@@ -95,17 +115,18 @@ impl AcpClient {
         repo: &RepoContext,
         mcp_servers: Vec<McpServerSpec>,
     ) -> Result<SessionInitState> {
-        let (method, params) = AcpDialect::V1.encode_session_load(
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_session_load(
             session_id.clone(),
             repo.root.to_string_lossy().into_owned(),
             mcp_servers,
         );
         let val: Value = self.transport.request(method, params).await?;
-        AcpDialect::V1.decode_session_load(&session_id, val)
+        dialect.decode_session_load(&session_id, val)
     }
 
     pub async fn session_delete(&self, session_id: String) -> Result<()> {
-        let (method, params) = AcpDialect::V1.encode_session_delete(session_id);
+        let (method, params) = self.dialect().encode_session_delete(session_id);
         let fut = self.transport.request::<_, Value>(method, params);
         let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
             .await
@@ -117,9 +138,10 @@ impl AcpClient {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let sid_for_event = session_id.clone();
-            let (method, params) = AcpDialect::V1.encode_prompt(session_id, text);
+            let dialect = this.dialect();
+            let (method, params) = dialect.encode_prompt(session_id, text);
             let res = match this.transport.request::<_, Value>(method, params).await {
-                Ok(val) => AcpDialect::V1.decode_prompt_result(val),
+                Ok(val) => dialect.decode_prompt_result(val),
                 Err(e) => Err(e),
             };
             if let Ok(ref r) = res {
@@ -139,18 +161,18 @@ impl AcpClient {
     }
 
     pub fn cancel(&self, session_id: String) -> Result<()> {
-        let (method, params) = AcpDialect::V1.encode_cancel(session_id);
+        let (method, params) = self.dialect().encode_cancel(session_id);
         self.transport.notify(method, params)
     }
 
     pub async fn set_mode(&self, session_id: String, mode_id: String) -> Result<()> {
-        let (method, params) = AcpDialect::V1.encode_set_mode(session_id, mode_id);
+        let (method, params) = self.dialect().encode_set_mode(session_id, mode_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
 
     pub async fn set_model(&self, session_id: String, model_id: String) -> Result<()> {
-        let (method, params) = AcpDialect::V1.encode_set_model(session_id, model_id);
+        let (method, params) = self.dialect().encode_set_model(session_id, model_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
@@ -161,14 +183,14 @@ impl AcpClient {
         config_id: String,
         value: String,
     ) -> Result<SetSessionConfigOptionResult> {
-        let (method, params) =
-            AcpDialect::V1.encode_set_config_option(session_id, config_id, value);
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_set_config_option(session_id, config_id, value);
         let val: Value = self.transport.request(method, params).await?;
-        AcpDialect::V1.decode_set_config_option(val)
+        dialect.decode_set_config_option(val)
     }
 
     pub async fn authenticate(&self, method_id: String) -> Result<()> {
-        let (method, params) = AcpDialect::V1.encode_authenticate(method_id);
+        let (method, params) = self.dialect().encode_authenticate(method_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }

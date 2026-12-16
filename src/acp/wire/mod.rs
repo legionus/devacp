@@ -35,6 +35,18 @@ pub enum AcpDialect {
 }
 
 impl AcpDialect {
+    pub fn from_version(version: AcpVersion) -> Self {
+        match version {
+            AcpVersion::V1 => Self::V1,
+        }
+    }
+
+    pub const fn version(self) -> AcpVersion {
+        match self {
+            Self::V1 => AcpVersion::V1,
+        }
+    }
+
     pub fn encode_initialize(self) -> (&'static str, Value) {
         match self {
             Self::V1 => v1::encode_initialize(),

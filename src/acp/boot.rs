@@ -98,7 +98,14 @@ async fn spawn_and_initialize_spec(
 ) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<AcpEvent>, InitializeResult)> {
     let (client, mut event_rx) = AcpClient::spawn_spec(spec)?;
     match client.initialize().await {
-        Ok(init) => Ok((client, event_rx, init)),
+        Ok(init) => {
+            tracing::debug!(
+                "Initialized ACP client '{}' (negotiated v{})",
+                spec.program,
+                client.version().as_u32()
+            );
+            Ok((client, event_rx, init))
+        }
         Err(err) => {
             let stderr_tail = drain_recent_stderr(&mut event_rx);
             client.shutdown().await;
