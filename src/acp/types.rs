@@ -683,22 +683,79 @@ pub enum SessionUpdate {
     Unknown,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionOptionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+    Unknown(String),
+}
+
+impl PermissionOptionKind {
+    pub fn is_allow(&self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AllowAlways)
+    }
+
+    pub fn is_reject(&self) -> bool {
+        matches!(self, Self::RejectOnce | Self::RejectAlways)
+    }
+
+    pub fn marker(&self) -> &'static str {
+        match self {
+            Self::AllowOnce => "[+]",
+            Self::AllowAlways => "[++]",
+            Self::RejectOnce => "[x]",
+            Self::RejectAlways => "[xx]",
+            Self::Unknown(_) => "[*]",
+        }
+    }
+
+    pub fn badge(&self) -> Option<String> {
+        match self {
+            Self::Unknown(raw) => {
+                let clean = crate::sanitize::sanitize_single_line(raw);
+                let trimmed = clean.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_opt_permission_option_kind<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PermissionOptionKind>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(match value.as_str().map(str::trim) {
+        None | Some("") => None,
+        Some("allow_once") => Some(PermissionOptionKind::AllowOnce),
+        Some("allow_always") => Some(PermissionOptionKind::AllowAlways),
+        Some("reject_once") => Some(PermissionOptionKind::RejectOnce),
+        Some("reject_always") => Some(PermissionOptionKind::RejectAlways),
+        Some(other) => Some(PermissionOptionKind::Unknown(other.to_string())),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_opt_permission_option_kind")]
+    pub kind: Option<PermissionOptionKind>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PermissionToolCall {
-    #[serde(default)]
+    pub tool_call_id: Option<String>,
     pub title: Option<String>,
-    #[serde(default)]
     pub kind: Option<String>,
-    #[serde(default)]
+    pub status: Option<String>,
     pub raw_input: Option<Value>,
+    pub locations: Vec<ToolCallLocation>,
+    pub text_content: Option<String>,
+    pub diffs: Vec<AcpDiffContent>,
 }
 
 #[derive(Debug, Clone)]

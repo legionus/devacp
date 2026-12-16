@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::acp::types::PermissionOptionKind;
 use crate::config::MemoryConfig;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
@@ -103,6 +104,57 @@ async fn handle_modal_key_inner(
                 KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                     let idx = (c as usize) - ('1' as usize);
                     if let Some(opt_id) = req.options.get(idx).map(|o| o.option_id.clone()) {
+                        if !activate_permission_option(
+                            opt_id,
+                            reply,
+                            reason_input,
+                            logger,
+                            tool_title,
+                        ) {
+                            app.modal = Some(modal);
+                        }
+                    } else {
+                        app.modal = Some(modal);
+                    }
+                }
+                KeyCode::Char('y')
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    if let Some(opt_id) = req
+                        .options
+                        .iter()
+                        .find(|o| matches!(o.kind, Some(PermissionOptionKind::AllowOnce)))
+                        .map(|o| o.option_id.clone())
+                    {
+                        if !activate_permission_option(
+                            opt_id,
+                            reply,
+                            reason_input,
+                            logger,
+                            tool_title,
+                        ) {
+                            app.modal = Some(modal);
+                        }
+                    } else {
+                        app.modal = Some(modal);
+                    }
+                }
+                KeyCode::Char('n')
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    if let Some(opt_id) = req
+                        .options
+                        .iter()
+                        .find(|o| matches!(o.kind, Some(PermissionOptionKind::RejectOnce)))
+                        .or_else(|| {
+                            req.options
+                                .iter()
+                                .find(|o| o.kind.as_ref().is_some_and(PermissionOptionKind::is_reject))
+                        })
+                        .map(|o| o.option_id.clone())
+                    {
                         if !activate_permission_option(
                             opt_id,
                             reply,

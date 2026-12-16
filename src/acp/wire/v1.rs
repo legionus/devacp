@@ -350,10 +350,46 @@ pub struct SessionSetConfigOptionParams {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PermissionRequestParams {
+struct WirePermissionToolCall {
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    raw_input: Option<Value>,
+    #[serde(default)]
+    locations: Option<Value>,
+    #[serde(default)]
+    content: Option<Value>,
+}
+
+impl WirePermissionToolCall {
+    fn into_domain(self) -> PermissionToolCall {
+        let locations = extract_tool_locations(self.locations.as_ref());
+        let (text_content, diffs, _) = extract_tool_content(self.content.as_ref());
+        PermissionToolCall {
+            tool_call_id: self.tool_call_id,
+            title: self.title,
+            kind: self.kind,
+            status: self.status,
+            raw_input: self.raw_input,
+            locations,
+            text_content,
+            diffs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRequestParams {
     #[serde(default)]
     pub session_id: Option<String>,
-    pub tool_call: PermissionToolCall,
+    pub tool_call: WirePermissionToolCall,
     #[serde(default)]
     pub options: Vec<PermissionOption>,
 }
@@ -581,7 +617,7 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
                         rpc_id: id,
                         req: PermissionRequest {
                             session_id: parsed.session_id,
-                            tool_call: parsed.tool_call,
+                            tool_call: parsed.tool_call.into_domain(),
                             options: parsed.options,
                         },
                     },
@@ -653,7 +689,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
         }
         "user_message_chunk" => SessionUpdate::UserMessageChunk,
         "tool_call" => {
-            let (_, diff_content, mime_types) = extract_tool_content(update.get("content"));
+            let (_, diffs, mime_types) = extract_tool_content(update.get("content"));
             SessionUpdate::ToolCall {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
                 title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
@@ -662,12 +698,12 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
                 raw_input: update.get("rawInput").cloned(),
                 raw_output: update.get("rawOutput").cloned(),
                 locations: extract_tool_locations(update.get("locations")),
-                diff_content,
+                diff_content: diffs.into_iter().next(),
                 mime_types,
             }
         }
         "tool_call_update" => {
-            let (text_content, diff_content, mime_types) =
+            let (text_content, diffs, mime_types) =
                 extract_tool_content(update.get("content"));
             SessionUpdate::ToolCallUpdate {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
@@ -678,7 +714,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
                 raw_output: update.get("rawOutput").cloned(),
                 text_content,
                 locations: extract_tool_locations(update.get("locations")),
-                diff_content,
+                diff_content: diffs.into_iter().next(),
                 mime_types,
             }
         }
@@ -782,12 +818,12 @@ fn push_unique_mime(mime_types: &mut Vec<String>, raw: Option<&str>) {
 
 fn extract_tool_content(
     content: Option<&Value>,
-) -> (Option<String>, Option<AcpDiffContent>, Vec<String>) {
+) -> (Option<String>, Vec<AcpDiffContent>, Vec<String>) {
     let Some(arr) = content.and_then(Value::as_array) else {
-        return (None, None, Vec::new());
+        return (None, Vec::new(), Vec::new());
     };
     let mut parts = Vec::new();
-    let mut diff_content = None;
+    let mut diffs = Vec::new();
     let mut mime_types = Vec::new();
 
     for item in arr {
@@ -796,13 +832,11 @@ fn extract_tool_content(
             let path = str_field(item, "path").unwrap_or_else(|| "file".to_string());
             let old_text = str_field(item, "oldText");
             let new_text = str_field(item, "newText").unwrap_or_default();
-            if diff_content.is_none() {
-                diff_content = Some(AcpDiffContent {
-                    path: path.clone(),
-                    old_text,
-                    new_text,
-                });
-            }
+            diffs.push(AcpDiffContent {
+                path: path.clone(),
+                old_text,
+                new_text,
+            });
             parts.push(format!("[diff: {path}]"));
             continue;
         }
@@ -841,7 +875,7 @@ fn extract_tool_content(
     }
 
     let text = (!parts.is_empty()).then(|| parts.join("\n"));
-    (text, diff_content, mime_types)
+    (text, diffs, mime_types)
 }
 
 #[cfg(test)]

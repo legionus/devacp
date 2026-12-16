@@ -1605,11 +1605,12 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
         tool_call: PermissionToolCall {
             title: Some(title.to_string()),
             kind: Some("execute".to_string()),
-            raw_input: None,
+            ..Default::default()
         },
         options: vec![PermissionOption {
             option_id: "allow".to_string(),
             name: "Allow".to_string(),
+            kind: None,
         }],
     };
 
@@ -1727,11 +1728,12 @@ fn dismiss_expired_permission_modal_skips_expired_and_promotes_next_live_acp_req
         tool_call: PermissionToolCall {
             title: Some(title.to_string()),
             kind: Some("execute".to_string()),
-            raw_input: None,
+            ..Default::default()
         },
         options: vec![PermissionOption {
             option_id: "allow".to_string(),
             name: "Allow".to_string(),
+            kind: None,
         }],
     };
 
@@ -1834,4 +1836,120 @@ async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
         }
         _ => panic!("expected AuthDialog to remain open across external login"),
     }
+}
+
+#[tokio::test]
+async fn permission_modal_hotkeys_y_and_n_select_allow_once_and_reject_only() {
+    use super::RunnerEnv;
+    use super::keys_modal::handle_modal_key;
+    use crate::acp::types::{
+        PermissionOption, PermissionOptionKind, PermissionOutcome, PermissionRequest,
+        PermissionToolCall,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+    use tokio::sync::oneshot;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.session_id = "s-live".into();
+
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    // 1. Pressing 'y' when only AllowAlways is present must NOT select AllowAlways.
+    let (tx_always_only, mut rx_always_only) = oneshot::channel();
+    app.enqueue_acp_permission(
+        PermissionRequest {
+            session_id: Some("s-live".into()),
+            tool_call: PermissionToolCall {
+                title: Some("Only always".into()),
+                ..Default::default()
+            },
+            options: vec![
+                PermissionOption {
+                    option_id: "always".into(),
+                    name: "Allow always".into(),
+                    kind: Some(PermissionOptionKind::AllowAlways),
+                },
+                PermissionOption {
+                    option_id: "deny".into(),
+                    name: "Reject".into(),
+                    kind: Some(PermissionOptionKind::RejectOnce),
+                },
+            ],
+        },
+        tx_always_only,
+    );
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_some());
+    assert!(rx_always_only.try_recv().is_err());
+
+    // Pressing 'n' selects RejectOnce ("deny").
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx_always_only.try_recv(),
+        Ok(PermissionOutcome::Selected(ref id)) if id == "deny"
+    ));
+
+    // 2. Pressing 'y' when AllowOnce is present selects AllowOnce.
+    let (tx_once, mut rx_once) = oneshot::channel();
+    app.enqueue_acp_permission(
+        PermissionRequest {
+            session_id: Some("s-live".into()),
+            tool_call: PermissionToolCall {
+                title: Some("With allow_once".into()),
+                ..Default::default()
+            },
+            options: vec![
+                PermissionOption {
+                    option_id: "always".into(),
+                    name: "Allow always".into(),
+                    kind: Some(PermissionOptionKind::AllowAlways),
+                },
+                PermissionOption {
+                    option_id: "once".into(),
+                    name: "Allow once".into(),
+                    kind: Some(PermissionOptionKind::AllowOnce),
+                },
+            ],
+        },
+        tx_once,
+    );
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx_once.try_recv(),
+        Ok(PermissionOutcome::Selected(ref id)) if id == "once"
+    ));
 }

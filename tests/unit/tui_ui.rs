@@ -1628,7 +1628,10 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
 
 #[test]
 fn permission_modal_preserves_multiline_sandbox_exec_preview() {
-    use crate::acp::types::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use crate::acp::types::{
+        AcpDiffContent, PermissionOption, PermissionOptionKind, PermissionRequest,
+        PermissionToolCall, ToolCallLocation,
+    };
     use serde_json::json;
 
     let (_tmp, mut app) = make_test_app();
@@ -1641,15 +1644,18 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
                 raw_input: Some(json!(
                     "sandbox: fedora (podman)\ncwd: . | timeout: 120s\nshell: /bin/sh -c\ncommand:\nmake -j4\ncargo test"
                 )),
+                ..Default::default()
             },
             options: vec![
                 PermissionOption {
                     option_id: "allow".into(),
                     name: "Allow once".into(),
+                    kind: Some(PermissionOptionKind::AllowOnce),
                 },
                 PermissionOption {
                     option_id: "deny".into(),
                     name: "Reject".into(),
+                    kind: Some(PermissionOptionKind::RejectOnce),
                 },
             ],
         },
@@ -1671,7 +1677,8 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     assert!(full.contains("shell: /bin/sh -c"), "got:\n{full}");
     assert!(lines.iter().any(|l| l.contains("make -j4")), "got:\n{full}");
     assert!(lines.iter().any(|l| l.contains("cargo test")), "got:\n{full}");
-    assert!(full.contains("1. Allow once"), "got:\n{full}");
+    assert!(full.contains("1. Allow once [+]"), "got:\n{full}");
+    assert!(full.contains("2. Reject [x]"), "got:\n{full}");
 
     // Inline rejection-reason mode renders the input box and places the cursor.
     if let Some(ActiveModal::Permission { reason_input, .. }) = &mut app.modal {
@@ -1685,6 +1692,66 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     assert!(full_reason.contains("Reason:"), "got:\n{full_reason}");
     assert!(full_reason.contains("> use clang"), "got:\n{full_reason}");
     assert!(app.cursor_pos.is_some());
+
+    // Rich ACP permission request renders locations, diff preview, and option kinds.
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("sess-1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc-42".into()),
+                title: Some("Edit src/main.rs".into()),
+                kind: Some("edit".into()),
+                status: Some("pending".into()),
+                raw_input: None,
+                locations: vec![ToolCallLocation {
+                    path: "src/main.rs".into(),
+                    line: Some(15),
+                }],
+                text_content: None,
+                diffs: vec![AcpDiffContent {
+                    path: "src/main.rs".into(),
+                    old_text: Some("let a = 1;\n".into()),
+                    new_text: "let a = 2;\n".into(),
+                }],
+            },
+            options: vec![
+                PermissionOption {
+                    option_id: "allow-once".into(),
+                    name: "Allow once".into(),
+                    kind: Some(PermissionOptionKind::AllowOnce),
+                },
+                PermissionOption {
+                    option_id: "allow-always".into(),
+                    name: "Allow always".into(),
+                    kind: Some(PermissionOptionKind::AllowAlways),
+                },
+                PermissionOption {
+                    option_id: "reject-once".into(),
+                    name: "Reject".into(),
+                    kind: Some(PermissionOptionKind::RejectOnce),
+                },
+            ],
+        },
+        reply: None,
+        selected: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    let rich_backend = TestBackend::new(100, 32);
+    let mut rich_term = Terminal::new(rich_backend).unwrap();
+    rich_term.draw(|f| render(f, &mut app)).unwrap();
+    let rich_full = (0..32)
+        .map(|y| row_text(rich_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rich_full.contains("ACP Permission Request"), "got:\n{rich_full}");
+    assert!(rich_full.contains("#tc-42"), "got:\n{rich_full}");
+    assert!(rich_full.contains("Files: src/main.rs:15"), "got:\n{rich_full}");
+    assert!(rich_full.contains("--- src/main.rs (+1/-1) ---"), "got:\n{rich_full}");
+    assert!(rich_full.contains("- let a = 1;"), "got:\n{rich_full}");
+    assert!(rich_full.contains("+ let a = 2;"), "got:\n{rich_full}");
+    assert!(rich_full.contains("y=allow once, n=reject"), "got:\n{rich_full}");
+    assert!(rich_full.contains("2. Allow always [++]"), "got:\n{rich_full}");
 }
 
 #[test]

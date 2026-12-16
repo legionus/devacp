@@ -63,6 +63,8 @@ status_bar_help = "#89d4fa"
 # Modals & floating popups
 modal_bg = "#313244"
 modal_permission = "#f9e2af"
+modal_permission_allow = "#a6e3a1"
+modal_permission_reject = "#f38ba8"
 modal_mode = "#a6e3a1"
 modal_model = "#89b4fa"
 modal_help = "#89d4fa"

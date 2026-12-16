@@ -9,7 +9,8 @@ pub(crate) mod runtime;
 pub(crate) mod terminal;
 
 use crate::acp::types::{
-    AcpEvent, PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall,
+    AcpEvent, PermissionOption, PermissionOptionKind, PermissionOutcome, PermissionRequest,
+    PermissionToolCall, ToolCallLocation,
 };
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
@@ -879,6 +880,7 @@ fn build_mcp_permission_options(
     let mut options = vec![PermissionOption {
         option_id: "allow".to_string(),
         name: "Allow once".to_string(),
+        kind: Some(PermissionOptionKind::AllowOnce),
     }];
     let mut rules: Vec<(String, SessionPermissionRule)> = Vec::new();
 
@@ -893,6 +895,7 @@ fn build_mcp_permission_options(
             options.push(PermissionOption {
                 option_id: "allow_exact".to_string(),
                 name: format!("Allow exact command for session ({exact_label})"),
+                kind: Some(PermissionOptionKind::AllowAlways),
             });
             rules.push((
                 "allow_exact".to_string(),
@@ -914,6 +917,7 @@ fn build_mcp_permission_options(
                         prefix_label,
                         sanitize_single_line(sandbox_name)
                     ),
+                    kind: Some(PermissionOptionKind::AllowAlways),
                 });
                 rules.push((
                     "allow_prefix".to_string(),
@@ -933,6 +937,7 @@ fn build_mcp_permission_options(
                         sanitize_single_line(sandbox_name),
                         driver.as_str()
                     ),
+                    kind: Some(PermissionOptionKind::AllowAlways),
                 });
                 rules.push((
                     "allow_sandbox_all".to_string(),
@@ -949,6 +954,7 @@ fn build_mcp_permission_options(
                 options.push(PermissionOption {
                     option_id: "allow_file".to_string(),
                     name: format!("Allow edits to '{path_label}' for session"),
+                    kind: Some(PermissionOptionKind::AllowAlways),
                 });
                 rules.push((
                     "allow_file".to_string(),
@@ -960,6 +966,7 @@ fn build_mcp_permission_options(
             options.push(PermissionOption {
                 option_id: "allow_edit_all".to_string(),
                 name: "Allow all repo edits for session".to_string(),
+                kind: Some(PermissionOptionKind::AllowAlways),
             });
             rules.push(("allow_edit_all".to_string(), SessionPermissionRule::RepoEditAll));
         }
@@ -969,10 +976,12 @@ fn build_mcp_permission_options(
     options.push(PermissionOption {
         option_id: "deny".to_string(),
         name: "Reject".to_string(),
+        kind: Some(PermissionOptionKind::RejectOnce),
     });
     options.push(PermissionOption {
         option_id: "deny_reason".to_string(),
         name: "Reject with reason...".to_string(),
+        kind: Some(PermissionOptionKind::RejectOnce),
     });
 
     (options, rules)
@@ -984,6 +993,16 @@ fn build_mcp_permission_modal(
     policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
     expired_tx: mpsc::UnboundedSender<()>,
 ) -> ActiveModal {
+    let locations = match &mcp_req.target {
+        McpApprovalTarget::RepoEdit { rel_paths } => rel_paths
+            .iter()
+            .map(|p| ToolCallLocation {
+                path: sanitize_single_line(p),
+                line: None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let (options, option_rules) = build_mcp_permission_options(&mcp_req.target);
     let (ui_reply_tx, ui_reply_rx) = oneshot::channel::<PermissionOutcome>();
     tokio::spawn(async move {
@@ -1023,11 +1042,16 @@ fn build_mcp_permission_modal(
     let req = PermissionRequest {
         session_id: None,
         tool_call: PermissionToolCall {
+            tool_call_id: None,
             title: Some(sanitize_single_line(&mcp_req.title)),
             kind: Some(sanitize_single_line(&format!("mcp:{}", mcp_req.tool_name))),
+            status: None,
             raw_input: Some(serde_json::Value::String(sanitize_terminal_text(
                 &mcp_req.preview,
             ))),
+            locations,
+            text_content: None,
+            diffs: Vec::new(),
         },
         options,
     };

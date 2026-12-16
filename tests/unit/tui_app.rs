@@ -2231,11 +2231,12 @@ fn make_perm_req(session_id: Option<&str>, title: &str) -> PermissionRequest {
         tool_call: PermissionToolCall {
             title: Some(title.to_string()),
             kind: Some("execute".to_string()),
-            raw_input: None,
+            ..Default::default()
         },
         options: vec![PermissionOption {
             option_id: "allow".to_string(),
             name: "Allow\x1b[31m once\x1b[0m".to_string(),
+            kind: None,
         }],
     }
 }

@@ -14,9 +14,10 @@ pub(crate) use tool_calls::{
 
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, ConfigOptionValue,
-    InitializeResult, ModeInfo, ModelInfo, PermissionOutcome, PermissionRequest, PromptUsage,
-    SessionConfigOption, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
-    ToolCallLocation, TurnOutcome, find_select_config_option, select_config_option_id,
+    InitializeResult, ModeInfo, ModelInfo, PermissionOptionKind, PermissionOutcome,
+    PermissionRequest, PromptUsage, SessionConfigOption, SessionInitState, SessionUpdate,
+    SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, find_select_config_option,
+    select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -589,10 +590,24 @@ pub struct AppliedConfigOptions {
 }
 
 fn sanitize_permission_request(mut req: PermissionRequest) -> PermissionRequest {
+    req.tool_call.tool_call_id = req.tool_call.tool_call_id.as_deref().map(sanitize_single_line);
     req.tool_call.title = req.tool_call.title.as_deref().map(sanitize_single_line);
     req.tool_call.kind = req.tool_call.kind.as_deref().map(sanitize_single_line);
+    req.tool_call.status = req.tool_call.status.as_deref().map(sanitize_single_line);
+    for loc in &mut req.tool_call.locations {
+        loc.path = sanitize_single_line(&loc.path);
+    }
+    req.tool_call.text_content = req.tool_call.text_content.as_deref().map(sanitize_terminal_text);
+    for diff in &mut req.tool_call.diffs {
+        diff.path = sanitize_single_line(&diff.path);
+        diff.old_text = diff.old_text.as_deref().map(sanitize_terminal_text);
+        diff.new_text = sanitize_terminal_text(&diff.new_text);
+    }
     for opt in &mut req.options {
         opt.name = sanitize_single_line(&opt.name);
+        if let Some(PermissionOptionKind::Unknown(raw)) = &mut opt.kind {
+            *raw = sanitize_single_line(raw);
+        }
     }
     req
 }

@@ -132,7 +132,9 @@ Tool call status colors come from `status_*`; `tool_*` styles the block content 
 | Key | Default | Element |
 |---|---|---|
 | `modal_bg` | `"#313244"` | Floating modal, picker, and autocomplete popup background |
-| `modal_permission` | `"#f9e2af"` | Permission popup border and selected row background |
+| `modal_permission` | `"#f9e2af"` | Permission popup border and neutral selected row background |
+| `modal_permission_allow` | `"#a6e3a1"` | Permission allow option label and selected row highlight |
+| `modal_permission_reject` | `"#f38ba8"` | Permission reject option label and selected row highlight |
 | `modal_mode` | `"#a6e3a1"` | Mode and agent picker border and selected row background |
 | `modal_model` | `"#89b4fa"` | Model, sandbox, refs, folder, detail viewer, and memory editor border |
 | `modal_help` | `"#89d4fa"` | Help popup border and section headers |

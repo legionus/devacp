@@ -4,6 +4,8 @@
 //! memory editor, and full-screen help overlay.
 
 use super::*;
+use crate::acp::types::{PermissionOptionKind, PermissionRequest};
+use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
 use crate::tui::picker_filter::PickerFilter;
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
@@ -238,6 +240,356 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     }
 }
 
+fn append_permission_locations(
+    info_lines: &mut Vec<Line<'static>>,
+    req: &PermissionRequest,
+    theme: &Theme,
+) {
+    if req.tool_call.locations.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = req
+        .tool_call
+        .locations
+        .iter()
+        .take(4)
+        .filter_map(|loc| {
+            let p = sanitize_single_line(&loc.path);
+            if p.is_empty() {
+                return None;
+            }
+            Some(match loc.line {
+                Some(line) => format!("{p}:{line}"),
+                None => p,
+            })
+        })
+        .collect();
+    if shown.is_empty() {
+        return;
+    }
+    let extra = req.tool_call.locations.len().saturating_sub(shown.len());
+    let suffix = if extra > 0 {
+        format!(" (+{extra} more)")
+    } else {
+        String::new()
+    };
+    info_lines.push(Line::from(vec![
+        Span::styled(
+            "Files: ",
+            fg_style(theme.ui_muted.color()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{}{suffix}", shown.join(", ")),
+            fg_style(theme.tool_input.color()),
+        ),
+    ]));
+}
+
+fn append_permission_diffs(
+    info_lines: &mut Vec<Line<'static>>,
+    req: &PermissionRequest,
+    theme: &Theme,
+) {
+    if req.tool_call.diffs.is_empty() {
+        return;
+    }
+    let mut remaining_lines = 16usize;
+    for (idx, diff) in req.tool_call.diffs.iter().take(3).enumerate() {
+        if remaining_lines == 0 {
+            break;
+        }
+        let path = sanitize_single_line(&diff.path);
+        let (stats, preview) = match diff.old_text.as_deref() {
+            Some(old) => build_lcs_edit_diff(old, &diff.new_text, false),
+            None => build_write_file_diff(&diff.new_text),
+        };
+        if idx > 0 {
+            info_lines.push(Line::default());
+        }
+        info_lines.push(Line::from(Span::styled(
+            format!("--- {} {stats} ---", if path.is_empty() { "file" } else { &path }),
+            fg_style(theme.diff_header.color()).add_modifier(Modifier::BOLD),
+        )));
+        let take_n = preview.len().min(remaining_lines);
+        for dline in preview.iter().take(take_n) {
+            let (prefix, text, color) = match dline {
+                DiffPreviewLine::Added(s) => ("+ ", s.as_str(), theme.diff_added.color()),
+                DiffPreviewLine::Removed(s) => ("- ", s.as_str(), theme.diff_removed.color()),
+                DiffPreviewLine::Hunk(s) => ("", s.as_str(), theme.diff_hunk.color()),
+                DiffPreviewLine::Context(s) => ("  ", s.as_str(), theme.diff_context.color()),
+            };
+            info_lines.push(Line::from(Span::styled(
+                format!("{prefix}{}", truncate_chars(text, 160)),
+                fg_style(color),
+            )));
+        }
+        remaining_lines = remaining_lines.saturating_sub(take_n);
+        if preview.len() > take_n {
+            info_lines.push(Line::from(Span::styled(
+                format!("… (+{} more diff lines)", preview.len() - take_n),
+                fg_style(theme.ui_muted.color()),
+            )));
+        }
+    }
+    let extra_diffs = req.tool_call.diffs.len().saturating_sub(3);
+    if extra_diffs > 0 {
+        info_lines.push(Line::from(Span::styled(
+            format!("… (+{extra_diffs} more file diffs)"),
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+}
+
+fn append_permission_content_and_input(
+    info_lines: &mut Vec<Line<'static>>,
+    req: &PermissionRequest,
+    theme: &Theme,
+) {
+    if let Some(text) = req.tool_call.text_content.as_deref() {
+        let clean = sanitize_terminal_text(text);
+        let bounded = truncate_chars(clean.trim_end(), 1200);
+        let mut lines_iter = bounded.lines().collect::<Vec<_>>();
+        if !lines_iter.is_empty() {
+            let truncated = lines_iter.len() > 8;
+            lines_iter.truncate(8);
+            for line in lines_iter {
+                info_lines.push(Line::from(Span::styled(
+                    line.to_string(),
+                    fg_style(theme.tool_output.color()),
+                )));
+            }
+            if truncated {
+                info_lines.push(Line::from(Span::styled(
+                    "...",
+                    fg_style(theme.tool_output.color()),
+                )));
+            }
+        }
+    }
+
+    match req.tool_call.raw_input.as_ref() {
+        Some(serde_json::Value::String(text)) => {
+            let clean = sanitize_terminal_text(text);
+            let bounded = truncate_chars(clean.trim_end(), 1200);
+            let mut raw_lines: Vec<&str> = bounded.lines().collect();
+            let line_truncated = raw_lines.len() > 16;
+            if line_truncated {
+                raw_lines.truncate(16);
+            }
+            if raw_lines.is_empty() {
+                if req.tool_call.diffs.is_empty() && req.tool_call.text_content.is_none() {
+                    info_lines.push(Line::from(Span::styled(
+                        "Input: (no parameters)",
+                        fg_style(theme.tool_output.color()),
+                    )));
+                }
+            } else {
+                for line in raw_lines {
+                    info_lines.push(Line::from(Span::styled(
+                        line.to_string(),
+                        fg_style(theme.tool_output.color()),
+                    )));
+                }
+                if line_truncated {
+                    info_lines.push(Line::from(Span::styled(
+                        "...",
+                        fg_style(theme.tool_output.color()),
+                    )));
+                }
+            }
+        }
+        other => {
+            if other.is_some()
+                || (req.tool_call.diffs.is_empty() && req.tool_call.text_content.is_none())
+            {
+                let input_str = other
+                    .map(compact_json_preview)
+                    .unwrap_or_else(|| "(no parameters)".to_string());
+                info_lines.push(Line::from(Span::styled(
+                    format!("Input: {input_str}"),
+                    fg_style(theme.tool_output.color()),
+                )));
+            }
+        }
+    }
+}
+
+fn permission_option_accent(kind: Option<&PermissionOptionKind>, theme: &Theme) -> Color {
+    match kind {
+        Some(k) if k.is_allow() => theme.modal_permission_allow.color(),
+        Some(k) if k.is_reject() => theme.modal_permission_reject.color(),
+        _ => theme.modal_permission.color(),
+    }
+}
+
+fn render_permission_modal(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    view: PermissionModalView<'_>,
+) -> Option<(u16, u16)> {
+    let req = view.req;
+    let has_multiline_preview = matches!(
+        req.tool_call.raw_input.as_ref(),
+        Some(serde_json::Value::String(s)) if s.contains('\n')
+    );
+    let has_rich_preview = has_multiline_preview
+        || !req.tool_call.diffs.is_empty()
+        || !req.tool_call.locations.is_empty()
+        || req.tool_call.text_content.as_deref().is_some_and(|t| !t.is_empty());
+    let popup = centered_rect(
+        if has_rich_preview { 80 } else { 76 },
+        if has_rich_preview { 78 } else { 58 },
+        area,
+    );
+    let perm_color = theme.modal_permission.color();
+    let modal_title = if !view.is_acp {
+        " MCP Permission Request "
+    } else {
+        " ACP Permission Request "
+    };
+    let inner = render_panel(frame, popup, theme, modal_title, perm_color);
+
+    let opts_height = if view.reason_input.is_some() {
+        3
+    } else {
+        (req.options.len() as u16).clamp(2, 7)
+    };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
+        .split(inner);
+
+    let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
+    let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
+    let status_part = req
+        .tool_call
+        .status
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    let id_part = req
+        .tool_call
+        .tool_call_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!(" #{}", truncate_chars(id, 24)))
+        .unwrap_or_default();
+
+    let mut info_lines = vec![
+        Line::from(Span::styled(
+            format!("Tool: {title} [{kind}]{status_part}{id_part}"),
+            fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+    ];
+    append_permission_locations(&mut info_lines, req, theme);
+    append_permission_diffs(&mut info_lines, req, theme);
+    append_permission_content_and_input(&mut info_lines, req, theme);
+
+    info_lines.push(Line::default());
+    if view.reason_input.is_some() {
+        info_lines.push(Line::from(Span::styled(
+            "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):",
+            fg_style(theme.ui_muted.color()),
+        )));
+    } else {
+        let mut keys = vec!["Up/Down + Enter", "1..9"];
+        if req
+            .options
+            .iter()
+            .any(|o| matches!(o.kind, Some(PermissionOptionKind::AllowOnce)))
+        {
+            keys.push("y=allow once");
+        }
+        if req
+            .options
+            .iter()
+            .any(|o| o.kind.as_ref().is_some_and(PermissionOptionKind::is_reject))
+        {
+            keys.push("n=reject");
+        }
+        if req.options.iter().any(|o| o.option_id == "deny_reason") {
+            keys.push("r=reject with reason");
+        }
+        keys.push("Esc=cancel");
+        info_lines.push(Line::from(Span::styled(
+            format!("Choose ({}):", keys.join(", ")),
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+
+    let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
+    frame.render_widget(info, chunks[0]);
+
+    if let Some(buf) = view.reason_input {
+        let prompt_lines = vec![
+            Line::from(Span::styled(
+                "Reason:",
+                fg_style(perm_color).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(vec![
+                Span::styled("> ", fg_style(perm_color).add_modifier(Modifier::BOLD)),
+                Span::styled(buf.text.clone(), fg_style(theme.ui_text.color())),
+            ]),
+        ];
+        frame.render_widget(Paragraph::new(prompt_lines), chunks[1]);
+        let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
+        let max_x = chunks[1].x + chunks[1].width.saturating_sub(1);
+        let cx = (chunks[1].x + 2 + display_width(&before_cursor) as u16).min(max_x);
+        let cy = (chunks[1].y + 1).min(chunks[1].y + chunks[1].height.saturating_sub(1));
+        Some((cx, cy))
+    } else {
+        let list_items: Vec<ListItem> = req
+            .options
+            .iter()
+            .enumerate()
+            .skip(
+                view.selected
+                    .saturating_sub(chunks[1].height.saturating_sub(1) as usize),
+            )
+            .take(chunks[1].height as usize)
+            .map(|(i, opt)| {
+                let prefix = if i == view.selected { "▶ " } else { "  " };
+                let accent = permission_option_accent(opt.kind.as_ref(), theme);
+                let style = if i == view.selected {
+                    fg_style(theme.ui_selected_fg.color())
+                        .bg(accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    match opt.kind.as_ref() {
+                        Some(k) if k.is_allow() || k.is_reject() => fg_style(accent),
+                        _ => fg_style(theme.ui_text.color()),
+                    }
+                };
+                let marker = opt
+                    .kind
+                    .as_ref()
+                    .map(|k| format!(" {}", k.marker()))
+                    .unwrap_or_default();
+                let badge = opt
+                    .kind
+                    .as_ref()
+                    .and_then(PermissionOptionKind::badge)
+                    .map(|b| format!(" [{b}]"))
+                    .unwrap_or_default();
+                ListItem::new(format!("{prefix}{}. {}{marker}{badge}", i + 1, opt.name))
+                    .style(style)
+            })
+            .collect();
+        frame.render_widget(List::new(list_items), chunks[1]);
+        None
+    }
+}
+
+struct PermissionModalView<'a> {
+    req: &'a PermissionRequest,
+    selected: usize,
+    reason_input: Option<&'a TextBuffer>,
+    is_acp: bool,
+}
+
 pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
     let Some(modal) = &app.modal else { return };
@@ -250,137 +602,17 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             is_acp,
             ..
         } => {
-            let has_multiline_preview = matches!(
-                req.tool_call.raw_input.as_ref(),
-                Some(serde_json::Value::String(s)) if s.contains('\n')
+            modal_cursor = render_permission_modal(
+                frame,
+                area,
+                theme,
+                PermissionModalView {
+                    req,
+                    selected: *selected,
+                    reason_input: reason_input.as_ref(),
+                    is_acp: *is_acp,
+                },
             );
-            let popup = centered_rect(76, if has_multiline_preview { 76 } else { 58 }, area);
-            let perm_color = theme.modal_permission.color();
-            let modal_title = if !*is_acp {
-                " MCP Permission Request "
-            } else {
-                " ACP Permission Request "
-            };
-            let inner = render_panel(frame, popup, theme, modal_title, perm_color);
-
-            let opts_height = if reason_input.is_some() {
-                3
-            } else {
-                (req.options.len() as u16).clamp(2, 7)
-            };
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
-                .split(inner);
-
-            let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
-            let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
-
-            let mut info_lines = vec![
-                Line::from(Span::styled(
-                    format!("Tool: {title} [{kind}]"),
-                    fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
-                )),
-                Line::default(),
-            ];
-            match req.tool_call.raw_input.as_ref() {
-                Some(serde_json::Value::String(text)) => {
-                    let clean = sanitize_terminal_text(text);
-                    let bounded = truncate_chars(clean.trim_end(), 1200);
-                    let mut raw_lines: Vec<&str> = bounded.lines().collect();
-                    let line_truncated = raw_lines.len() > 16;
-                    if line_truncated {
-                        raw_lines.truncate(16);
-                    }
-                    if raw_lines.is_empty() {
-                        info_lines.push(Line::from(Span::styled(
-                            "Input: (no parameters)",
-                            fg_style(theme.tool_output.color()),
-                        )));
-                    } else {
-                        for line in raw_lines {
-                            info_lines.push(Line::from(Span::styled(
-                                line.to_string(),
-                                fg_style(theme.tool_output.color()),
-                            )));
-                        }
-                        if line_truncated {
-                            info_lines.push(Line::from(Span::styled(
-                                "...",
-                                fg_style(theme.tool_output.color()),
-                            )));
-                        }
-                    }
-                }
-                other => {
-                    let input_str = other
-                        .map(compact_json_preview)
-                        .unwrap_or_else(|| "(no parameters)".to_string());
-                    info_lines.push(Line::from(Span::styled(
-                        format!("Input: {input_str}"),
-                        fg_style(theme.tool_output.color()),
-                    )));
-                }
-            }
-            info_lines.push(Line::default());
-            if reason_input.is_some() {
-                info_lines.push(Line::from(Span::styled(
-                    "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):",
-                    fg_style(theme.ui_muted.color()),
-                )));
-            } else {
-                let hint = if req.options.iter().any(|o| o.option_id == "deny_reason") {
-                    "Choose with Up/Down + Enter (or 1..9, r=reject with reason, Esc=cancel):"
-                } else {
-                    "Choose with Up/Down + Enter (or 1..9, Esc=cancel):"
-                };
-                info_lines.push(Line::from(Span::styled(
-                    hint,
-                    fg_style(theme.ui_muted.color()),
-                )));
-            }
-
-            let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
-            frame.render_widget(info, chunks[0]);
-
-            if let Some(buf) = reason_input {
-                let prompt_lines = vec![
-                    Line::from(Span::styled(
-                        "Reason:",
-                        fg_style(perm_color).add_modifier(Modifier::BOLD),
-                    )),
-                    Line::from(vec![
-                        Span::styled("> ", fg_style(perm_color).add_modifier(Modifier::BOLD)),
-                        Span::styled(buf.text.clone(), fg_style(theme.ui_text.color())),
-                    ]),
-                ];
-                frame.render_widget(Paragraph::new(prompt_lines), chunks[1]);
-                let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
-                let max_x = chunks[1].x + chunks[1].width.saturating_sub(1);
-                let cx = (chunks[1].x + 2 + display_width(&before_cursor) as u16).min(max_x);
-                let cy = (chunks[1].y + 1).min(chunks[1].y + chunks[1].height.saturating_sub(1));
-                modal_cursor = Some((cx, cy));
-            } else {
-                let list_items: Vec<ListItem> = req
-                    .options
-                    .iter()
-                    .enumerate()
-                    .skip(selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
-                    .take(chunks[1].height as usize)
-                    .map(|(i, opt)| {
-                        let prefix = if i == *selected { "▶ " } else { "  " };
-                        let style = if i == *selected {
-                            fg_style(theme.ui_selected_fg.color())
-                                .bg(perm_color)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            fg_style(theme.ui_text.color())
-                        };
-                        ListItem::new(format!("{prefix}{}. {}", i + 1, opt.name)).style(style)
-                    })
-                    .collect();
-                frame.render_widget(List::new(list_items), chunks[1]);
-            }
         }
         ActiveModal::ModePicker { filter } => {
             let rows: Vec<String> = app

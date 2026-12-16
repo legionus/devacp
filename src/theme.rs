@@ -233,6 +233,8 @@ pub struct Theme {
     // Modals & floating popups
     pub modal_bg: ThemeColor,
     pub modal_permission: ThemeColor,
+    pub modal_permission_allow: ThemeColor,
+    pub modal_permission_reject: ThemeColor,
     pub modal_mode: ThemeColor,
     pub modal_model: ThemeColor,
     pub modal_help: ThemeColor,
@@ -317,6 +319,8 @@ impl Theme {
 
             modal_bg: rgb(0x31, 0x32, 0x44),
             modal_permission: rgb(0xf9, 0xe2, 0xaf),
+            modal_permission_allow: rgb(0xa6, 0xe3, 0xa1),
+            modal_permission_reject: rgb(0xf3, 0x8b, 0xa8),
             modal_mode: rgb(0xa6, 0xe3, 0xa1),
             modal_model: rgb(0x89, 0xb4, 0xfa),
             modal_help: rgb(0x89, 0xd4, 0xfa),

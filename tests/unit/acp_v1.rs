@@ -1325,3 +1325,76 @@ fn decodes_incoming_requests_and_notifications() {
         DecodedIncoming::Ignored
     ));
 }
+
+#[test]
+fn decodes_rich_permission_request_with_kinds_locations_and_diffs() {
+    use crate::acp::types::PermissionOptionKind;
+
+    match decode_incoming(IncomingRpc::Request {
+        id: json!(11),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s-rich",
+            "toolCall": {
+                "toolCallId": "tc-99",
+                "title": "Edit src/lib.rs",
+                "kind": "edit",
+                "status": "pending",
+                "locations": [
+                    { "path": "src/lib.rs", "line": 12 },
+                    { "path": "src/main.rs" }
+                ],
+                "content": [
+                    { "type": "content", "content": { "type": "text", "text": "Updating helper" } },
+                    { "type": "diff", "path": "src/lib.rs", "oldText": "old\n", "newText": "new\n" },
+                    { "type": "diff", "path": "src/main.rs", "newText": "added\n" }
+                ]
+            },
+            "options": [
+                { "optionId": "o1", "name": "Allow once", "kind": "allow_once" },
+                { "optionId": "o2", "name": "Allow always", "kind": "allow_always" },
+                { "optionId": "o3", "name": "Reject once", "kind": "reject_once" },
+                { "optionId": "o4", "name": "Reject always", "kind": "reject_always" },
+                { "optionId": "o5", "name": "Custom", "kind": "custom_kind" }
+            ]
+        }),
+    }) {
+        DecodedIncoming::PermissionRequest { rpc_id, req } => {
+            assert_eq!(rpc_id, json!(11));
+            assert_eq!(req.session_id.as_deref(), Some("s-rich"));
+            assert_eq!(req.tool_call.tool_call_id.as_deref(), Some("tc-99"));
+            assert_eq!(req.tool_call.status.as_deref(), Some("pending"));
+            assert_eq!(
+                req.tool_call.locations,
+                vec![
+                    ToolCallLocation {
+                        path: "src/lib.rs".into(),
+                        line: Some(12),
+                    },
+                    ToolCallLocation {
+                        path: "src/main.rs".into(),
+                        line: None,
+                    },
+                ]
+            );
+            assert_eq!(req.tool_call.diffs.len(), 2);
+            assert_eq!(req.tool_call.diffs[0].path, "src/lib.rs");
+            assert_eq!(req.tool_call.diffs[1].old_text, None);
+            assert!(
+                req.tool_call
+                    .text_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Updating helper"))
+            );
+            assert_eq!(req.options[0].kind, Some(PermissionOptionKind::AllowOnce));
+            assert_eq!(req.options[1].kind, Some(PermissionOptionKind::AllowAlways));
+            assert_eq!(req.options[2].kind, Some(PermissionOptionKind::RejectOnce));
+            assert_eq!(req.options[3].kind, Some(PermissionOptionKind::RejectAlways));
+            assert_eq!(
+                req.options[4].kind,
+                Some(PermissionOptionKind::Unknown("custom_kind".into()))
+            );
+        }
+        other => panic!("Unexpected incoming: {other:?}"),
+    }
+}
