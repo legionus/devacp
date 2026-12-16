@@ -1406,13 +1406,13 @@ fn render_picker_list(
         .saturating_sub(inner.height.saturating_sub(1) as usize);
     let visible: Vec<ListItem> = list_items
         .into_iter()
-        .enumerate()
         .skip(scroll)
         .take(inner.height as usize)
-        .map(|(i, item)| {
-            // `i` is relative to the scroll window; compare against the
-            // absolute selection index.
-            if i + scroll == spec.selected {
+        .enumerate()
+        .map(|(relative, item)| {
+            // `relative` counts from the top of the scroll window; add `scroll`
+            // to compare against the absolute selection index.
+            if relative + scroll == spec.selected {
                 item.style(
                     fg_style(theme.ui_selected_fg.color())
                         .bg(spec.accent)

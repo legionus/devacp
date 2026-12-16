@@ -1253,6 +1253,57 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
     assert_ne!(chat_help_top, chat_help_scrolled);
 }
 
+#[test]
+fn model_picker_keeps_highlight_on_selected_row_after_scrolling() {
+    use crate::status_bar::StatusBarConfig;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.available_models = (0..40)
+        .map(|i| ModelInfo {
+            model_id: format!("model-{i:02}"),
+            name: format!("Model {i:02}"),
+            description: None,
+        })
+        .collect();
+    app.current_model = "model-00".into();
+    app.open_model_picker();
+    if let Some(ActiveModal::ModelPicker { filter }) = &mut app.modal {
+        for _ in 0..30 {
+            filter.next();
+        }
+        assert_eq!(filter.selected, 30);
+    } else {
+        panic!("model picker not open");
+    }
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let accent = Theme::default().modal_model.color();
+    let highlighted: Vec<String> = (0..24)
+        .filter(|&y| {
+            let text = row_text(buf, y);
+            if !text.contains("(model-") {
+                return false;
+            }
+            let x = text.find(|c: char| !c.is_whitespace()).unwrap_or(0) as u16;
+            buf[(x, y)].bg == accent
+        })
+        .map(|y| row_text(buf, y))
+        .collect();
+    assert_eq!(highlighted.len(), 1, "got:\n{highlighted:?}");
+    assert!(highlighted[0].contains("Model 30"), "got:\n{highlighted:?}");
+}
+
 /// Diagnostic test: scroll through a transcript with wide Unicode emoji headings
 /// (⚠️ U+26A0+FE0F, 🏗️ U+1F3D7+FE0F) and verify geometry stability.
 ///
