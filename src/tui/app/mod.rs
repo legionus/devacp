@@ -15,9 +15,9 @@ pub(crate) use tool_calls::{
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, ConfigOptionValue,
     InitializeResult, ModeInfo, ModelInfo, PermissionOptionKind, PermissionOutcome,
-    PermissionRequest, PromptUsage, SessionConfigOption, SessionInitState, SessionUpdate,
-    SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, find_select_config_option,
-    select_config_option_id,
+    PermissionRequest, PromptUsage, SessionConfigOption, SessionConfigOptionEntry,
+    SessionConfigSelectGroup, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    ToolCallLocation, TurnOutcome, find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -260,6 +260,12 @@ pub struct PendingAcpPermission {
     pub reply: oneshot::Sender<PermissionOutcome>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfigPickerState {
+    pub selected_option: usize,
+    pub selecting_value: Option<usize>,
+}
+
 pub enum ActiveModal {
     Permission {
         req: PermissionRequest,
@@ -274,6 +280,7 @@ pub enum ActiveModal {
     ModelPicker {
         filter: PickerFilter,
     },
+    ConfigPicker(ConfigPickerState),
     AgentPicker {
         filter: PickerFilter,
     },
@@ -621,6 +628,38 @@ struct SanitizedSessionMeta {
     available_models: Vec<ModelInfo>,
 }
 
+fn sanitize_config_options(opts: Vec<SessionConfigOption>) -> Vec<SessionConfigOption> {
+    let sanitize_select = |mut s: crate::acp::types::SessionConfigSelectOption| {
+        s.name = sanitize_single_line(&s.name);
+        s.description = s.description.as_deref().map(sanitize_single_line);
+        s
+    };
+    opts.into_iter()
+        .map(|mut opt| {
+            opt.name = sanitize_single_line(&opt.name);
+            opt.category = opt.category.as_deref().map(sanitize_single_line);
+            opt.description = opt.description.as_deref().map(sanitize_single_line);
+            opt.options = opt
+                .options
+                .into_iter()
+                .map(|entry| match entry {
+                    SessionConfigOptionEntry::Option(s) => {
+                        SessionConfigOptionEntry::Option(sanitize_select(s))
+                    }
+                    SessionConfigOptionEntry::Group(g) => {
+                        SessionConfigOptionEntry::Group(SessionConfigSelectGroup {
+                            group: g.group.as_deref().map(sanitize_single_line),
+                            name: sanitize_single_line(&g.name),
+                            options: g.options.into_iter().map(&sanitize_select).collect(),
+                        })
+                    }
+                })
+                .collect();
+            opt
+        })
+        .collect()
+}
+
 fn sanitize_modes(modes: Vec<ModeInfo>) -> Vec<ModeInfo> {
     modes
         .into_iter()
@@ -861,7 +900,7 @@ impl AppState {
         self.available_modes = meta.available_modes;
         self.current_model = meta.current_model;
         self.available_models = meta.available_models;
-        self.config_options = sess.config_options.clone();
+        self.config_options = sanitize_config_options(sess.config_options.clone());
         self.available_commands = sess
             .available_commands
             .iter()
@@ -886,7 +925,7 @@ impl AppState {
     }
 
     pub fn apply_config_options(&mut self, opts: Vec<SessionConfigOption>) -> AppliedConfigOptions {
-        self.config_options = opts;
+        self.config_options = sanitize_config_options(opts);
         let mut applied = AppliedConfigOptions::default();
         let mut catalog_changed = false;
 
@@ -950,6 +989,33 @@ impl AppState {
             .is_some_and(|applied| applied.updated_model);
         if !updated {
             self.set_current_model_clean(sanitize_single_line(requested_model));
+        }
+    }
+
+    pub fn apply_config_option_result(
+        &mut self,
+        config_id: &str,
+        value: &ConfigOptionValue,
+        result: SetSessionConfigOptionResult,
+    ) {
+        if !result.config_options.is_empty() {
+            self.apply_config_options(result.config_options);
+            return;
+        }
+        let Some(opt) = self.config_options.iter_mut().find(|o| o.id == config_id) else {
+            return;
+        };
+        opt.current_value = Some(value.clone());
+        let is_mode = !opt.is_boolean()
+            && (opt.category.as_deref() == Some("mode")
+                || (opt.category.as_deref().is_none_or(str::is_empty) && opt.id == "mode"));
+        let is_model = !opt.is_boolean()
+            && (opt.category.as_deref() == Some("model")
+                || (opt.category.as_deref().is_none_or(str::is_empty) && opt.id == "model"));
+        if is_mode && let Some(v) = value.as_str() {
+            self.current_mode = sanitize_single_line(v);
+        } else if is_model && let Some(v) = value.as_str() {
+            self.set_current_model_clean(sanitize_single_line(v));
         }
     }
 
@@ -1888,6 +1954,10 @@ impl AppState {
                     LocalCommandOutcome::SetModel(rest.to_string())
                 }
             }
+            "/config" => {
+                self.open_config_picker();
+                LocalCommandOutcome::Handled
+            }
             "/agent" => {
                 if rest.is_empty() {
                     self.open_agent_picker();
@@ -1934,6 +2004,16 @@ impl AppState {
         let mut filter = PickerFilter::new(self.available_models.len());
         filter.selected = selected;
         self.modal = Some(ActiveModal::ModelPicker { filter });
+    }
+
+    pub fn open_config_picker(&mut self) {
+        if self.config_options.is_empty() {
+            self.items.push(ChatItem::SystemNotice(
+                "No session config options advertised by this agent.".to_string(),
+            ));
+            return;
+        }
+        self.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState::default()));
     }
 
     pub fn open_agent_picker(&mut self) {

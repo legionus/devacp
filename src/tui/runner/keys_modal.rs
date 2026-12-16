@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::types::PermissionOptionKind;
+use crate::acp::types::{ConfigOptionValue, PermissionOptionKind};
 use crate::config::MemoryConfig;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
@@ -12,7 +12,7 @@ use crate::tui::app::{
 use crate::tui::index::IndexMode;
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::runner::RunnerEnv;
-use crate::tui::runner::actions::{apply_model_selection, switch_mode};
+use crate::tui::runner::actions::{apply_generic_config_option, apply_model_selection, switch_mode};
 use crate::tui::runner::events::switch_folder_and_runtime;
 use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
 use crate::tui::runner::runtime::RuntimeManager;
@@ -252,6 +252,98 @@ async fn handle_modal_key_inner(
                     app.modal = Some(modal);
                 }
             }
+        }
+        ActiveModal::ConfigPicker(state) => {
+            if app.config_options.is_empty() {
+                return None;
+            }
+            state.selected_option = state.selected_option.min(app.config_options.len() - 1);
+            if let Some(ref mut sel_idx) = state.selecting_value {
+                let choices: Vec<String> = app.config_options[state.selected_option]
+                    .select_options()
+                    .map(|c| c.value.clone())
+                    .collect();
+                if choices.is_empty() || is_cancel || matches!(key.code, KeyCode::Backspace | KeyCode::Left) {
+                    state.selecting_value = None;
+                    app.modal = Some(modal);
+                    return None;
+                }
+                if handle_list_nav(key.code, sel_idx, choices.len()) {
+                    app.modal = Some(modal);
+                    return None;
+                }
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                    if let Some(chosen_val) = choices.get(*sel_idx).cloned()
+                        && let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        let config_id = app.config_options[state.selected_option].id.clone();
+                        apply_generic_config_option(
+                            app,
+                            &client,
+                            config_id,
+                            ConfigOptionValue::String(chosen_val),
+                            logger,
+                        )
+                        .await;
+                    }
+                    state.selecting_value = None;
+                    if app.config_options.is_empty() {
+                        return None;
+                    }
+                    state.selected_option =
+                        state.selected_option.min(app.config_options.len() - 1);
+                }
+                app.modal = Some(modal);
+                return None;
+            }
+
+            if is_cancel || key.code == KeyCode::Char('q') {
+                return None;
+            }
+            let count = app.config_options.len();
+            if handle_list_nav(key.code, &mut state.selected_option, count) {
+                app.modal = Some(modal);
+                return None;
+            }
+            if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right) {
+                let opt = &app.config_options[state.selected_option];
+                if opt.is_boolean() {
+                    let next_val = !opt
+                        .current_value
+                        .as_ref()
+                        .and_then(ConfigOptionValue::as_bool)
+                        .unwrap_or(false);
+                    let config_id = opt.id.clone();
+                    if let Some(client) = runtime_mgr.ready_client()
+                        && !app.session_id.is_empty()
+                    {
+                        apply_generic_config_option(
+                            app,
+                            &client,
+                            config_id,
+                            ConfigOptionValue::Bool(next_val),
+                            logger,
+                        )
+                        .await;
+                    }
+                    if app.config_options.is_empty() {
+                        return None;
+                    }
+                    state.selected_option =
+                        state.selected_option.min(app.config_options.len() - 1);
+                } else {
+                    let current = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str);
+                    let initial_sel = opt
+                        .select_options()
+                        .position(|c| Some(c.value.as_str()) == current)
+                        .unwrap_or(0);
+                    if opt.select_options().next().is_some() {
+                        state.selecting_value = Some(initial_sel);
+                    }
+                }
+            }
+            app.modal = Some(modal);
         }
         ActiveModal::AgentPicker { filter } => {
             if is_cancel {

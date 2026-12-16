@@ -2646,3 +2646,77 @@ fn renders_auth_dialog_terminal_method_badge_and_hint() {
         "{rendered}"
     );
 }
+
+#[test]
+fn renders_config_picker_modal_top_level_and_grouped_values() {
+    use crate::acp::types::{
+        ConfigOptionType, ConfigOptionValue, SessionConfigOption, SessionConfigOptionEntry,
+        SessionConfigSelectGroup, SessionConfigSelectOption,
+    };
+    use crate::tui::app::ConfigPickerState;
+
+    let (_tmp, mut app) = make_test_app();
+    app.config_options = vec![
+        SessionConfigOption {
+            id: "thought_level".into(),
+            name: "Thinking Level".into(),
+            category: Some("thought_level".into()),
+            description: Some("Controls depth of agent reasoning".into()),
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String("med".into())),
+            options: vec![
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "low".into(),
+                    name: "Low".into(),
+                    description: Some("Fastest".into()),
+                }),
+                SessionConfigOptionEntry::Group(SessionConfigSelectGroup {
+                    group: Some("deep".into()),
+                    name: "Deep Reasoning".into(),
+                    options: vec![SessionConfigSelectOption {
+                        value: "med".into(),
+                        name: "Medium".into(),
+                        description: Some("Balanced depth".into()),
+                    }],
+                }),
+            ],
+        },
+        SessionConfigOption {
+            id: "telemetry".into(),
+            name: "Verbose Output".into(),
+            category: None,
+            description: None,
+            option_type: ConfigOptionType::Boolean,
+            current_value: Some(ConfigOptionValue::Bool(true)),
+            options: vec![],
+        },
+    ];
+    app.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState::default()));
+
+    let backend = TestBackend::new(100, 22);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let top: String = (0..22)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(top.contains("Session Config"), "{top}");
+    assert!(top.contains("Thinking Level [thought_level]: Medium"), "{top}");
+    assert!(top.contains("Verbose Output: [on]"), "{top}");
+    assert!(top.contains("Controls depth of agent reasoning"), "{top}");
+
+    // Second level renders grouped select headers and choice descriptions.
+    app.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState {
+        selected_option: 0,
+        selecting_value: Some(1),
+    }));
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let values: String = (0..22)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(values.contains("Config: Thinking Level"), "{values}");
+    assert!(values.contains("── Deep Reasoning ──"), "{values}");
+    assert!(values.contains("*   Medium (med)"), "{values}");
+    assert!(values.contains("Balanced depth"), "{values}");
+}

@@ -5,8 +5,8 @@ pub mod v1;
 use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
-    InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest, SessionInitState,
-    SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
+    ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
+    SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -142,7 +142,7 @@ impl AcpDialect {
         self,
         session_id: String,
         config_id: String,
-        value: String,
+        value: ConfigOptionValue,
     ) -> (&'static str, Value) {
         match self {
             Self::V1 => v1::encode_set_config_option(session_id, config_id, value),

@@ -179,16 +179,25 @@ async fn set_config_option_decodes_typed_response_and_set_model_sends_params() {
         podman_container_name: None,
     };
 
+    use crate::acp::types::ConfigOptionValue;
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
     let res = client
-        .set_config_option("s1".into(), "llm_model".into(), "m2".into())
+        .set_config_option(
+            "s1".into(),
+            "llm_model".into(),
+            ConfigOptionValue::String("m2".into()),
+        )
         .await
         .unwrap();
     assert_eq!(res.config_options.len(), 1);
     assert_eq!(res.config_options[0].id, "llm_model");
 
     let null_res = client
-        .set_config_option("s1".into(), "llm_model".into(), "m1".into())
+        .set_config_option(
+            "s1".into(),
+            "llm_model".into(),
+            ConfigOptionValue::String("m1".into()),
+        )
         .await
         .unwrap();
     assert!(null_res.config_options.is_empty());

@@ -345,7 +345,7 @@ pub struct SessionSetModelParams {
 pub struct SessionSetConfigOptionParams {
     pub session_id: String,
     pub config_id: String,
-    pub value: String,
+    pub value: ConfigOptionValue,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -573,7 +573,7 @@ pub fn encode_set_model(session_id: String, model_id: String) -> (&'static str, 
 pub fn encode_set_config_option(
     session_id: String,
     config_id: String,
-    value: String,
+    value: ConfigOptionValue,
 ) -> (&'static str, Value) {
     (
         "session/set_config_option",

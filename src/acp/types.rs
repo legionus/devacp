@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -326,18 +326,33 @@ impl ConfigOptionValue {
             ConfigOptionValue::Bool(_) => None,
         }
     }
+
+    /// Extract the value as a boolean, if it is one.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            ConfigOptionValue::Bool(b) => Some(*b),
+            ConfigOptionValue::String(_) => None,
+        }
+    }
+}
+
+impl Serialize for ConfigOptionValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::String(s) => serializer.serialize_str(s),
+            Self::Bool(b) => serializer.serialize_bool(*b),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigOption {
     pub id: String,
-    #[cfg(test)]
     #[serde(default, deserialize_with = "deserialize_tolerant_string")]
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
     pub category: Option<String>,
-    #[cfg(test)]
     #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
     pub description: Option<String>,
     #[serde(rename = "type", default)]
@@ -349,6 +364,16 @@ pub struct SessionConfigOption {
 }
 
 impl SessionConfigOption {
+    /// Human-readable option title for UI rendering, falling back to `id`.
+    pub fn display_name(&self) -> &str {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            name
+        } else {
+            &self.id
+        }
+    }
+
     /// Flat iteration over select options, flattening `SessionConfigSelectGroup`s.
     pub fn select_options(&self) -> impl Iterator<Item = &SessionConfigSelectOption> {
         self.options.iter().flat_map(|entry| match entry {
@@ -426,10 +451,8 @@ pub struct SessionConfigSelectOption {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfigSelectGroup {
-    #[cfg(test)]
     #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
     pub group: Option<String>,
-    #[cfg(test)]
     #[serde(default, deserialize_with = "deserialize_tolerant_string")]
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_select_options")]
@@ -467,7 +490,6 @@ fn deserialize_select_options<'de, D: Deserializer<'de>>(
 
 impl SessionConfigSelectGroup {
     /// Group label for UI rendering; falls back to the `group` field when `name` is empty.
-    #[cfg(test)]
     pub fn display_name(&self) -> Option<&str> {
         let name = self.name.trim();
         if !name.is_empty() {

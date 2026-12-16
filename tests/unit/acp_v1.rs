@@ -1138,6 +1138,28 @@ fn deserializes_set_config_option_result_and_serializes_set_model_params() {
     let (method, val) = encode_set_model("s1".to_string(), "m2".to_string());
     assert_eq!(method, "session/set_model");
     assert_eq!(val, json!({"sessionId": "s1", "modelId": "m2"}));
+
+    let (cfg_method, cfg_str) = encode_set_config_option(
+        "s1".to_string(),
+        "thought_level".to_string(),
+        ConfigOptionValue::String("high".to_string()),
+    );
+    assert_eq!(cfg_method, "session/set_config_option");
+    assert_eq!(
+        cfg_str,
+        json!({"sessionId": "s1", "configId": "thought_level", "value": "high"})
+    );
+
+    let (cfg_method_bool, cfg_bool) = encode_set_config_option(
+        "s1".to_string(),
+        "stream_thoughts".to_string(),
+        ConfigOptionValue::Bool(true),
+    );
+    assert_eq!(cfg_method_bool, "session/set_config_option");
+    assert_eq!(
+        cfg_bool,
+        json!({"sessionId": "s1", "configId": "stream_thoughts", "value": true})
+    );
 }
 
 #[test]

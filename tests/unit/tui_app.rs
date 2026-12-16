@@ -2351,3 +2351,111 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
         Some(ActiveModal::Permission { is_acp: false, .. })
     ));
 }
+
+#[test]
+fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
+    use crate::acp::types::{
+        ConfigOptionType, ConfigOptionValue, SessionConfigOption, SessionConfigOptionEntry,
+        SessionConfigSelectOption, SetSessionConfigOptionResult,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: AgentCapabilities::default(),
+        auth_methods: vec![],
+    };
+    let sess = SessionInitState {
+        session_id: "s-cfg".into(),
+        ..Default::default()
+    };
+    let mut app = AppState::new(
+        repo,
+        "agent".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    // When no config_options exist, `/config` pushes an informative notice.
+    assert!(matches!(
+        app.handle_slash_or_prompt("/config"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(app.modal.is_none());
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(msg) if msg.contains("No session config options")
+    )));
+
+    app.config_options = vec![
+        SessionConfigOption {
+            id: "thought_level".into(),
+            name: "Thinking Level".into(),
+            category: Some("thought_level".into()),
+            description: Some("Reasoning effort".into()),
+            option_type: ConfigOptionType::Select,
+            current_value: Some(ConfigOptionValue::String("low".into())),
+            options: vec![
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "low".into(),
+                    name: "Low".into(),
+                    description: None,
+                }),
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "high".into(),
+                    name: "High".into(),
+                    description: None,
+                }),
+            ],
+        },
+        SessionConfigOption {
+            id: "auto_compact".into(),
+            name: "Auto Compact".into(),
+            category: Some("other".into()),
+            description: None,
+            option_type: ConfigOptionType::Boolean,
+            current_value: Some(ConfigOptionValue::Bool(false)),
+            options: vec![],
+        },
+    ];
+
+    assert!(matches!(
+        app.handle_slash_or_prompt("/config"),
+        LocalCommandOutcome::Handled
+    ));
+    assert!(matches!(app.modal, Some(ActiveModal::ConfigPicker(_))));
+
+    // Applying empty SetSessionConfigOptionResult updates the matching option locally.
+    app.apply_config_option_result(
+        "auto_compact",
+        &ConfigOptionValue::Bool(true),
+        SetSessionConfigOptionResult::default(),
+    );
+    assert_eq!(
+        app.config_options[1].current_value,
+        Some(ConfigOptionValue::Bool(true))
+    );
+
+    // Applying non-empty SetSessionConfigOptionResult replaces options via apply_config_options.
+    app.apply_config_option_result(
+        "thought_level",
+        &ConfigOptionValue::String("high".into()),
+        SetSessionConfigOptionResult {
+            config_options: vec![SessionConfigOption {
+                id: "mode".into(),
+                name: "Mode".into(),
+                category: Some("mode".into()),
+                description: None,
+                option_type: ConfigOptionType::Select,
+                current_value: Some(ConfigOptionValue::String("plan".into())),
+                options: vec![],
+            }],
+        },
+    );
+    assert_eq!(app.current_mode, "plan");
+}

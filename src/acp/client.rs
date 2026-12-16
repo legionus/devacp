@@ -7,7 +7,7 @@ use crate::acp::launcher::build_agent_launch_spec;
 use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
-    InitializeResult, McpServerSpec, PermissionOutcome, SessionInitState,
+    ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, SessionInitState,
     SetSessionConfigOptionResult,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
@@ -181,7 +181,7 @@ impl AcpClient {
         &self,
         session_id: String,
         config_id: String,
-        value: String,
+        value: ConfigOptionValue,
     ) -> Result<SetSessionConfigOptionResult> {
         let dialect = self.dialect();
         let (method, params) = dialect.encode_set_config_option(session_id, config_id, value);

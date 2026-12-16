@@ -4,8 +4,12 @@
 //! memory editor, and full-screen help overlay.
 
 use super::*;
-use crate::acp::types::{PermissionOptionKind, PermissionRequest};
+use crate::acp::types::{
+    ConfigOptionValue, PermissionOptionKind, PermissionRequest, SessionConfigOption,
+    SessionConfigOptionEntry,
+};
 use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
+use crate::tui::app::ConfigPickerState;
 use crate::tui::picker_filter::PickerFilter;
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
@@ -590,6 +594,250 @@ struct PermissionModalView<'a> {
     is_acp: bool,
 }
 
+fn format_config_current_value(opt: &SessionConfigOption) -> String {
+    if opt.is_boolean() {
+        return match opt.current_value.as_ref().and_then(ConfigOptionValue::as_bool) {
+            Some(true) => "[on]".to_string(),
+            Some(false) => "[off]".to_string(),
+            None => "[unset]".to_string(),
+        };
+    }
+    let Some(raw) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str) else {
+        return "(unset)".to_string();
+    };
+    if let Some(choice) = opt.select_options().find(|c| c.value == raw) {
+        let cname = choice.name.trim();
+        if !cname.is_empty() {
+            return sanitize_single_line(cname);
+        }
+    }
+    sanitize_single_line(raw)
+}
+
+fn render_config_picker_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: ConfigPickerState,
+) {
+    let theme = &app.theme;
+    let accent = theme.modal_mode.color();
+    let popup = centered_rect(68, 62, area);
+    if app.config_options.is_empty() {
+        let inner = render_panel(
+            frame,
+            popup,
+            theme,
+            " Session Config (Esc=close) ",
+            accent,
+        );
+        frame.render_widget(
+            Paragraph::new("No session config options advertised.")
+                .style(fg_style(theme.ui_muted.color())),
+            inner,
+        );
+        return;
+    }
+
+    let sel_opt = state.selected_option.min(app.config_options.len() - 1);
+    let opt = &app.config_options[sel_opt];
+
+    if let Some(sel_val) = state.selecting_value {
+        let opt_title = sanitize_single_line(opt.display_name());
+        let title = format!(" Config: {opt_title} (Enter/Space=apply, Esc/Backspace=back) ");
+        let inner = render_panel(frame, popup, theme, &title, accent);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(3), Constraint::Length(3)])
+            .split(inner);
+
+        let cur_raw = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str);
+        let mut rows: Vec<(String, Style)> = Vec::new();
+        let mut flat_choice_descs: Vec<Option<String>> = Vec::new();
+        let mut choice_idx = 0usize;
+        let mut highlighted_row = 0usize;
+
+        for entry in &opt.options {
+            match entry {
+                SessionConfigOptionEntry::Option(choice) => {
+                    let is_sel = choice_idx == sel_val;
+                    if is_sel {
+                        highlighted_row = rows.len();
+                    }
+                    let mark = if cur_raw == Some(choice.value.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    let prefix = if is_sel { "▶ " } else { "  " };
+                    let label = if choice.name.trim().is_empty() {
+                        sanitize_single_line(&choice.value)
+                    } else {
+                        format!(
+                            "{} ({})",
+                            sanitize_single_line(&choice.name),
+                            sanitize_single_line(&choice.value)
+                        )
+                    };
+                    let style = if is_sel {
+                        fg_style(theme.ui_selected_fg.color())
+                            .bg(accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        fg_style(theme.ui_text.color())
+                    };
+                    rows.push((format!("{prefix}{mark} {label}"), style));
+                    flat_choice_descs.push(choice.description.clone());
+                    choice_idx += 1;
+                }
+                SessionConfigOptionEntry::Group(group) => {
+                    let header_label = group
+                        .display_name()
+                        .map(sanitize_single_line)
+                        .unwrap_or_else(|| "Group".to_string());
+                    rows.push((
+                        format!("  ── {header_label} ──"),
+                        fg_style(theme.ui_muted.color()).add_modifier(Modifier::BOLD),
+                    ));
+                    for choice in &group.options {
+                        let is_sel = choice_idx == sel_val;
+                        if is_sel {
+                            highlighted_row = rows.len();
+                        }
+                        let mark = if cur_raw == Some(choice.value.as_str()) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        let prefix = if is_sel { "▶ " } else { "  " };
+                        let label = if choice.name.trim().is_empty() {
+                            sanitize_single_line(&choice.value)
+                        } else {
+                            format!(
+                                "{} ({})",
+                                sanitize_single_line(&choice.name),
+                                sanitize_single_line(&choice.value)
+                            )
+                        };
+                        let style = if is_sel {
+                            fg_style(theme.ui_selected_fg.color())
+                                .bg(accent)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            fg_style(theme.ui_text.color())
+                        };
+                        rows.push((format!("{prefix}{mark}   {label}"), style));
+                        flat_choice_descs.push(choice.description.clone());
+                        choice_idx += 1;
+                    }
+                }
+            }
+        }
+
+        let vis_h = chunks[0].height as usize;
+        let scroll = highlighted_row.saturating_sub(vis_h.saturating_sub(1));
+        let list_items: Vec<ListItem> = rows
+            .into_iter()
+            .skip(scroll)
+            .take(vis_h)
+            .map(|(text, style)| ListItem::new(text).style(style))
+            .collect();
+        frame.render_widget(List::new(list_items), chunks[0]);
+
+        let choice_desc = flat_choice_descs
+            .get(sel_val)
+            .and_then(|d| d.as_deref())
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| opt.description.as_deref().filter(|d| !d.trim().is_empty()))
+            .unwrap_or("Select a value and press Enter to apply.");
+        let footer = vec![
+            Line::from(Span::styled(
+                "─".repeat(chunks[1].width as usize),
+                fg_style(theme.ui_divider.color()),
+            )),
+            Line::from(Span::styled(
+                sanitize_single_line(choice_desc),
+                fg_style(theme.ui_muted.color()),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), chunks[1]);
+        return;
+    }
+
+    let inner = render_panel(
+        frame,
+        popup,
+        theme,
+        " Session Config (Enter/Space=edit/toggle, Esc=close) ",
+        accent,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(4)])
+        .split(inner);
+
+    let vis_h = chunks[0].height as usize;
+    let scroll = sel_opt.saturating_sub(vis_h.saturating_sub(1));
+    let list_items: Vec<ListItem> = app
+        .config_options
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(vis_h)
+        .map(|(i, o)| {
+            let prefix = if i == sel_opt { "▶ " } else { "  " };
+            let name = sanitize_single_line(o.display_name());
+            let cat = o
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(|c| format!(" [{}]", sanitize_single_line(c)))
+                .unwrap_or_default();
+            let val = format_config_current_value(o);
+            let style = if i == sel_opt {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.ui_text.color())
+            };
+            ListItem::new(format!("{prefix}{name}{cat}: {val}")).style(style)
+        })
+        .collect();
+    frame.render_widget(List::new(list_items), chunks[0]);
+
+    let kind_hint = if opt.is_boolean() {
+        "Boolean toggle (press Enter or Space to toggle)"
+    } else {
+        "Select option (press Enter or Space to choose)"
+    };
+    let desc = opt
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or("No description provided by agent.");
+    let footer = vec![
+        Line::from(Span::styled(
+            "─".repeat(chunks[1].width as usize),
+            fg_style(theme.ui_divider.color()),
+        )),
+        Line::from(Span::styled(
+            sanitize_single_line(desc),
+            fg_style(theme.ui_text.color()),
+        )),
+        Line::from(Span::styled(kind_hint, fg_style(theme.ui_muted.color()))),
+    ];
+    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), chunks[1]);
+}
+
 pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let theme = &app.theme;
     let Some(modal) = &app.modal else { return };
@@ -670,6 +918,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 rows,
                 theme,
             );
+        }
+        ActiveModal::ConfigPicker(state) => {
+            render_config_picker_modal(frame, area, app, *state);
         }
         ActiveModal::AgentPicker { filter } => {
             let items: Vec<TaggedPickerRow<'_>> = app
@@ -1129,6 +1380,10 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 (
                     "/mode /model [id]".to_string(),
                     "Switch mode or model (or open picker)".to_string(),
+                ),
+                (
+                    "/config".to_string(),
+                    "Inspect or change session config options".to_string(),
                 ),
                 (
                     "/thoughts".to_string(),

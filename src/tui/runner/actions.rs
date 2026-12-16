@@ -2,8 +2,8 @@
 
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
-    AuthMethod, SessionUpdate, SetSessionConfigOptionResult, is_auth_required_error,
-    is_method_not_found_error, is_resource_not_found_error,
+    AuthMethod, ConfigOptionValue, SessionUpdate, SetSessionConfigOptionResult,
+    is_auth_required_error, is_method_not_found_error, is_resource_not_found_error,
 };
 use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
@@ -858,7 +858,11 @@ pub(crate) async fn apply_mode_selection(
 ) -> Result<Option<SetSessionConfigOptionResult>> {
     if let Some(config_id) = mode_config_id {
         match client
-            .set_config_option(session_id.clone(), config_id.to_string(), mode_id.clone())
+            .set_config_option(
+                session_id.clone(),
+                config_id.to_string(),
+                ConfigOptionValue::String(mode_id.clone()),
+            )
             .await
         {
             Ok(res) => return Ok(Some(res)),
@@ -881,7 +885,11 @@ pub(crate) async fn request_model_selection(
 ) -> Result<Option<SetSessionConfigOptionResult>> {
     if let Some(config_id) = model_config_id {
         match client
-            .set_config_option(session_id.clone(), config_id.to_string(), model_id.clone())
+            .set_config_option(
+                session_id.clone(),
+                config_id.to_string(),
+                ConfigOptionValue::String(model_id.clone()),
+            )
             .await
         {
             Ok(res) => return Ok(Some(res)),
@@ -894,6 +902,57 @@ pub(crate) async fn request_model_selection(
         }
     }
     client.set_model(session_id, model_id).await.map(|()| None)
+}
+
+/// Apply any `SessionConfigOption` value (select or boolean) via ACP `session/set_config_option`.
+pub(crate) async fn apply_generic_config_option(
+    app: &mut AppState,
+    client: &Arc<AcpClient>,
+    config_id: String,
+    value: ConfigOptionValue,
+    logger: &mut Option<SessionLogger>,
+) {
+    let clean_id = sanitize_single_line(&config_id);
+    match client
+        .set_config_option(app.session_id.clone(), config_id.clone(), value.clone())
+        .await
+    {
+        Ok(res) => {
+            let prev_mode = app.current_mode.clone();
+            let prev_model = app.current_model.clone();
+            app.apply_config_option_result(&config_id, &value, res);
+            if app.current_mode != prev_mode
+                && let Some(log) = logger.as_mut()
+            {
+                let _ = log.append(&SessionRecord::ModeChange {
+                    ts: unix_now(),
+                    mode: app.current_mode.clone(),
+                });
+            }
+            if app.current_model != prev_model
+                && let Some(log) = logger.as_mut()
+            {
+                let _ = log.append(&SessionRecord::ModelChange {
+                    ts: unix_now(),
+                    model: app.current_model.clone(),
+                });
+            }
+            let val_label = match &value {
+                ConfigOptionValue::Bool(true) => "on".to_string(),
+                ConfigOptionValue::Bool(false) => "off".to_string(),
+                ConfigOptionValue::String(s) => sanitize_single_line(s),
+            };
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Config '{clean_id}' set to '{val_label}'."
+            )));
+        }
+        Err(e) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to update config '{clean_id}': {}",
+                sanitize_single_line(&e.to_string())
+            )));
+        }
+    }
 }
 
 /// Apply the selected agent preset to app and runtime state.
