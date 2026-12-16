@@ -12,6 +12,7 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "Test".into(),
+            title: None,
             version: None,
         }),
         agent_capabilities: Value::Null,
@@ -60,6 +61,7 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "Test\nAgent".into(),
+            title: None,
             version: None,
         }),
         agent_capabilities: Value::Null,
@@ -1452,6 +1454,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "OpenCode".into(),
+            title: None,
             version: None,
         }),
         agent_capabilities: Value::Null,
@@ -1900,4 +1903,58 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         }
         other => panic!("expected ToolCallBlock with ACP diff, got {other:?}"),
     }
+}
+
+#[test]
+fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let sess = SessionNewResult {
+        session_id: "s1".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+    };
+
+    let init_with_title = InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "raw-agent".into(),
+            title: Some("Pretty\n\x1b[31mAgent\x1b[0m".into()),
+            version: None,
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let app_title = AppState::new(
+        repo.clone(),
+        "fallback".into(),
+        &init_with_title,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+    assert_eq!(app_title.agent_name, "Pretty Agent");
+
+    let init_blank_title = InitializeResult {
+        protocol_version: 1,
+        agent_info: Some(AgentInfo {
+            name: "FallbackName".into(),
+            title: Some("\x1b[31m\x1b[0m   ".into()),
+            version: None,
+        }),
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let app_fallback = AppState::new(
+        repo,
+        "fallback".into(),
+        &init_blank_title,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+    assert_eq!(app_fallback.agent_name, "FallbackName");
 }

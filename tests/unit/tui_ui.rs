@@ -17,6 +17,7 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "OpenCode".into(),
+            title: None,
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,
@@ -440,6 +441,7 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
         protocol_version: 1,
         agent_info: Some(AgentInfo {
             name: "OpenCode".into(),
+            title: None,
             version: Some("2.4.5".into()),
         }),
         agent_capabilities: Value::Null,

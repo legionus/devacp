@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::client::{AcpClient, AcpEvent};
-use crate::acp::protocol::{AuthMethod, SessionUpdate, is_auth_required_error};
+use crate::acp::protocol::{
+    AuthMethod, SessionUpdate, is_auth_required_error, is_resource_not_found_error,
+};
 use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
@@ -274,24 +276,39 @@ pub(crate) async fn run_pending_chat_action(
                         );
                         return;
                     }
-                    Err(_) => match rt
-                        .client
-                        .session_new(&rt.repo, rt.attached_servers.clone())
-                        .await
-                    {
-                        Ok(s) => s,
-                        Err(e) => {
-                            handle_session_create_error(
-                                &e,
-                                &rt.init.auth_methods,
-                                has_terminal_login,
-                                PendingChatAction::AttachExisting { loaded },
-                                app,
-                                &mut runtime_mgr.pending_action,
+                    Err(e) => {
+                        if is_resource_not_found_error(&e) {
+                            tracing::debug!(
+                                "ACP session '{}' not found on agent ({}); creating fresh session",
+                                acp_sid,
+                                e
                             );
-                            return;
+                        } else {
+                            tracing::warn!(
+                                "ACP session/load failed for '{}': {}; falling back to session/new",
+                                acp_sid,
+                                e
+                            );
                         }
-                    },
+                        match rt
+                            .client
+                            .session_new(&rt.repo, rt.attached_servers.clone())
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(e) => {
+                                handle_session_create_error(
+                                    &e,
+                                    &rt.init.auth_methods,
+                                    has_terminal_login,
+                                    PendingChatAction::AttachExisting { loaded },
+                                    app,
+                                    &mut runtime_mgr.pending_action,
+                                );
+                                return;
+                            }
+                        }
+                    }
                 }
             } else {
                 match rt

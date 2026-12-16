@@ -760,12 +760,11 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
         }
     });
 
-    let agent_name = sanitize::sanitize_single_line(
-        init.agent_info
-            .as_ref()
-            .map(|a| a.name.as_str())
-            .unwrap_or("unknown"),
-    );
+    let agent_name = init
+        .agent_info
+        .as_ref()
+        .and_then(acp::protocol::AgentInfo::display_name)
+        .unwrap_or_else(|| "unknown".to_string());
     let agent_version = sanitize::sanitize_single_line(
         init.agent_info
             .as_ref()

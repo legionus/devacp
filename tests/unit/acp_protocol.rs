@@ -315,6 +315,7 @@ fn parses_auth_methods_serializes_authenticate_and_detects_auth_required() {
         error: JsonRpcError {
             code: -32000,
             message: "Authentication required".into(),
+            data: None,
         },
     });
     assert!(is_auth_required_error(&auth_err));
@@ -324,6 +325,7 @@ fn parses_auth_methods_serializes_authenticate_and_detects_auth_required() {
         error: JsonRpcError {
             code: -32000,
             message: "ACP agent closed connection".into(),
+            data: None,
         },
     });
     assert!(!is_auth_required_error(&other_err));
@@ -503,4 +505,143 @@ fn parses_tool_call_locations_diff_content_and_mime_types() {
         }
         other => panic!("Unexpected update: {other:?}"),
     }
+}
+
+#[test]
+fn client_info_serializes_optional_title_and_agent_info_prefers_title() {
+    let with_title = serde_json::to_value(ClientInfo {
+        name: "devacp".into(),
+        title: Some("devacp".into()),
+        version: "0.1.0".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        with_title,
+        serde_json::json!({"name": "devacp", "title": "devacp", "version": "0.1.0"})
+    );
+
+    let without_title = serde_json::to_value(ClientInfo {
+        name: "devacp".into(),
+        title: None,
+        version: "0.1.0".into(),
+    })
+    .unwrap();
+    assert!(without_title.get("title").is_none());
+
+    let preferred = AgentInfo {
+        name: "opencode".into(),
+        title: Some("OpenCode\x1b[32m ACP".into()),
+        version: None,
+    };
+    assert_eq!(preferred.display_name().as_deref(), Some("OpenCode ACP"));
+
+    let blank_title = AgentInfo {
+        name: "agy\ncli".into(),
+        title: Some(" \x1b[0m ".into()),
+        version: None,
+    };
+    assert_eq!(blank_title.display_name().as_deref(), Some("agy cli"));
+
+    let empty_both = AgentInfo {
+        name: "\x1b[31m".into(),
+        title: None,
+        version: None,
+    };
+    assert_eq!(empty_both.display_name(), None);
+}
+
+#[test]
+fn validates_supported_protocol_version_and_rejects_incompatible() {
+    let v1: InitializeResult = serde_json::from_str(r#"{"protocolVersion": 1}"#).unwrap();
+    assert!(v1.validate_protocol_version().is_ok());
+
+    for bad_ver in [0_u32, 2_u32] {
+        let bad: InitializeResult =
+            serde_json::from_str(&format!(r#"{{"protocolVersion": {bad_ver}}}"#)).unwrap();
+        let err = bad.validate_protocol_version().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains(&bad_ver.to_string()), "got: {msg}");
+        assert!(msg.contains("supported: [1]"), "got: {msg}");
+    }
+}
+
+#[test]
+fn json_rpc_error_formats_sanitized_bounded_data_and_detects_acp_codes() {
+    let no_data = JsonRpcError {
+        code: -32601,
+        message: "Method not found".into(),
+        data: None,
+    };
+    assert_eq!(no_data.to_string(), "JSON-RPC error -32601: Method not found");
+
+    let null_data = JsonRpcError {
+        code: -32601,
+        message: "Method not found".into(),
+        data: Some(Value::Null),
+    };
+    assert_eq!(null_data.to_string(), "JSON-RPC error -32601: Method not found");
+
+    let long_str = format!("\x1b[31m{}\x1b[0m", "x".repeat(300));
+    let str_data = JsonRpcError {
+        code: ACP_ERROR_AUTH_REQUIRED,
+        message: "Access denied".into(),
+        data: Some(Value::String(long_str)),
+    };
+    let rendered = str_data.to_string();
+    assert!(!rendered.contains('\x1b'));
+    assert!(rendered.contains("..."));
+    assert!(rendered.len() < 320);
+
+    let obj_data = JsonRpcError {
+        code: ACP_ERROR_AUTH_REQUIRED,
+        message: "Access denied".into(),
+        data: Some(serde_json::json!({"reason": "authentication_required"})),
+    };
+    assert!(obj_data.to_string().contains("authentication_required"));
+
+    let auth_by_data = anyhow::Error::new(AcpRpcError {
+        method: "session/new".into(),
+        error: obj_data,
+    });
+    assert!(is_auth_required_error(&auth_by_data));
+    assert!(!is_resource_not_found_error(&auth_by_data));
+
+    let auth_bool_true = anyhow::Error::new(JsonRpcError {
+        code: ACP_ERROR_AUTH_REQUIRED,
+        message: "Access denied".into(),
+        data: Some(serde_json::json!({"authRequired": true})),
+    });
+    assert!(is_auth_required_error(&auth_bool_true));
+
+    let auth_bool_false = anyhow::Error::new(JsonRpcError {
+        code: ACP_ERROR_AUTH_REQUIRED,
+        message: "Access denied".into(),
+        data: Some(serde_json::json!({"authRequired": false})),
+    });
+    assert!(!is_auth_required_error(&auth_bool_false));
+
+    let auth_string_data = anyhow::Error::new(JsonRpcError {
+        code: ACP_ERROR_AUTH_REQUIRED,
+        message: "Access denied".into(),
+        data: Some(Value::String("Sign in required".into())),
+    });
+    assert!(is_auth_required_error(&auth_string_data));
+
+    let not_found = anyhow::Error::new(AcpRpcError {
+        method: "session/load".into(),
+        error: JsonRpcError {
+            code: ACP_ERROR_RESOURCE_NOT_FOUND,
+            message: "Session missing".into(),
+            data: Some(serde_json::json!({"authRequired": true})),
+        },
+    });
+    assert!(!is_auth_required_error(&not_found));
+    assert!(is_resource_not_found_error(&not_found));
+
+    let not_found_other = anyhow::Error::new(JsonRpcError {
+        code: -32601,
+        message: "Method not found".into(),
+        data: None,
+    });
+    assert!(!is_resource_not_found_error(&not_found_other));
 }

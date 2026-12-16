@@ -13,7 +13,7 @@ pub(crate) use tool_calls::{
 };
 
 use crate::acp::protocol::{
-    AcpDiffContent, AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo,
+    AcpDiffContent, AgentInfo, AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo,
     PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult,
     SessionPromptResult, SessionUpdate, ToolCallLocation,
 };
@@ -586,13 +586,11 @@ fn sanitize_init_and_sess(
     init: &InitializeResult,
     sess: &SessionNewResult,
 ) -> SanitizedSessionMeta {
-    let agent_name = sanitize_single_line(
-        &init
-            .agent_info
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| agent_label.to_string()),
-    );
+    let agent_name = init
+        .agent_info
+        .as_ref()
+        .and_then(AgentInfo::display_name)
+        .unwrap_or_else(|| sanitize_single_line(agent_label));
     let agent_version = sanitize_single_line(
         &init
             .agent_info

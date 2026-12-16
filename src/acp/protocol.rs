@@ -4,6 +4,16 @@ use crate::mcp::tools::canonical_mcp_tool_name;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+/// ACP wire protocol versions supported by this client.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[1];
+/// Highest ACP wire protocol version advertised by this client during `initialize`.
+pub const LATEST_PROTOCOL_VERSION: u32 = 1;
+
+/// ACP JSON-RPC error code: authentication is required before proceeding.
+pub const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
+/// ACP JSON-RPC error code: requested resource (e.g. session) was not found.
+pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
@@ -30,6 +40,8 @@ pub struct FsCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub version: String,
 }
 
@@ -57,6 +69,22 @@ pub struct InitializeResult {
 }
 
 impl InitializeResult {
+    pub fn validate_protocol_version(&self) -> anyhow::Result<()> {
+        if SUPPORTED_PROTOCOL_VERSIONS.contains(&self.protocol_version) {
+            return Ok(());
+        }
+        let supported = SUPPORTED_PROTOCOL_VERSIONS
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow::bail!(
+            "Unsupported ACP protocol version {} negotiated by agent (supported: [{}])",
+            self.protocol_version,
+            supported
+        )
+    }
+
     pub fn supports_http_mcp(&self) -> bool {
         self.agent_capabilities
             .get("mcpCapabilities")
@@ -87,7 +115,25 @@ impl InitializeResult {
 pub struct AgentInfo {
     pub name: String,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
     pub version: Option<String>,
+}
+
+impl AgentInfo {
+    /// Preferred sanitized display name per ACP `Implementation`: uses `title`
+    /// when non-empty after sanitization, otherwise falls back to `name`.
+    pub fn display_name(&self) -> Option<String> {
+        let clean_non_blank = |raw: &str| {
+            let clean = crate::sanitize::sanitize_single_line(raw);
+            let trimmed = clean.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        self.title
+            .as_deref()
+            .and_then(clean_non_blank)
+            .or_else(|| clean_non_blank(&self.name))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -740,15 +786,37 @@ impl PermissionOutcome {
     }
 }
 
+const MAX_RPC_ERROR_DATA_CHARS: usize = 240;
+
+fn format_rpc_error_data(data: &Value) -> Option<String> {
+    match data {
+        Value::Null => None,
+        Value::String(s) => {
+            let clean = crate::sanitize::sanitize_single_line(s);
+            (!clean.is_empty()).then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
+        }
+        other => {
+            let serialized = serde_json::to_string(other).ok()?;
+            let clean = crate::sanitize::sanitize_single_line(&serialized);
+            (!clean.is_empty()).then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct JsonRpcError {
     pub code: i64,
     pub message: String,
+    pub data: Option<Value>,
 }
 
 impl std::fmt::Display for JsonRpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "JSON-RPC error {}: {}", self.code, self.message)
+        write!(f, "JSON-RPC error {}: {}", self.code, self.message)?;
+        if let Some(detail) = self.data.as_ref().and_then(format_rpc_error_data) {
+            write!(f, " ({detail})")?;
+        }
+        Ok(())
     }
 }
 
@@ -772,21 +840,61 @@ impl std::error::Error for AcpRpcError {
     }
 }
 
+fn contains_auth_hint(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("auth")
+        || lower.contains("login")
+        || lower.contains("log in")
+        || lower.contains("sign in")
+        || lower.contains("signin")
+        || lower.contains("credential")
+        || lower.contains("api key")
+        || lower.contains("api_key")
+}
+
+fn json_value_has_auth_hint(val: &Value, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    match val {
+        Value::String(s) => contains_auth_hint(s),
+        Value::Array(arr) => arr
+            .iter()
+            .take(32)
+            .any(|item| json_value_has_auth_hint(item, depth + 1)),
+        Value::Object(map) => map.iter().take(32).any(|(k, v)| {
+            (contains_auth_hint(k) && !matches!(v, Value::Bool(false) | Value::Null))
+                || json_value_has_auth_hint(v, depth + 1)
+        }),
+        _ => false,
+    }
+}
+
 /// Returns `true` when `err` represents an ACP `Authentication required` error.
 pub fn is_auth_required_error(err: &anyhow::Error) -> bool {
     if let Some(rpc) = err
         .chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
     {
-        if rpc.code == -32000 {
-            let msg = rpc.message.to_ascii_lowercase();
-            return msg.contains("auth") || msg.contains("login") || msg.contains("sign in");
+        if rpc.code == ACP_ERROR_AUTH_REQUIRED {
+            return contains_auth_hint(&rpc.message)
+                || rpc
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| json_value_has_auth_hint(d, 0));
         }
         return false;
     }
     err.to_string()
         .to_ascii_lowercase()
         .contains("authentication required")
+}
+
+/// Returns `true` when `err` represents an ACP `Resource not found` (`-32002`) error.
+pub fn is_resource_not_found_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
+        .is_some_and(|rpc| rpc.code == ACP_ERROR_RESOURCE_NOT_FOUND)
 }
 
 #[cfg(test)]

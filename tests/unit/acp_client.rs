@@ -94,3 +94,76 @@ async fn http_server_reuse_compatibility_checks_podman_host_and_ssh() {
     ));
     podman_srv.shutdown().await;
 }
+
+#[cfg(unix)]
+fn write_mock_acp_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-agent.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":2,\"agentInfo\":{\"name\":\"future\",\"title\":\"Future Agent\"}}}'\nIFS= read -r _hold || true\n",
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let err = client.initialize().await.unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("Unsupported ACP protocol version 2"), "got: {msg}");
+
+    let status = client.child.lock().await.try_wait().unwrap();
+    assert!(status.is_some(), "expected agent process to be shut down");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
+    use crate::acp::protocol::is_auth_required_error;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-auth-err-agent.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"Access denied\",\"data\":{\"reason\":\"authentication_required\"}}}'\nIFS= read -r _hold || true\n",
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let err = client.initialize().await.unwrap_err();
+    assert!(is_auth_required_error(&err), "expected auth error, got: {err:#}");
+
+    let rpc = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
+        .expect("expected JsonRpcError in error chain");
+    assert_eq!(
+        rpc.data,
+        Some(serde_json::json!({"reason": "authentication_required"}))
+    );
+    assert!(
+        err.to_string().contains("authentication_required"),
+        "got: {}",
+        err
+    );
+
+    client.shutdown().await;
+}

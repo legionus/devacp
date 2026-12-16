@@ -3,11 +3,11 @@
 use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec, effective_podman_network};
 use crate::acp::protocol::{
     AcpRpcError, AuthenticateParams, ClientCapabilities, ClientInfo, FsCapabilities,
-    InitializeParams, InitializeResult, JsonRpcError, McpHttpHeader, McpServerConfig, McpServerHttp,
-    McpServerStdio, PermissionOutcome, PermissionRequest, PermissionRequestParams,
-    PromptContentBlock, SessionCancelParams, SessionDeleteParams, SessionLoadParams,
-    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
-    SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
+    InitializeParams, InitializeResult, JsonRpcError, LATEST_PROTOCOL_VERSION, McpHttpHeader,
+    McpServerConfig, McpServerHttp, McpServerStdio, PermissionOutcome, PermissionRequest,
+    PermissionRequestParams, PromptContentBlock, SessionCancelParams, SessionDeleteParams,
+    SessionLoadParams, SessionNewParams, SessionNewResult, SessionPromptParams,
+    SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams, SessionUpdate,
 };
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
@@ -199,7 +199,13 @@ impl AcpClient {
                                             .and_then(|m| m.as_str())
                                             .unwrap_or("Unknown error")
                                             .to_string();
-                                        let _ = tx.send(Err(JsonRpcError { code, message }));
+                                        let data =
+                                            err.get("data").cloned().filter(|v| !v.is_null());
+                                        let _ = tx.send(Err(JsonRpcError {
+                                            code,
+                                            message,
+                                            data,
+                                        }));
                                     } else {
                                         let result = msg.get("result").cloned().unwrap_or(Value::Null);
                                         let _ = tx.send(Ok(result));
@@ -267,6 +273,7 @@ impl AcpClient {
                 let _ = tx.send(Err(JsonRpcError {
                     code: -32000,
                     message: "ACP agent closed connection".to_string(),
+                    data: None,
                 }));
             }
             let _ = stdout_event_tx.send(AcpEvent::AgentExited);
@@ -286,7 +293,7 @@ impl AcpClient {
 
     pub async fn initialize(&self) -> Result<InitializeResult> {
         let params = InitializeParams {
-            protocol_version: 1,
+            protocol_version: LATEST_PROTOCOL_VERSION,
             client_capabilities: ClientCapabilities {
                 fs: FsCapabilities {
                     read_text_file: false,
@@ -296,10 +303,16 @@ impl AcpClient {
             },
             client_info: ClientInfo {
                 name: "devacp".to_string(),
+                title: Some("devacp".to_string()),
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
         };
-        self.request("initialize", params).await
+        let init: InitializeResult = self.request("initialize", params).await?;
+        if let Err(err) = init.validate_protocol_version() {
+            self.shutdown().await;
+            return Err(err);
+        }
+        Ok(init)
     }
 
     pub async fn session_new(
