@@ -218,6 +218,10 @@ impl InitializeResult {
     pub fn supports_session_delete(&self) -> bool {
         self.agent_capabilities.session.delete
     }
+
+    pub fn supports_session_close(&self) -> bool {
+        self.agent_capabilities.session.close
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

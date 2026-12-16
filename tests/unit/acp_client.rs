@@ -491,3 +491,68 @@ async fn authenticate_and_authenticate_async_emit_auth_finished() {
     assert_eq!(reqs[1]["params"]["methodId"], "api-key");
     assert_eq!(reqs[2]["params"]["methodId"], "bad-key");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_close_sends_rpc_and_close_or_delete_respects_capability() {
+    use crate::acp::types::{AgentCapabilities, InitializeResult, SessionCapabilities};
+    use crate::tui::runner::actions::close_or_delete_acp_session;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("close.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-close.sh",
+        &format!(
+            concat!(
+                "IFS= read -r r1\n",
+                "printf '%s\\n' \"$r1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{}}}}'\n",
+                "IFS= read -r r2\n",
+                "printf '%s\\n' \"$r2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: AgentCapabilities {
+            session: SessionCapabilities {
+                close: true,
+                delete: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        auth_methods: vec![],
+    };
+
+    // delete_on_exit = false -> calls session/close and returns false.
+    assert!(!close_or_delete_acp_session(&client, &init, "s-1", false).await);
+    // delete_on_exit = true -> calls session/delete and returns true.
+    assert!(close_or_delete_acp_session(&client, &init, "s-1", true).await);
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["method"], "session/close");
+    assert_eq!(reqs[0]["params"]["sessionId"], "s-1");
+    assert_eq!(reqs[1]["method"], "session/delete");
+    assert_eq!(reqs[1]["params"]["sessionId"], "s-1");
+}

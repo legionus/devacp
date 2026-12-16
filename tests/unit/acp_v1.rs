@@ -1642,3 +1642,10 @@ fn serializes_all_prompt_content_blocks_with_annotations_and_filters_capabilitie
     assert_eq!(kept.len(), 3); // Text, ResourceLink, Image
     assert_eq!(dropped.len(), 3); // 2 EmbeddedResource + Audio
 }
+
+#[test]
+fn encodes_session_close_params() {
+    let (method, val) = encode_session_close("ses-close-1".into());
+    assert_eq!(method, "session/close");
+    assert_eq!(val, json!({"sessionId": "ses-close-1"}));
+}

@@ -405,16 +405,13 @@ impl RuntimeManager {
         let old = std::mem::replace(&mut self.state, RuntimeState::Idle);
         if let RuntimeState::Ready(rt) = old {
             if !app.session_id.is_empty() {
-                let agent_deleted = if delete_agent_session_on_exit
-                    && rt.init.supports_session_delete()
-                {
-                    rt.client
-                        .session_delete(app.session_id.clone())
-                        .await
-                        .is_ok()
-                } else {
-                    false
-                };
+                let agent_deleted = crate::tui::runner::actions::close_or_delete_acp_session(
+                    &rt.client,
+                    &rt.init,
+                    &app.session_id,
+                    delete_agent_session_on_exit,
+                )
+                .await;
                 if let Some(log) = logger.as_mut() {
                     let _ = log.mark_end(agent_deleted);
                 }
@@ -451,15 +448,13 @@ impl RuntimeManager {
         };
 
         if !app.session_id.is_empty() {
-            let agent_deleted = if delete_agent_session_on_exit && rt.init.supports_session_delete()
-            {
-                rt.client
-                    .session_delete(app.session_id.clone())
-                    .await
-                    .is_ok()
-            } else {
-                false
-            };
+            let agent_deleted = crate::tui::runner::actions::close_or_delete_acp_session(
+                &rt.client,
+                &rt.init,
+                &app.session_id,
+                delete_agent_session_on_exit,
+            )
+            .await;
             if let Some(log) = logger.as_mut() {
                 let _ = log.mark_end(agent_deleted);
             }

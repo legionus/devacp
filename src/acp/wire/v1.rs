@@ -182,7 +182,7 @@ pub struct SessionLoadParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionDeleteParams {
+pub struct SessionIdParams {
     pub session_id: String,
 }
 
@@ -667,7 +667,14 @@ pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<Ses
 pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
     (
         "session/delete",
-        to_value_unchecked(SessionDeleteParams { session_id }),
+        to_value_unchecked(SessionIdParams { session_id }),
+    )
+}
+
+pub fn encode_session_close(session_id: String) -> (&'static str, Value) {
+    (
+        "session/close",
+        to_value_unchecked(SessionIdParams { session_id }),
     )
 }
 

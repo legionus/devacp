@@ -2,8 +2,8 @@
 
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
-    AuthMethod, ConfigOptionValue, EmbeddedResourceContent, PromptAnnotations, PromptBlock,
-    PromptCapabilities, SessionUpdate, SetSessionConfigOptionResult,
+    AuthMethod, ConfigOptionValue, EmbeddedResourceContent, InitializeResult, PromptAnnotations,
+    PromptBlock, PromptCapabilities, SessionUpdate, SetSessionConfigOptionResult,
     filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
     is_resource_not_found_error,
 };
@@ -104,6 +104,25 @@ fn handle_session_create_error(
     }
 }
 
+/// Tear down an active ACP session by deleting it when `delete_on_exit` is
+/// configured and supported, or closing it without deleting history otherwise.
+/// Returns `true` when the session was deleted on the agent.
+pub(crate) async fn close_or_delete_acp_session(
+    client: &AcpClient,
+    init: &InitializeResult,
+    session_id: &str,
+    delete_on_exit: bool,
+) -> bool {
+    if delete_on_exit && init.supports_session_delete() {
+        client.session_delete(session_id.to_string()).await.is_ok()
+    } else {
+        if !delete_on_exit && init.supports_session_close() {
+            let _ = client.session_close(session_id.to_string()).await;
+        }
+        false
+    }
+}
+
 /// Apply the pending chat action once the ACP runtime is ready.
 pub(crate) async fn run_pending_chat_action(
     action: PendingChatAction,
@@ -119,16 +138,13 @@ pub(crate) async fn run_pending_chat_action(
     if !app.session_id.is_empty()
         && let RuntimeState::Ready(rt) = &mut runtime_mgr.state
     {
-        let agent_deleted = if sess_cfg.delete_agent_session_on_exit
-            && rt.init.supports_session_delete()
-        {
-            rt.client
-                .session_delete(app.session_id.clone())
-                .await
-                .is_ok()
-        } else {
-            false
-        };
+        let agent_deleted = close_or_delete_acp_session(
+            &rt.client,
+            &rt.init,
+            &app.session_id,
+            sess_cfg.delete_agent_session_on_exit,
+        )
+        .await;
         if let Some(log) = logger.as_mut() {
             let _ = log.mark_end(agent_deleted);
         }
@@ -719,10 +735,14 @@ pub(crate) async fn rebuild_acp_session_for_context(
     }
 
     app.cancel_acp_permissions();
-    if !app.session_id.is_empty()
-        && rt.init.supports_session_delete()
-    {
-        let _ = rt.client.session_delete(app.session_id.clone()).await;
+    if !app.session_id.is_empty() {
+        let _ = close_or_delete_acp_session(
+            &rt.client,
+            &rt.init,
+            &app.session_id,
+            rt.init.supports_session_delete(),
+        )
+        .await;
     }
 
     let sess = rt

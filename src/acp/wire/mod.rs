@@ -108,6 +108,12 @@ impl AcpDialect {
         }
     }
 
+    pub fn encode_session_close(self, session_id: String) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_session_close(session_id),
+        }
+    }
+
     pub fn encode_prompt(self, session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
         match self {
             Self::V1 => v1::encode_prompt(session_id, prompt),

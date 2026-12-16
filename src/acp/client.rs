@@ -134,6 +134,15 @@ impl AcpClient {
         res.map(|_| ())
     }
 
+    pub async fn session_close(&self, session_id: String) -> Result<()> {
+        let (method, params) = self.dialect().encode_session_close(session_id);
+        let fut = self.transport.request::<_, Value>(method, params);
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
+            .await
+            .map_err(|_| anyhow!("Timed out waiting for ACP session/close"))?;
+        res.map(|_| ())
+    }
+
     pub fn prompt_async(self: &Arc<Self>, session_id: String, prompt: Vec<PromptBlock>) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
