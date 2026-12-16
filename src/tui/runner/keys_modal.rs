@@ -27,6 +27,20 @@ pub(crate) async fn handle_modal_key(
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    let ext = handle_modal_key_inner(app, runtime_mgr, key, logger, env).await;
+    if ext.is_none() && app.modal.is_none() {
+        app.promote_next_acp_permission();
+    }
+    ext
+}
+
+async fn handle_modal_key_inner(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    key: KeyEvent,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) -> Option<TerminalExternalAction> {
     if crate::tui::runner::dismiss_expired_permission_modal(app) {
         return None;
     }
@@ -39,6 +53,7 @@ pub(crate) async fn handle_modal_key(
             reply,
             selected,
             reason_input,
+            ..
         } => {
             let tool_title = req
                 .tool_call

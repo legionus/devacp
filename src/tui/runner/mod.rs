@@ -536,6 +536,7 @@ async fn event_loop(
                                 Ok(()) => {
                                     if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
                                         app.modal = None;
+                                        app.promote_next_acp_permission();
                                     }
                                     app.items.push(ChatItem::SystemNotice(format!(
                                         "Authenticated with '{}' ({}).",
@@ -717,6 +718,7 @@ fn cancel_active_turn(
         let _ = client.cancel(app.session_id.clone());
     }
     app.stop_turn();
+    app.cancel_acp_permissions();
     app.reset_stream_sanitizers();
     events::flush_unlogged_items(app, logger);
     app.items.push(ChatItem::SystemNotice(notice));
@@ -854,6 +856,7 @@ pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
         }) if tx.is_closed()
     );
     if !expired {
+        app.promote_next_acp_permission();
         return false;
     }
     if let Some(ActiveModal::Permission { req, .. }) = app.modal.take() {
@@ -867,6 +870,7 @@ pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
             &title,
         );
     }
+    app.promote_next_acp_permission();
     true
 }
 
@@ -1018,6 +1022,7 @@ fn build_mcp_permission_modal(
     });
 
     let req = PermissionRequest {
+        session_id: None,
         tool_call: PermissionToolCall {
             title: Some(sanitize_single_line(&mcp_req.title)),
             kind: Some(sanitize_single_line(&format!("mcp:{}", mcp_req.tool_name))),
@@ -1033,6 +1038,7 @@ fn build_mcp_permission_modal(
         reply: Some(ui_reply_tx),
         selected: 0,
         reason_input: None,
+        is_acp: false,
     }
 }
 

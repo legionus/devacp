@@ -252,12 +252,20 @@ impl ChatItem {
     }
 }
 
+pub const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
+
+pub struct PendingAcpPermission {
+    pub req: PermissionRequest,
+    pub reply: oneshot::Sender<PermissionOutcome>,
+}
+
 pub enum ActiveModal {
     Permission {
         req: PermissionRequest,
         reply: Option<oneshot::Sender<PermissionOutcome>>,
         selected: usize,
         reason_input: Option<TextBuffer>,
+        is_acp: bool,
     },
     ModePicker {
         filter: PickerFilter,
@@ -541,6 +549,7 @@ pub struct AppState {
     pub transcript_search_query: String,
     pub transcript_search_matches: Vec<usize>,
     pub modal: Option<ActiveModal>,
+    pub pending_acp_permissions: VecDeque<PendingAcpPermission>,
     /// Vertical scroll offset of the full-screen help modal (reset on open).
     pub help_scroll: HelpScroll,
     pub should_quit: bool,
@@ -577,6 +586,15 @@ pub struct AppState {
 pub struct AppliedConfigOptions {
     pub updated_mode: bool,
     pub updated_model: bool,
+}
+
+fn sanitize_permission_request(mut req: PermissionRequest) -> PermissionRequest {
+    req.tool_call.title = req.tool_call.title.as_deref().map(sanitize_single_line);
+    req.tool_call.kind = req.tool_call.kind.as_deref().map(sanitize_single_line);
+    for opt in &mut req.options {
+        opt.name = sanitize_single_line(&opt.name);
+    }
+    req
 }
 
 struct SanitizedSessionMeta {
@@ -774,6 +792,7 @@ impl AppState {
             transcript_search_query: String::new(),
             transcript_search_matches: Vec::new(),
             modal: None,
+            pending_acp_permissions: VecDeque::new(),
             help_scroll: HelpScroll::default(),
             should_quit: false,
             slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[])),
@@ -820,6 +839,7 @@ impl AppState {
     }
 
     pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionNewResult) {
+        self.cancel_acp_permissions();
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
         self.agent_version = meta.agent_version;
@@ -913,6 +933,7 @@ impl AppState {
     }
 
     pub fn detach_agent_runtime(&mut self, status: String) {
+        self.cancel_acp_permissions();
         self.session_id.clear();
         self.available_commands.clear();
         self.mcp_call_count = None;
@@ -922,6 +943,114 @@ impl AppState {
         self.sandbox_state = SandboxLiveState::Idle;
         self.reset_usage();
         self.agent_status = status;
+    }
+
+    pub fn matches_active_session(&self, session_id: Option<&str>) -> bool {
+        if self.session_id.is_empty() {
+            return false;
+        }
+        match session_id.filter(|s| !s.is_empty()) {
+            Some(sid) => sid == self.session_id,
+            None => true,
+        }
+    }
+
+    fn prune_stale_acp_permissions(&mut self) {
+        let drained = std::mem::take(&mut self.pending_acp_permissions);
+        for pending in drained {
+            if pending.reply.is_closed() {
+                continue;
+            }
+            if !self.matches_active_session(pending.req.session_id.as_deref()) {
+                let _ = pending.reply.send(PermissionOutcome::Cancelled);
+                continue;
+            }
+            self.pending_acp_permissions.push_back(pending);
+        }
+    }
+
+    pub fn enqueue_acp_permission(
+        &mut self,
+        req: PermissionRequest,
+        reply: oneshot::Sender<PermissionOutcome>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        if !self.matches_active_session(req.session_id.as_deref()) {
+            tracing::debug!(
+                "Ignoring permission request for inactive session '{:?}' (active='{}')",
+                req.session_id,
+                self.session_id
+            );
+            let _ = reply.send(PermissionOutcome::Cancelled);
+            return;
+        }
+        let req = sanitize_permission_request(req);
+        if self.modal.is_none() {
+            self.modal = Some(ActiveModal::Permission {
+                req,
+                reply: Some(reply),
+                selected: 0,
+                reason_input: None,
+                is_acp: true,
+            });
+            return;
+        }
+        self.prune_stale_acp_permissions();
+        if self.pending_acp_permissions.len() >= MAX_PENDING_ACP_PERMISSIONS {
+            let title = req
+                .tool_call
+                .title
+                .as_deref()
+                .unwrap_or("tool")
+                .to_string();
+            let _ = reply.send(PermissionOutcome::Cancelled);
+            self.push_notice(format!(
+                "Permission request queue full (limit {MAX_PENDING_ACP_PERMISSIONS}); cancelled: {title}"
+            ));
+            return;
+        }
+        self.pending_acp_permissions
+            .push_back(PendingAcpPermission { req, reply });
+    }
+
+    pub fn promote_next_acp_permission(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        while let Some(pending) = self.pending_acp_permissions.pop_front() {
+            if pending.reply.is_closed() {
+                continue;
+            }
+            if !self.matches_active_session(pending.req.session_id.as_deref()) {
+                let _ = pending.reply.send(PermissionOutcome::Cancelled);
+                continue;
+            }
+            self.modal = Some(ActiveModal::Permission {
+                req: pending.req,
+                reply: Some(pending.reply),
+                selected: 0,
+                reason_input: None,
+                is_acp: true,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel_acp_permissions(&mut self) {
+        for pending in self.pending_acp_permissions.drain(..) {
+            let _ = pending.reply.send(PermissionOutcome::Cancelled);
+        }
+        if matches!(
+            &self.modal,
+            Some(ActiveModal::Permission { is_acp: true, .. })
+        ) && let Some(ActiveModal::Permission { mut reply, .. }) = self.modal.take()
+            && let Some(tx) = reply.take()
+        {
+            let _ = tx.send(PermissionOutcome::Cancelled);
+        }
     }
 
     /// Clear cached context-window token usage counters.

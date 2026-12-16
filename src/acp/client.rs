@@ -548,6 +548,7 @@ fn handle_incoming_request(
             Ok(parsed) => {
                 let (reply_tx, reply_rx) = oneshot::channel::<PermissionOutcome>();
                 let req = PermissionRequest {
+                    session_id: parsed.session_id,
                     tool_call: parsed.tool_call,
                     options: parsed.options,
                 };

@@ -1641,6 +1641,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     let (_tmp, mut app) = make_test_app();
     app.modal = Some(ActiveModal::Permission {
         req: PermissionRequest {
+            session_id: None,
             tool_call: PermissionToolCall {
                 title: Some("Run in sandbox 'fedora' (podman): make -j4".into()),
                 kind: Some("mcp:sandbox_exec".into()),
@@ -1662,6 +1663,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         reply: None,
         selected: 0,
         reason_input: None,
+        is_acp: false,
     });
 
     let backend = TestBackend::new(90, 24);

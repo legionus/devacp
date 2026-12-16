@@ -74,9 +74,16 @@ fn parses_session_updates_and_permission_request() {
         "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}]
     }"#;
     let perm: PermissionRequestParams = serde_json::from_str(perm_json).unwrap();
+    assert_eq!(perm.session_id.as_deref(), Some("s1"));
     assert_eq!(perm.tool_call.title.as_deref(), Some("Run shell command"));
     assert_eq!(perm.tool_call.kind.as_deref(), Some("execute"));
     assert_eq!(perm.options[0].option_id, "allow-once");
+
+    let perm_no_sid: PermissionRequestParams = serde_json::from_str(
+        r#"{"toolCall": {"title": "Read"}, "options": []}"#,
+    )
+    .unwrap();
+    assert_eq!(perm_no_sid.session_id, None);
 }
 
 #[test]

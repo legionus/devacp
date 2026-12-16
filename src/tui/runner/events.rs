@@ -138,18 +138,8 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
                 let _ = log.update_title(title);
             }
         }
-        AcpEvent::PermissionRequest { mut req, reply } => {
-            req.tool_call.title = req.tool_call.title.as_deref().map(sanitize_single_line);
-            req.tool_call.kind = req.tool_call.kind.as_deref().map(sanitize_single_line);
-            for opt in &mut req.options {
-                opt.name = sanitize_single_line(&opt.name);
-            }
-            app.modal = Some(ActiveModal::Permission {
-                req,
-                reply: Some(reply),
-                selected: 0,
-                reason_input: None,
-            });
+        AcpEvent::PermissionRequest { req, reply } => {
+            app.enqueue_acp_permission(req, reply);
         }
         AcpEvent::PromptFinished { session_id, result } => {
             if !session_id.is_empty()
@@ -180,6 +170,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
         }
         AcpEvent::AgentExited => {
             app.stop_turn();
+            app.cancel_acp_permissions();
             if let Some(ActiveModal::AuthDialog {
                 in_progress,
                 error,

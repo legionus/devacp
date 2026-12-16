@@ -232,6 +232,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             req,
             selected,
             reason_input,
+            is_acp,
             ..
         } => {
             let has_multiline_preview = matches!(
@@ -240,12 +241,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
             let popup = centered_rect(76, if has_multiline_preview { 76 } else { 58 }, area);
             let perm_color = theme.modal_permission.color();
-            let is_mcp = req
-                .tool_call
-                .kind
-                .as_deref()
-                .is_some_and(|k| k.starts_with("mcp:"));
-            let modal_title = if is_mcp {
+            let modal_title = if !*is_acp {
                 " MCP Permission Request "
             } else {
                 " ACP Permission Request "

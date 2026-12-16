@@ -1586,3 +1586,175 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
     assert_eq!(reqs[2]["params"]["configId"], "new_model_cfg");
     assert_eq!(reqs[2]["params"]["value"], "m2");
 }
+
+#[tokio::test]
+async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_modal_close() {
+    use crate::tui::app::ActiveModal;
+    use super::RunnerEnv;
+    use super::events::handle_acp_event;
+    use super::keys_modal::handle_modal_key;
+    use crate::acp::client::AcpEvent;
+    use crate::acp::protocol::{PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+    use tokio::sync::oneshot;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.session_id = "s-live".into();
+
+    let make_req = |sid: Option<&str>, title: &str| PermissionRequest {
+        session_id: sid.map(str::to_string),
+        tool_call: PermissionToolCall {
+            title: Some(title.to_string()),
+            kind: Some("execute".to_string()),
+            raw_input: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "allow".to_string(),
+            name: "Allow".to_string(),
+        }],
+    };
+
+    // 1. Existing Help modal is preserved while incoming ACP request queues.
+    app.modal = Some(ActiveModal::Help);
+    let (tx1, mut rx1) = oneshot::channel();
+    handle_acp_event(
+        &mut app,
+        AcpEvent::PermissionRequest {
+            req: make_req(Some("s-live"), "Tool One"),
+            reply: tx1,
+        },
+        &mut logger,
+    );
+    let (tx2, mut rx2) = oneshot::channel();
+    handle_acp_event(
+        &mut app,
+        AcpEvent::PermissionRequest {
+            req: make_req(Some("s-live"), "Tool Two"),
+            reply: tx2,
+        },
+        &mut logger,
+    );
+    let (tx_stale, mut rx_stale) = oneshot::channel();
+    handle_acp_event(
+        &mut app,
+        AcpEvent::PermissionRequest {
+            req: make_req(Some("s-other"), "Wrong Session"),
+            reply: tx_stale,
+        },
+        &mut logger,
+    );
+    assert!(matches!(rx_stale.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert_eq!(app.pending_acp_permissions.len(), 2);
+
+    // 2. Closing Help with Esc promotes Tool One immediately.
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    match &app.modal {
+        Some(ActiveModal::Permission { req, .. }) => {
+            assert_eq!(req.tool_call.title.as_deref(), Some("Tool One"));
+        }
+        _ => panic!("expected Tool One modal after closing Help"),
+    }
+
+    // 3. Approving Tool One with Enter sends Selected("allow") and promotes Tool Two.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx1.try_recv(),
+        Ok(PermissionOutcome::Selected(ref id)) if id == "allow"
+    ));
+    match &app.modal {
+        Some(ActiveModal::Permission { req, .. }) => {
+            assert_eq!(req.tool_call.title.as_deref(), Some("Tool Two"));
+        }
+        _ => panic!("expected Tool Two modal after approving Tool One"),
+    }
+
+    // 4. Cancelling active turn dismisses Tool Two with PermissionOutcome::Cancelled.
+    let (tx3, mut rx3) = oneshot::channel();
+    handle_acp_event(
+        &mut app,
+        AcpEvent::PermissionRequest {
+            req: make_req(Some("s-live"), "Tool Three"),
+            reply: tx3,
+        },
+        &mut logger,
+    );
+    assert_eq!(app.pending_acp_permissions.len(), 1);
+    super::cancel_active_turn(&mut app, &runtime_mgr, &mut logger, "Cancelled".into());
+    assert!(app.modal.is_none());
+    assert!(app.pending_acp_permissions.is_empty());
+    assert!(matches!(rx2.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(rx3.try_recv(), Ok(PermissionOutcome::Cancelled)));
+}
+
+#[test]
+fn dismiss_expired_permission_modal_skips_expired_and_promotes_next_live_acp_request() {
+    use crate::tui::app::ActiveModal;
+    use super::dismiss_expired_permission_modal;
+    use crate::acp::protocol::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use tokio::sync::oneshot;
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.session_id = "s-live".into();
+
+    let make_req = |title: &str| PermissionRequest {
+        session_id: Some("s-live".into()),
+        tool_call: PermissionToolCall {
+            title: Some(title.to_string()),
+            kind: Some("execute".to_string()),
+            raw_input: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "allow".to_string(),
+            name: "Allow".to_string(),
+        }],
+    };
+
+    let (tx1, rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
+    let (tx3, _rx3) = oneshot::channel();
+    app.enqueue_acp_permission(make_req("Expired active"), tx1);
+    app.enqueue_acp_permission(make_req("Expired queued"), tx2);
+    app.enqueue_acp_permission(make_req("Live queued"), tx3);
+
+    drop(rx1);
+    drop(rx2);
+    assert!(dismiss_expired_permission_modal(&mut app));
+    match &app.modal {
+        Some(ActiveModal::Permission { req, is_acp, .. }) => {
+            assert!(*is_acp);
+            assert_eq!(req.tool_call.title.as_deref(), Some("Live queued"));
+        }
+        _ => panic!("expected Live queued permission modal"),
+    }
+    assert!(app.pending_acp_permissions.is_empty());
+}

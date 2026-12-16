@@ -997,6 +997,8 @@ pub struct PermissionToolCall {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequestParams {
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub tool_call: PermissionToolCall,
     #[serde(default)]
     pub options: Vec<PermissionOption>,
@@ -1004,6 +1006,7 @@ pub struct PermissionRequestParams {
 
 #[derive(Debug, Clone)]
 pub struct PermissionRequest {
+    pub session_id: Option<String>,
     pub tool_call: PermissionToolCall,
     pub options: Vec<PermissionOption>,
 }

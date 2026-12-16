@@ -2213,3 +2213,132 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
         .collect();
     assert!(model_cmds.contains(&"/model m3".to_string()));
 }
+
+fn make_perm_req(session_id: Option<&str>, title: &str) -> PermissionRequest {
+    use crate::acp::protocol::{PermissionOption, PermissionToolCall};
+    PermissionRequest {
+        session_id: session_id.map(str::to_string),
+        tool_call: PermissionToolCall {
+            title: Some(title.to_string()),
+            kind: Some("execute".to_string()),
+            raw_input: None,
+        },
+        options: vec![PermissionOption {
+            option_id: "allow".to_string(),
+            name: "Allow\x1b[31m once\x1b[0m".to_string(),
+        }],
+    }
+}
+
+#[test]
+fn acp_permission_queue_filters_session_and_promotes_fifo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: Value::Null,
+        auth_methods: vec![],
+    };
+    let sess = SessionNewResult {
+        session_id: "s-active".into(),
+        models: None,
+        modes: None,
+        config_options: vec![],
+    };
+    let mut app = AppState::new(
+        repo.clone(),
+        "agent".into(),
+        &init,
+        &sess,
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+    );
+
+    // 1. Inactive sessionId is immediately cancelled without touching modal or queue.
+    let (tx_other, mut rx_other) = oneshot::channel();
+    app.enqueue_acp_permission(make_perm_req(Some("s-other"), "Other session"), tx_other);
+    assert!(matches!(rx_other.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(app.modal.is_none());
+    assert!(app.pending_acp_permissions.is_empty());
+
+    // 2. Open unrelated modal prevents overwriting and queues incoming ACP requests FIFO.
+    app.modal = Some(ActiveModal::Help);
+    let (tx1, _rx1) = oneshot::channel();
+    let (tx2, rx2) = oneshot::channel();
+    let (tx3, _rx3) = oneshot::channel();
+    app.enqueue_acp_permission(make_perm_req(Some("s-active"), "\x1b[32mFirst\x1b[0m"), tx1);
+    app.enqueue_acp_permission(make_perm_req(Some("s-active"), "Expired queued"), tx2);
+    app.enqueue_acp_permission(make_perm_req(None, "Third"), tx3);
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert_eq!(app.pending_acp_permissions.len(), 3);
+
+    // Drop rx2 so the second queued entry expires before promotion.
+    drop(rx2);
+    app.modal = None;
+    assert!(app.promote_next_acp_permission());
+    match &app.modal {
+        Some(ActiveModal::Permission { req, is_acp, .. }) => {
+            assert!(*is_acp);
+            assert_eq!(req.tool_call.title.as_deref(), Some("First"));
+            assert_eq!(req.options[0].name, "Allow once");
+        }
+        _ => panic!("expected first ACP permission modal"),
+    }
+
+    // Closing the first modal promotes the third (skipping expired second).
+    app.modal = None;
+    assert!(app.promote_next_acp_permission());
+    match &app.modal {
+        Some(ActiveModal::Permission { req, .. }) => {
+            assert_eq!(req.tool_call.title.as_deref(), Some("Third"));
+        }
+        _ => panic!("expected third ACP permission modal"),
+    }
+    assert!(app.pending_acp_permissions.is_empty());
+
+    // 3. Queue overflow cancels the excess request and pushes a system notice.
+    let mut overflow_receivers = Vec::new();
+    for i in 0..MAX_PENDING_ACP_PERMISSIONS {
+        let (tx, rx) = oneshot::channel();
+        overflow_receivers.push(rx);
+        app.enqueue_acp_permission(make_perm_req(Some("s-active"), &format!("Q-{i}")), tx);
+    }
+    assert_eq!(app.pending_acp_permissions.len(), MAX_PENDING_ACP_PERMISSIONS);
+
+    let (tx_overflow, mut rx_overflow) = oneshot::channel();
+    app.enqueue_acp_permission(make_perm_req(Some("s-active"), "Overflow"), tx_overflow);
+    assert!(matches!(rx_overflow.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Permission request queue full") && msg.contains("Overflow")
+    )));
+
+    // 4. detach_agent_runtime cancels both active ACP modal and all queued ACP requests.
+    app.detach_agent_runtime("idle".into());
+    assert!(app.modal.is_none());
+    assert!(app.pending_acp_permissions.is_empty());
+    for mut rx in overflow_receivers {
+        assert!(matches!(rx.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    }
+
+    // 5. Empty session_id rejects incoming requests, while MCP (is_acp: false) modal is preserved across session attach.
+    let (tx_empty, mut rx_empty) = oneshot::channel();
+    app.enqueue_acp_permission(make_perm_req(None, "No active session"), tx_empty);
+    assert!(matches!(rx_empty.try_recv(), Ok(PermissionOutcome::Cancelled)));
+
+    let (tx_mcp, _rx_mcp) = oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: make_perm_req(None, "MCP tool"),
+        reply: Some(tx_mcp),
+        selected: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    app.apply_session_metadata(&init, &sess);
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Permission { is_acp: false, .. })
+    ));
+}
