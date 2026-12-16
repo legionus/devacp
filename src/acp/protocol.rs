@@ -415,6 +415,19 @@ pub struct PlanEntry {
     pub status: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallLocation {
+    pub path: String,
+    pub line: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpDiffContent {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     AgentMessageChunk(String),
@@ -427,6 +440,9 @@ pub enum SessionUpdate {
         status: Option<String>,
         raw_input: Option<Value>,
         raw_output: Option<Value>,
+        locations: Vec<ToolCallLocation>,
+        diff_content: Option<AcpDiffContent>,
+        mime_types: Vec<String>,
     },
     ToolCallUpdate {
         tool_call_id: String,
@@ -436,6 +452,9 @@ pub enum SessionUpdate {
         raw_input: Option<Value>,
         raw_output: Option<Value>,
         text_content: Option<String>,
+        locations: Vec<ToolCallLocation>,
+        diff_content: Option<AcpDiffContent>,
+        mime_types: Vec<String>,
     },
     Plan(Vec<PlanEntry>),
     UsageUpdate {
@@ -470,23 +489,36 @@ impl SessionUpdate {
                 SessionUpdate::AgentThoughtChunk(text)
             }
             "user_message_chunk" => SessionUpdate::UserMessageChunk,
-            "tool_call" => SessionUpdate::ToolCall {
-                tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
-                kind: str_field(update, "kind"),
-                status: str_field(update, "status"),
-                raw_input: update.get("rawInput").cloned(),
-                raw_output: update.get("rawOutput").cloned(),
-            },
-            "tool_call_update" => SessionUpdate::ToolCallUpdate {
-                tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
-                title: resolve_tool_call_title(update),
-                kind: str_field(update, "kind"),
-                status: str_field(update, "status"),
-                raw_input: update.get("rawInput").cloned(),
-                raw_output: update.get("rawOutput").cloned(),
-                text_content: extract_tool_content_text(update.get("content")),
-            },
+            "tool_call" => {
+                let (_, diff_content, mime_types) = extract_tool_content(update.get("content"));
+                SessionUpdate::ToolCall {
+                    tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
+                    title: resolve_tool_call_title(update).unwrap_or_else(|| "tool".to_string()),
+                    kind: str_field(update, "kind"),
+                    status: str_field(update, "status"),
+                    raw_input: update.get("rawInput").cloned(),
+                    raw_output: update.get("rawOutput").cloned(),
+                    locations: extract_tool_locations(update.get("locations")),
+                    diff_content,
+                    mime_types,
+                }
+            }
+            "tool_call_update" => {
+                let (text_content, diff_content, mime_types) =
+                    extract_tool_content(update.get("content"));
+                SessionUpdate::ToolCallUpdate {
+                    tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
+                    title: resolve_tool_call_title(update),
+                    kind: str_field(update, "kind"),
+                    status: str_field(update, "status"),
+                    raw_input: update.get("rawInput").cloned(),
+                    raw_output: update.get("rawOutput").cloned(),
+                    text_content,
+                    locations: extract_tool_locations(update.get("locations")),
+                    diff_content,
+                    mime_types,
+                }
+            }
             "plan" => {
                 let entries = update
                     .get("entries")
@@ -561,28 +593,95 @@ fn extract_chunk_text(update: &Value) -> String {
         .to_string()
 }
 
-fn extract_tool_content_text(content: Option<&Value>) -> Option<String> {
-    let arr = content?.as_array()?;
+fn extract_tool_locations(locations: Option<&Value>) -> Vec<ToolCallLocation> {
+    let Some(arr) = locations.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let line = item.get("line").and_then(parse_json_u64);
+            Some(ToolCallLocation { path, line })
+        })
+        .collect()
+}
+
+fn push_unique_mime(mime_types: &mut Vec<String>, raw: Option<&str>) {
+    if let Some(m) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let owned = m.to_string();
+        if !mime_types.contains(&owned) {
+            mime_types.push(owned);
+        }
+    }
+}
+
+fn extract_tool_content(
+    content: Option<&Value>,
+) -> (Option<String>, Option<AcpDiffContent>, Vec<String>) {
+    let Some(arr) = content.and_then(Value::as_array) else {
+        return (None, None, Vec::new());
+    };
     let mut parts = Vec::new();
+    let mut diff_content = None;
+    let mut mime_types = Vec::new();
+
     for item in arr {
+        let item_type = item.get("type").and_then(Value::as_str);
+        if item_type == Some("diff") {
+            let path = str_field(item, "path").unwrap_or_else(|| "file".to_string());
+            let old_text = str_field(item, "oldText");
+            let new_text = str_field(item, "newText").unwrap_or_default();
+            if diff_content.is_none() {
+                diff_content = Some(AcpDiffContent {
+                    path: path.clone(),
+                    old_text,
+                    new_text,
+                });
+            }
+            parts.push(format!("[diff: {path}]"));
+            continue;
+        }
+
+        push_unique_mime(
+            &mut mime_types,
+            item.get("mimeType")
+                .or_else(|| item.get("content").and_then(|c| c.get("mimeType")))
+                .or_else(|| item.get("resource").and_then(|r| r.get("mimeType")))
+                .and_then(Value::as_str),
+        );
+
         if let Some(text) = item
             .get("content")
             .and_then(|c| c.get("text"))
-            .and_then(|t| t.as_str())
+            .and_then(Value::as_str)
+            .or_else(|| item.get("text").and_then(Value::as_str))
+            .or_else(|| {
+                item.get("resource")
+                    .and_then(|r| r.get("text"))
+                    .and_then(Value::as_str)
+            })
         {
             parts.push(text.to_string());
-        } else if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
-            parts.push(text.to_string());
-        } else if item.get("type").and_then(|t| t.as_str()) == Some("diff") {
-            let path = item.get("path").and_then(|p| p.as_str()).unwrap_or("file");
-            parts.push(format!("[diff: {path}]"));
+        } else if let Some(ty) = item_type
+            && matches!(ty, "image" | "audio" | "resource" | "resource_link")
+        {
+            let mime_note = item
+                .get("mimeType")
+                .or_else(|| item.get("resource").and_then(|r| r.get("mimeType")))
+                .and_then(Value::as_str)
+                .map(|m| format!(": {m}"))
+                .unwrap_or_default();
+            parts.push(format!("[{ty}{mime_note}]"));
         }
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("\n"))
-    }
+
+    let text = (!parts.is_empty()).then(|| parts.join("\n"));
+    (text, diff_content, mime_types)
 }
 
 #[derive(Debug, Clone, Deserialize)]

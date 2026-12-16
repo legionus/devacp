@@ -5,6 +5,9 @@
 use crate::checkpoint::CheckpointManager;
 use crate::mcp::tools::{ToolError, resolve_public_repo_path};
 use crate::repo::RepoContext;
+use crate::tool_display::{
+    ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_unified_diff, build_write_file_diff,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -62,6 +65,7 @@ pub struct PreparedWrite {
     pub ops: Vec<PreparedFileOp>,
     pub approval_title: String,
     pub diff_preview: String,
+    pub display: ToolDisplay,
 }
 
 fn validate_write_text(text: &str, max_bytes: usize, label: &str) -> Result<(), ToolError> {
@@ -115,6 +119,19 @@ pub(crate) fn prepare_write_file(
         writeln!(preview, "+ {line}").unwrap();
     }
 
+    let (stats, diff_lines) = build_write_file_diff(&args.content);
+    let display = ToolDisplay {
+        tool: "repo_write_file".to_string(),
+        summary: Some(rel_path.clone()),
+        stats: Some(stats),
+        badge: None,
+        body: ToolDisplayBody::Diff {
+            header_row: None,
+            lines: diff_lines,
+            footer: None,
+        },
+    };
+
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
             abs_path,
@@ -123,6 +140,7 @@ pub(crate) fn prepare_write_file(
         }],
         approval_title: format!("{action} {rel_path}"),
         diff_preview: clamp_preview(&preview),
+        display,
     })
 }
 
@@ -182,6 +200,19 @@ pub(crate) fn prepare_edit(
         writeln!(preview, "+{line}").unwrap();
     }
 
+    let (stats, diff_lines) = build_lcs_edit_diff(&args.old_text, &args.new_text, args.replace_all);
+    let display = ToolDisplay {
+        tool: "repo_edit".to_string(),
+        summary: Some(rel_path.clone()),
+        stats: Some(stats),
+        badge: None,
+        body: ToolDisplayBody::Diff {
+            header_row: None,
+            lines: diff_lines,
+            footer: None,
+        },
+    };
+
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
             abs_path,
@@ -190,6 +221,7 @@ pub(crate) fn prepare_edit(
         }],
         approval_title: format!("Edit {rel_path}"),
         diff_preview: clamp_preview(&preview),
+        display,
     })
 }
 
@@ -286,10 +318,29 @@ pub(crate) fn prepare_apply_patch(
     }
 
     let approval_title = format!("Apply patch to {}", touched.join(", "));
+    let target_label = if touched.is_empty() {
+        "patch".to_string()
+    } else {
+        touched.join(", ")
+    };
+    let (_fc, added, removed, diff_lines) = build_unified_diff(&args.patch);
+    let display = ToolDisplay {
+        tool: "repo_apply_patch".to_string(),
+        summary: Some(target_label),
+        stats: Some(format!("(+{added}/-{removed})")),
+        badge: None,
+        body: ToolDisplayBody::Diff {
+            header_row: None,
+            lines: diff_lines,
+            footer: None,
+        },
+    };
+
     Ok(PreparedWrite {
         ops,
         approval_title,
         diff_preview: clamp_preview(&args.patch),
+        display,
     })
 }
 
@@ -297,13 +348,19 @@ pub(crate) async fn apply_prepared_write(
     repo: &RepoContext,
     prepared: PreparedWrite,
     checkpoints: Option<&Arc<Mutex<CheckpointManager>>>,
-) -> Result<String, ToolError> {
+) -> Result<(String, ToolDisplay), ToolError> {
+    let PreparedWrite {
+        ops,
+        approval_title,
+        diff_preview: _,
+        mut display,
+    } = prepared;
     let checkpoint_id = if repo.is_git
         && let Some(mgr) = checkpoints
     {
         let mut guard = mgr.lock().await;
         let cp = guard
-            .ensure_turn_checkpoint(&prepared.approval_title)
+            .ensure_turn_checkpoint(&approval_title)
             .map_err(|e| ToolError::Execution(format!("Failed to create git checkpoint: {e}")))?;
         Some(cp.id)
     } else {
@@ -311,8 +368,7 @@ pub(crate) async fn apply_prepared_write(
     };
 
     let root = repo.root.clone();
-    let ops = prepared.ops;
-    tokio::task::spawn_blocking(move || {
+    let text = tokio::task::spawn_blocking(move || {
         let mut written = Vec::new();
         let mut deleted = Vec::new();
         for op in ops {
@@ -366,7 +422,14 @@ pub(crate) async fn apply_prepared_write(
         Ok(parts.join(" | "))
     })
     .await
-    .map_err(|e| ToolError::Execution(format!("Write task panicked: {e}")))?
+    .map_err(|e| ToolError::Execution(format!("Write task panicked: {e}")))??;
+
+    if let Some(id) = checkpoint_id
+        && let ToolDisplayBody::Diff { ref mut footer, .. } = display.body
+    {
+        *footer = Some(format!("checkpoint #{id}"));
+    }
+    Ok((text, display))
 }
 
 struct FilePatch {

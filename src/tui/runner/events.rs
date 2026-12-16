@@ -46,6 +46,10 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
                 status,
                 input_preview,
                 output_preview,
+                display,
+                job_id: _,
+                location: _,
+                mime_type: _,
                 seq: _,
             } => Some(SessionRecord::ToolCall {
                 ts,
@@ -55,6 +59,7 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
                 status: status.clone(),
                 input: input_preview.clone(),
                 output: output_preview.clone(),
+                display: display.as_deref().cloned(),
             }),
             ChatItem::PlanBlock(_) | ChatItem::SystemNotice(_) => None,
         };

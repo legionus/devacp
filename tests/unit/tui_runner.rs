@@ -400,6 +400,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         Arc::new(RefRepoRegistry::default()),
     )));
     let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
     let mcp_policy = Arc::new(std::sync::RwLock::new(
         crate::mcp::gate::McpPermissionPolicy::default(),
     ));
@@ -408,6 +409,8 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         mcp_server: None,
         mcp_approval_rx,
         approval_tx,
+        mcp_tool_rx,
+        mcp_tool_tx,
         mcp_policy,
         checkpoints: Arc::clone(&checkpoints),
         sandbox: Arc::clone(&sandbox),

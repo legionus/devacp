@@ -93,6 +93,7 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
             status: "completed".into(),
             input: Some("{}".into()),
             output: Some("ok".into()),
+            display: None,
         })
         .unwrap();
     logger1
@@ -801,6 +802,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
                 status: "completed".into(),
                 input: Some("{\"q\":\"alpha\"}".into()),
                 output: Some("1 match".into()),
+                display: None,
             },
         )
         .unwrap();
@@ -1212,4 +1214,81 @@ fn user_message_timestamp_persists_and_reloads() {
             ..
         } if *s == seq && *loaded_ts == ts && text == "check timestamps"
     )));
+}
+
+#[test]
+fn tool_call_display_persists_and_legacy_records_default_to_none() {
+    use crate::tool_display::{DisplayTone, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan};
+
+    let (_tmp, store) = open_temp_store();
+    let mut logger = create_basic_session(
+        &store,
+        BasicSession {
+            id: "1000-disp",
+            parent_session_id: None,
+            repo_root: Path::new("/tmp/repo"),
+            repo_name: "repo",
+            agent: "opencode",
+            model: "m",
+            ts: 1000,
+        },
+    );
+
+    let display = ToolDisplay {
+        tool: "repo_search".to_string(),
+        summary: Some("needle".to_string()),
+        stats: None,
+        badge: Some(ToolBadge {
+            text: "1 match".to_string(),
+            tone: DisplayTone::Muted,
+        }),
+        body: ToolDisplayBody::Lines {
+            rows: vec![vec![
+                ToolDisplaySpan {
+                    text: "src/main.rs:3: ".to_string(),
+                    tone: DisplayTone::Accent,
+                },
+                ToolDisplaySpan {
+                    text: "let needle = 1;".to_string(),
+                    tone: DisplayTone::Text,
+                },
+            ]],
+            total: 1,
+            unit: "matches".to_string(),
+            use_search_cap: true,
+        },
+    };
+
+    logger
+        .append(&SessionRecord::ToolCall {
+            ts: 1001,
+            id: "tc-disp".into(),
+            title: "Arbitrary Agent Label".into(),
+            kind: Some("search".into()),
+            status: "completed".into(),
+            input: Some("{\"query\":\"needle\"}".into()),
+            output: Some("src/main.rs:3: let needle = 1;".into()),
+            display: Some(display.clone()),
+        })
+        .unwrap();
+
+    let loaded = store.load_session("1000-disp").unwrap();
+    assert!(loaded.items.iter().any(|item| matches!(
+        item,
+        ChatItem::ToolCallBlock {
+            id,
+            display: Some(loaded_display),
+            ..
+        } if id == "tc-disp" && loaded_display.as_ref() == &display
+    )));
+
+    // Legacy JSON without a `"display"` field deserializes cleanly as `None`.
+    let legacy: SessionRecord = serde_json::from_str(
+        r#"{"type":"tool_call","ts":1002,"id":"tc-old","title":"repo_overview","kind":null,"status":"completed","input":"{}","output":"ok"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        legacy,
+        SessionRecord::ToolCall { id, display: None, .. } if id == "tc-old"
+    ));
 }

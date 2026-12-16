@@ -201,7 +201,7 @@ pub fn fingerprint_input(tool_name: &str, args: &Value) -> String {
     sha256_hex(format!("{tool_name}\0{serialized}").as_bytes())
 }
 
-fn canonicalize_json(val: &Value) -> Value {
+pub(crate) fn canonicalize_json(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
             let sorted: BTreeMap<String, Value> = map

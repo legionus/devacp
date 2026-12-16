@@ -130,6 +130,10 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
             status: "completed".into(),
             input_preview: None,
             output_preview: None,
+            display: None,
+            job_id: None,
+            location: None,
+            mime_type: None,
         },
         ChatItem::AssistantMessage {
             seq: Some(11),
@@ -370,6 +374,10 @@ fn copy_slash_command_and_item_copyable_text_work_cleanly() {
         status: "completed".into(),
         input_preview: Some("q=foo".into()),
         output_preview: Some("bar".into()),
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
     };
     assert_eq!(
         tc.copyable_text().as_deref(),
@@ -741,15 +749,55 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         Theme::default(),
     );
 
-    // 1. Agent launches sandbox_exec; ACP reports completed once the job_id is
-    // returned, but because status=running we flip it to in_progress and trim the hint.
+    use crate::tool_display::{
+        DisplayTone, McpToolEvent, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+        fingerprint_json_args, fingerprint_output_prefix,
+    };
+
+    let exec_input = serde_json::json!({"argv": ["make", "-j4"]});
+    let launch_out = "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s\nPoll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-1-aaaa'.\n";
+    let make_cmd_display = |elapsed: Option<&str>, status_label: Option<&str>, stdout: Vec<&str>| ToolDisplay {
+        tool: "sandbox_exec".into(),
+        summary: None,
+        stats: None,
+        badge: None,
+        body: ToolDisplayBody::Command {
+            command: "make -j4".into(),
+            elapsed: elapsed.map(str::to_string),
+            stdout_lines: stdout.into_iter().map(str::to_string).collect(),
+            stderr_lines: vec![],
+            footer: status_label
+                .map(|s| {
+                    vec![ToolDisplaySpan {
+                        text: s.to_string(),
+                        tone: DisplayTone::Muted,
+                    }]
+                })
+                .unwrap_or_default(),
+            error: None,
+        },
+    };
+
+    // 1. Agent launches sandbox_exec (even with an arbitrary ACP title); McpToolEvent arrives
+    // slightly before ACP reports completed on the launch RPC, and must stay `in_progress`.
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("in_progress".into()),
+        args_hash: fingerprint_json_args(&exec_input),
+        output_hash: Some(fingerprint_output_prefix(launch_out)),
+        job_id: Some("job-1-aaaa".into()),
+        is_job_status_poll: false,
+        display: make_cmd_display(None, Some("status=running"), vec![]),
+    });
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "exec-1".into(),
-        title: "devacp-repo_sandbox_exec".into(),
+        title: "Running build command".into(),
         kind: Some("other".into()),
         status: Some("in_progress".into()),
-        raw_input: Some(serde_json::json!({"argv": ["make", "-j4"]})),
+        raw_input: Some(exec_input),
         raw_output: None,
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
         tool_call_id: "exec-1".into(),
@@ -758,25 +806,24 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("completed".into()),
         raw_input: None,
         raw_output: None,
-        text_content: Some(
-            "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-1-aaaa'."
-                .into(),
-        ),
+        text_content: Some(launch_out.into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
     match &app.items[0] {
         ChatItem::ToolCallBlock {
             status,
-            output_preview,
+            job_id,
+            display: Some(disp),
             ..
         } => {
             assert_eq!(status, "in_progress");
-            assert_eq!(
-                output_preview.as_deref(),
-                Some("job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s")
-            );
+            assert_eq!(job_id.as_deref(), Some("job-1-aaaa"));
+            assert_eq!(disp.tool, "sandbox_exec");
         }
-        other => panic!("expected ToolCallBlock, got {other:?}"),
+        other => panic!("expected ToolCallBlock with display, got {other:?}"),
     }
 
     // 2. Poll 1 arrives as pending WITHOUT raw_input: must not push any item (no flicker).
@@ -787,195 +834,100 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("pending".into()),
         raw_input: None,
         raw_output: None,
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
 
-    // Poll 1 finishes with status=running, elapsed=45ms -> updates exec-1 in place.
+    // Poll 1 finishes with McpToolEvent (even with an arbitrary ACP title): updates exec-1 in place.
+    let poll1_args = serde_json::json!({"job_id": "job-1-aaaa"});
+    let poll1_out = "job_id=job-1-aaaa | status=running\nelapsed=45ms";
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("in_progress".into()),
+        args_hash: fingerprint_json_args(&poll1_args),
+        output_hash: Some(fingerprint_output_prefix(poll1_out)),
+        job_id: Some("job-1-aaaa".into()),
+        is_job_status_poll: true,
+        display: make_cmd_display(Some("45ms"), Some("status=running"), vec![]),
+    });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
         tool_call_id: "poll-1".into(),
-        title: None,
+        title: Some("Checking background job".into()),
         kind: None,
         status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_input: Some(poll1_args),
         raw_output: None,
-        text_content: Some(
-            "job_id=job-1-aaaa | status=running argv: [\"make\", \"-j4\"] | elapsed=45ms (still running; poll again)"
-                .into(),
-        ),
+        text_content: Some(poll1_out.into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert_eq!(app.items.len(), 1);
     match &app.items[0] {
         ChatItem::ToolCallBlock {
             status,
-            output_preview,
+            display: Some(disp),
             ..
         } => {
             assert_eq!(status, "in_progress");
-            assert_eq!(
-                output_preview.as_deref(),
-                Some("job_id=job-1-aaaa | status=running | elapsed=45ms")
-            );
-            assert_eq!(
-                extract_elapsed_label(output_preview.as_deref()).as_deref(),
-                Some("45ms")
-            );
+            assert!(matches!(
+                &disp.body,
+                ToolDisplayBody::Command { elapsed: Some(el), .. } if el == "45ms"
+            ));
         }
         other => panic!("expected ToolCallBlock, got {other:?}"),
     }
 
-    // Intermediate poll with decimal seconds preserves fractional precision.
+    // 3. Intervening ThoughtBlock + finished poll arriving BEFORE ACP ToolCall.
+    app.apply_session_update(SessionUpdate::AgentThoughtChunk("waiting...".into()));
+    let poll2_args = serde_json::json!({"job_id": "job-1-aaaa"});
+    let poll2_out = "job_id=job-1-aaaa | status=finished\nelapsed=1m15s | exit_code=0";
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("completed".into()),
+        args_hash: fingerprint_json_args(&poll2_args),
+        output_hash: Some(fingerprint_output_prefix(poll2_out)),
+        job_id: Some("job-1-aaaa".into()),
+        is_job_status_poll: true,
+        display: make_cmd_display(Some("1m15s"), Some("exit=0"), vec!["Built ok"]),
+    });
+    // Immediate UI update happened before ACP poll update arrives:
+    assert!(matches!(
+        &app.items[0],
+        ChatItem::ToolCallBlock { status, display: Some(d), .. }
+            if status == "completed" && matches!(&d.body, ToolDisplayBody::Command { stdout_lines, .. } if stdout_lines == &["Built ok"])
+    ));
     app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-1b".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
+        tool_call_id: "poll-2".into(),
+        title: "Polling status".into(),
         kind: Some("other".into()),
         status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-1-aaaa | status=running argv: [\"make\", \"-j4\"] | elapsed=1.4s (still running; poll again)"
-        )),
+        raw_input: Some(poll2_args),
+        raw_output: Some(Value::String(poll2_out.into())),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
+    });
+    assert_eq!(app.items.len(), 2);
+
+    // 4. Denied / failed poll transitions sandbox_exec to failed.
+    let denied_args = serde_json::json!({"job_id": "job-1-aaaa"});
+    let denied_out = "job_id=job-1-aaaa | status=denied";
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("failed".into()),
+        args_hash: fingerprint_json_args(&denied_args),
+        output_hash: Some(fingerprint_output_prefix(denied_out)),
+        job_id: Some("job-1-aaaa".into()),
+        is_job_status_poll: true,
+        display: make_cmd_display(Some("2s"), Some("status=denied"), vec![]),
     });
     assert!(matches!(
         &app.items[0],
-        ChatItem::ToolCallBlock { output_preview, .. }
-            if extract_elapsed_label(output_preview.as_deref()).as_deref() == Some("1.4s")
-    ));
-
-    // 3. Intervening ThoughtBlock + finished poll (elapsed=1m15s, exit_code=0).
-    app.apply_session_update(SessionUpdate::AgentThoughtChunk("waiting...".into()));
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-2".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("other".into()),
-        status: Some("pending".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
-        raw_output: None,
-    });
-    app.apply_session_update(SessionUpdate::ToolCallUpdate {
-        tool_call_id: "poll-2".into(),
-        title: None,
-        kind: None,
-        status: Some("completed".into()),
-        raw_input: None,
-        raw_output: None,
-        text_content: Some(
-            "job_id=job-1-aaaa | status=finished argv: [\"make\", \"-j4\"] | elapsed=1m15s | exit_code=0 | timed_out=false"
-                .into(),
-        ),
-    });
-    assert_eq!(app.items.len(), 2);
-    match &app.items[0] {
-        ChatItem::ToolCallBlock {
-            status,
-            output_preview,
-            ..
-        } => {
-            assert_eq!(status, "completed");
-            assert_eq!(
-                extract_elapsed_label(output_preview.as_deref()).as_deref(),
-                Some("1m15s")
-            );
-        }
-        other => panic!("expected ToolCallBlock, got {other:?}"),
-    }
-    // Legacy integer seconds >= 60 also format cleanly.
-    assert_eq!(
-        extract_elapsed_label(Some("elapsed=75s")).as_deref(),
-        Some("1m15s")
-    );
-
-    // 4. Non-zero exit and cancelled status flip sandbox_exec to failed.
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "exec-2".into(),
-        title: "devacp-repo_sandbox_exec".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"argv": ["false"]})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-2-bbbb | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s"
-        )),
-    });
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-3".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-2-bbbb"})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-2-bbbb | status=finished argv: [\"false\"] | elapsed=3s | exit_code=2"
-        )),
-    });
-    assert_eq!(app.items.len(), 3);
-    assert!(matches!(
-        &app.items[2],
-        ChatItem::ToolCallBlock { status, .. } if status == "failed"
-    ));
-
-    // Cancelled status on exec-2 also yields failed.
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-4".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-2-bbbb"})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-2-bbbb | status=cancelled argv: [\"false\"] | elapsed=4s (cancelled)"
-        )),
-    });
-    assert!(matches!(
-        &app.items[2],
-        ChatItem::ToolCallBlock { status, .. } if status == "failed"
-    ));
-
-    // Pending approval + denial status transitions on sandbox_exec update cleanly.
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "exec-3".into(),
-        title: "devacp-repo_sandbox_exec".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"argv": ["make", "check"]})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-3-cccc | status=pending_approval | sandbox=local (local) | timeout=120s\nWaiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-3-cccc'."
-        )),
-    });
-    assert!(matches!(
-        &app.items[3],
-        ChatItem::ToolCallBlock { status, output_preview, .. }
-            if status == "pending"
-                && output_preview.as_deref() == Some("job_id=job-3-cccc | status=pending_approval | sandbox=local (local) | timeout=120s")
-    ));
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-pending".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-3-cccc"})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-3-cccc | status=pending_approval argv: [\"make\", \"check\"] | elapsed=22s (awaiting user approval in the TUI; poll again)"
-        )),
-    });
-    assert!(matches!(
-        &app.items[3],
-        ChatItem::ToolCallBlock { status, output_preview, .. }
-            if status == "pending"
-                && output_preview.as_deref() == Some("job_id=job-3-cccc | status=pending_approval | elapsed=22s")
-    ));
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "poll-denied".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-3-cccc"})),
-        raw_output: Some(serde_json::json!(
-            "job_id=job-3-cccc | status=denied argv: [\"make\", \"check\"] | elapsed=24s | error=User denied sandbox_exec: Rejected"
-        )),
-    });
-    assert!(matches!(
-        &app.items[3],
         ChatItem::ToolCallBlock { status, .. } if status == "failed"
     ));
 
     // 5. After flushing and starting a new turn, polling an earlier job does not
-    // push on `pending` and falls back to one block only on completion.
+    // push on `pending` and falls back to one block only on completion (e.g. stdio mode).
     app.flushed_item_count = app.items.len();
     app.items.push(ChatItem::user("next turn".into()));
     app.apply_session_update(SessionUpdate::ToolCall {
@@ -985,8 +937,11 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("pending".into()),
         raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
         raw_output: None,
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
-    assert_eq!(app.items.len(), 5);
+    assert_eq!(app.items.len(), 3);
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
         tool_call_id: "poll-5".into(),
         title: None,
@@ -995,12 +950,17 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         raw_input: None,
         raw_output: None,
         text_content: Some("job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
-    assert_eq!(app.items.len(), 6);
+    assert_eq!(app.items.len(), 4);
 }
 
 #[test]
-fn formats_tool_titles_and_argument_summaries() {
+fn formats_tool_titles_and_mcp_argument_summaries() {
+    use crate::tool_display::{format_generic_json_summary, format_mcp_arg_summary};
+
     assert_eq!(display_tool_title("devacp-repo_sandbox_exec"), "sandbox_exec");
     assert_eq!(
         display_tool_title("mcp__devacp-repo__repo_read_context"),
@@ -1009,40 +969,41 @@ fn formats_tool_titles_and_argument_summaries() {
     assert_eq!(display_tool_title("repo_search"), "repo_search");
 
     assert_eq!(
-        format_tool_arg_summary(
-            "devacp-repo_sandbox_exec",
-            Some(r#"{"argv":["/bin/sh","-c","cargo test --locked"],"cwd":"crates/foo"}"#)
+        format_mcp_arg_summary(
+            "sandbox_exec",
+            &serde_json::json!({"argv":["/bin/sh","-c","cargo test --locked"],"cwd":"crates/foo"})
         )
         .as_deref(),
         Some("cargo test --locked (crates/foo)")
     );
     assert_eq!(
-        format_tool_arg_summary(
-            "devacp-repo_repo_read_context",
-            Some(r#"{"repo":"linux","path":"kernel/sched/core.c","start_line":10,"end_line":40}"#)
+        format_mcp_arg_summary(
+            "repo_read_context",
+            &serde_json::json!({"repo":"linux","path":"kernel/sched/core.c","start_line":10,"end_line":40})
         )
         .as_deref(),
         Some("linux:kernel/sched/core.c:10-40")
     );
     assert_eq!(
-        format_tool_arg_summary(
-            "devacp-repo_repo_search",
-            Some(r#"{"query":"upsert_tool_call","path":"src/tui"}"#)
+        format_mcp_arg_summary(
+            "repo_search",
+            &serde_json::json!({"query":"upsert_tool_call","path":"src/tui"})
         )
         .as_deref(),
         Some("\"upsert_tool_call\" (src/tui)")
     );
     assert_eq!(
-        format_tool_arg_summary("repo_search", Some("q=alpha")),
-        None
-    );
-    assert_eq!(
-        format_tool_arg_summary(
-            "devacp-repo_repo_git_commit",
-            Some(r#"{"message":"mcp: add repo_git_commit\n\nBody","signoff":true,"amend":true,"paths":["src/a.rs","src/b.rs"]}"#)
+        format_mcp_arg_summary(
+            "repo_git_commit",
+            &serde_json::json!({"message":"mcp: add repo_git_commit\n\nBody","signoff":true,"amend":true,"paths":["src/a.rs","src/b.rs"]})
         )
         .as_deref(),
         Some("--amend --signoff \"mcp: add repo_git_commit\" (2 path(s))")
+    );
+    let custom = serde_json::json!({"url":"https://example.com","depth":2});
+    assert_eq!(
+        format_generic_json_summary(custom.as_object().unwrap()).as_deref(),
+        Some("url=https://example.com depth=2")
     );
 }
 
@@ -1077,6 +1038,10 @@ fn transcript_search_matches_and_wraps_forward_and_backward() {
             status: "completed".into(),
             input_preview: Some("MUTEX_GUARD".into()),
             output_preview: None,
+            display: None,
+            job_id: None,
+            location: None,
+            mime_type: None,
         },
         ChatItem::AssistantMessage {
             seq: Some(4),
@@ -1260,7 +1225,11 @@ fn move_input_up_and_down_navigate_wrapped_rows_and_scroll_clamps() {
 }
 
 #[test]
-fn formats_large_repo_edit_write_patch_and_sandbox_outputs_cleanly() {
+fn builds_tool_display_diffs_and_unified_hunks() {
+    use crate::tool_display::{
+        DiffPreviewLine, build_lcs_edit_diff, build_unified_diff, build_write_file_diff,
+    };
+
     let long_body: String = (1..=20)
         .map(|i| format!("                line_{i}();"))
         .collect::<Vec<_>>()
@@ -1270,20 +1239,10 @@ fn formats_large_repo_edit_write_patch_and_sandbox_outputs_cleanly() {
         "                prefix();\n{}\n                added_call();\n                suffix();",
         long_body.replace("line_1();", "line_1_updated();")
     );
-    // Input JSON is > 512 chars with new_text/old_text before path alphabetically.
-    let raw_edit = serde_json::json!({
-        "new_text": new_text,
-        "old_text": old_text,
-        "path": "src/sandbox/mod.rs",
-    });
-    let formatted = format_tool_input_preview(Some("devacp-repo_repo_edit"), &raw_edit);
-    assert!(formatted.starts_with("path: src/sandbox/mod.rs (+2/-1)\n"), "{formatted}");
-    let parsed = parse_edit_preview("repo_edit", Some(&formatted), None).expect("parsed edit");
-    assert_eq!(parsed.target, "src/sandbox/mod.rs");
-    assert_eq!(parsed.stats.as_deref(), Some("(+2/-1)"));
-    // Common context lines and 16-space indentation are stripped.
+    let (stats, lines) = build_lcs_edit_diff(&old_text, &new_text, false);
+    assert_eq!(stats, "(+2/-1)");
     assert_eq!(
-        parsed.lines,
+        lines,
         vec![
             DiffPreviewLine::Removed("line_1();".into()),
             DiffPreviewLine::Added("line_1_updated();".into()),
@@ -1292,170 +1251,29 @@ fn formats_large_repo_edit_write_patch_and_sandbox_outputs_cleanly() {
         ]
     );
 
-    // repo_write_file and repo_apply_patch.
-    let write_raw = serde_json::json!({
-        "path": "notes.txt",
-        "content": "alpha\nbeta",
-    });
-    let write_fmt = format_tool_input_preview(Some("repo_write_file"), &write_raw);
-    assert!(write_fmt.starts_with("path: notes.txt (+2 lines, 10 bytes)\n+ alpha\n+ beta"));
-
-    let patch_raw = serde_json::json!({
-        "patch": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n",
-    });
-    let patch_fmt = format_tool_input_preview(Some("repo_apply_patch"), &patch_raw);
-    let parsed_patch = parse_edit_preview("repo_apply_patch", Some(&patch_fmt), None).unwrap();
-    assert_eq!(parsed_patch.target, "src/lib.rs");
-    assert_eq!(parsed_patch.stats.as_deref(), Some("(+1/-1)"));
-
-    // parse_sandbox_output extracts metadata and streams without argv clutter.
-    let sb = parse_sandbox_output(
-        "job_id=job-1-f957aff6 | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=10.4s | exit_code=0 | timed_out=false | truncated=false\n\n[stdout]\nrunning 292 tests\ntest result: ok.\n\n[stderr]\nwarning: unused\n",
-    )
-    .expect("sandbox output");
-    assert_eq!(sb.job_id.as_deref(), Some("job-1-f957aff6"));
-    assert_eq!(sb.exit_code.as_deref(), Some("0"));
-    assert_eq!(sb.elapsed.as_deref(), Some("10.4s"));
-    assert!(!sb.timed_out);
-    assert!(!sb.truncated);
-    assert_eq!(sb.stdout_lines, vec!["running 292 tests", "test result: ok."]);
-    assert_eq!(sb.stderr_lines, vec!["warning: unused"]);
-
-    // Generic JSON fallback summarizes unknown tools cleanly.
+    let (write_stats, write_lines) = build_write_file_diff("alpha\nbeta");
+    assert_eq!(write_stats, "(+2 lines, 10 bytes)");
     assert_eq!(
-        format_tool_arg_summary("custom_fetch", Some(r#"{"url":"https://example.com","depth":2}"#))
-            .as_deref(),
-        Some("url=https://example.com depth=2")
-    );
-}
-
-#[test]
-fn recovers_legacy_truncated_repo_edit_json_from_saved_sessions() {
-    // 1. Truncated mid-`new_text` without `path`; target recovered from output_preview.
-    let legacy_truncated = r#"{"new_text":"                    let live = if self.spawn_watcher(&container_name) {\n                        SandboxLiveState::Active\n                    } else {\n                        SandboxLiveState::Error\n                    };..."#;
-    let parsed = parse_edit_preview(
-        "repo_edit",
-        Some(legacy_truncated),
-        Some("Wrote: src/sandbox/mod.rs | checkpoint #2"),
-    )
-    .expect("legacy truncated edit");
-    assert_eq!(parsed.target, "src/sandbox/mod.rs");
-    assert_eq!(parsed.stats, None);
-    assert_eq!(
-        parsed.lines,
+        write_lines,
         vec![
-            DiffPreviewLine::Added("let live = if self.spawn_watcher(&container_name) {".into()),
-            DiffPreviewLine::Added("    SandboxLiveState::Active".into()),
-            DiffPreviewLine::Added("} else {".into()),
-            DiffPreviewLine::Added("    SandboxLiveState::Error".into()),
-            DiffPreviewLine::Added("};".into()),
-            DiffPreviewLine::Hunk("… (truncated in saved session)".into()),
+            DiffPreviewLine::Added("alpha".into()),
+            DiffPreviewLine::Added("beta".into()),
         ]
     );
 
-    // 2. Complete `new_text` containing escaped `"old_text":`, followed by truncated `old_text`.
-    let legacy_two_fields = r#"{"new_text":"    let tag = \"old_text\": 1;\n    updated();\n","old_text":"    let tag = \"old_text\": 1;\n    orig();..."#;
-    let parsed2 = parse_edit_preview(
-        "repo_edit",
-        Some(legacy_two_fields),
-        Some("Wrote: src/foo.rs | checkpoint #3"),
-    )
-    .expect("two-field legacy edit");
-    assert_eq!(parsed2.target, "src/foo.rs");
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n";
+    let (file_count, added, removed, diff_lines) = build_unified_diff(patch);
+    assert_eq!(file_count, 1);
+    assert_eq!(added, 1);
+    assert_eq!(removed, 1);
     assert_eq!(
-        parsed2.lines,
+        diff_lines,
         vec![
-            DiffPreviewLine::Removed("orig();".into()),
-            DiffPreviewLine::Added("updated();".into()),
-            DiffPreviewLine::Hunk("… (truncated in saved session)".into()),
+            DiffPreviewLine::Hunk("@@ -1,2 +1,2 @@".into()),
+            DiffPreviewLine::Removed("old".into()),
+            DiffPreviewLine::Added("new".into()),
+            DiffPreviewLine::Context("ctx".into()),
         ]
-    );
-}
-
-#[test]
-fn parses_repo_search_and_read_context_summaries_and_badges() {
-    assert_eq!(
-        format_tool_arg_summary(
-            "devacp-repo_repo_search",
-            Some(r#"{"query":"fn\\s+render_","is_regex":true,"case_sensitive":true,"path":"src/tui","glob":"*.rs"}"#)
-        )
-        .as_deref(),
-        Some(r"/fn\s+render_/ (src/tui *.rs case)")
-    );
-    assert_eq!(
-        format_tool_arg_summary(
-            "repo_search",
-            Some(r#"{"query":"SandboxLiveState","files_only":true}"#)
-        )
-        .as_deref(),
-        Some("\"SandboxLiveState\" (files)")
-    );
-
-    let search_out = "\
-Found 4 matches across 2 files:
-=== src/sandbox/mod.rs ===
-   37- #[derive(Debug)]
-   38: pub enum SandboxLiveState {
-   39-     Idle = 0,
-  146:     live_state.store(SandboxLiveState::Error);
-
-=== src/status_bar.rs ===
-  668:     SandboxLiveState::Error => {
-  669-         fg_style(...)
-
-... truncated at 4 matches (narrow with path or glob)
-";
-    let parsed = parse_repo_search_output(search_out).expect("parsed search");
-    assert_eq!(parsed.badge, "4+ hits · 2 files");
-    assert!(!parsed.no_hits);
-    assert_eq!(parsed.total_matches, 4);
-    assert_eq!(parsed.matches.len(), 3);
-    assert_eq!(parsed.matches[0].location, "src/sandbox/mod.rs:38");
-    assert_eq!(parsed.matches[0].text, "pub enum SandboxLiveState {");
-    assert_eq!(parsed.matches[2].location, "src/status_bar.rs:668");
-
-    let no_hits = parse_repo_search_output("No matches for 'missing_symbol'.").unwrap();
-    assert!(no_hits.no_hits);
-    assert_eq!(no_hits.badge, "no hits");
-    assert!(no_hits.matches.is_empty());
-
-    let files_only = parse_repo_search_output(
-        "Matching files (2 files, 5 matches):\n  src/a.rs (3)\n  src/b.rs (2)\n",
-    )
-    .unwrap();
-    assert_eq!(files_only.badge, "5 hits · 2 files");
-    assert_eq!(files_only.matches[0].location, "src/a.rs");
-    assert_eq!(files_only.matches[0].text, "(3)");
-
-    // repo_read_context badges for implicit range, explicit range, symbol, and empty file.
-    assert_eq!(
-        parse_read_context_badge(
-            Some("src/chat.rs"),
-            Some("src/chat.rs [lines 1-120 | total 1005 lines]:\n    1 | fn main()")
-        )
-        .as_deref(),
-        Some("L1-120 / 1005")
-    );
-    assert_eq!(
-        parse_read_context_badge(
-            Some("src/chat.rs:10-40"),
-            Some("src/chat.rs [lines 10-40 | total 1005 lines]:\n   10 | let x = 1;")
-        )
-        .as_deref(),
-        Some("31 lines / 1005")
-    );
-    assert_eq!(
-        parse_read_context_badge(
-            Some("src/chat.rs::render_input"),
-            Some("src/chat.rs [symbol render_input (function, lines 864-953) | total 1005 lines]:\n")
-        )
-        .as_deref(),
-        Some("L864-953 / 1005")
-    );
-    assert_eq!(
-        parse_read_context_badge(Some("empty.rs"), Some("empty.rs (empty file, 0 lines)"))
-            .as_deref(),
-        Some("empty")
     );
 }
 
@@ -1485,6 +1303,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("in_progress".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: None,
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
 
@@ -1496,6 +1317,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_input: None,
         raw_output: None,
         text_content: Some("raw content".into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     // Re-delivering completed for c1 must be ignored by deduplication.
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
@@ -1506,6 +1330,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_input: None,
         raw_output: None,
         text_content: Some("raw content".into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
 
     // 2nd repeat: MCP soft warning banner still increments TUI observation (count=2).
@@ -1518,6 +1345,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         raw_output: Some(Value::String(format!(
             "{LOOP_WARN_PREFIX} identical call #2\n\nraw content"
         ))),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
 
@@ -1530,6 +1360,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             status: Some("completed".into()),
             raw_input: Some(serde_json::json!({"job_id": "job-1"})),
             raw_output: Some(Value::String("job_id=job-1 | status=running".into())),
+            locations: vec![],
+            diff_content: None,
+            mime_types: vec![],
         });
     }
     assert!(app.loop_warning.is_none());
@@ -1545,6 +1378,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             raw_output: Some(Value::String(format!(
                 "{LOOP_ERROR_PREFIX} called {idx} times"
             ))),
+            locations: vec![],
+            diff_content: None,
+            mime_types: vec![],
         });
     }
     let warn = app.loop_warning.as_deref().expect("loop warning expected");
@@ -1558,6 +1394,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: Some(Value::String("Wrote: src/main.rs".into())),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
 
@@ -1569,6 +1408,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         status: Some("completed".into()),
         raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
         raw_output: Some(Value::String("raw content".into())),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     assert!(app.loop_warning.is_none());
 
@@ -1585,6 +1427,9 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
             } else {
                 format!("{LOOP_ERROR_PREFIX} called {idx} times")
             })),
+            locations: vec![],
+            diff_content: None,
+            mime_types: vec![],
         });
     }
     assert!(app.loop_warning.is_some());
@@ -1852,51 +1697,7 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
     assert_eq!(display_tool_title("MCP Tool"), "MCP Tool");
     assert_eq!(display_tool_title("MCP Tool: "), "MCP Tool:");
 
-    // Predicates and formatters work identically for "MCP Tool ..." titles.
-    assert!(tool_calls::is_edit_mcp_tool("MCP Tool repo_edit"));
-    assert!(is_compact_readonly_mcp_tool("MCP Tool repo_search"));
-    assert!(is_compact_readonly_mcp_tool("MCP Tool repo_read_context"));
-    assert!(is_sandbox_exec_title("MCP Tool sandbox_exec"));
-    assert!(is_sandbox_job_status_title("MCP Tool sandbox_job_status"));
-    assert!(!is_sandbox_exec_title("cargo test sandbox_exec"));
-    assert!(!is_compact_readonly_mcp_tool("rg repo_search"));
-
-    let raw_edit = serde_json::json!({
-        "path": "src/lib.rs",
-        "old_text": "let a = 1;",
-        "new_text": "let a = 2;",
-    });
-    let formatted_edit = format_tool_input_preview(Some("MCP Tool repo_edit"), &raw_edit);
-    assert!(formatted_edit.starts_with("path: src/lib.rs (+1/-1)\n"), "{formatted_edit}");
-    let parsed_edit =
-        parse_edit_preview("MCP Tool repo_edit", Some(&formatted_edit), None).expect("formatted edit");
-    assert_eq!(parsed_edit.target, "src/lib.rs");
-
-    // Raw JSON stored in saved sessions is also recovered cleanly for "MCP Tool repo_edit".
-    let raw_edit_str = raw_edit.to_string();
-    let parsed_raw =
-        parse_edit_preview("MCP Tool repo_edit", Some(&raw_edit_str), None).expect("raw json edit");
-    assert_eq!(parsed_raw.target, "src/lib.rs");
-    assert_eq!(parsed_raw.stats.as_deref(), Some("(+1/-1)"));
-
-    assert_eq!(
-        format_tool_arg_summary(
-            "MCP Tool sandbox_exec",
-            Some(r#"{"argv":["cargo","test"],"cwd":"crates/foo"}"#)
-        )
-        .as_deref(),
-        Some("cargo test (crates/foo)")
-    );
-    assert_eq!(
-        format_tool_arg_summary(
-            "MCP Tool repo_search",
-            Some(r#"{"query":"needle","path":"src"}"#)
-        )
-        .as_deref(),
-        Some("\"needle\" (src)")
-    );
-
-    // Loop guard recognizes "MCP Tool ..." calls by normalized tool name even without `kind`.
+    // Descriptive ToolCallUpdate title must not overwrite an already-canonical devacp-repo title.
     let mut app = AppState::new_standalone(
         None,
         None,
@@ -1907,30 +1708,6 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         crate::status_bar::StatusBarConfig::default(),
     );
     app.start_turn();
-    for i in 1..=5 {
-        app.apply_session_update(SessionUpdate::ToolCall {
-            tool_call_id: format!("mcp-ro-{i}"),
-            title: "MCP Tool repo_read_context".into(),
-            kind: Some("other".into()),
-            status: Some("completed".into()),
-            raw_input: Some(serde_json::json!({"path": "src/lib.rs"})),
-            raw_output: Some(Value::String("line 1".into())),
-        });
-    }
-    let warn = app.loop_warning.as_deref().expect("loop warning expected");
-    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
-
-    app.apply_session_update(SessionUpdate::ToolCall {
-        tool_call_id: "mcp-edit-1".into(),
-        title: "MCP Tool repo_edit".into(),
-        kind: Some("other".into()),
-        status: Some("completed".into()),
-        raw_input: Some(raw_edit),
-        raw_output: Some(Value::String("Wrote: src/lib.rs".into())),
-    });
-    assert!(app.loop_warning.is_none());
-
-    // Descriptive ToolCallUpdate title must not overwrite an already-canonical devacp-repo title.
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "keep-canonical".into(),
         title: "repo_edit".into(),
@@ -1942,6 +1719,9 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
             "new_text": "b",
         })),
         raw_output: None,
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     app.apply_session_update(SessionUpdate::ToolCallUpdate {
         tool_call_id: "keep-canonical".into(),
@@ -1951,6 +1731,9 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         raw_input: None,
         raw_output: None,
         text_content: Some("Wrote: src/lib.rs".into()),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
     });
     match app.items.last() {
         Some(ChatItem::ToolCallBlock { title, status, .. }) => {
@@ -1962,226 +1745,159 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
 }
 
 #[test]
-fn parses_repo_git_tool_arg_summaries_and_structured_outputs() {
-    use crate::loop_guard::LOOP_WARN_PREFIX;
+fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
+    use crate::acp::protocol::{AcpDiffContent, SessionUpdate, ToolCallLocation};
+    use crate::tool_display::{
+        McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args,
+        fingerprint_output_prefix,
+    };
 
-    assert_eq!(
-        format_tool_arg_summary(
-            "repo_git_diff",
-            Some(r#"{"staged":true,"repo":"linux","base":"HEAD~1","path":"kernel/fork.c"}"#)
-        )
-        .as_deref(),
-        Some("--staged repo:linux HEAD~1 kernel/fork.c")
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
     );
-    assert_eq!(
-        format_tool_arg_summary("repo_git_diff", Some("{}")),
-        None
-    );
+    app.start_turn();
 
-    assert_eq!(
-        format_tool_arg_summary(
-            "repo_git_show",
-            Some(r#"{"rev":"abc1234","path":"src/main.rs","patch":false}"#)
-        )
-        .as_deref(),
-        Some("abc1234 src/main.rs --no-patch")
-    );
-    assert_eq!(
-        format_tool_arg_summary(
-            "repo_git_log",
-            Some(r#"{"path":"src/tui","grep":"theme","limit":5,"stat":true}"#)
-        )
-        .as_deref(),
-        Some("src/tui grep=\"theme\" -n5 --stat")
-    );
+    let make_display = |tool: &str, summary: &str| ToolDisplay {
+        tool: tool.into(),
+        summary: Some(summary.into()),
+        stats: None,
+        badge: None,
+        body: ToolDisplayBody::None,
+    };
 
-    // 1. repo_git_status: clean and dirty with loop warning prefix and diff stat tail.
-    let clean_status = parse_repo_git_status_output(
-        "Branch: main...origin/main\nStaged (0):\n  (none)\nUnstaged (0):\n  (none)\nUntracked (0):\n  (none)\n",
-    )
-    .expect("clean status");
-    assert_eq!(clean_status.branch, "main...origin/main");
-    assert_eq!(clean_status.staged_count, 0);
-    assert_eq!(clean_status.unstaged_count, 0);
-    assert_eq!(clean_status.untracked_count, 0);
+    // Order A: `McpToolEvent` arrives BEFORE ACP `ToolCall` (arbitrary unrelated title!).
+    let args_a = serde_json::json!({ "path": "src/a.rs" });
+    let out_a = "src/a.rs [lines 1-10 | total 10 lines]:\n1 | fn a() {}";
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: None,
+        args_hash: fingerprint_json_args(&args_a),
+        output_hash: Some(fingerprint_output_prefix(out_a)),
+        job_id: None,
+        is_job_status_poll: false,
+        display: make_display("repo_read_context", "src/a.rs"),
+    });
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-a".into(),
+        title: "Inspecting source file".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(args_a),
+        raw_output: Some(Value::String(out_a.into())),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
+    });
+    assert!(matches!(
+        &app.items[0],
+        ChatItem::ToolCallBlock {
+            id,
+            display: Some(d),
+            ..
+        } if id == "tc-a" && d.tool == "repo_read_context" && d.summary.as_deref() == Some("src/a.rs")
+    ));
 
-    let dirty_status = parse_repo_git_status_output(&format!(
-        "{LOOP_WARN_PREFIX} identical call #2\n\nBranch: mcp-formating\nStaged (1):\n  A  src/new.rs\nUnstaged (1):\n  M  src/lib.rs\nUntracked (2):\n  notes.txt\n  scratch.log\n\nUnstaged diff stat:\n src/lib.rs | 4 ++--\n"
-    ))
-    .expect("dirty status");
-    assert_eq!(dirty_status.branch, "mcp-formating");
-    assert_eq!(dirty_status.staged, vec![("A".into(), "src/new.rs".into())]);
-    assert_eq!(dirty_status.unstaged, vec![("M".into(), "src/lib.rs".into())]);
-    assert_eq!(
-        dirty_status.untracked,
-        vec!["notes.txt".to_string(), "scratch.log".to_string()]
-    );
+    // Order B: ACP `ToolCall` arrives BEFORE `McpToolEvent` (arbitrary title too).
+    let args_b = serde_json::json!({ "query": "needle" });
+    let out_b = "Found 1 match across 1 file";
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-b".into(),
+        title: "Looking around repo".into(),
+        kind: Some("other".into()),
+        status: Some("completed".into()),
+        raw_input: Some(args_b.clone()),
+        raw_output: Some(Value::String(out_b.into())),
+        locations: vec![],
+        diff_content: None,
+        mime_types: vec![],
+    });
+    assert!(matches!(
+        &app.items[1],
+        ChatItem::ToolCallBlock { id, display: None, .. } if id == "tc-b"
+    ));
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: None,
+        args_hash: fingerprint_json_args(&args_b),
+        output_hash: Some(fingerprint_output_prefix(out_b)),
+        job_id: None,
+        is_job_status_poll: false,
+        display: make_display("repo_search", "\"needle\""),
+    });
+    assert!(matches!(
+        &app.items[1],
+        ChatItem::ToolCallBlock {
+            id,
+            display: Some(d),
+            ..
+        } if id == "tc-b" && d.tool == "repo_search" && d.summary.as_deref() == Some("\"needle\"")
+    ));
 
-    // 2. repo_git_log: empty and commits with --stat lines interleaved.
-    let empty_log = parse_repo_git_log_output("(no commits found)").expect("empty log");
-    assert!(empty_log.no_commits);
-    assert!(empty_log.commits.is_empty());
+    // Loop guard sees `display.tool` ("repo_read_context") even with arbitrary ACP titles.
+    let loop_args = serde_json::json!({ "path": "src/loop.rs" });
+    let loop_out = "same body";
+    for i in 1..=5 {
+        app.record_mcp_tool_event(McpToolEvent {
+            status_override: None,
+            args_hash: fingerprint_json_args(&loop_args),
+            output_hash: Some(fingerprint_output_prefix(loop_out)),
+            job_id: None,
+            is_job_status_poll: false,
+            display: make_display("repo_read_context", "src/loop.rs"),
+        });
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: format!("arb-{i}"),
+            title: "Viewing file".into(),
+            kind: Some("other".into()),
+            status: Some("completed".into()),
+            raw_input: Some(loop_args.clone()),
+            raw_output: Some(Value::String(loop_out.into())),
+            locations: vec![],
+            diff_content: None,
+            mime_types: vec![],
+        });
+    }
+    let warn = app.loop_warning.as_deref().expect("loop warning expected");
+    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
 
-    let parsed_log = parse_repo_git_log_output(
-        "9bd31b1 2026-12-15 Alexey Gladkov | acp, mcp, tui: unify MCP tool name resolution\n src/acp/protocol.rs | 28 +++++++-\n 8 files changed, 544 insertions(+), 79 deletions(-)\n\n182819a 2026-12-15 Alexey Gladkov | mcp: add approval-gated repo_git_commit tool\n",
-    )
-    .expect("parsed log");
-    assert!(!parsed_log.no_commits);
-    assert_eq!(parsed_log.commits.len(), 2);
-    assert_eq!(parsed_log.commits[0].hash, "9bd31b1");
-    assert_eq!(parsed_log.commits[0].date, "2026-12-15");
-    assert_eq!(
-        parsed_log.commits[0].subject,
-        "acp, mcp, tui: unify MCP tool name resolution"
-    );
-
-    // 3. repo_git_diff: empty and multi-file unified diff.
-    let no_diff = parse_repo_git_diff_output("(no diff)").expect("no diff");
-    assert!(no_diff.no_diff);
-
-    let multi_diff = parse_repo_git_diff_output(
-        "diff --git a/src/a.rs b/src/a.rs\nindex 111..222 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-old_a();\n+new_a();\n ctx();\ndiff --git a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed_b();\n... (diff truncated at 300 lines)\n",
-    )
-    .expect("multi diff");
-    assert!(!multi_diff.no_diff);
-    assert_eq!(multi_diff.file_count, 2);
-    assert_eq!(multi_diff.added, 1);
-    assert_eq!(multi_diff.removed, 2);
-    assert_eq!(
-        multi_diff.lines,
-        vec![
-            DiffPreviewLine::Hunk("── src/a.rs ──".into()),
-            DiffPreviewLine::Hunk("@@ -1,2 +1,2 @@".into()),
-            DiffPreviewLine::Removed("old_a();".into()),
-            DiffPreviewLine::Added("new_a();".into()),
-            DiffPreviewLine::Context("ctx();".into()),
-            DiffPreviewLine::Hunk("── src/b.rs ──".into()),
-            DiffPreviewLine::Hunk("@@ -1 +0,0 @@".into()),
-            DiffPreviewLine::Removed("removed_b();".into()),
-            DiffPreviewLine::Hunk("… (diff truncated at 300 lines)".into()),
-        ]
-    );
-
-    // 4. repo_git_show / repo_git_commit formats.
-    let empty_show = parse_repo_git_commit_output("(empty commit output)").expect("empty show");
-    assert!(empty_show.empty);
-
-    let show_full = parse_repo_git_commit_output(
-        "commit 9bd31b1bfbe2b7ba7b966b05b068a838004bf8c0\nAuthor: Alexey Gladkov <legion@kernel.org>\nDate:   Tue Dec 15 19:52:38 2026 +0000\n\n    acp, mcp, tui: unify MCP tool name resolution\n\n src/acp/protocol.rs | 28 +++++++-\n 2 files changed, 10 insertions(+), 3 deletions(-)\n\ndiff --git a/src/acp/protocol.rs b/src/acp/protocol.rs\n--- a/src/acp/protocol.rs\n+++ b/src/acp/protocol.rs\n@@ -1 +1 @@\n-old();\n+new();\n",
-    )
-    .expect("show full");
-    assert_eq!(show_full.short_hash.as_deref(), Some("9bd31b1"));
-    assert_eq!(
-        show_full.subject.as_deref(),
-        Some("acp, mcp, tui: unify MCP tool name resolution")
-    );
-    assert_eq!(show_full.files_changed, Some(2));
-    assert_eq!(show_full.insertions, Some(10));
-    assert_eq!(show_full.deletions, Some(3));
-    assert_eq!(show_full.stat_files.len(), 1);
-    assert_eq!(show_full.diff_lines.len(), 3);
-
-    let commit_stat_only = parse_repo_git_commit_output(
-        "commit 182819af050ebfb82ed35fc8e861daddc1abaf14\nAuthor: Alexey Gladkov <legion@kernel.org>\nDate:   Tue Dec 15 18:23:00 2026 +0100\n\n    mcp: add approval-gated repo_git_commit tool\n\n src/mcp/tools/git.rs | 12 +++++++++---\n 1 file changed, 9 insertions(+), 3 deletions(-)\n",
-    )
-    .expect("commit stat only");
-    assert_eq!(commit_stat_only.short_hash.as_deref(), Some("182819a"));
-    assert_eq!(commit_stat_only.files_changed, Some(1));
-    assert_eq!(commit_stat_only.insertions, Some(9));
-    assert_eq!(commit_stat_only.deletions, Some(3));
-    assert!(commit_stat_only.diff_lines.is_empty());
-
-    let commit_bracket = parse_repo_git_commit_output(
-        "[mcp-formating (root-commit) deadbee] initial commit\n 1 file changed, 5 insertions(+)\n",
-    )
-    .expect("bracket commit");
-    assert_eq!(commit_bracket.short_hash.as_deref(), Some("deadbee"));
-    assert_eq!(commit_bracket.subject.as_deref(), Some("initial commit"));
-    assert_eq!(commit_bracket.files_changed, Some(1));
-    assert_eq!(commit_bracket.insertions, Some(5));
-    assert_eq!(commit_bracket.deletions, None);
-}
-
-#[test]
-fn parses_agy_mcp_schema_and_file_read_tool_calls() {
-    let schema_out = "Showing lines 1-1 of 1\n1: {\"name\":\"repo_git_log\",\"description\":\"Show recent git commit history\",\"parameters\":{\"type\":\"object\"}}\n(no newline at end of file)";
-    assert_eq!(
-        parse_agent_file_read(
-            "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json",
-            Some("read"),
-            Some(r#"{"Path":"/home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"}"#),
-            Some(schema_out),
-        ),
-        Some(ParsedAgentFileRead::McpSchema {
-            server: Some("devacp-repo".into()),
-            tool: "repo_git_log".into(),
-        })
-    );
-
-    // Same MCP schema call while still in_progress (no input_preview / output_preview yet).
-    assert_eq!(
-        parse_agent_file_read(
-            "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json",
-            Some("read"),
-            None,
-            None,
-        ),
-        Some(ParsedAgentFileRead::McpSchema {
-            server: Some("devacp-repo".into()),
-            tool: "repo_git_log".into(),
-        })
-    );
-
-    // Normal agy file read with StartLine/EndLine and line-range badge.
-    assert_eq!(
-        parse_agent_file_read(
-            "File /srv/devacp/src/main.rs",
-            Some("read"),
-            Some(r#"{"Path":"/srv/devacp/src/main.rs","StartLine":10,"EndLine":50}"#),
-            Some("Showing lines 10-50 of 200\n10: fn main() {}"),
-        ),
-        Some(ParsedAgentFileRead::FileRead {
-            summary: "/srv/devacp/src/main.rs:10-50".into(),
-            badge: Some("41 lines / 200".into()),
-        })
-    );
-
-    // Single-line file read uses compact "1 line" badge.
-    assert_eq!(
-        parse_agent_file_read(
-            "File notes.txt",
-            Some("read"),
-            Some(r#"{"Path":"notes.txt"}"#),
-            Some("Showing lines 1-1 of 1\n1: hello"),
-        ),
-        Some(ParsedAgentFileRead::FileRead {
-            summary: "notes.txt".into(),
-            badge: Some("1 line".into()),
-        })
-    );
-
-    // Non-read kinds must not match.
-    assert_eq!(
-        parse_agent_file_read(
-            "File src/main.rs",
-            Some("edit"),
-            Some(r#"{"Path":"src/main.rs"}"#),
-            None,
-        ),
-        None
-    );
-
-    // Unrelated repo JSON file is formatted as FileRead, NOT McpSchema.
-    assert_eq!(
-        parse_agent_file_read(
-            "File src/data.json",
-            Some("read"),
-            Some(r#"{"Path":"src/data.json"}"#),
-            Some("Showing lines 1-1 of 1\n1: {\"ok\":true}"),
-        ),
-        Some(ParsedAgentFileRead::FileRead {
-            summary: "src/data.json".into(),
-            badge: Some("1 line".into()),
-        })
-    );
+    // Standard ACP `content[type=diff]`, `locations`, and `mime_types` populate ToolCallBlock.
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "tc-acp-diff".into(),
+        title: "WriteFile".into(),
+        kind: Some("edit".into()),
+        status: Some("completed".into()),
+        raw_input: Some(serde_json::json!({ "path": "src/new.rs" })),
+        raw_output: None,
+        locations: vec![ToolCallLocation {
+            path: "src/new.rs".into(),
+            line: Some(12),
+        }],
+        diff_content: Some(AcpDiffContent {
+            path: "src/new.rs".into(),
+            old_text: Some("let x = 1;\n".into()),
+            new_text: "let x = 2;\n".into(),
+        }),
+        mime_types: vec!["text/x-rust".into()],
+    });
+    match app.items.last() {
+        Some(ChatItem::ToolCallBlock {
+            id,
+            display: Some(disp),
+            location,
+            mime_type,
+            ..
+        }) => {
+            assert_eq!(id, "tc-acp-diff");
+            assert_eq!(location.as_deref(), Some("src/new.rs:12"));
+            assert_eq!(mime_type.as_deref(), Some("text/x-rust"));
+            assert_eq!(disp.summary.as_deref(), Some("src/new.rs"));
+            assert_eq!(disp.stats.as_deref(), Some("(+1/-1)"));
+            assert!(matches!(disp.body, ToolDisplayBody::Diff { .. }));
+        }
+        other => panic!("expected ToolCallBlock with ACP diff, got {other:?}"),
+    }
 }

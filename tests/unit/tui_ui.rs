@@ -926,6 +926,10 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         status: "completed".into(),
         input_preview: Some("q=alpha".into()),
         output_preview: Some("1 hit".into()),
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
     });
     app.selected_message_key = Some(4);
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -1642,11 +1646,28 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
     app.items.push(ChatItem::ToolCallBlock {
         seq: Some(1),
         id: "exec-1".into(),
-        title: "devacp-repo_sandbox_exec".into(),
+        title: "Running build".into(),
         kind: Some("other".into()),
         status: "in_progress".into(),
         input_preview: Some("{\"argv\":[\"make\"]}".into()),
-        output_preview: Some("job_id=job-1-aaaa | status=running | elapsed=45ms".into()),
+        output_preview: None,
+        display: Some(Box::new(ToolDisplay {
+            tool: "sandbox_exec".into(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command: "make".into(),
+                elapsed: Some("45ms".into()),
+                stdout_lines: vec![],
+                stderr_lines: vec![],
+                footer: vec![ToolDisplaySpan::new("status=running", DisplayTone::Muted)],
+                error: None,
+            },
+        })),
+        job_id: Some("job-1-aaaa".into()),
+        location: None,
+        mime_type: None,
     });
 
     // Terminal width = 80 -> transcript content width = 80 - 3 = 77 columns,
@@ -1660,7 +1681,7 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
         .find(|&y| row_text(buf, y).contains("sandbox_exec"))
         .expect("missing sandbox_exec header row");
     let header_line = row_text(buf, header_y);
-    assert!(!header_line.contains("devacp-repo_"), "got: {header_line}");
+    assert!(!header_line.contains("Running build"), "got: {header_line}");
     assert!(!header_line.contains("[other]"), "got: {header_line}");
     assert!(header_line.contains("(in_progress)"), "got: {header_line}");
     assert!(header_line.trim_end().ends_with("45ms"), "got: {header_line}");
@@ -1679,11 +1700,18 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
     app.items.push(ChatItem::ToolCallBlock {
         seq: Some(1),
         id: "rc-1".into(),
-        title: "devacp-repo_repo_read_context".into(),
+        title: "Custom agent title".into(),
         kind: Some("other".into()),
         status: "completed".into(),
         input_preview: Some(r#"{"path":"src/main.rs","start_line":10,"end_line":40}"#.into()),
         output_preview: Some("line 10: fn main()\nline 11: let x = 1;".into()),
+        display: Some(Box::new(ToolDisplay {
+            badge: Some(ToolBadge::new("31 lines / 100", DisplayTone::Muted)),
+            ..ToolDisplay::with_summary("repo_read_context", Some("src/main.rs:10-40".into()))
+        })),
+        job_id: None,
+        location: None,
+        mime_type: None,
     });
 
     let backend = TestBackend::new(90, 22);
@@ -1694,7 +1722,8 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(full.contains("repo_read_context src/main.rs:10-40"), "got:\n{full}");
-    assert!(!full.contains("devacp-repo_"), "got:\n{full}");
+    assert!(full.contains("31 lines / 100"), "got:\n{full}");
+    assert!(!full.contains("Custom agent title"), "got:\n{full}");
     assert!(!full.contains("in: "), "got:\n{full}");
     assert!(!full.contains("out: "), "got:\n{full}");
 
@@ -2017,8 +2046,43 @@ fn file_popup_anchors_above_multiline_input_divider() {
     assert!(row_text(buf, 14).contains("inspect @app"));
 }
 
+use crate::tool_display::{
+    ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan, build_git_stat_row,
+    build_lcs_edit_diff, build_unified_diff,
+};
+
+#[derive(Default)]
+struct TestToolSpec<'a> {
+    seq: i64,
+    id: &'a str,
+    title: &'a str,
+    kind: Option<&'a str>,
+    status: &'a str,
+    input: Option<&'a str>,
+    output: Option<&'a str>,
+    display: Option<ToolDisplay>,
+    location: Option<&'a str>,
+    mime_type: Option<&'a str>,
+}
+
+fn make_tool_block(spec: TestToolSpec<'_>) -> ChatItem {
+    ChatItem::ToolCallBlock {
+        seq: Some(spec.seq),
+        id: spec.id.into(),
+        title: spec.title.into(),
+        kind: spec.kind.map(str::to_string),
+        status: spec.status.into(),
+        input_preview: spec.input.map(str::to_string),
+        output_preview: spec.output.map(str::to_string),
+        display: spec.display.map(Box::new),
+        job_id: None,
+        location: spec.location.map(str::to_string),
+        mime_type: spec.mime_type.map(str::to_string),
+    }
+}
+
 #[test]
-fn renders_repo_edit_diff_preview_with_configurable_line_cap_and_zero_unlimited() {
+fn renders_tool_display_diff_with_configurable_line_cap_and_zero_unlimited() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
     let old_lines: String = (1..=10)
@@ -2029,23 +2093,27 @@ fn renders_repo_edit_diff_preview_with_configurable_line_cap_and_zero_unlimited(
         .map(|i| format!("    new_stmt_{i}();"))
         .collect::<Vec<_>>()
         .join("\n");
-    let formatted_in = crate::tui::app::format_tool_input_preview(
-        Some("repo_edit"),
-        &serde_json::json!({
-            "path": "src/sandbox/mod.rs",
-            "old_text": old_lines,
-            "new_text": new_lines,
+    let (stats, diff_lines) = build_lcs_edit_diff(&old_lines, &new_lines, false);
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "edit-1",
+        title: "Editing sandbox/mod.rs",
+        kind: Some("edit"),
+        status: "completed",
+        output: Some("Wrote: src/sandbox/mod.rs | checkpoint #2"),
+        display: Some(ToolDisplay {
+            tool: "repo_edit".into(),
+            summary: Some("src/sandbox/mod.rs".into()),
+            stats: Some(stats),
+            badge: None,
+            body: ToolDisplayBody::Diff {
+                header_row: None,
+                lines: diff_lines,
+                footer: Some("checkpoint #2".into()),
+            },
         }),
-    );
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "edit-1".into(),
-        title: "devacp-repo_repo_edit".into(),
-        kind: Some("edit".into()),
-        status: "completed".into(),
-        input_preview: Some(formatted_in),
-        output_preview: Some("Wrote: src/sandbox/mod.rs | checkpoint #2".into()),
-    });
+        ..Default::default()
+    }));
 
     // Default cap (8 lines) shows header, 8 diff lines, "+12 more lines", and compact footer.
     let backend = TestBackend::new(90, 28);
@@ -2075,24 +2143,36 @@ fn renders_repo_edit_diff_preview_with_configurable_line_cap_and_zero_unlimited(
 }
 
 #[test]
-fn renders_sandbox_exec_output_tail_and_metadata_footer_below_output() {
+fn renders_tool_display_command_output_tail_and_footer_below_output() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    let stdout = (1..=8)
-        .map(|i| format!("stdout line {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "exec-1".into(),
-        title: "devacp-repo_sandbox_exec".into(),
-        kind: Some("other".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"argv":["cargo","test"]}"#.into()),
-        output_preview: Some(format!(
-            "job_id=job-1-f957aff6 | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=10.4s | exit_code=0 | timed_out=false | truncated=false\n\n[stdout]\n{stdout}"
-        )),
-    });
+    let stdout_lines: Vec<String> = (1..=8).map(|i| format!("stdout line {i}")).collect();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "exec-1",
+        title: "Cargo test",
+        kind: Some("other"),
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "sandbox_exec".into(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command: "cargo test".into(),
+                elapsed: Some("10.4s".into()),
+                stdout_lines,
+                stderr_lines: vec![],
+                footer: vec![
+                    ToolDisplaySpan::new("exit=0", DisplayTone::Muted),
+                    ToolDisplaySpan::new("10.4s", DisplayTone::Muted),
+                    ToolDisplaySpan::new("job-1-f957aff6", DisplayTone::Muted),
+                ],
+                error: None,
+            },
+        }),
+        ..Default::default()
+    }));
 
     let backend = TestBackend::new(90, 18);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -2101,15 +2181,13 @@ fn renders_sandbox_exec_output_tail_and_metadata_footer_below_output() {
     let rows: Vec<String> = (0..15).map(|y| row_text(buf, y)).collect();
     let full = rows.join("\n");
 
-    assert!(full.contains("sandbox_exec (completed)"), "{full}");
+    assert!(full.contains("sandbox_exec"), "{full}");
+    assert!(!full.contains("(completed)"), "{full}");
     assert!(full.contains("$ cargo test"), "{full}");
     assert!(full.contains("… (3 earlier lines hidden)"), "{full}");
     assert!(full.contains("stdout line 4"), "{full}");
     assert!(full.contains("stdout line 8"), "{full}");
     assert!(!full.contains("stdout line 1"), "{full}");
-    assert!(!full.contains("argv:"), "{full}");
-    assert!(!full.contains("timed_out"), "{full}");
-    assert!(!full.contains("truncated"), "{full}");
 
     let last_out_y = rows
         .iter()
@@ -2123,106 +2201,67 @@ fn renders_sandbox_exec_output_tail_and_metadata_footer_below_output() {
 }
 
 #[test]
-fn renders_legacy_truncated_repo_edit_from_saved_session_cleanly() {
-    use crate::tui::app::ChatFocus;
-
-    let (_tmp, mut app) = make_test_app();
-    app.items.clear();
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "legacy-edit".into(),
-        title: "repo_edit".into(),
-        kind: Some("edit".into()),
-        status: "completed".into(),
-        input_preview: Some(
-            r#"{"new_text":"                    let live = if self.spawn_watcher(&container_name) {\n                        SandboxLiveState::Active\n                    } else {\n                        SandboxLiveState::Error\n                    };..."#
-                .into(),
-        ),
-        output_preview: Some("Wrote: src/sandbox/mod.rs | checkpoint #2".into()),
-    });
-
-    let backend = TestBackend::new(90, 14);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| render(f, &mut app)).unwrap();
-    let full: String = (0..11)
-        .map(|y| row_text(terminal.backend().buffer(), y))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(full.contains("repo_edit src/sandbox/mod.rs"), "{full}");
-    assert!(full.contains("+ let live = if self.spawn_watcher(&container_name) {"), "{full}");
-    assert!(full.contains("… (truncated in saved session)"), "{full}");
-    assert!(full.contains("checkpoint #2"), "{full}");
-    assert!(!full.contains("{\"new_text\":"), "{full}");
-
-    // DetailViewer on Enter also renders decoded text instead of raw JSON.
-    app.chat_focus = ChatFocus::Transcript;
-    app.selected_message_key = Some(1);
-    assert!(app.open_selected_item_viewer());
-    terminal.draw(|f| render(f, &mut app)).unwrap();
-    let modal_text: String = (0..14)
-        .map(|y| row_text(terminal.backend().buffer(), y))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(modal_text.contains("+ let live = if self.spawn_watcher"), "{modal_text}");
-    assert!(!modal_text.contains("{\"new_text\":"), "{modal_text}");
-}
-
-#[test]
-fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
+fn renders_tool_display_lines_search_cap_and_git_tools() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
 
-    let mut search_out = String::from("Found 8 matches across 2 files:\n=== src/a.rs ===\n");
-    for i in 1..=8 {
-        search_out.push_str(&format!("  {:>3}- context before {i}\n", i * 10 - 1));
-        search_out.push_str(&format!("  {:>3}: let hit_{i} = true;\n", i * 10));
-        search_out.push_str(&format!("  {:>3}- context after {i}\n", i * 10 + 1));
-    }
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "srch-1".into(),
-        title: "devacp-repo_repo_search".into(),
-        kind: Some("search".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"query":"hit_","path":"src"}"#.into()),
-        output_preview: Some(search_out),
-    });
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(2),
-        id: "srch-0".into(),
-        title: "repo_search".into(),
-        kind: Some("search".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"query":"nope"}"#.into()),
-        output_preview: Some("No matches for 'nope'.".into()),
-    });
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(3),
-        id: "read-1".into(),
-        title: "devacp-repo_repo_read_context".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"path":"src/chat.rs","symbol":"render_input"}"#.into()),
-        output_preview: Some(
-            "src/chat.rs [symbol render_input (function, lines 864-953) | total 1005 lines]:\n  864 | fn render_input()".into(),
-        ),
-    });
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(4),
-        id: "read-err".into(),
-        title: "repo_read_context".into(),
-        kind: Some("read".into()),
-        status: "failed".into(),
-        input_preview: Some(r#"{"path":"src/missing.rs"}"#.into()),
-        output_preview: Some("File does not exist: src/missing.rs".into()),
-    });
+    // 1. repo_search with 8 matches + no-hits 1-liner + failed read_context
+    let search_rows: Vec<Vec<ToolDisplaySpan>> = (1..=8)
+        .map(|i| {
+            vec![
+                ToolDisplaySpan::new(format!("src/a.rs:{}: ", i * 10), DisplayTone::Accent),
+                ToolDisplaySpan::new(format!("let hit_{i} = true;"), DisplayTone::Text),
+            ]
+        })
+        .collect();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "srch-1",
+        title: "Arbitrary Search Title",
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "repo_search".into(),
+            summary: Some("\"hit_\" (src)".into()),
+            stats: None,
+            badge: Some(ToolBadge::new("8 hits · 2 files", DisplayTone::Muted)),
+            body: ToolDisplayBody::Lines {
+                rows: search_rows,
+                total: 8,
+                unit: "matches".into(),
+                use_search_cap: true,
+            },
+        }),
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "srch-0",
+        title: "Search",
+        status: "completed",
+        display: Some(ToolDisplay {
+            badge: Some(ToolBadge::new("no hits", DisplayTone::Warning)),
+            ..ToolDisplay::with_summary("repo_search", Some("\"nope\"".into()))
+        }),
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 3,
+        id: "read-err",
+        title: "Read",
+        kind: Some("read"),
+        status: "failed",
+        output: Some("File does not exist: src/missing.rs"),
+        display: Some(ToolDisplay::with_summary(
+            "repo_read_context",
+            Some("src/missing.rs".into()),
+        )),
+        ..Default::default()
+    }));
 
-    // Default cap (search_preview_lines = 6): shows 6 match rows, skips context lines,
-    // shows "+2 more matches", no-hits 1-liner, and read_context right badge + error.
-    let backend = TestBackend::new(90, 22);
+    let backend = TestBackend::new(100, 38);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let capped: String = (0..19)
+    let capped: String = (0..34)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
@@ -2231,14 +2270,8 @@ fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
     assert!(capped.contains("src/a.rs:10: let hit_1 = true;"), "{capped}");
     assert!(capped.contains("src/a.rs:60: let hit_6 = true;"), "{capped}");
     assert!(!capped.contains("hit_7"), "{capped}");
-    assert!(!capped.contains("context before"), "{capped}");
     assert!(capped.contains("… (+2 more matches)"), "{capped}");
     assert!(capped.contains("repo_search \"nope\"") && capped.contains("no hits"), "{capped}");
-    assert!(
-        capped.contains("repo_read_context src/chat.rs::render_input")
-            && capped.contains("L864-953 / 1005"),
-        "{capped}"
-    );
     assert!(
         capped.contains("repo_read_context src/missing.rs (failed)")
             && capped.contains("File does not exist: src/missing.rs"),
@@ -2248,15 +2281,106 @@ fn renders_repo_search_matches_with_configurable_cap_and_read_context_badges() {
         assert!(!capped.contains(icon), "unexpected status icon {icon} in:\n{capped}");
     }
 
-    // search_preview_lines = 0 expands all 8 matches without collapsing.
+    // search_preview_lines = 0 expands all 8 matches.
     app.search_preview_lines = 0;
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let all_text: String = (0..19)
+    let all_text: String = (0..34)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(all_text.contains("src/a.rs:80: let hit_8 = true;"), "{all_text}");
     assert!(!all_text.contains("more matches"), "{all_text}");
+
+    // 2. Git Tools using unified ToolDisplay (`Lines` & `Diff`)
+    app.items.clear();
+    app.transcript_cache.invalidate_all();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 4,
+        id: "gs-dirty",
+        title: "Checking git",
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "repo_git_status".into(),
+            summary: Some("repo=linux · v6.12".into()),
+            stats: None,
+            badge: Some(ToolBadge::new("1 staged · 1 unstaged", DisplayTone::Warning)),
+            body: ToolDisplayBody::Lines {
+                rows: vec![
+                    vec![
+                        ToolDisplaySpan::new("staged    ", DisplayTone::Muted),
+                        ToolDisplaySpan::new("A ", DisplayTone::Added),
+                        ToolDisplaySpan::new("mm/slab.c", DisplayTone::Text),
+                    ],
+                    vec![
+                        ToolDisplaySpan::new("unstaged  ", DisplayTone::Muted),
+                        ToolDisplaySpan::new("M ", DisplayTone::Warning),
+                        ToolDisplaySpan::new("kernel/sched/core.c", DisplayTone::Text),
+                    ],
+                ],
+                total: 2,
+                unit: "files".into(),
+                use_search_cap: false,
+            },
+        }),
+        ..Default::default()
+    }));
+
+    let (_, added, removed, diff_lines) = build_unified_diff(
+        "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1 +1 @@\n-old_line();\n+new_line();\n",
+    );
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 5,
+        id: "gdiff",
+        title: "Git diff",
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "repo_git_diff".into(),
+            summary: Some("--staged src/lib.rs".into()),
+            stats: Some(format!("(+{added}/-{removed})")),
+            badge: Some(ToolBadge::new("1 file", DisplayTone::Muted)),
+            body: ToolDisplayBody::Diff {
+                header_row: None,
+                lines: diff_lines,
+                footer: None,
+            },
+        }),
+        ..Default::default()
+    }));
+
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 6,
+        id: "gcommit",
+        title: "Git commit",
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "repo_git_commit".into(),
+            summary: Some("--signoff \"tui: format\"".into()),
+            stats: Some("(+7/-3)".into()),
+            badge: Some(ToolBadge::new("182819a · 1 file", DisplayTone::Muted)),
+            body: ToolDisplayBody::Lines {
+                rows: vec![build_git_stat_row("src/tui/ui/chat.rs", "10 +++++++---")],
+                total: 1,
+                unit: "files".into(),
+                use_search_cap: false,
+            },
+        }),
+        ..Default::default()
+    }));
+
+    let mut terminal2 = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal2.draw(|f| render(f, &mut app)).unwrap();
+    let git_text: String = (0..28)
+        .map(|y| row_text(terminal2.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(git_text.contains("repo_git_status repo=linux · v6.12"), "{git_text}");
+    assert!(git_text.contains("1 staged · 1 unstaged"), "{git_text}");
+    assert!(git_text.contains("staged    A mm/slab.c"), "{git_text}");
+    assert!(git_text.contains("repo_git_diff --staged src/lib.rs (+1/-1)"), "{git_text}");
+    assert!(git_text.contains("- old_line();"), "{git_text}");
+    assert!(git_text.contains("+ new_line();"), "{git_text}");
+    assert!(git_text.contains("repo_git_commit --signoff \"tui: format\" (+7/-3)"), "{git_text}");
+    assert!(git_text.contains("src/tui/ui/chat.rs | 10 +++++++---"), "{git_text}");
 }
 
 #[test]
@@ -2311,283 +2435,54 @@ fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
 }
 
 #[test]
-fn renders_mcp_tool_prefixed_calls_identically_to_canonical_titles() {
+fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
 
-    // 1. MCP Tool repo_edit with raw JSON input preview (matching saved sessions).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "mcp-edit".into(),
-        title: "MCP Tool repo_edit".into(),
-        kind: Some("other".into()),
-        status: "completed".into(),
-        input_preview: Some(
-            r#"{"path":"src/lib.rs","old_text":"old_call();","new_text":"new_call();"}"#.into(),
+    // 1. Standard ACP `read` collapses agy schema reads to 1 line without dumping schema JSON
+    //    and without repeating a path already present in `title`.
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "agy-schema",
+        title: "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json",
+        kind: Some("read"),
+        status: "completed",
+        input: Some(
+            r#"{"Path":"/home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"}"#,
         ),
-        output_preview: Some("Wrote: src/lib.rs | checkpoint #1".into()),
-    });
-
-    // 2. MCP Tool repo_search.
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(2),
-        id: "mcp-search".into(),
-        title: "MCP Tool repo_search".into(),
-        kind: Some("other".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"query":"new_call","path":"src"}"#.into()),
-        output_preview: Some(
-            "Found 1 matches across 1 files:\n=== src/lib.rs ===\n  10: new_call();\n".into(),
+        output: Some(
+            "Showing lines 1-1 of 1\n1: {\"name\":\"repo_git_log\",\"parameters\":{\"type\":\"object\"}}",
         ),
-    });
+        location: Some("home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"),
+        ..Default::default()
+    }));
 
-    // 3. MCP Tool repo_read_context.
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(3),
-        id: "mcp-read".into(),
-        title: "MCP Tool repo_read_context".into(),
-        kind: Some("other".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"path":"src/lib.rs","start_line":1,"end_line":20}"#.into()),
-        output_preview: Some("src/lib.rs [lines 1-20 | total 100 lines]\n1: fn a() {}".into()),
-    });
+    // 2. Standard ACP `read` failure shows error output, and attaches mime_type right badge.
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "read-img",
+        title: "Read diagram",
+        kind: Some("read"),
+        status: "completed",
+        location: Some("docs/arch.png"),
+        mime_type: Some("image/png"),
+        ..Default::default()
+    }));
 
-    // 4. MCP Tool sandbox_exec.
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(4),
-        id: "mcp-exec".into(),
-        title: "MCP Tool sandbox_exec".into(),
-        kind: Some("other".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"argv":["cargo","test"]}"#.into()),
-        output_preview: Some(
-            "job_id=job-9-abcd | status=finished\nargv: [\"cargo\", \"test\"] | elapsed=2.1s | exit_code=0\n\n[stdout]\ntest result: ok.\n"
-                .into(),
-        ),
-    });
+    // 3. Generic ACP fallback skips empty `{}` input and renders mime_type badge.
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 3,
+        id: "stdio-mcp",
+        title: "MCP Tool repo_git_status",
+        kind: Some("other"),
+        status: "completed",
+        input: Some("{}"),
+        output: Some("Branch: main\nStaged (0):"),
+        mime_type: Some("text/plain"),
+        ..Default::default()
+    }));
 
-    let backend = TestBackend::new(96, 30);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| render(f, &mut app)).unwrap();
-    let full: String = (0..26)
-        .map(|y| row_text(terminal.backend().buffer(), y))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(!full.contains("MCP Tool"), "{full}");
-    assert!(full.contains("repo_edit src/lib.rs (+1/-1)"), "{full}");
-    assert!(full.contains("- old_call();"), "{full}");
-    assert!(full.contains("+ new_call();"), "{full}");
-
-    assert!(full.contains("repo_search \"new_call\" (src)"), "{full}");
-    assert!(full.contains("1 hit · 1 file"), "{full}");
-    assert!(full.contains("src/lib.rs:10: new_call();"), "{full}");
-
-    assert!(full.contains("repo_read_context src/lib.rs:1-20"), "{full}");
-    assert!(full.contains("20 lines / 100"), "{full}");
-
-    assert!(full.contains("sandbox_exec (completed)"), "{full}");
-    assert!(full.contains("$ cargo test"), "{full}");
-    assert!(full.contains("exit=0 · 2.1s · job-9-abcd"), "{full}");
-}
-
-#[test]
-fn renders_repo_git_tools_with_structured_headers_badges_and_previews() {
-    let (_tmp, mut app) = make_test_app();
-    app.items.clear();
-
-    // 1. repo_git_status (clean, `{}` input must never fall back to `in: {}`).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "gs-clean".into(),
-        title: "repo_git_status".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some("{}".into()),
-        output_preview: Some(
-            "Branch: main...origin/main\nStaged (0):\n  (none)\nUnstaged (0):\n  (none)\nUntracked (0):\n  (none)\n"
-                .into(),
-        ),
-    });
-
-    // 2. repo_git_status (dirty with staged/unstaged/untracked).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(2),
-        id: "gs-dirty".into(),
-        title: "repo_git_status".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"repo":"linux"}"#.into()),
-        output_preview: Some(
-            "Branch: v6.12\nStaged (1):\n  A  mm/slab.c\nUnstaged (1):\n  M  kernel/sched/core.c\nUntracked (1):\n  notes.txt\n"
-                .into(),
-        ),
-    });
-
-    // 3. repo_git_log (commits + overflow).
-    let log_body = (1..=8)
-        .map(|i| format!("abc000{i} 2026-12-1{i} Dev | commit message {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(3),
-        id: "glog".into(),
-        title: "repo_git_log".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"path":"src/tui","limit":8}"#.into()),
-        output_preview: Some(log_body),
-    });
-
-    // 4. repo_git_diff (unified diff + `(no diff)`).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(4),
-        id: "gdiff".into(),
-        title: "repo_git_diff".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"staged":true,"path":"src/lib.rs"}"#.into()),
-        output_preview: Some(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old_line();\n+new_line();\n"
-                .into(),
-        ),
-    });
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(5),
-        id: "gdiff-empty".into(),
-        title: "repo_git_diff".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some("{}".into()),
-        output_preview: Some("(no diff)".into()),
-    });
-
-    // 5. repo_git_show (hash, subject, diff, file count).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(6),
-        id: "gshow".into(),
-        title: "repo_git_show".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"rev":"HEAD"}"#.into()),
-        output_preview: Some(
-            "commit 9bd31b1bfbe2b7ba7b966b05b068a838004bf8c0\nAuthor: Dev <d@example.com>\nDate:   Tue Dec 15 19:52:38 2026 +0000\n\n    tui: format git tools\n\n src/tui/ui/chat.rs | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/src/tui/ui/chat.rs b/src/tui/ui/chat.rs\n--- a/src/tui/ui/chat.rs\n+++ b/src/tui/ui/chat.rs\n@@ -1 +1 @@\n-a\n+b\n"
-                .into(),
-        ),
-    });
-
-    // 6. repo_git_commit (completed with stat + denied error).
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(7),
-        id: "gcommit-ok".into(),
-        title: "repo_git_commit".into(),
-        kind: Some("execute".into()),
-        status: "completed".into(),
-        input_preview: Some(r#"{"signoff":true,"message":"tui: format git tools"}"#.into()),
-        output_preview: Some(
-            "commit 182819af050ebfb82ed35fc8e861daddc1abaf14\nAuthor: Dev <d@example.com>\nDate:   Tue Dec 15 18:23:00 2026 +0100\n\n    tui: format git tools\n\n src/tui/ui/chat.rs | 10 +++++++---\n 1 file changed, 7 insertions(+), 3 deletions(-)\n"
-                .into(),
-        ),
-    });
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(8),
-        id: "gcommit-err".into(),
-        title: "repo_git_commit".into(),
-        kind: Some("execute".into()),
-        status: "failed".into(),
-        input_preview: Some(r#"{"message":"wip"}"#.into()),
-        output_preview: Some("User denied repo_git_commit: Rejected".into()),
-    });
-
-    let backend = TestBackend::new(100, 64);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| render(f, &mut app)).unwrap();
-    let full: String = (0..60)
-        .map(|y| row_text(terminal.backend().buffer(), y))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(!full.contains("in: {}"), "{full}");
-
-    // repo_git_status clean & dirty
-    assert!(full.contains("repo_git_status main...origin/main"), "{full}");
-    assert!(full.contains("clean"), "{full}");
-    assert!(full.contains("repo_git_status repo=linux · v6.12"), "{full}");
-    assert!(full.contains("1 staged · 1 unstaged · 1 untracked"), "{full}");
-    assert!(full.contains("staged    A mm/slab.c"), "{full}");
-    assert!(full.contains("unstaged  M kernel/sched/core.c"), "{full}");
-    assert!(full.contains("untracked ? notes.txt"), "{full}");
-
-    // repo_git_log
-    assert!(full.contains("repo_git_log src/tui -n8"), "{full}");
-    assert!(full.contains("8 commits"), "{full}");
-    assert!(full.contains("abc0001 2026-12-11 commit message 1"), "{full}");
-    assert!(full.contains("… (+2 more commits)"), "{full}");
-
-    // repo_git_diff
-    assert!(full.contains("repo_git_diff --staged src/lib.rs (+1/-1)"), "{full}");
-    assert!(full.contains("1 file"), "{full}");
-    assert!(full.contains("- old_line();"), "{full}");
-    assert!(full.contains("+ new_line();"), "{full}");
-    assert!(full.contains("no changes"), "{full}");
-
-    // repo_git_show
-    assert!(full.contains("repo_git_show HEAD (+1/-1)"), "{full}");
-    assert!(full.contains("9bd31b1 · 1 file"), "{full}");
-    assert!(full.contains("9bd31b1 tui: format git tools"), "{full}");
-
-    // repo_git_commit
-    assert!(full.contains("repo_git_commit --signoff \"tui: format git tools\" (+7/-3)"), "{full}");
-    assert!(full.contains("182819a · 1 file"), "{full}");
-    assert!(full.contains("src/tui/ui/chat.rs | 10 +++++++---"), "{full}");
-    assert!(full.contains("repo_git_commit \"wip\" (failed)"), "{full}");
-    assert!(full.contains("User denied repo_git_commit: Rejected"), "{full}");
-}
-
-#[test]
-fn renders_agy_mcp_schema_and_file_read_compactly() {
-    let (_tmp, mut app) = make_test_app();
-    app.items.clear();
-
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(1),
-        id: "agy-schema".into(),
-        title: "File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(
-            r#"{"Path":"/home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"}"#
-                .into(),
-        ),
-        output_preview: Some(
-            "Showing lines 1-1 of 1\n1: {\"name\":\"repo_git_log\",\"description\":\"Show recent git commit history\",\"parameters\":{\"type\":\"object\"}}\n(no newline at end of file)"
-                .into(),
-        ),
-    });
-
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(2),
-        id: "agy-file".into(),
-        title: "File /srv/devacp/src/main.rs".into(),
-        kind: Some("read".into()),
-        status: "completed".into(),
-        input_preview: Some(
-            r#"{"Path":"/srv/devacp/src/main.rs","StartLine":10,"EndLine":50}"#.into(),
-        ),
-        output_preview: Some("Showing lines 10-50 of 200\n10: fn main() {}".into()),
-    });
-
-    app.items.push(ChatItem::ToolCallBlock {
-        seq: Some(3),
-        id: "agy-fail".into(),
-        title: "File /srv/devacp/missing.rs".into(),
-        kind: Some("read".into()),
-        status: "failed".into(),
-        input_preview: Some(r#"{"Path":"/srv/devacp/missing.rs"}"#.into()),
-        output_preview: Some("File does not exist: /srv/devacp/missing.rs".into()),
-    });
-
-    let backend = TestBackend::new(96, 18);
+    let backend = TestBackend::new(100, 18);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let full: String = (0..14)
@@ -2595,19 +2490,15 @@ fn renders_agy_mcp_schema_and_file_read_compactly() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full.contains("mcp_schema repo_git_log"), "{full}");
-    assert!(full.contains("devacp-repo"), "{full}");
-    assert!(!full.contains("Showing lines"), "{full}");
+    assert!(full.contains("File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"), "{full}");
     assert!(!full.contains("parameters"), "{full}");
-    assert!(!full.contains("in: {\"Path\""), "{full}");
-    assert!(!full.contains("antigravity-cli/mcp/"), "{full}");
+    assert!(!full.contains("in: "), "{full}");
 
-    assert!(full.contains("File /srv/devacp/src/main.rs:10-50"), "{full}");
-    assert!(full.contains("41 lines / 200"), "{full}");
+    assert!(full.contains("Read diagram docs/arch.png"), "{full}");
+    assert!(full.contains("image/png"), "{full}");
 
-    assert!(full.contains("File /srv/devacp/missing.rs (failed)"), "{full}");
-    assert!(
-        full.contains("File does not exist: /srv/devacp/missing.rs"),
-        "{full}"
-    );
+    assert!(full.contains("repo_git_status (completed)"), "{full}");
+    assert!(full.contains("text/plain"), "{full}");
+    assert!(!full.contains("in: {}"), "{full}");
+    assert!(full.contains("out: Branch: main"), "{full}");
 }

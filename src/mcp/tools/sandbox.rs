@@ -12,6 +12,9 @@ use crate::mcp::gate::{
 };
 use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobSpec, SandboxJobState};
 use crate::sanitize::sanitize_terminal_text;
+use crate::tool_display::{
+    DisplayTone, MAX_DISPLAY_STREAM_LINES, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+};
 use crate::util::format_duration_compact;
 use crate::validate::validate_no_control_chars;
 
@@ -146,124 +149,189 @@ fn parse_sandbox_job_status_args(
     Ok((job_id, wait))
 }
 
+fn bounded_stream_tail(clean: &str) -> Vec<String> {
+    let mut lines: Vec<String> = clean.lines().map(ToString::to_string).collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.len() > MAX_DISPLAY_STREAM_LINES {
+        let start = lines.len() - MAX_DISPLAY_STREAM_LINES;
+        lines.drain(..start);
+    }
+    lines
+}
+
 impl ToolRegistry {
-    pub(super) async fn call_sandbox_exec(&self, args: Value) -> Result<String, ToolError> {
+    pub(super) async fn call_sandbox_exec(&self, args: Value) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
             return Err(ToolError::UnknownTool("sandbox_exec".to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
-            let normalized = if args.is_null() { json!({}) } else { args };
-            let parsed: SandboxExecArgs = parse_args(normalized)?;
-            if parsed.argv.is_empty() || parsed.argv[0].trim().is_empty() {
-                return Err(ToolError::InvalidArgs("argv cannot be empty".into()));
-            }
-            for arg in &parsed.argv {
-                validate_no_control_chars(arg, "sandbox_exec argv")
-                    .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
-            }
-            let rel_cwd = match parsed.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(raw) => {
-                    if Path::new(raw).is_absolute() {
-                        return Err(ToolError::InvalidArgs(
-                            "sandbox_exec cwd must be relative to the repository root".into(),
-                        ));
-                    }
-                    let abs = resolve_public_repo_path(&self.repo, raw)?;
-                    let rel = abs
-                        .strip_prefix(&self.repo.root)
-                        .unwrap_or(Path::new(""))
-                        .to_path_buf();
-                    Some(rel)
+        let normalized = if args.is_null() { json!({}) } else { args };
+        let parsed: SandboxExecArgs = parse_args(normalized)?;
+        if parsed.argv.is_empty() || parsed.argv[0].trim().is_empty() {
+            return Err(ToolError::InvalidArgs("argv cannot be empty".into()));
+        }
+        for arg in &parsed.argv {
+            validate_no_control_chars(arg, "sandbox_exec argv")
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        }
+        let rel_cwd = match parsed.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                if Path::new(raw).is_absolute() {
+                    return Err(ToolError::InvalidArgs(
+                        "sandbox_exec cwd must be relative to the repository root".into(),
+                    ));
                 }
-                None => None,
-            };
+                let abs = resolve_public_repo_path(&self.repo, raw)?;
+                let rel = abs
+                    .strip_prefix(&self.repo.root)
+                    .unwrap_or(Path::new(""))
+                    .to_path_buf();
+                Some(rel)
+            }
+            None => None,
+        };
 
-            let (sandbox_name, driver_kind, sandbox_session, sandbox_jobs) =
-                self.read_active_sandbox().await?;
-            let driver_str = driver_kind.as_str();
-            let timeout_sec = parsed.timeout_sec.clamp(1, MAX_SANDBOX_EXEC_TIMEOUT_SEC);
-            let cwd_display = rel_cwd
-                .as_ref()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| ".".to_string());
-            let (title_summary, shell_label, display_command) =
-                format_sandbox_exec_preview(&parsed.argv);
-            let clean_summary = truncate_chars(&sanitize_single_line(&title_summary), 100);
-            let preview = match shell_label {
-                Some(shell) => format!(
-                    "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
-                ),
-                None => format!(
-                    "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
-                ),
-            };
+        let (sandbox_name, driver_kind, sandbox_session, sandbox_jobs) =
+            self.read_active_sandbox().await?;
+        let driver_str = driver_kind.as_str();
+        let timeout_sec = parsed.timeout_sec.clamp(1, MAX_SANDBOX_EXEC_TIMEOUT_SEC);
+        let cwd_display = rel_cwd
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".to_string());
+        let (title_summary, shell_label, display_command) =
+            format_sandbox_exec_preview(&parsed.argv);
+        let clean_summary = truncate_chars(&sanitize_single_line(&title_summary), 100);
+        let preview = match shell_label {
+            Some(shell) => format!(
+                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
+            ),
+            None => format!(
+                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
+            ),
+        };
 
-            let approval_req = McpApprovalRequest {
-                tool_name: "sandbox_exec".to_string(),
-                title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
-                preview,
-                target: McpApprovalTarget::SandboxExec {
-                    sandbox_name: sandbox_name.clone(),
-                    driver: driver_kind,
-                    rel_cwd: cwd_display,
+        let approval_req = McpApprovalRequest {
+            tool_name: "sandbox_exec".to_string(),
+            title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
+            preview,
+            target: McpApprovalTarget::SandboxExec {
+                sandbox_name: sandbox_name.clone(),
+                driver: driver_kind,
+                rel_cwd: cwd_display.clone(),
+                argv: parsed.argv.clone(),
+            },
+        };
+        let (job_id, decision_rx) = sandbox_jobs
+            .spawn_with_approval(
+                sandbox_session,
+                Arc::clone(&self.permission_gate),
+                approval_req,
+                SandboxJobSpec {
                     argv: parsed.argv.clone(),
+                    rel_cwd,
+                    timeout: Duration::from_secs(timeout_sec),
+                    max_output_bytes: MAX_SANDBOX_EXEC_OUTPUT_BYTES,
                 },
-            };
-            let (job_id, decision_rx) = sandbox_jobs
-                .spawn_with_approval(
-                    sandbox_session,
-                    Arc::clone(&self.permission_gate),
-                    approval_req,
-                    SandboxJobSpec {
-                        argv: parsed.argv.clone(),
-                        rel_cwd,
-                        timeout: Duration::from_secs(timeout_sec),
-                        max_output_bytes: MAX_SANDBOX_EXEC_OUTPUT_BYTES,
-                    },
-                )
-                .await
-                .map_err(|e| ToolError::Execution(e.to_string()))?;
+            )
+            .await
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
 
-            match tokio::time::timeout(self.sandbox_exec_approval_wait, decision_rx).await {
-                Ok(Ok(McpApprovalDecision::Approved)) => {
-                    let mut resp = String::new();
-                    writeln!(
-                        resp,
-                        "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
-                    )
-                    .unwrap();
-                    writeln!(
-                        resp,
-                        "Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
-                    )
-                    .unwrap();
-                    Ok(resp)
-                }
-                Ok(Ok(McpApprovalDecision::Denied(reason))) => Err(ToolError::Execution(format!(
-                    "User denied sandbox_exec: {reason}"
-                ))),
-                Ok(Err(_)) => Err(ToolError::Execution(
-                    "sandbox_exec was cancelled before approval".to_string(),
-                )),
-                Err(_) => {
-                    let mut resp = String::new();
-                    writeln!(
-                        resp,
-                        "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
-                    )
-                    .unwrap();
-                    writeln!(
-                        resp,
-                        "Waiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
-                    )
-                    .unwrap();
-                    Ok(resp)
-                }
+        let cmd_text = if cwd_display == "." {
+            sanitize_single_line(&display_command)
+        } else {
+            format!("{} ({cwd_display})", sanitize_single_line(&display_command))
+        };
+        let build_launch_display = |status_label: Option<&str>| {
+            let mut footer = Vec::new();
+            if let Some(st) = status_label {
+                footer.push(ToolDisplaySpan::new(format!("status={st}"), DisplayTone::Muted));
             }
+            footer.push(ToolDisplaySpan::new(
+                format!("sandbox={sandbox_name} ({driver_str})"),
+                DisplayTone::Muted,
+            ));
+            footer.push(ToolDisplaySpan::new(
+                format!("timeout={timeout_sec}s"),
+                DisplayTone::Muted,
+            ));
+            footer.push(ToolDisplaySpan::new(job_id.clone(), DisplayTone::Muted));
+            ToolDisplay {
+                tool: "sandbox_exec".to_string(),
+                summary: None,
+                stats: None,
+                badge: None,
+                body: ToolDisplayBody::Command {
+                    command: cmd_text.clone(),
+                    elapsed: None,
+                    stdout_lines: Vec::new(),
+                    stderr_lines: Vec::new(),
+                    footer,
+                    error: None,
+                },
+            }
+        };
+
+        match tokio::time::timeout(self.sandbox_exec_approval_wait, decision_rx).await {
+            Ok(Ok(McpApprovalDecision::Approved)) => {
+                let mut resp = String::new();
+                writeln!(
+                    resp,
+                    "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
+                )
+                .unwrap();
+                writeln!(
+                    resp,
+                    "Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                )
+                .unwrap();
+                Ok(ToolExecOutput {
+                    text: resp,
+                    display: build_launch_display(Some("running")),
+                    status_override: Some("in_progress".to_string()),
+                    job_id: Some(job_id),
+                    is_job_status_poll: false,
+                })
+            }
+            Ok(Ok(McpApprovalDecision::Denied(reason))) => Err(ToolError::Execution(format!(
+                "User denied sandbox_exec: {reason}"
+            ))),
+            Ok(Err(_)) => Err(ToolError::Execution(
+                "sandbox_exec was cancelled before approval".to_string(),
+            )),
+            Err(_) => {
+                let mut resp = String::new();
+                writeln!(
+                    resp,
+                    "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
+                )
+                .unwrap();
+                writeln!(
+                    resp,
+                    "Waiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                )
+                .unwrap();
+                Ok(ToolExecOutput {
+                    text: resp,
+                    display: build_launch_display(Some("pending_approval")),
+                    status_override: Some("pending".to_string()),
+                    job_id: Some(job_id),
+                    is_job_status_poll: false,
+                })
+            }
+        }
     }
 
-    pub(super) async fn call_sandbox_job_status(&self, args: Value) -> Result<String, ToolError> {
+    pub(super) async fn call_sandbox_job_status(
+        &self,
+        args: Value,
+    ) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
             return Err(ToolError::UnknownTool("sandbox_job_status".to_string()));
         }
@@ -278,90 +346,154 @@ impl ToolRegistry {
             )));
         };
 
+        let (_, _, cmd_preview) = format_sandbox_exec_preview(&snap.argv);
+        let command = sanitize_single_line(&cmd_preview);
+        let elapsed_str = format_duration_compact(snap.elapsed);
+        let mut stdout_lines = Vec::new();
+        let mut stderr_lines = Vec::new();
+        let mut footer = Vec::new();
+        let mut error = None;
+        let status_override;
+
         let mut resp = String::new();
-            writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
-            let elapsed_str = format_duration_compact(snap.elapsed);
-            match snap.state {
-                SandboxJobState::PendingApproval => {
-                    writeln!(
-                        resp,
-                        "argv: {:?} | elapsed={elapsed_str} (awaiting user approval in the TUI; poll again)",
-                        snap.argv
-                    )
-                    .unwrap();
-                }
-                SandboxJobState::Running => {
-                    writeln!(
-                        resp,
-                        "argv: {:?} | elapsed={elapsed_str} (still running; poll again)",
-                        snap.argv
-                    )
-                    .unwrap();
-                }
-                SandboxJobState::Cancelled => {
-                    writeln!(
-                        resp,
-                        "argv: {:?} | elapsed={elapsed_str} (cancelled)",
-                        snap.argv
-                    )
-                    .unwrap();
-                }
-                SandboxJobState::Denied => {
-                    let reason = match snap.outcome {
-                        Some(crate::sandbox::jobs::SandboxJobOutcome::Denied(msg)) => msg,
-                        _ => "Denied by user".to_string(),
-                    };
-                    writeln!(
-                        resp,
-                        "argv: {:?} | elapsed={elapsed_str} | error=User denied sandbox_exec: {}",
-                        snap.argv,
-                        sanitize_terminal_text(&reason)
-                    )
-                    .unwrap();
-                }
-                SandboxJobState::Finished => match snap.outcome {
-                    Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
-                        writeln!(
-                            resp,
-                            "argv: {:?} | elapsed={elapsed_str} | exit_code={} | timed_out={} | truncated={}",
-                            snap.argv,
-                            out.exit_code
-                                .map(|c| c.to_string())
-                                .unwrap_or_else(|| "-".to_string()),
-                            out.timed_out,
-                            out.truncated
-                        )
-                        .unwrap();
-                        let clean_stdout = sanitize_terminal_text(&out.stdout);
-                        let clean_stderr = sanitize_terminal_text(&out.stderr);
-                        if !clean_stdout.trim().is_empty() {
-                            writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
-                        }
-                        if !clean_stderr.trim().is_empty() {
-                            writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
-                        }
-                    }
-                    Some(
-                        crate::sandbox::jobs::SandboxJobOutcome::Error(msg)
-                        | crate::sandbox::jobs::SandboxJobOutcome::Denied(msg),
-                    ) => {
-                        writeln!(
-                            resp,
-                            "argv: {:?} | elapsed={elapsed_str} | error={}",
-                            snap.argv,
-                            sanitize_terminal_text(&msg)
-                        )
-                        .unwrap();
-                    }
-                    None => {
-                        writeln!(resp, "(job record lost; treat as failed)").unwrap();
-                    }
-                },
+        writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
+        match snap.state {
+            SandboxJobState::PendingApproval => {
+                status_override = "pending";
+                footer.push(ToolDisplaySpan::new("status=pending_approval", DisplayTone::Muted));
+                writeln!(
+                    resp,
+                    "argv: {:?} | elapsed={elapsed_str} (awaiting user approval in the TUI; poll again)",
+                    snap.argv
+                )
+                .unwrap();
             }
-        Ok(resp)
+            SandboxJobState::Running => {
+                status_override = "in_progress";
+                footer.push(ToolDisplaySpan::new("status=running", DisplayTone::Muted));
+                writeln!(
+                    resp,
+                    "argv: {:?} | elapsed={elapsed_str} (still running; poll again)",
+                    snap.argv
+                )
+                .unwrap();
+            }
+            SandboxJobState::Cancelled => {
+                status_override = "failed";
+                footer.push(ToolDisplaySpan::new("status=cancelled", DisplayTone::Muted));
+                writeln!(
+                    resp,
+                    "argv: {:?} | elapsed={elapsed_str} (cancelled)",
+                    snap.argv
+                )
+                .unwrap();
+            }
+            SandboxJobState::Denied => {
+                status_override = "failed";
+                let reason = match snap.outcome {
+                    Some(crate::sandbox::jobs::SandboxJobOutcome::Denied(msg)) => msg,
+                    _ => "Denied by user".to_string(),
+                };
+                let clean_err = format!("User denied sandbox_exec: {}", sanitize_single_line(&reason));
+                error = Some(clean_err.clone());
+                writeln!(
+                    resp,
+                    "argv: {:?} | elapsed={elapsed_str} | error={clean_err}",
+                    snap.argv
+                )
+                .unwrap();
+            }
+            SandboxJobState::Finished => match snap.outcome {
+                Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
+                    let ok = out.exit_code == Some(0) && !out.timed_out;
+                    status_override = if ok { "completed" } else { "failed" };
+                    let exit_str = out
+                        .exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    footer.push(ToolDisplaySpan::new(
+                        format!("exit={exit_str}"),
+                        if out.exit_code == Some(0) {
+                            DisplayTone::Muted
+                        } else {
+                            DisplayTone::Error
+                        },
+                    ));
+                    if out.timed_out {
+                        footer.push(ToolDisplaySpan::new("timed_out", DisplayTone::Error));
+                    }
+                    if out.truncated {
+                        footer.push(ToolDisplaySpan::new("truncated", DisplayTone::Warning));
+                    }
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={elapsed_str} | exit_code={exit_str} | timed_out={} | truncated={}",
+                        snap.argv, out.timed_out, out.truncated
+                    )
+                    .unwrap();
+                    let clean_stdout = sanitize_terminal_text(&out.stdout);
+                    let clean_stderr = sanitize_terminal_text(&out.stderr);
+                    stdout_lines = bounded_stream_tail(&clean_stdout);
+                    stderr_lines = bounded_stream_tail(&clean_stderr);
+                    if !clean_stdout.trim().is_empty() {
+                        writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
+                    }
+                    if !clean_stderr.trim().is_empty() {
+                        writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
+                    }
+                }
+                Some(
+                    crate::sandbox::jobs::SandboxJobOutcome::Error(msg)
+                    | crate::sandbox::jobs::SandboxJobOutcome::Denied(msg),
+                ) => {
+                    status_override = "failed";
+                    let clean_msg = sanitize_terminal_text(&msg);
+                    error = Some(sanitize_single_line(&clean_msg));
+                    writeln!(
+                        resp,
+                        "argv: {:?} | elapsed={elapsed_str} | error={clean_msg}",
+                        snap.argv
+                    )
+                    .unwrap();
+                }
+                None => {
+                    status_override = "failed";
+                    error = Some("(job record lost)".to_string());
+                    writeln!(resp, "(job record lost; treat as failed)").unwrap();
+                }
+            },
+        }
+
+        footer.push(ToolDisplaySpan::new(elapsed_str.clone(), DisplayTone::Muted));
+        footer.push(ToolDisplaySpan::new(job_id.clone(), DisplayTone::Muted));
+
+        let display = ToolDisplay {
+            tool: "sandbox_exec".to_string(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command,
+                elapsed: Some(elapsed_str),
+                stdout_lines,
+                stderr_lines,
+                footer,
+                error,
+            },
+        };
+        Ok(ToolExecOutput {
+            text: resp,
+            display,
+            status_override: Some(status_override.to_string()),
+            job_id: Some(job_id),
+            is_job_status_poll: true,
+        })
     }
 
-    pub(super) async fn call_sandbox_job_cancel(&self, args: Value) -> Result<String, ToolError> {
+    pub(super) async fn call_sandbox_job_cancel(
+        &self,
+        args: Value,
+    ) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
             return Err(ToolError::UnknownTool("sandbox_job_cancel".to_string()));
         }
@@ -370,15 +502,32 @@ impl ToolRegistry {
 
         let (_, _, sandbox_session, sandbox_jobs) = self.read_active_sandbox().await?;
         match sandbox_jobs.cancel(&job_id, &sandbox_session).await {
-            CancelJobOutcome::Cancelled { argv, elapsed } => Ok(format!(
-                "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={} (cancelled)\n",
-                format_duration_compact(elapsed)
-            )),
-            CancelJobOutcome::AlreadyTerminal { state } => Ok(format!(
-                "job_id={job_id} | status={} (already {}; nothing to cancel)\n",
-                state.as_str(),
-                state.as_str()
-            )),
+            CancelJobOutcome::Cancelled { argv, elapsed } => {
+                let text = format!(
+                    "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={} (cancelled)\n",
+                    format_duration_compact(elapsed)
+                );
+                Ok(ToolExecOutput::simple(
+                    text,
+                    ToolDisplay {
+                        badge: Some(ToolBadge::new("cancelled", DisplayTone::Warning)),
+                        ..ToolDisplay::minimal("sandbox_job_cancel")
+                    },
+                ))
+            }
+            CancelJobOutcome::AlreadyTerminal { state } => {
+                let st = state.as_str();
+                let text = format!(
+                    "job_id={job_id} | status={st} (already {st}; nothing to cancel)\n",
+                );
+                Ok(ToolExecOutput::simple(
+                    text,
+                    ToolDisplay {
+                        badge: Some(ToolBadge::new(st, DisplayTone::Muted)),
+                        ..ToolDisplay::minimal("sandbox_job_cancel")
+                    },
+                ))
+            }
             CancelJobOutcome::NotFound => Err(ToolError::Execution(format!(
                 "Unknown or evicted job id '{job_id}'"
             ))),
@@ -389,7 +538,7 @@ impl ToolRegistry {
         self: &Arc<Self>,
         name: &str,
         args: Value,
-    ) -> Result<String, ToolError> {
+    ) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
             return Err(ToolError::UnknownTool(name.to_string()));
         }
@@ -398,55 +547,52 @@ impl ToolRegistry {
         let reg = Arc::clone(self);
         let tool_name = name.to_string();
         let prepared = tokio::task::spawn_blocking(move || match tool_name.as_str() {
-                "repo_write_file" => {
-                    let parsed: RepoWriteFileArgs = parse_args(normalized)?;
-                    prepare_write_file(&reg.repo, parsed)
-                }
-                "repo_edit" => {
-                    let parsed: RepoEditArgs = parse_args(normalized)?;
-                    prepare_edit(&reg.repo, parsed)
-                }
-                "repo_apply_patch" => {
-                    let parsed: RepoApplyPatchArgs = parse_args(normalized)?;
-                    prepare_apply_patch(&reg.repo, parsed)
-                }
-                _ => unreachable!(),
+            "repo_write_file" => {
+                let parsed: RepoWriteFileArgs = parse_args(normalized)?;
+                prepare_write_file(&reg.repo, parsed)
+            }
+            "repo_edit" => {
+                let parsed: RepoEditArgs = parse_args(normalized)?;
+                prepare_edit(&reg.repo, parsed)
+            }
+            "repo_apply_patch" => {
+                let parsed: RepoApplyPatchArgs = parse_args(normalized)?;
+                prepare_apply_patch(&reg.repo, parsed)
+            }
+            _ => unreachable!(),
+        })
+        .await
+        .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
+
+        let mut rel_paths = Vec::new();
+        for op in &prepared.ops {
+            let p = match op {
+                PreparedFileOp::Write { rel_path, .. }
+                | PreparedFileOp::Delete { rel_path, .. } => rel_path,
+            };
+            if !rel_paths.contains(p) {
+                rel_paths.push(p.clone());
+            }
+        }
+        let decision = self
+            .permission_gate
+            .request_approval(McpApprovalRequest {
+                tool_name: name.to_string(),
+                title: prepared.approval_title.clone(),
+                preview: prepared.diff_preview.clone(),
+                target: McpApprovalTarget::RepoEdit { rel_paths },
             })
-            .await
-            .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
+            .await;
 
-            let mut rel_paths = Vec::new();
-            for op in &prepared.ops {
-                let p = match op {
-                    PreparedFileOp::Write { rel_path, .. }
-                    | PreparedFileOp::Delete { rel_path, .. } => rel_path,
-                };
-                if !rel_paths.contains(p) {
-                    rel_paths.push(p.clone());
-                }
+        match decision {
+            McpApprovalDecision::Approved => {
+                let (text, display) =
+                    apply_prepared_write(&self.repo, prepared, self.checkpoints.as_ref()).await?;
+                Ok(ToolExecOutput::simple(text, display))
             }
-            let decision = self
-                .permission_gate
-                .request_approval(McpApprovalRequest {
-                    tool_name: name.to_string(),
-                    title: prepared.approval_title.clone(),
-                    preview: prepared.diff_preview.clone(),
-                    target: McpApprovalTarget::RepoEdit { rel_paths },
-                })
-                .await;
-
-            match decision {
-                McpApprovalDecision::Approved => {
-                    apply_prepared_write(
-                        &self.repo,
-                        prepared,
-                        self.checkpoints.as_ref(),
-                    )
-                    .await
-                }
-                McpApprovalDecision::Denied(reason) => Err(ToolError::Execution(format!(
-                    "User denied {name}: {reason}"
-                ))),
-            }
+            McpApprovalDecision::Denied(reason) => Err(ToolError::Execution(format!(
+                "User denied {name}: {reason}"
+            ))),
+        }
     }
 }

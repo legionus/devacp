@@ -3,6 +3,7 @@
 //! Session database schema, core data records, and query helpers.
 
 use crate::sanitize::sanitize_single_line;
+use crate::tool_display::ToolDisplay;
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
 use anyhow::{Context, Result, anyhow};
@@ -56,6 +57,8 @@ pub enum SessionRecord {
         status: String,
         input: Option<String>,
         output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<ToolDisplay>,
     },
     PermissionDecision {
         ts: u64,
@@ -144,6 +147,7 @@ impl SessionRecord {
                 status,
                 input,
                 output,
+                display,
             } => Self::ToolCall {
                 ts,
                 id,
@@ -152,6 +156,7 @@ impl SessionRecord {
                 status,
                 input: input.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
                 output: output.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
+                display,
             },
             Self::TitleChange { ts, title } => Self::TitleChange {
                 ts,

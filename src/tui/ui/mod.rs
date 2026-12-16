@@ -17,16 +17,13 @@ pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_s
 #[cfg(test)]
 pub use crate::status_bar::format_compact_tokens;
 pub(super) use crate::theme::Theme;
+pub(super) use crate::tool_display::{
+    DiffPreviewLine, DisplayTone, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+    format_generic_json_summary,
+};
 pub(super) use crate::tui::app::{
-    ActiveModal, AppState, ChatFocus, ChatItem, DiffPreviewLine, GitStatFileLine,
-    MemoryEditorField, MemoryEditorState, ParsedAgentFileRead, ParsedEditPreview,
-    ParsedGitCommitOutput, ParsedGitDiffOutput, ParsedGitLogOutput, ParsedGitStatusOutput,
-    ParsedRepoSearchOutput, TextBuffer, compact_edit_output_footer, compact_json_preview,
-    display_tool_title, extract_elapsed_label, format_tool_arg_summary,
-    is_compact_readonly_mcp_tool, is_sandbox_exec_title, is_sandbox_job_status_title,
-    parse_agent_file_read, parse_edit_preview, parse_read_context_badge,
-    parse_repo_git_commit_output, parse_repo_git_diff_output, parse_repo_git_log_output,
-    parse_repo_git_status_output, parse_repo_search_output, parse_sandbox_output,
+    ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
+    compact_json_preview, display_tool_title,
 };
 pub(super) use crate::tui::index::{AppView, IndexFocus, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;

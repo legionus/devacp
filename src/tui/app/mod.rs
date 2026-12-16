@@ -2,31 +2,20 @@
 
 //! Central TUI application state, input handling, and transcript management.
 
-mod git_preview;
 mod text_buffer;
 mod tool_calls;
 
 pub use text_buffer::TextBuffer;
 use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
-pub(crate) use git_preview::{
-    GitStatFileLine, ParsedGitCommitOutput, ParsedGitDiffOutput, ParsedGitLogOutput,
-    ParsedGitStatusOutput, parse_repo_git_commit_output, parse_repo_git_diff_output,
-    parse_repo_git_log_output, parse_repo_git_status_output,
-};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
-    DiffPreviewLine, ParsedAgentFileRead, ParsedEditPreview, ParsedRepoSearchOutput,
-    compact_edit_output_footer, compact_json_preview_bounded, display_tool_title,
-    extract_elapsed_label, format_parsed_edit_for_viewer, format_tool_arg_summary,
-    format_tool_input_preview, is_compact_readonly_mcp_tool, is_sandbox_exec_title,
-    is_sandbox_job_status_title, parse_agent_file_read, parse_edit_preview,
-    parse_read_context_badge, parse_repo_search_output, parse_sandbox_output,
+    ToolCallIncoming, compact_json_preview_bounded, display_tool_title,
 };
 
 use crate::acp::protocol::{
-    AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo, PermissionOutcome,
-    PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult, SessionPromptResult,
-    SessionUpdate,
+    AcpDiffContent, AuthMethod, AvailableCommand, InitializeResult, ModeInfo, ModelInfo,
+    PermissionOutcome, PermissionRequest, PromptUsage, SessionConfigOption, SessionNewResult,
+    SessionPromptResult, SessionUpdate, ToolCallLocation,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
 use crate::keybindings::KeyBindings;
@@ -37,6 +26,10 @@ use crate::sandbox::{AtomicSandboxState, SandboxDriverKind, SandboxLiveState};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::tool_display::{
+    McpToolEvent, ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
+    fingerprint_json_args, fingerprint_output_prefix, format_generic_json_summary,
+};
 use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
 use crate::tui::picker_filter::PickerFilter;
@@ -45,7 +38,7 @@ use crate::tui::text_width::wrap_editor_text;
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,6 +115,10 @@ pub enum ChatItem {
         status: String,
         input_preview: Option<String>,
         output_preview: Option<String>,
+        display: Option<Box<ToolDisplay>>,
+        job_id: Option<String>,
+        location: Option<String>,
+        mime_type: Option<String>,
     },
     PlanBlock(Vec<String>),
     SystemNotice(String),
@@ -565,6 +562,10 @@ pub struct AppState {
     /// Tracks active `sandbox_job_status` ACP tool calls (`tool_call_id -> known job_id`)
     /// so intermediate poll noise never enters the transcript and updates target `sandbox_exec`.
     pub(super) hidden_job_status_calls: HashMap<String, Option<String>>,
+    /// Unclaimed `McpToolEvent`s received from the embedded MCP server before ACP reports them.
+    pub(super) pending_mcp_events: VecDeque<McpToolEvent>,
+    /// Tracks `(args_hash, output_hash)` for seen ACP `tool_call_id`s to match late `McpToolEvent`s.
+    pub(super) tool_call_hashes: HashMap<String, (Option<String>, Option<String>)>,
     pub loop_guard: LoopGuardConfig,
     pub(super) loop_tracker: ReadOnlyLoopTracker,
     pub loop_warning: Option<String>,
@@ -770,6 +771,8 @@ impl AppState {
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
             hidden_job_status_calls: HashMap::new(),
+            pending_mcp_events: VecDeque::new(),
+            tool_call_hashes: HashMap::new(),
             loop_guard: LoopGuardConfig::default(),
             loop_tracker: ReadOnlyLoopTracker::new(LoopGuardConfig::default()),
             loop_warning: None,
@@ -884,6 +887,8 @@ impl AppState {
         self.msg_sanitizer.reset();
         self.thought_sanitizer.reset();
         self.hidden_job_status_calls.clear();
+        self.pending_mcp_events.clear();
+        self.tool_call_hashes.clear();
     }
 
     /// Rebuild the slash-command matcher after the agent's modes/models change.
@@ -1822,22 +1827,38 @@ impl AppState {
                 status,
                 raw_input,
                 raw_output,
+                locations,
+                diff_content,
+                mime_types,
             } => {
                 let status_str = sanitize_single_line(status.as_deref().unwrap_or("pending"));
+                let clean_title = sanitize_single_line(&title);
+                let args_hash = raw_input.as_ref().map(fingerprint_json_args);
                 let input_preview = raw_input
                     .as_ref()
-                    .map(|v| format_tool_input_preview(Some(&title), v));
+                    .map(|v| compact_json_preview_bounded(v, 1024, false));
                 let output_preview = raw_output
                     .as_ref()
                     .map(|v| compact_json_preview_bounded(v, 4096, true));
-                if self.upsert_tool_call(
-                    tool_call_id,
-                    Some(sanitize_single_line(&title)),
-                    kind.as_deref().map(sanitize_single_line),
-                    Some(status_str),
+                let output_hash = output_preview.as_deref().map(fingerprint_output_prefix);
+                let location = format_first_location(&locations);
+                let mime_type = first_clean_mime(&mime_types);
+                let acp_display = diff_content
+                    .as_ref()
+                    .map(|d| Box::new(build_acp_diff_display(Some(&clean_title), d)));
+                if self.upsert_tool_call(ToolCallIncoming {
+                    id: tool_call_id,
+                    title: Some(clean_title),
+                    kind: kind.as_deref().map(sanitize_single_line),
+                    status: Some(status_str),
                     input_preview,
                     output_preview,
-                ) && !self.auto_scroll
+                    args_hash,
+                    output_hash,
+                    acp_display,
+                    location,
+                    mime_type,
+                }) && !self.auto_scroll
                 {
                     self.has_unseen_output = true;
                 }
@@ -1850,10 +1871,15 @@ impl AppState {
                 raw_input,
                 raw_output,
                 text_content,
+                locations,
+                diff_content,
+                mime_types,
             } => {
+                let clean_title = title.as_deref().map(sanitize_single_line);
+                let args_hash = raw_input.as_ref().map(fingerprint_json_args);
                 let input_preview = raw_input
                     .as_ref()
-                    .map(|v| format_tool_input_preview(title.as_deref(), v));
+                    .map(|v| compact_json_preview_bounded(v, 1024, false));
                 let output_preview = text_content
                     .map(|t| truncate_chars(&sanitize_terminal_text(&t), 4096))
                     .or_else(|| {
@@ -1861,14 +1887,25 @@ impl AppState {
                             .as_ref()
                             .map(|v| compact_json_preview_bounded(v, 4096, true))
                     });
-                if self.upsert_tool_call(
-                    tool_call_id,
-                    title.as_deref().map(sanitize_single_line),
-                    kind.as_deref().map(sanitize_single_line),
-                    status.as_deref().map(sanitize_single_line),
+                let output_hash = output_preview.as_deref().map(fingerprint_output_prefix);
+                let location = format_first_location(&locations);
+                let mime_type = first_clean_mime(&mime_types);
+                let acp_display = diff_content
+                    .as_ref()
+                    .map(|d| Box::new(build_acp_diff_display(clean_title.as_deref(), d)));
+                if self.upsert_tool_call(ToolCallIncoming {
+                    id: tool_call_id,
+                    title: clean_title,
+                    kind: kind.as_deref().map(sanitize_single_line),
+                    status: status.as_deref().map(sanitize_single_line),
                     input_preview,
                     output_preview,
-                ) && !self.auto_scroll
+                    args_hash,
+                    output_hash,
+                    acp_display,
+                    location,
+                    mime_type,
+                }) && !self.auto_scroll
                 {
                     self.has_unseen_output = true;
                 }
@@ -1990,30 +2027,38 @@ impl AppState {
                 status,
                 input_preview,
                 output_preview,
+                display,
                 ..
             } => {
-                let short_title = display_tool_title(title).to_string();
+                let short_title = display
+                    .as_ref()
+                    .map(|d| d.tool.clone())
+                    .unwrap_or_else(|| display_tool_title(title).to_string());
                 let mut subtitle = format!("status: {status}");
                 if let Some(k) = kind.as_deref().filter(|k| *k != "other") {
                     subtitle.push_str(&format!(" | kind: {k}"));
                 }
-                if let Some(summary) = format_tool_arg_summary(title, input_preview.as_deref()) {
+                let parsed_input = input_preview
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                let summary = display
+                    .as_ref()
+                    .and_then(|d| d.summary.clone())
+                    .or_else(|| {
+                        parsed_input
+                            .as_ref()
+                            .and_then(Value::as_object)
+                            .and_then(format_generic_json_summary)
+                    });
+                if let Some(summary) = summary {
                     subtitle.push_str(&format!(" | {summary}"));
                 }
                 let mut body = String::new();
                 if let Some(inp) = input_preview {
-                    let formatted = if inp.trim_start().starts_with('{') {
-                        parse_edit_preview(title, Some(inp), output_preview.as_deref())
-                            .map(|p| format_parsed_edit_for_viewer(&p))
-                    } else {
-                        None
-                    };
-                    let pretty = formatted.unwrap_or_else(|| {
-                        serde_json::from_str::<Value>(inp)
-                            .ok()
-                            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-                            .unwrap_or_else(|| inp.clone())
-                    });
+                    let pretty = parsed_input
+                        .as_ref()
+                        .and_then(|v| serde_json::to_string_pretty(v).ok())
+                        .unwrap_or_else(|| inp.clone());
                     body.push_str("[input]\n");
                     body.push_str(&pretty);
                 }
@@ -2049,6 +2094,50 @@ impl AppState {
     }
 }
 
+
+fn format_first_location(locations: &[ToolCallLocation]) -> Option<String> {
+    let loc = locations.first()?;
+    let path = sanitize_single_line(&loc.path);
+    if path.is_empty() {
+        return None;
+    }
+    Some(match loc.line {
+        Some(line) => format!("{path}:{line}"),
+        None => path,
+    })
+}
+
+fn first_clean_mime(mime_types: &[String]) -> Option<String> {
+    mime_types
+        .first()
+        .map(|m| sanitize_single_line(m))
+        .filter(|m| !m.is_empty())
+}
+
+fn build_acp_diff_display(title: Option<&str>, diff: &AcpDiffContent) -> ToolDisplay {
+    let tool = title
+        .map(display_tool_title)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("edit")
+        .to_string();
+    let path = sanitize_single_line(&diff.path);
+    let summary = (!path.is_empty()).then_some(path);
+    let (stats, lines) = match diff.old_text.as_deref() {
+        Some(old) => build_lcs_edit_diff(old, &diff.new_text, false),
+        None => build_write_file_diff(&diff.new_text),
+    };
+    ToolDisplay {
+        tool,
+        summary,
+        stats: Some(stats),
+        badge: None,
+        body: ToolDisplayBody::Diff {
+            header_row: None,
+            lines,
+            footer: None,
+        },
+    }
+}
 
 fn parse_permissions_command(rest: &str, items: &mut Vec<ChatItem>) -> LocalCommandOutcome {
     let mut parts = rest.split_whitespace();

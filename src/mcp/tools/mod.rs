@@ -36,6 +36,10 @@ use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
 use crate::sessions::SessionStore;
+use crate::tool_display::{
+    McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
+    format_mcp_arg_summary,
+};
 use crate::util::truncate_chars;
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
@@ -125,6 +129,7 @@ pub struct McpToolContext {
     pub sandbox_exec_approval_wait: Duration,
     pub sandbox_job_status_wait: Duration,
     pub loop_guard: LoopGuardConfig,
+    pub tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
 }
 
 impl Default for McpToolContext {
@@ -139,6 +144,7 @@ impl Default for McpToolContext {
             sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
             sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
             loop_guard: LoopGuardConfig::default(),
+            tool_event_tx: None,
         }
     }
 }
@@ -284,6 +290,30 @@ pub fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
     ALL_MCP_TOOLS.iter().copied().find(|&t| t == normalized)
 }
 
+pub(super) struct ToolExecOutput {
+    pub text: String,
+    pub display: ToolDisplay,
+    pub status_override: Option<String>,
+    pub job_id: Option<String>,
+    pub is_job_status_poll: bool,
+}
+
+impl ToolExecOutput {
+    pub(super) fn simple(text: String, display: ToolDisplay) -> Self {
+        Self {
+            text,
+            display,
+            status_override: None,
+            job_id: None,
+            is_job_status_poll: false,
+        }
+    }
+
+    pub(super) fn text_only(tool: &str, text: String) -> Self {
+        Self::simple(text, ToolDisplay::minimal(tool))
+    }
+}
+
 pub struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
@@ -296,6 +326,7 @@ pub struct ToolRegistry {
     sandbox_job_status_wait: Duration,
     call_count: Arc<AtomicU64>,
     loop_tracker: Mutex<ReadOnlyLoopTracker>,
+    tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
 }
 
 impl ToolRegistry {
@@ -328,6 +359,56 @@ impl ToolRegistry {
             sandbox_job_status_wait: ctx.sandbox_job_status_wait,
             call_count: Arc::new(AtomicU64::new(0)),
             loop_tracker: Mutex::new(ReadOnlyLoopTracker::new(ctx.loop_guard)),
+            tool_event_tx: ctx.tool_event_tx,
+        }
+    }
+
+    fn emit_tool_event(&self, ev: McpToolEvent) {
+        if let Some(tx) = &self.tool_event_tx {
+            let _ = tx.send(ev);
+        }
+    }
+
+    fn emit_result(
+        &self,
+        name: &str,
+        normalized_args: &Value,
+        res: Result<ToolExecOutput, ToolError>,
+    ) -> Result<String, ToolError> {
+        let args_hash = fingerprint_json_args(normalized_args);
+        match res {
+            Ok(mut exec) => {
+                if exec.display.summary.is_none()
+                    && !matches!(exec.display.body, ToolDisplayBody::Command { .. })
+                {
+                    exec.display.summary = format_mcp_arg_summary(name, normalized_args);
+                }
+                let output_hash = Some(fingerprint_output_prefix(&exec.text));
+                self.emit_tool_event(McpToolEvent {
+                    status_override: exec.status_override,
+                    args_hash,
+                    output_hash,
+                    job_id: exec.job_id,
+                    is_job_status_poll: exec.is_job_status_poll,
+                    display: exec.display,
+                });
+                Ok(exec.text)
+            }
+            Err(err) => {
+                let err_msg = err.to_string();
+                self.emit_tool_event(McpToolEvent {
+                    status_override: Some("failed".to_string()),
+                    args_hash,
+                    output_hash: Some(fingerprint_output_prefix(&err_msg)),
+                    job_id: None,
+                    is_job_status_poll: false,
+                    display: ToolDisplay::with_summary(
+                        name,
+                        format_mcp_arg_summary(name, normalized_args),
+                    ),
+                });
+                Err(err)
+            }
         }
     }
 
@@ -558,47 +639,48 @@ impl ToolRegistry {
     }
 
     /// Execute a tool asynchronously, gating mutating operations behind user approval.
-    /// Execute a tool asynchronously, gating mutating operations behind user approval.
     pub async fn call_tool_async(
         self: &Arc<Self>,
         name: &str,
         args: Value,
     ) -> Result<String, ToolError> {
+        let normalized = if args.is_null() { json!({}) } else { args };
         if name == "sandbox_exec" {
-            let res = self.call_sandbox_exec(args).await;
+            let res = self.call_sandbox_exec(normalized.clone()).await;
             if res.is_ok() {
                 self.reset_loop_tracker();
             }
-            return res;
+            return self.emit_result(name, &normalized, res);
         }
         if name == "sandbox_job_status" {
-            return self.call_sandbox_job_status(args).await;
+            let res = self.call_sandbox_job_status(normalized.clone()).await;
+            return self.emit_result(name, &normalized, res);
         }
         if name == "sandbox_job_cancel" {
-            let res = self.call_sandbox_job_cancel(args).await;
+            let res = self.call_sandbox_job_cancel(normalized.clone()).await;
             if res.is_ok() {
                 self.reset_loop_tracker();
             }
-            return res;
+            return self.emit_result(name, &normalized, res);
         }
         if EDIT_MCP_TOOLS.contains(&name) {
-            let res = self.call_gated_repo_write(name, args).await;
+            let res = self.call_gated_repo_write(name, normalized.clone()).await;
             if res.is_ok() {
                 self.reset_loop_tracker();
             }
-            return res;
+            return self.emit_result(name, &normalized, res);
         }
         if name == "repo_git_commit" {
-            let res = self.call_gated_git_commit(args).await;
+            let res = self.call_gated_git_commit(normalized.clone()).await;
             if res.is_ok() {
                 self.reset_loop_tracker();
             }
-            return res;
+            return self.emit_result(name, &normalized, res);
         }
 
         let reg = Arc::clone(self);
         let name_owned = name.to_string();
-        tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, args))
+        tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, normalized))
             .await
             .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
     }
@@ -633,104 +715,80 @@ impl ToolRegistry {
             return Err(ToolError::UnknownTool(name.to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
+        let args_for_emit = normalized_args.clone();
         let args_for_hash = is_tracked_read_only_tool(name).then(|| normalized_args.clone());
-        let result = match name {
+        let wrap_text = |res: Result<String, ToolError>| {
+            res.map(|text| ToolExecOutput::text_only(name, text))
+        };
+        let mut result = match name {
             "repo_refs_list" => {
-                let parsed: RepoRefsListArgs = parse_args(normalized_args)?;
-                self.repo_refs_list(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_refs_list(p)))
             }
             "repo_overview" => {
-                let parsed: RepoOverviewArgs = parse_args(normalized_args)?;
-                self.repo_overview(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_overview(p)))
             }
-            "repo_tree" => {
-                let parsed: RepoTreeArgs = parse_args(normalized_args)?;
-                self.repo_tree(parsed)
-            }
-            "repo_search" => {
-                let parsed: RepoSearchArgs = parse_args(normalized_args)?;
-                self.repo_search(parsed)
-            }
+            "repo_tree" => wrap_text(parse_args(normalized_args).and_then(|p| self.repo_tree(p))),
+            "repo_search" => parse_args(normalized_args).and_then(|p| self.repo_search(p)),
             "repo_symbols" => {
-                let parsed: RepoSymbolsArgs = parse_args(normalized_args)?;
-                self.repo_symbols(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_symbols(p)))
             }
             "repo_read_context" => {
-                let parsed: RepoReadContextArgs = parse_args(normalized_args)?;
-                self.repo_read_context(parsed)
+                parse_args(normalized_args).and_then(|p| self.repo_read_context(p))
             }
-            "repo_git_status" => {
-                let parsed: RepoGitStatusArgs = parse_args(normalized_args)?;
-                self.repo_git_status(parsed)
-            }
-            "repo_git_diff" => {
-                let parsed: RepoGitDiffArgs = parse_args(normalized_args)?;
-                self.repo_git_diff(parsed)
-            }
-            "repo_git_show" => {
-                let parsed: RepoGitShowArgs = parse_args(normalized_args)?;
-                self.repo_git_show(parsed)
-            }
-            "repo_git_log" => {
-                let parsed: RepoGitLogArgs = parse_args(normalized_args)?;
-                self.repo_git_log(parsed)
-            }
+            "repo_git_status" => parse_args(normalized_args).and_then(|p| self.repo_git_status(p)),
+            "repo_git_diff" => parse_args(normalized_args).and_then(|p| self.repo_git_diff(p)),
+            "repo_git_show" => parse_args(normalized_args).and_then(|p| self.repo_git_show(p)),
+            "repo_git_log" => parse_args(normalized_args).and_then(|p| self.repo_git_log(p)),
             "repo_related_files" => {
-                let parsed: RepoRelatedFilesArgs = parse_args(normalized_args)?;
-                self.repo_related_files(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_related_files(p)))
             }
             "repo_session_search" => {
-                let parsed: RepoSessionSearchArgs = parse_args(normalized_args)?;
-                self.repo_session_search(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_session_search(p)))
             }
             "repo_session_read" => {
-                let parsed: RepoSessionReadArgs = parse_args(normalized_args)?;
-                self.repo_session_read(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_session_read(p)))
             }
             "repo_memory_list" => {
-                let parsed: RepoMemoryListArgs = parse_args(normalized_args)?;
-                self.repo_memory_list(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_list(p)))
             }
             "repo_memory_search" => {
-                let parsed: RepoMemorySearchArgs = parse_args(normalized_args)?;
-                self.repo_memory_search(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_search(p)))
             }
             "repo_memory_save" => {
-                let parsed: RepoMemorySaveArgs = parse_args(normalized_args)?;
-                self.repo_memory_save(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_save(p)))
             }
             "repo_memory_delete" => {
-                let parsed: RepoMemoryDeleteArgs = parse_args(normalized_args)?;
-                self.repo_memory_delete(parsed)
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_delete(p)))
             }
             _ => unreachable!("tool name validated above"),
         };
 
         if result.is_ok() && is_mutating_tool(name) {
             self.reset_loop_tracker();
-            return result;
+            return self.emit_result(name, &args_for_emit, result);
         }
 
-        if let (Ok(raw_output), Some(args_val)) = (&result, args_for_hash)
+        if let (Ok(exec_out), Some(args_val)) = (&mut result, args_for_hash)
             && let Ok(mut guard) = self.loop_tracker.lock()
         {
-            let (verdict, _) = guard.record_read_only(name, &args_val, raw_output);
+            let (verdict, _) = guard.record_read_only(name, &args_val, &exec_out.text);
             match verdict {
                 LoopVerdict::Allow => {}
                 LoopVerdict::Warn { count, ago } => {
-                    return Ok(format!(
-                        "{LOOP_WARN_PREFIX} identical call #{count} to '{name}' ({ago} calls ago) with unchanged output. Avoid repeating the same read-only query.\n\n{raw_output}"
-                    ));
+                    exec_out.text = format!(
+                        "{LOOP_WARN_PREFIX} identical call #{count} to '{name}' ({ago} calls ago) with unchanged output. Avoid repeating the same read-only query.\n\n{}",
+                        exec_out.text
+                    );
                 }
                 LoopVerdict::Block { count } => {
-                    return Err(ToolError::Execution(format!(
+                    result = Err(ToolError::Execution(format!(
                         "{LOOP_ERROR_PREFIX} '{name}' was called {count} times in the last window with identical arguments and unchanged output, with no intervening edits or sandbox_exec runs. Stop repeating this call; use information already in context, broaden/change your query, or ask the user."
                     )));
                 }
             }
         }
 
-        result
+        self.emit_result(name, &args_for_emit, result)
     }
 }
 

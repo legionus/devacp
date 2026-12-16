@@ -73,6 +73,7 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
             status,
             input,
             output,
+            display,
             ..
         } => Some(ChatItem::ToolCallBlock {
             seq: Some(seq),
@@ -82,6 +83,10 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
             status: sanitize_single_line(&status),
             input_preview: input.as_deref().map(sanitize_terminal_text),
             output_preview: output.as_deref().map(sanitize_terminal_text),
+            display: display.map(Box::new),
+            job_id: None,
+            location: None,
+            mime_type: None,
         }),
         SessionRecord::Meta { .. }
         | SessionRecord::PermissionDecision { .. }
@@ -1170,6 +1175,7 @@ impl SessionStore {
                     status,
                     input,
                     output,
+                    display,
                     ..
                 } => {
                     items.push(ChatItem::ToolCallBlock {
@@ -1180,6 +1186,10 @@ impl SessionStore {
                         status: sanitize_single_line(&status),
                         input_preview: input.as_deref().map(sanitize_terminal_text),
                         output_preview: output.as_deref().map(sanitize_terminal_text),
+                        display: display.map(Box::new),
+                        job_id: None,
+                        location: None,
+                        mime_type: None,
                     });
                 }
                 SessionRecord::ModeChange { mode: md, .. } => {

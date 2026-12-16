@@ -395,3 +395,112 @@ fn resolves_mcp_tool_title_from_name_meta_or_wrapped_title() {
         other => panic!("Unexpected update: {other:?}"),
     }
 }
+
+#[test]
+fn parses_tool_call_locations_diff_content_and_mime_types() {
+    let call = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-diff",
+        "title": "Edit src/lib.rs",
+        "kind": "edit",
+        "status": "completed",
+        "locations": [
+            { "path": "src/lib.rs", "line": 42 },
+            { "path": "src/main.rs" }
+        ],
+        "content": [
+            {
+                "type": "diff",
+                "path": "src/lib.rs",
+                "oldText": "let x = 1;\n",
+                "newText": "let x = 2;\n"
+            },
+            {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "AAA="
+            },
+            {
+                "type": "resource_link",
+                "uri": "file:///tmp/out.json",
+                "mimeType": "application/json"
+            }
+        ]
+    });
+
+    match SessionUpdate::parse(&call) {
+        SessionUpdate::ToolCall {
+            locations,
+            diff_content,
+            mime_types,
+            ..
+        } => {
+            assert_eq!(
+                locations,
+                vec![
+                    ToolCallLocation {
+                        path: "src/lib.rs".into(),
+                        line: Some(42),
+                    },
+                    ToolCallLocation {
+                        path: "src/main.rs".into(),
+                        line: None,
+                    },
+                ]
+            );
+            assert_eq!(
+                diff_content,
+                Some(AcpDiffContent {
+                    path: "src/lib.rs".into(),
+                    old_text: Some("let x = 1;\n".into()),
+                    new_text: "let x = 2;\n".into(),
+                })
+            );
+            assert_eq!(
+                mime_types,
+                vec!["image/png".to_string(), "application/json".to_string()]
+            );
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+
+    let update = serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tc-diff",
+        "status": "completed",
+        "locations": [{ "path": "diagram.svg" }],
+        "content": [
+            { "type": "content", "content": { "type": "text", "text": "rendered chart" } },
+            { "type": "resource", "resource": { "uri": "file:///diagram.svg", "mimeType": "image/svg+xml" } },
+            { "type": "audio", "mimeType": "audio/wav" }
+        ]
+    });
+
+    match SessionUpdate::parse(&update) {
+        SessionUpdate::ToolCallUpdate {
+            text_content,
+            locations,
+            diff_content,
+            mime_types,
+            ..
+        } => {
+            assert_eq!(
+                text_content.as_deref(),
+                Some("rendered chart\n[resource: image/svg+xml]\n[audio: audio/wav]")
+            );
+            assert_eq!(
+                locations,
+                vec![ToolCallLocation {
+                    path: "diagram.svg".into(),
+                    line: None,
+                }]
+            );
+            assert_eq!(diff_content, None);
+            assert_eq!(
+                mime_types,
+                vec!["image/svg+xml".to_string(), "audio/wav".to_string()]
+            );
+        }
+        other => panic!("Unexpected update: {other:?}"),
+    }
+}

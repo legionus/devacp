@@ -6,6 +6,9 @@ use super::*;
 use crate::mcp::symbols::{
     SymbolInfo, extract_file_symbols, find_symbol_in_file, is_supported_symbol_file,
 };
+use crate::tool_display::{
+    DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
@@ -314,7 +317,7 @@ impl ToolRegistry {
         build_tree(repo, &base, max_depth, args.glob.as_deref(), max_entries)
     }
 
-    pub(super) fn repo_search(&self, args: RepoSearchArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_search(&self, args: RepoSearchArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         if args.query.is_empty() {
             return Err(ToolError::InvalidArgs("query cannot be empty".into()));
@@ -373,6 +376,7 @@ impl ToolRegistry {
         let mut total_matches = 0usize;
         let mut matched_files: Vec<(String, usize)> = Vec::new();
         let mut output_blocks: Vec<String> = Vec::new();
+        let mut display_rows: Vec<Vec<ToolDisplaySpan>> = Vec::new();
         let mut truncated = false;
 
         for entry in walker.build().flatten() {
@@ -390,6 +394,7 @@ impl ToolRegistry {
                 remaining,
                 match_count: 0,
                 lines: Vec::new(),
+                display_hits: Vec::new(),
             };
             if let Err(err) = searcher.search_path(&matcher, entry.path(), &mut collector) {
                 tracing::debug!("Skipping {}: {}", rel, err);
@@ -400,12 +405,27 @@ impl ToolRegistry {
                 matched_files.push((rel.clone(), collector.match_count));
                 if !args.files_only {
                     output_blocks.push(format!("=== {rel} ===\n{}", collector.lines.join("\n")));
+                    for (line_no, hit_text) in collector.display_hits {
+                        if display_rows.len() >= MAX_DISPLAY_ROWS {
+                            break;
+                        }
+                        display_rows.push(vec![
+                            ToolDisplaySpan::new(format!("{rel}:{line_no}: "), DisplayTone::Accent),
+                            ToolDisplaySpan::new(hit_text, DisplayTone::Text),
+                        ]);
+                    }
                 }
             }
         }
 
         if total_matches == 0 {
-            return Ok(format!("No matches for '{}'.", args.query));
+            return Ok(ToolExecOutput::simple(
+                format!("No matches for '{}'.", args.query),
+                ToolDisplay {
+                    badge: Some(ToolBadge::new("no hits", DisplayTone::Warning)),
+                    ..ToolDisplay::minimal("repo_search")
+                },
+            ));
         }
 
         let mut out = String::new();
@@ -417,8 +437,15 @@ impl ToolRegistry {
                 total_matches
             )
             .unwrap();
-            for (file, count) in matched_files {
+            for (file, count) in &matched_files {
                 writeln!(out, "  {file} ({count})").unwrap();
+                if display_rows.len() < MAX_DISPLAY_ROWS {
+                    let word = if *count == 1 { "match" } else { "matches" };
+                    display_rows.push(vec![
+                        ToolDisplaySpan::new(format!("{file} "), DisplayTone::Accent),
+                        ToolDisplaySpan::new(format!("({count} {word})"), DisplayTone::Text),
+                    ]);
+                }
             }
         } else {
             writeln!(
@@ -438,7 +465,47 @@ impl ToolRegistry {
             )
             .unwrap();
         }
-        Ok(out)
+        let hit_word = if total_matches == 1 { "hit" } else { "hits" };
+        let file_word = if matched_files.len() == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        let plus = if truncated { "+" } else { "" };
+        let badge_text = format!(
+            "{total_matches}{plus} {hit_word} · {} {file_word}",
+            matched_files.len()
+        );
+        let display_total = if args.files_only {
+            matched_files.len()
+        } else {
+            total_matches
+        }
+        .max(display_rows.len());
+        let body = if display_rows.is_empty() {
+            ToolDisplayBody::None
+        } else {
+            ToolDisplayBody::Lines {
+                rows: display_rows,
+                total: display_total,
+                unit: if args.files_only {
+                    "files".to_string()
+                } else {
+                    "matches".to_string()
+                },
+                use_search_cap: true,
+            }
+        };
+        Ok(ToolExecOutput::simple(
+            out,
+            ToolDisplay {
+                tool: "repo_search".to_string(),
+                summary: None,
+                stats: None,
+                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
+                body,
+            },
+        ))
     }
 
     pub(super) fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<String, ToolError> {
@@ -515,7 +582,10 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_read_context(&self, args: RepoReadContextArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_read_context(
+        &self,
+        args: RepoReadContextArgs,
+    ) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
         if !target.is_file() {
@@ -528,8 +598,15 @@ impl ToolRegistry {
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
         let rel = repo.relative_display(&target);
+
         if total_lines == 0 {
-            return Ok(format!("{rel} (empty file, 0 lines)"));
+            return Ok(ToolExecOutput::simple(
+                format!("{rel} (empty file, 0 lines)"),
+                ToolDisplay {
+                    badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
+                    ..ToolDisplay::minimal("repo_read_context")
+                },
+            ));
         }
 
         let max_lines = args.max_lines.clamp(1, 500);
@@ -576,7 +653,19 @@ impl ToolRegistry {
             )
             .unwrap();
         }
-        Ok(out)
+        let explicit_range = args.start_line == Some(start_1) && args.end_line == Some(end_1);
+        let badge_text = if explicit_range {
+            format!("{} lines / {total_lines}", end_1.saturating_sub(start_1) + 1)
+        } else {
+            format!("L{start_1}-{end_1} / {total_lines}")
+        };
+        Ok(ToolExecOutput::simple(
+            out,
+            ToolDisplay {
+                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
+                ..ToolDisplay::minimal("repo_read_context")
+            },
+        ))
     }
 
     pub(super) fn repo_related_files(&self, args: RepoRelatedFilesArgs) -> Result<String, ToolError> {
@@ -820,6 +909,7 @@ struct MatchCollector {
     remaining: usize,
     match_count: usize,
     lines: Vec<String>,
+    display_hits: Vec<(u64, String)>,
 }
 
 impl Sink for MatchCollector {
@@ -832,6 +922,10 @@ impl Sink for MatchCollector {
             let raw = String::from_utf8_lossy(mat.bytes());
             let text = raw.trim_end_matches(&['\r', '\n'][..]);
             self.lines.push(format!("{line_no:>5}: {text}"));
+            if self.display_hits.len() < MAX_DISPLAY_ROWS {
+                self.display_hits
+                    .push((line_no, sanitize_single_line(text.trim())));
+            }
         }
         Ok(self.match_count < self.remaining)
     }

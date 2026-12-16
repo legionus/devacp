@@ -596,6 +596,9 @@ async fn event_loop(
                             runtime_mgr.sync_cockpit_status(app).await;
                         }
                     }
+                    RuntimeChannelEvent::McpTool(ev) => {
+                        app.record_mcp_tool_event(ev);
+                    }
                     RuntimeChannelEvent::Acp(None) => {
                         app.stop_turn();
                         events::flush_unlogged_items(app, logger);

@@ -18,6 +18,7 @@ mod sessions;
 mod status_bar;
 mod theme;
 mod toml_merge;
+mod tool_display;
 mod tui;
 mod util;
 mod validate;

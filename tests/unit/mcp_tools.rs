@@ -686,3 +686,195 @@ fn canonical_tool_lists_match_full_registry_descriptors() {
     assert!(partitioned.insert("sandbox_job_status"));
     assert_eq!(partitioned, all_set);
 }
+
+#[tokio::test]
+async fn registry_emits_structured_tool_display_events() {
+    use crate::checkpoint::CheckpointManager;
+    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, new_shared_sandbox};
+    use crate::tool_display::{
+        McpToolEvent, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+    use tokio::sync::{Mutex, mpsc};
+
+    struct ApproveAllGate;
+    impl McpPermissionGate for ApproveAllGate {
+        fn request_approval<'a>(
+            &'a self,
+            _req: McpApprovalRequest,
+        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
+            Box::pin(async { McpApprovalDecision::Approved })
+        }
+    }
+
+    let (dir, repo) = setup_sample_git_repo();
+    std::fs::write(dir.path().join("dirty.txt"), "untracked change\n").unwrap();
+    let repo_arc = Arc::new(repo);
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<McpToolEvent>();
+
+    let cp_mgr = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+    let sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+        "local".into(),
+        Arc::new(SandboxConfig::default()),
+        Arc::clone(&repo_arc),
+        Arc::new(crate::refs::RefRepoRegistry::default()),
+    )));
+
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            checkpoints: Some(cp_mgr),
+            sandbox,
+            sandbox_exec_approval_wait: std::time::Duration::from_secs(2),
+            sandbox_job_status_wait: std::time::Duration::from_secs(2),
+            tool_event_tx: Some(event_tx),
+            ..Default::default()
+        },
+    ));
+
+    // 1. repo_search
+    let search_args = json!({ "query": "compute_answer" });
+    let search_out = reg
+        .call_tool_async("repo_search", search_args.clone())
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_search");
+    assert_eq!(ev.args_hash, fingerprint_json_args(&search_args));
+    assert_eq!(
+        ev.output_hash.as_deref(),
+        Some(fingerprint_output_prefix(&search_out).as_str())
+    );
+    assert!(matches!(
+        ev.display.body,
+        ToolDisplayBody::Lines {
+            use_search_cap: true,
+            ..
+        }
+    ));
+
+    // 2. repo_read_context
+    let read_out = reg
+        .call_tool_async("repo_read_context", json!({ "path": "src/helper.rs" }))
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_read_context");
+    assert_eq!(ev.display.summary.as_deref(), Some("src/helper.rs"));
+    assert!(ev.display.badge.is_some());
+    assert_eq!(
+        ev.output_hash.as_deref(),
+        Some(fingerprint_output_prefix(&read_out).as_str())
+    );
+    assert!(matches!(ev.display.body, ToolDisplayBody::None));
+
+    // 3. repo_git_status
+    reg.call_tool_async("repo_git_status", json!({}))
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_git_status");
+    assert!(matches!(ev.display.body, ToolDisplayBody::Lines { .. }));
+
+    // 4. repo_git_log
+    reg.call_tool_async("repo_git_log", json!({ "limit": 5 }))
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_git_log");
+    assert!(matches!(ev.display.body, ToolDisplayBody::Lines { .. }));
+
+    // 5. repo_edit -> Diff with stats and checkpoint footer
+    let edit_args = json!({
+        "path": "src/helper.rs",
+        "old_text": "43",
+        "new_text": "44"
+    });
+    reg.call_tool_async("repo_edit", edit_args.clone())
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_edit");
+    assert_eq!(ev.args_hash, fingerprint_json_args(&edit_args));
+    assert!(ev.display.stats.as_deref().is_some_and(|s| s.contains("+1/-1")));
+    assert!(matches!(
+        ev.display.body,
+        ToolDisplayBody::Diff {
+            footer: Some(_),
+            ..
+        }
+    ));
+
+    // 6. repo_git_diff
+    reg.call_tool_async("repo_git_diff", json!({}))
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_git_diff");
+    assert!(ev.display.stats.is_some());
+    assert!(matches!(ev.display.body, ToolDisplayBody::Diff { .. }));
+
+    // 7. repo_git_commit
+    let _ = Command::new("git")
+        .args(["add", "src/helper.rs"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    reg.call_tool_async(
+        "repo_git_commit",
+        json!({ "message": "update answer" }),
+    )
+    .await
+    .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_git_commit");
+    assert_eq!(ev.display.summary.as_deref(), Some("\"update answer\""));
+    assert!(matches!(ev.display.body, ToolDisplayBody::Lines { .. }));
+
+    // 8. repo_git_show
+    reg.call_tool_async("repo_git_show", json!({ "rev": "HEAD" }))
+        .await
+        .unwrap();
+    let ev = event_rx.try_recv().unwrap();
+    assert_eq!(ev.display.tool, "repo_git_show");
+    assert!(matches!(
+        ev.display.body,
+        ToolDisplayBody::Diff {
+            header_row: Some(_),
+            ..
+        }
+    ));
+
+    // 9. sandbox_exec + sandbox_job_status
+    reg.call_tool_async("sandbox_exec", json!({ "argv": ["echo", "hi-sandbox"] }))
+        .await
+        .unwrap();
+    let launch_ev = event_rx.try_recv().unwrap();
+    assert_eq!(launch_ev.display.tool, "sandbox_exec");
+    assert!(!launch_ev.is_job_status_poll);
+    let job_id = launch_ev.job_id.clone().expect("sandbox_exec emits job_id");
+    assert_eq!(launch_ev.status_override.as_deref(), Some("in_progress"));
+    assert!(matches!(launch_ev.display.body, ToolDisplayBody::Command { .. }));
+
+    reg.call_tool_async(
+        "sandbox_job_status",
+        json!({ "job_id": job_id, "wait_sec": 2 }),
+    )
+    .await
+    .unwrap();
+    let poll_ev = event_rx.try_recv().unwrap();
+    assert_eq!(poll_ev.display.tool, "sandbox_exec");
+    assert!(poll_ev.is_job_status_poll);
+    assert_eq!(poll_ev.job_id.as_deref(), Some(job_id.as_str()));
+    assert_eq!(poll_ev.status_override.as_deref(), Some("completed"));
+    match poll_ev.display.body {
+        ToolDisplayBody::Command { stdout_lines, .. } => {
+            assert!(stdout_lines.iter().any(|l| l.contains("hi-sandbox")));
+        }
+        other => panic!("expected Command display body, got {other:?}"),
+    }
+}
