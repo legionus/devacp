@@ -222,6 +222,10 @@ impl InitializeResult {
     pub fn supports_session_close(&self) -> bool {
         self.agent_capabilities.session.close
     }
+
+    pub fn supports_session_resume(&self) -> bool {
+        self.agent_capabilities.session.resume
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

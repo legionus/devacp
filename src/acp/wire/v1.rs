@@ -174,10 +174,10 @@ pub struct SessionNewParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionLoadParams {
-    pub session_id: String,
-    pub cwd: String,
-    pub mcp_servers: Vec<WireMcpServerConfig>,
+struct SessionAttachParams {
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<WireMcpServerConfig>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -613,20 +613,25 @@ pub fn decode_session_new(val: Value) -> Result<SessionInitState> {
     ))
 }
 
-pub fn encode_session_load(
+fn encode_session_attach(
+    method: &'static str,
     session_id: String,
     cwd: String,
     mcp_servers: Vec<McpServerSpec>,
 ) -> (&'static str, Value) {
-    let params = SessionLoadParams {
+    let params = SessionAttachParams {
         session_id,
         cwd,
         mcp_servers: mcp_servers.into_iter().map(encode_mcp_server).collect(),
     };
-    ("session/load", to_value_unchecked(params))
+    (method, to_value_unchecked(params))
 }
 
-pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+fn decode_session_attach_result(
+    method: &str,
+    requested_session_id: &str,
+    val: Value,
+) -> Result<SessionInitState> {
     let resolved_id = val
         .get("sessionId")
         .and_then(|v| v.as_str())
@@ -639,17 +644,17 @@ pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<Ses
         .filter(|v| !v.is_null())
         .map(serde_json::from_value)
         .transpose()
-        .context("Failed to decode 'models' in 'session/load'")?;
+        .with_context(|| format!("Failed to decode 'models' in '{method}'"))?;
     let modes: Option<WireSessionModesState> = val
         .get("modes")
         .cloned()
         .filter(|v| !v.is_null())
         .map(serde_json::from_value)
         .transpose()
-        .context("Failed to decode 'modes' in 'session/load'")?;
+        .with_context(|| format!("Failed to decode 'modes' in '{method}'"))?;
     let config_options = val
         .get("configOptions")
-        .map(|v| parse_config_options(v, "session/load"))
+        .map(|v| parse_config_options(v, method))
         .unwrap_or_default();
     let available_commands = val
         .get("availableCommands")
@@ -662,6 +667,30 @@ pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<Ses
         config_options,
         available_commands,
     ))
+}
+
+pub fn encode_session_load(
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+) -> (&'static str, Value) {
+    encode_session_attach("session/load", session_id, cwd, mcp_servers)
+}
+
+pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+    decode_session_attach_result("session/load", requested_session_id, val)
+}
+
+pub fn encode_session_resume(
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+) -> (&'static str, Value) {
+    encode_session_attach("session/resume", session_id, cwd, mcp_servers)
+}
+
+pub fn decode_session_resume(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+    decode_session_attach_result("session/resume", requested_session_id, val)
 }
 
 pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {

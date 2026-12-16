@@ -3,9 +3,9 @@
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
     AuthMethod, ConfigOptionValue, EmbeddedResourceContent, InitializeResult, PromptAnnotations,
-    PromptBlock, PromptCapabilities, SessionUpdate, SetSessionConfigOptionResult,
-    filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
-    is_resource_not_found_error,
+    PromptBlock, PromptCapabilities, SessionInitState, SessionUpdate,
+    SetSessionConfigOptionResult, filter_prompt_blocks_for_capabilities, is_auth_required_error,
+    is_method_not_found_error, is_resource_not_found_error,
 };
 use crate::config::{AgentPreset, AgentRuntime, SessionsConfig};
 use crate::repo::RepoContext;
@@ -102,6 +102,31 @@ fn handle_session_create_error(
             sanitize_single_line(&err.to_string())
         )));
     }
+}
+
+fn drain_attach_meta_updates(
+    event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AcpEvent>,
+    target_session_id: &str,
+) -> Vec<SessionUpdate> {
+    let mut updates = Vec::new();
+    while let Ok(ev) = event_rx.try_recv() {
+        if let AcpEvent::SessionUpdate { session_id, update } = ev
+            && session_id
+                .as_deref()
+                .is_none_or(|sid| sid.is_empty() || sid == target_session_id)
+            && matches!(
+                update,
+                SessionUpdate::UsageUpdate { .. }
+                    | SessionUpdate::AvailableCommandsUpdate(_)
+                    | SessionUpdate::SessionInfoUpdate { .. }
+                    | SessionUpdate::CurrentModeUpdate { .. }
+                    | SessionUpdate::ConfigOptionUpdate(_)
+            )
+        {
+            updates.push(update);
+        }
+    }
+    updates
 }
 
 /// Tear down an active ACP session by deleting it when `delete_on_exit` is
@@ -244,90 +269,109 @@ pub(crate) async fn run_pending_chat_action(
             let _ = app.index.refresh(store);
         }
         PendingChatAction::AttachExisting { loaded } => {
-            let mut resumed_natively = false;
-            let can_native_load = !sess_cfg.delete_agent_session_on_exit
+            let can_native_attach = !sess_cfg.delete_agent_session_on_exit
                 && !loaded.agent_session_deleted
-                && rt.init.supports_load_session()
                 && loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
 
             let mut load_meta_updates: Vec<SessionUpdate> = Vec::new();
-            let sess = if can_native_load && let Some(ref acp_sid) = loaded.last_acp_session_id {
-                match rt
-                    .client
-                    .session_load(acp_sid.clone(), &rt.repo, rt.attached_servers.clone())
-                    .await
-                {
-                    Ok(s) => {
-                        while let Ok(ev) = rt.event_rx.try_recv() {
-                            if let AcpEvent::SessionUpdate { session_id, update } = ev
-                                && session_id
-                                    .as_deref()
-                                    .is_none_or(|sid| sid.is_empty() || sid == s.session_id)
-                                && matches!(
-                                    update,
-                                    SessionUpdate::UsageUpdate { .. }
-                                        | SessionUpdate::AvailableCommandsUpdate(_)
-                                        | SessionUpdate::SessionInfoUpdate { .. }
-                                        | SessionUpdate::CurrentModeUpdate { .. }
-                                        | SessionUpdate::ConfigOptionUpdate(_)
-                                )
-                            {
-                                load_meta_updates.push(update);
-                            }
-                        }
-                        resumed_natively = true;
-                        s
-                    }
-                    Err(e)
-                        if is_auth_required_error(&e)
-                            && (!rt.init.auth_methods.is_empty() || has_terminal_login) =>
+            let mut native_how: Option<&'static str> = None;
+            let mut attached_sess: Option<SessionInitState> = None;
+
+            if can_native_attach && let Some(ref acp_sid) = loaded.last_acp_session_id {
+                let mut try_load = rt.init.supports_load_session();
+                if rt.init.supports_session_resume() {
+                    match rt
+                        .client
+                        .session_resume(acp_sid.clone(), &rt.repo, rt.attached_servers.clone())
+                        .await
                     {
-                        handle_session_create_error(
-                            &e,
-                            &rt.init.auth_methods,
-                            has_terminal_login,
-                            PendingChatAction::AttachExisting { loaded },
-                            app,
-                            &mut runtime_mgr.pending_action,
-                        );
-                        return;
-                    }
-                    Err(e) => {
-                        if is_resource_not_found_error(&e) {
+                        Ok(s) => {
+                            load_meta_updates =
+                                drain_attach_meta_updates(&mut rt.event_rx, &s.session_id);
+                            native_how = Some("native agent session/resume");
+                            attached_sess = Some(s);
+                            try_load = false;
+                        }
+                        Err(e)
+                            if is_auth_required_error(&e)
+                                && (!rt.init.auth_methods.is_empty() || has_terminal_login) =>
+                        {
+                            handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::AttachExisting { loaded },
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            return;
+                        }
+                        Err(e) if is_resource_not_found_error(&e) => {
                             tracing::debug!(
                                 "ACP session '{}' not found on agent ({}); creating fresh session",
                                 acp_sid,
                                 e
                             );
-                        } else {
+                            try_load = false;
+                        }
+                        Err(e) => {
                             tracing::warn!(
-                                "ACP session/load failed for '{}': {}; falling back to session/new",
+                                "ACP session/resume failed for '{}': {}; falling back",
                                 acp_sid,
                                 e
                             );
                         }
-                        match rt
-                            .client
-                            .session_new(&rt.repo, rt.attached_servers.clone())
-                            .await
+                    }
+                }
+
+                if attached_sess.is_none() && try_load {
+                    match rt
+                        .client
+                        .session_load(acp_sid.clone(), &rt.repo, rt.attached_servers.clone())
+                        .await
+                    {
+                        Ok(s) => {
+                            load_meta_updates =
+                                drain_attach_meta_updates(&mut rt.event_rx, &s.session_id);
+                            native_how = Some("native agent session/load");
+                            attached_sess = Some(s);
+                        }
+                        Err(e)
+                            if is_auth_required_error(&e)
+                                && (!rt.init.auth_methods.is_empty() || has_terminal_login) =>
                         {
-                            Ok(s) => s,
-                            Err(e) => {
-                                handle_session_create_error(
-                                    &e,
-                                    &rt.init.auth_methods,
-                                    has_terminal_login,
-                                    PendingChatAction::AttachExisting { loaded },
-                                    app,
-                                    &mut runtime_mgr.pending_action,
+                            handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::AttachExisting { loaded },
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            return;
+                        }
+                        Err(e) => {
+                            if is_resource_not_found_error(&e) {
+                                tracing::debug!(
+                                    "ACP session '{}' not found on agent ({}); creating fresh session",
+                                    acp_sid,
+                                    e
                                 );
-                                return;
+                            } else {
+                                tracing::warn!(
+                                    "ACP session/load failed for '{}': {}; falling back to session/new",
+                                    acp_sid,
+                                    e
+                                );
                             }
                         }
                     }
                 }
-            } else {
-                match rt
+            }
+
+            let sess = match attached_sess {
+                Some(s) => s,
+                None => match rt
                     .client
                     .session_new(&rt.repo, rt.attached_servers.clone())
                     .await
@@ -344,7 +388,7 @@ pub(crate) async fn run_pending_chat_action(
                         );
                         return;
                     }
-                }
+                },
             };
 
             app.attach_agent_session(
@@ -359,10 +403,11 @@ pub(crate) async fn run_pending_chat_action(
                 app.apply_session_update(upd);
             }
 
-            let how = if resumed_natively {
+            let resumed_natively = native_how.is_some();
+            let how = if let Some(how_label) = native_how {
                 app.pending_workspace_hint = None;
                 app.pending_sandbox_notice = None;
-                "native agent session/load"
+                how_label
             } else {
                 app.pending_workspace_hint = workspace_hint;
                 app.pending_sandbox_notice = None;

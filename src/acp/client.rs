@@ -125,6 +125,22 @@ impl AcpClient {
         dialect.decode_session_load(&session_id, val)
     }
 
+    pub async fn session_resume(
+        &self,
+        session_id: String,
+        repo: &RepoContext,
+        mcp_servers: Vec<McpServerSpec>,
+    ) -> Result<SessionInitState> {
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_session_resume(
+            session_id.clone(),
+            repo.root.to_string_lossy().into_owned(),
+            mcp_servers,
+        );
+        let val: Value = self.transport.request(method, params).await?;
+        dialect.decode_session_resume(&session_id, val)
+    }
+
     pub async fn session_delete(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_delete(session_id);
         let fut = self.transport.request::<_, Value>(method, params);

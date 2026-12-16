@@ -1649,3 +1649,47 @@ fn encodes_session_close_params() {
     assert_eq!(method, "session/close");
     assert_eq!(val, json!({"sessionId": "ses-close-1"}));
 }
+
+#[test]
+fn encodes_and_decodes_session_resume() {
+    let (method, params) = encode_session_resume(
+        "ses-res-1".into(),
+        "/repo/work".into(),
+        vec![McpServerSpec::Http {
+            name: "devacp-repo".into(),
+            url: "http://127.0.0.1:8080/mcp".into(),
+            headers: vec![],
+        }],
+    );
+    assert_eq!(method, "session/resume");
+    assert_eq!(params["sessionId"], "ses-res-1");
+    assert_eq!(params["cwd"], "/repo/work");
+    assert_eq!(params["mcpServers"][0]["name"], "devacp-repo");
+
+    let resumed = decode_session_resume(
+        "ses-res-1",
+        json!({
+            "modes": {
+                "currentModeId": "architect",
+                "availableModes": [{"id": "architect", "name": "Architect"}]
+            },
+            "models": {
+                "currentModelId": "m-fast",
+                "availableModels": [{"modelId": "m-fast", "name": "Fast"}]
+            },
+            "configOptions": [
+                {"id": "thinking", "category": "thought_level", "type": "select", "currentValue": "high", "options": [{"value": "high", "name": "High"}]}
+            ],
+            "availableCommands": [
+                {"name": "compact", "description": "Compact session"}
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(resumed.session_id, "ses-res-1");
+    assert_eq!(resumed.current_mode, "architect");
+    assert_eq!(resumed.current_model, "m-fast");
+    assert_eq!(resumed.config_options.len(), 1);
+    assert_eq!(resumed.available_commands.len(), 1);
+    assert_eq!(resumed.available_commands[0].name, "compact");
+}

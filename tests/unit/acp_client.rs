@@ -556,3 +556,51 @@ async fn session_close_sends_rpc_and_close_or_delete_respects_capability() {
     assert_eq!(reqs[1]["method"], "session/delete");
     assert_eq!(reqs[1]["params"]["sessionId"], "s-1");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_resume_sends_rpc_and_decodes_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let log = tmp.path().join("resume.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-resume.sh",
+        &format!(
+            concat!(
+                "IFS= read -r r1\n",
+                "printf '%s\\n' \"$r1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"sessionId\":\"ses-42\",\"modes\":{{\"currentModeId\":\"code\",\"availableModes\":[{{\"id\":\"code\",\"name\":\"Code\"}}]}},\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[{{\"modelId\":\"m1\",\"name\":\"Model 1\"}}]}}}}}}'\n",
+            ),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+    };
+
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let state = client
+        .session_resume("ses-42".into(), &repo, vec![])
+        .await
+        .unwrap();
+    client.shutdown().await;
+
+    assert_eq!(state.session_id, "ses-42");
+    assert_eq!(state.current_mode, "code");
+    assert_eq!(state.current_model, "m1");
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["method"], "session/resume");
+    assert_eq!(reqs[0]["params"]["sessionId"], "ses-42");
+    assert_eq!(reqs[0]["params"]["cwd"], repo.root.to_string_lossy().as_ref());
+}

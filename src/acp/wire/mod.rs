@@ -102,6 +102,27 @@ impl AcpDialect {
         }
     }
 
+    pub fn encode_session_resume(
+        self,
+        session_id: String,
+        cwd: String,
+        mcp_servers: Vec<McpServerSpec>,
+    ) -> (&'static str, Value) {
+        match self {
+            Self::V1 => v1::encode_session_resume(session_id, cwd, mcp_servers),
+        }
+    }
+
+    pub fn decode_session_resume(
+        self,
+        requested_session_id: &str,
+        val: Value,
+    ) -> Result<SessionInitState> {
+        match self {
+            Self::V1 => v1::decode_session_resume(requested_session_id, val),
+        }
+    }
+
     pub fn encode_session_delete(self, session_id: String) -> (&'static str, Value) {
         match self {
             Self::V1 => v1::encode_session_delete(session_id),
