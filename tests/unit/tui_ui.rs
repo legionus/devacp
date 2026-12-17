@@ -1372,6 +1372,51 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
 }
 
 #[test]
+fn model_picker_in_chat_view_spans_full_width_above_prompt() {
+    let (_tmp, mut app) = make_test_app();
+    // `make_test_app` starts in the chat view; there the picker must anchor
+    // directly above the prompt and span the full width (edge to edge).
+    assert_eq!(app.view, AppView::Chat);
+    app.open_model_picker();
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let theme = Theme::default();
+
+    let title_row = (0..12)
+        .find(|&y| row_text(buf, y).contains("Select Model"))
+        .expect("picker title not rendered");
+
+    // Full width: the accent bar sits at the left edge (x=0) and the panel
+    // background reaches the right edge (x=79).
+    assert_eq!(
+        buf[(0, title_row)].style().bg,
+        Some(theme.modal_model.color()),
+        "accent bar missing at left edge (row {title_row})"
+    );
+    assert_eq!(
+        buf[(79, title_row)].style().bg,
+        Some(theme.modal_bg.color()),
+        "panel background missing at right edge (row {title_row})"
+    );
+
+    // The picker sits above the prompt with the divider row left visible
+    // between them: the input zone (chat_input_bg) stays uncovered, and the
+    // row directly above it is the divider (ui_divider background).
+    let input_row = (title_row + 1..12)
+        .find(|&y| {
+            (0..80).any(|x| buf[(x, y)].style().bg == Some(theme.chat_input_bg.color()))
+        })
+        .expect("input zone not visible below the picker");
+    assert!(
+        (0..80).any(|x| buf[(x, input_row - 1)].style().bg == Some(theme.ui_divider.color())),
+        "divider row not visible between the picker and the prompt"
+    );
+}
+
+#[test]
 fn model_picker_keeps_highlight_on_selected_row_after_scrolling() {
     use crate::status_bar::StatusBarConfig;
 

@@ -622,7 +622,7 @@ fn render_config_picker_modal(
 ) {
     let theme = &app.theme;
     let accent = theme.modal_mode.color();
-    let popup = centered_rect(68, 62, area);
+    let popup = picker_popup_rect(app, (68, 62), area);
     if app.config_options.is_empty() {
         let inner = render_panel(
             frame,
@@ -876,9 +876,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .collect();
             render_picker_modal(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (55, 45),
+                    popup_rect: picker_popup_rect(app, (55, 45), area),
                     title: " Select Mode (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -906,9 +905,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .collect();
             render_picker_modal(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (60, 60),
+                    popup_rect: picker_popup_rect(app, (60, 60), area),
                     title: " Select Model (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
@@ -935,9 +933,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .collect();
             render_tagged_picker_table(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (60, 50),
+                    popup_rect: picker_popup_rect(app, (60, 50), area),
                     title: " Select Agent (/=filter, Enter=switch, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -962,9 +959,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .collect();
             render_tagged_picker_table(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (60, 50),
+                    popup_rect: picker_popup_rect(app, (60, 50), area),
                     title: " Select Sandbox (/=filter, Enter=switch, Esc=close) ",
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
@@ -977,7 +973,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::RefsPicker { filter } => {
-            let popup = centered_rect(70, 50, area);
+            let popup = picker_popup_rect(app, (70, 50), area);
             // Content width inside the panel: two columns are consumed by the
             // accent bar and its spacer (see `render_panel`).
             let inner_width = popup.width.saturating_sub(2) as usize;
@@ -1030,9 +1026,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .collect();
             render_picker_table(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (70, 50),
+                    popup_rect: popup,
                     title: " Reference Repositories (/=filter, read-only, Esc=close) ",
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
@@ -1093,9 +1088,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             }
             render_picker_modal(
                 frame,
-                area,
                 PickerSpec {
-                    size_pct: (65, 60),
+                    popup_rect: picker_popup_rect(app, (65, 60), area),
                     title: " Change Repository Folder (/=filter, Enter=select, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -1837,8 +1831,35 @@ pub(super) fn render_editor_field_row(
     }
 }
 
+/// Geometry for picker popups. In the chat view every picker spans the full
+/// width and sits directly above the prompt input zone (like a command
+/// palette), leaving the divider row between the popup and the prompt visible;
+/// in other views (e.g. the index) it falls back to a centered box sized by
+/// `size_pct`. `size_pct.1` drives the height in the chat view too, so each
+/// picker keeps its intended relative height.
+fn picker_popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
+    if app.view == AppView::Chat && app.input_viewport.height > 0 {
+        let input_top = app.input_viewport.y;
+        // Reserve the divider row (directly above the prompt) so it stays
+        // visible as a separator between the popup and the input zone.
+        let available = input_top.saturating_sub(area.y).saturating_sub(1);
+        if available > 0 {
+            let height = ((area.height as u32 * size_pct.1 as u32 / 100) as u16)
+                .min(available)
+                .max(1);
+            return Rect {
+                x: area.x,
+                y: input_top - 1 - height,
+                width: area.width,
+                height,
+            };
+        }
+    }
+    centered_rect(size_pct.0, size_pct.1, area)
+}
+
 struct PickerSpec<'a> {
-    size_pct: (u16, u16),
+    popup_rect: Rect,
     title: &'a str,
     accent: Color,
     selected: usize,
@@ -1883,7 +1904,6 @@ fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, t
 
 fn render_picker_modal(
     frame: &mut Frame,
-    area: Rect,
     spec: PickerSpec<'_>,
     rows: Vec<String>,
     theme: &Theme,
@@ -1892,7 +1912,7 @@ fn render_picker_modal(
         .into_iter()
         .map(|row| ListItem::new(Line::from(row)))
         .collect();
-    render_picker_list(frame, area, spec, list_items, theme);
+    render_picker_list(frame, spec, list_items, theme);
 }
 
 /// Render a picker modal backed by a plain [`List`] of items. Shared by the
@@ -1900,12 +1920,11 @@ fn render_picker_modal(
 /// panel chrome, selection highlighting, and scroll windowing.
 fn render_picker_list(
     frame: &mut Frame,
-    area: Rect,
     spec: PickerSpec<'_>,
     list_items: Vec<ListItem>,
     theme: &Theme,
 ) {
-    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let popup = spec.popup_rect;
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -1952,13 +1971,12 @@ struct TaggedPickerRow<'a> {
 /// left-aligned description column.
 fn render_tagged_picker_table(
     frame: &mut Frame,
-    area: Rect,
     spec: PickerSpec<'_>,
     filter: &PickerFilter,
     items: &[TaggedPickerRow<'_>],
     theme: &Theme,
 ) {
-    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let popup = spec.popup_rect;
     // Content width inside the panel: two columns are consumed by the
     // accent bar and its spacer (see `render_panel`).
     let inner_width = popup.width.saturating_sub(2) as usize;
@@ -2028,7 +2046,6 @@ fn render_tagged_picker_table(
     if tag_col > 0 {
         render_picker_table(
             frame,
-            area,
             spec,
             rows,
             &[
@@ -2041,7 +2058,6 @@ fn render_tagged_picker_table(
     } else {
         render_picker_table(
             frame,
-            area,
             spec,
             rows,
             &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
@@ -2055,13 +2071,12 @@ fn render_tagged_picker_table(
 /// time are overridden for the selection only via row-level styling.
 fn render_picker_table(
     frame: &mut Frame,
-    area: Rect,
     spec: PickerSpec<'_>,
     rows: Vec<Row>,
     widths: &[Constraint],
     theme: &Theme,
 ) {
-    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let popup = spec.popup_rect;
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
         return;
