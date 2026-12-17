@@ -884,7 +884,7 @@ impl AppState {
             pending_acp_permissions: VecDeque::new(),
             help_scroll: HelpScroll::default(),
             should_quit: false,
-            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[], &[], &[])),
+            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[])),
             slash_popup: None,
             file_matcher: FileMatcher::new(),
             file_popup: None,
@@ -1237,13 +1237,11 @@ impl AppState {
         self.tool_call_hashes.clear();
     }
 
-    /// Rebuild the slash-command matcher after the agent's modes/models/commands change.
+    /// Rebuild the slash-command matcher after the agent's dynamic commands
+    /// change. Modes and models are intentionally not part of the matcher (they
+    /// are picked through the picker modals), so this only depends on commands.
     pub fn rebuild_slash_matcher(&mut self) {
-        let cmds = slash_complete::all_commands(
-            &self.available_modes,
-            &self.available_models,
-            &self.available_commands,
-        );
+        let cmds = slash_complete::all_commands(&self.available_commands);
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
         if self.slash_popup.is_some() {
@@ -1262,8 +1260,7 @@ impl AppState {
         let query = slash_complete::extract_query(&self.input, self.cursor_chars);
         let mut matches = self.slash_matcher.match_indices(&query);
         // Strict search found nothing: fall back to fuzzy matching against
-        // full command names (including arguments) so e.g. `pickle` can still
-        // find `/model opencode/big-pickle`.
+        // the full command names (including any arguments).
         if matches.is_empty() && !query.is_empty() {
             matches = self.slash_matcher.fuzzy_fallback(&query);
         }

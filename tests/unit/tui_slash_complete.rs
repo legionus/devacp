@@ -64,14 +64,7 @@ fn matcher_ranks_exact_prefix_higher() {
 
 #[test]
 fn matcher_prefix_tier_matches_commands_without_leading_slash() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
-    let modes = vec![ModeInfo { id: "plan".into(), name: "Plan".into(), description: None }];
-    let models = vec![ModelInfo {
-        model_id: "opencode/big-pickle".into(),
-        name: "Big Pickle".into(),
-        description: None,
-    }];
-    let cmds = all_commands(&modes, &models, &[]);
+    let cmds = all_commands(&[]);
     let mut matcher = SlashMatcher::new(cmds.clone());
 
     // Regression: the prefix tier compared `cmd.name` (with `/`) against the
@@ -80,7 +73,7 @@ fn matcher_prefix_tier_matches_commands_without_leading_slash() {
     // are returned — fuzzy noise like /memory for 'mo' must not leak in.
     let indices = matcher.match_indices("mo");
     let names: Vec<&str> = indices.iter().map(|&i| cmds[i].name.as_str()).collect();
-    assert_eq!(names, vec!["/mode", "/model", "/mode plan", "/model opencode/big-pickle"]);
+    assert_eq!(names, vec!["/mode", "/model"]);
 
     // `me` keeps /memory and /message_format (both are literal prefixes).
     let indices = matcher.match_indices("me");
@@ -94,43 +87,25 @@ fn matcher_prefix_tier_matches_commands_without_leading_slash() {
 }
 
 #[test]
-fn all_commands_includes_agent_modes_and_models() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
-    let modes = vec![ModeInfo {
-        id: "plan".into(),
-        name: "Plan".into(),
-        description: Some("Planning mode".into()),
-    }];
-    let models = vec![ModelInfo {
-        model_id: "gpt-4o".into(),
-        name: "GPT-4o".into(),
-        description: None,
-    }];
-    let cmds = all_commands(&modes, &models, &[]);
-    assert!(cmds.iter().any(|c| c.name == "/mode plan"));
-    assert!(cmds.iter().any(|c| c.name == "/model gpt-4o"));
+fn all_commands_excludes_mode_and_model_entries() {
+    let cmds = all_commands(&[]);
+    // The bare /mode and /model commands remain (they open the picker modals)...
+    assert!(cmds.iter().any(|c| c.name == "/mode"));
+    assert!(cmds.iter().any(|c| c.name == "/model"));
+    // ...but per-mode/per-model entries are no longer listed: modes and models
+    // are chosen through the picker modals, not the command autocomplete.
+    assert!(!cmds.iter().any(|c| c.name.starts_with("/mode ")));
+    assert!(!cmds.iter().any(|c| c.name.starts_with("/model ")));
     // Local commands still present.
     assert!(cmds.iter().any(|c| c.name == "/help"));
 }
 
 #[test]
-fn matcher_prefix_tier_wins_and_fuzzy_ignores_arguments() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
-    let modes = vec![ModeInfo {
-        id: "plan".into(),
-        name: "Plan".into(),
-        description: None,
-    }];
-    // A model whose argument contains scattered 'c' and 'l' letters.
-    let models = vec![ModelInfo {
-        model_id: "opencode/big-pickle".into(),
-        name: "Big Pickle".into(),
-        description: None,
-    }];
-    let cmds = all_commands(&modes, &models, &[]);
+fn matcher_prefix_tier_wins_and_fuzzy_matches_base_name() {
+    let cmds = all_commands(&[]);
     let mut matcher = SlashMatcher::new(cmds.clone());
 
-    // `/cl` must match only /clear — never the model via scattered letters.
+    // `/cl` must match only /clear — the prefix tier returns only prefix matches.
     let indices = matcher.match_indices("cl");
     let names: Vec<&str> = indices.iter().map(|&i| cmds[i].name.as_str()).collect();
     assert_eq!(names, vec!["/clear"]);
@@ -145,11 +120,6 @@ fn matcher_prefix_tier_wins_and_fuzzy_ignores_arguments() {
     let indices = matcher.match_indices("mdel");
     let names: Vec<&str> = indices.iter().map(|&i| cmds[i].name.as_str()).collect();
     assert!(names.contains(&"/model"), "got: {names:?}");
-
-    // Full-name fuzzy fallback finds models by argument substring.
-    let indices = matcher.fuzzy_fallback("pickle");
-    let names: Vec<&str> = indices.iter().map(|&i| cmds[i].name.as_str()).collect();
-    assert_eq!(names, vec!["/model opencode/big-pickle"]);
 }
 
 #[test]
@@ -180,7 +150,7 @@ fn all_commands_includes_agent_commands_hints_and_double_slash_collisions() {
             input: None,
         },
     ];
-    let cmds = all_commands(&[], &[], &agent_cmds);
+    let cmds = all_commands(&agent_cmds);
     let review = cmds.iter().find(|c| c.name == "/review").unwrap();
     assert!(review.is_agent);
     assert_eq!(review.args_hint, "<target>");

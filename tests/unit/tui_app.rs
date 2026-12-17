@@ -648,8 +648,8 @@ fn slash_popup_navigation_wraps_and_substitute_fills_input() {
 }
 
 #[test]
-fn slash_matcher_rebuild_includes_agent_modes_and_models() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
+fn slash_matcher_rebuild_tracks_agent_commands_only() {
+    use crate::acp::types::{AvailableCommand, ModeInfo, ModelInfo};
 
     let mut app = AppState::new_standalone(
         None,
@@ -662,6 +662,8 @@ fn slash_matcher_rebuild_includes_agent_modes_and_models() {
     );
     let base_len = app.slash_matcher.len();
 
+    // Modes and models are chosen through the picker modals, so they must not
+    // feed the slash matcher: rebuilding after they change keeps the length.
     app.available_modes = vec![ModeInfo {
         id: "plan".into(),
         name: "Plan".into(),
@@ -673,23 +675,25 @@ fn slash_matcher_rebuild_includes_agent_modes_and_models() {
         description: None,
     }];
     app.rebuild_slash_matcher();
-    assert_eq!(app.slash_matcher.len(), base_len + 2);
+    assert_eq!(app.slash_matcher.len(), base_len);
 
-    // The new entries are reachable through the matcher (fuzzy matches only
-    // against the base name, so query the command word itself).
-    let mut found_mode = false;
-    let mut found_model = false;
-    for idx in app.slash_matcher.match_indices("mode") {
-        if app.slash_matcher.command(idx).unwrap().name == "/mode plan" {
-            found_mode = true;
+    // Agent-advertised commands do feed the matcher.
+    app.available_commands = vec![AvailableCommand {
+        name: "review".into(),
+        description: "Review changes".into(),
+        input: None,
+    }];
+    app.rebuild_slash_matcher();
+    assert_eq!(app.slash_matcher.len(), base_len + 1);
+
+    // The new entry is reachable through the matcher.
+    let mut found_review = false;
+    for idx in app.slash_matcher.match_indices("review") {
+        if app.slash_matcher.command(idx).unwrap().name == "/review" {
+            found_review = true;
         }
     }
-    for idx in app.slash_matcher.match_indices("model") {
-        if app.slash_matcher.command(idx).unwrap().name == "/model claude-x" {
-            found_model = true;
-        }
-    }
-    assert!(found_mode && found_model);
+    assert!(found_review);
 
     // An open popup is re-filtered against the new command set.
     for ch in "/".chars() {
@@ -697,9 +701,9 @@ fn slash_matcher_rebuild_includes_agent_modes_and_models() {
     }
     assert!(app.slash_popup.is_some());
     let with_agent = app.slash_popup.as_ref().unwrap().matches.len();
-    assert_eq!(with_agent, base_len + 2);
+    assert_eq!(with_agent, base_len + 1);
 
-    // Typing "mo" narrows to mode/model commands (prefix tier).
+    // Typing "mo" narrows to the local /mode and /model commands (prefix tier).
     for ch in "mo".chars() {
         app.insert_char(ch);
     }
@@ -1990,7 +1994,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
 }
 
 #[test]
-fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher() {
+fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_matcher() {
     use crate::acp::types::{
         ConfigOptionType, SessionConfigOptionEntry, SessionConfigSelectGroup,
         SessionConfigSelectOption,
@@ -2113,15 +2117,17 @@ fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher
         vec![("new-model", "New Model")]
     );
 
+    // Modes and models are picked through the picker modals, so per-mode and
+    // per-model entries must not appear in the slash matcher; only the bare
+    // /mode and /model commands (which open the pickers) remain.
     let mode_cmds: Vec<String> = app
         .slash_matcher
         .match_indices("mode")
         .into_iter()
         .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
         .collect();
-    assert!(mode_cmds.contains(&"/mode plan".to_string()));
-    assert!(mode_cmds.contains(&"/mode build".to_string()));
-    assert!(!mode_cmds.contains(&"/mode ask".to_string()));
+    assert!(mode_cmds.contains(&"/mode".to_string()));
+    assert!(!mode_cmds.iter().any(|n| n.starts_with("/mode ")));
 
     let model_cmds: Vec<String> = app
         .slash_matcher
@@ -2129,8 +2135,8 @@ fn config_option_id_and_config_option_update_sync_modes_models_and_slash_matcher
         .into_iter()
         .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
         .collect();
-    assert!(model_cmds.contains(&"/model new-model".to_string()));
-    assert!(!model_cmds.contains(&"/model old-model".to_string()));
+    assert!(model_cmds.contains(&"/model".to_string()));
+    assert!(!model_cmds.iter().any(|n| n.starts_with("/model ")));
 }
 
 #[test]
@@ -2213,7 +2219,8 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
     assert_eq!(app.current_mode, "plan");
     assert_eq!(app.config_options.len(), 2);
 
-    // Full result updates current values, available catalogs, and slash_matcher.
+    // Full result updates current values and available catalogs; the slash
+    // matcher is unaffected (models are picked through the picker modal).
     app.usage_size = 50_000;
     app.apply_model_result(
         "m3",
@@ -2243,7 +2250,8 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
         .into_iter()
         .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
         .collect();
-    assert!(model_cmds.contains(&"/model m3".to_string()));
+    assert!(model_cmds.contains(&"/model".to_string()));
+    assert!(!model_cmds.iter().any(|n| n.starts_with("/model ")));
 }
 
 fn make_perm_req(session_id: Option<&str>, title: &str) -> PermissionRequest {

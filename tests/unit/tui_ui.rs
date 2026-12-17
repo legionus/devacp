@@ -158,24 +158,9 @@ fn renders_slash_popup_above_input_with_selected_row_highlight() {
 
 #[test]
 fn slash_popup_narrows_from_m_to_mo_with_navigation() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
-    
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    
-    // Add agent commands to the matcher.
-    app.available_modes = vec![ModeInfo {
-        id: "plan".into(),
-        name: "Plan".into(),
-        description: None,
-    }];
-    app.available_models = vec![ModelInfo {
-        model_id: "gpt-4o".into(),
-        name: "GPT-4o".into(),
-        description: None,
-    }];
-    app.rebuild_slash_matcher();
-    
+
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
     
@@ -207,25 +192,10 @@ fn slash_popup_narrows_from_m_to_mo_with_navigation() {
 }
 
 #[test]
-fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
-    
+fn slash_popup_narrows_from_m_to_mo_with_local_commands() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    
-    // Add agent commands to the matcher.
-    app.available_modes = vec![ModeInfo {
-        id: "plan".into(),
-        name: "Plan".into(),
-        description: None,
-    }];
-    app.available_models = vec![ModelInfo {
-        model_id: "gpt-4o".into(),
-        name: "GPT-4o".into(),
-        description: None,
-    }];
-    app.rebuild_slash_matcher();
-    
+
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
     
@@ -276,18 +246,17 @@ fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
 
 #[test]
 fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
-    use crate::acp::types::{ModeInfo, ModelInfo};
+    use crate::acp::types::AvailableCommand;
 
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
 
-    // Many agent models so the match list for `/m` exceeds MAX_POPUP_ROWS.
-    app.available_modes = vec![ModeInfo { id: "plan".into(), name: "Plan".into(), description: None }];
-    app.available_models = (0..12)
-        .map(|i| ModelInfo {
-            model_id: format!("model-{i}"),
-            name: format!("Model {i}"),
-            description: None,
+    // Many agent commands so the match list for `/m` exceeds MAX_POPUP_ROWS.
+    app.available_commands = (0..12)
+        .map(|i| AvailableCommand {
+            name: format!("mcmd-{i}"),
+            description: format!("Agent command {i}"),
+            input: None,
         })
         .collect();
     app.rebuild_slash_matcher();
@@ -316,7 +285,7 @@ fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
     // window was computed, so `skip(scroll)` dropped every row and the popup
     // rendered as an empty frame. Content must stay visible around the
     // selected row.
-    assert!(full.contains("/model model-"), "popup empty with selection past cap:\n{full}");
+    assert!(full.contains("/mcmd-"), "popup empty with selection past cap:\n{full}");
 
     // Regression: the scroll window was `[sel-h, sel-1]`, so once the
     // selection reached the bottom edge the highlighted row itself fell out

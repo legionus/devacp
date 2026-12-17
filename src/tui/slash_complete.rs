@@ -3,8 +3,8 @@
 //! Slash-command autocomplete for the chat input.
 //!
 //! When the user types `/` at the start of the input line, a popup lists the
-//! available commands (local devacp commands plus agent-advertised modes and
-//! models). The list is filtered with fuzzy matching (nucleo-matcher) and can
+//! available commands (local devacp commands plus agent-advertised dynamic
+//! commands). The list is filtered with fuzzy matching (nucleo-matcher) and can
 //! be navigated with Up/Down; Tab/Enter substitutes the selected command.
 
 use crate::acp::types::AvailableCommand;
@@ -55,8 +55,8 @@ pub fn local_commands() -> Vec<SlashCommand> {
         local("/permissions", "List or revoke MCP permission rules", "[reset|remove <N>]"),
         local("/attach", "Attach a repository file/image to next prompt", "<path|clear>"),
         local("/brief", "Edit task-brief note in $EDITOR", ""),
-        local("/mode", "Switch agent mode", "[mode-id]"),
-        local("/model", "Switch model", "[model-id]"),
+        local("/mode", "Switch agent mode", ""),
+        local("/model", "Switch model", ""),
         local("/config", "Inspect or change session config options", ""),
         local("/agent", "Switch agent preset", "[agent]"),
         local("/login", "Authenticate with the active ACP agent", ""),
@@ -111,34 +111,13 @@ fn local_reserved_bare_names(cmds: &[SlashCommand]) -> HashSet<&'static str> {
     set
 }
 
-/// Build the full command list: local commands plus agent-advertised modes,
-/// models, and dynamic slash commands from `available_commands_update`.
-pub fn all_commands(
-    modes: &[crate::acp::types::ModeInfo],
-    models: &[crate::acp::types::ModelInfo],
-    agent_commands: &[AvailableCommand],
-) -> Vec<SlashCommand> {
+/// Build the full command list: local commands plus dynamic slash commands
+/// from `available_commands_update`. Agent-advertised modes and models are
+/// deliberately not listed here: they are chosen through the dedicated
+/// mode/model picker modals, which keeps the autocomplete list short.
+pub fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashCommand> {
     let mut cmds = local_commands();
     let reserved = local_reserved_bare_names(&cmds);
-    for mode in modes {
-        cmds.push(SlashCommand {
-            name: format!("/mode {}", mode.id),
-            description: mode.description.clone().unwrap_or_else(|| "Switch to agent mode".into()),
-            args_hint: String::new(),
-            is_agent: false,
-        });
-    }
-    for model in models {
-        cmds.push(SlashCommand {
-            name: format!("/model {}", model.model_id),
-            description: model
-                .description
-                .clone()
-                .unwrap_or_else(|| "Switch to model".into()),
-            args_hint: String::new(),
-            is_agent: false,
-        });
-    }
     for acmd in agent_commands {
         let clean_name = sanitize_single_line(&acmd.name);
         let bare = clean_name.trim().trim_start_matches('/');
@@ -202,8 +181,8 @@ impl SlashMatcher {
     ///    mixing them in made `/mem` list `/message_format` (scattered
     ///    `m…e…m`) and `/mo` append `/memory`, which looked unsorted.
     /// 2. Otherwise fall back to fuzzy matching against the *base* name only
-    ///    (the part before any space), so `/cl` never matches
-    ///    `/model opencode/big-pickle` via scattered letters in the argument.
+    ///    (the part before any space), so scattered letters in a command's
+    ///    argument never produce a match.
     ///
     /// Returns indices into the command slice, best match first. An empty
     /// query returns all commands in their original order.
@@ -247,9 +226,8 @@ impl SlashMatcher {
     }
 
     /// Fuzzy fallback for queries that produced no matches at all: match the
-    /// query against the *full* command name (including arguments), so e.g.
-    /// `pickle` can still find `/model opencode/big-pickle`. Only used when
-    /// the strict two-tier search returns nothing.
+    /// query against the *full* command name (including any argument). Only
+    /// used when the strict two-tier search returns nothing.
     pub fn fuzzy_fallback(&mut self, query: &str) -> Vec<usize> {
         let needle_str = Utf32Str::new(query, &mut self.needle_buf);
         let mut scored: Vec<(u16, usize)> = Vec::new();

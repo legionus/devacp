@@ -1351,13 +1351,16 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
             .collect::<Vec<_>>(),
         vec!["architect"]
     );
+    // Modes are picked through the picker modal, so per-mode entries are not
+    // listed in the slash autocomplete; only the bare /mode command remains.
     let mode_cmds: Vec<String> = app
         .slash_matcher
         .match_indices("mode")
         .into_iter()
         .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
         .collect();
-    assert!(mode_cmds.contains(&"/mode architect".to_string()));
+    assert!(mode_cmds.contains(&"/mode".to_string()));
+    assert!(!mode_cmds.iter().any(|n| n.starts_with("/mode ")));
 
     client.shutdown().await;
 
