@@ -4,8 +4,9 @@
 //!
 //! When the user types `/` at the start of the input line, a popup lists the
 //! available commands (local devacp commands plus agent-advertised dynamic
-//! commands). The list is filtered with fuzzy matching (nucleo-matcher) and can
-//! be navigated with Up/Down; Tab/Enter substitutes the selected command.
+//! commands), kept in alphabetical order. The list is filtered with fuzzy
+//! matching (nucleo-matcher) and can be navigated with Up/Down; Tab/Enter
+//! substitutes the selected command.
 
 use crate::acp::types::AvailableCommand;
 use crate::sanitize::sanitize_single_line;
@@ -154,7 +155,8 @@ fn bare_for_query(name: &str, query_has_slash: bool) -> &str {
     }
 }
 
-/// Fuzzy matcher over a command list. Rebuilt when the command set changes;
+/// Fuzzy matcher over a command list. The list is kept sorted alphabetically
+/// (see [`SlashMatcher::new`]); it is rebuilt when the command set changes and
 /// queries are cheap (synchronous, no worker threads).
 pub struct SlashMatcher {
     commands: Vec<SlashCommand>,
@@ -166,7 +168,14 @@ pub struct SlashMatcher {
 }
 
 impl SlashMatcher {
-    pub fn new(commands: Vec<SlashCommand>) -> Self {
+    pub fn new(mut commands: Vec<SlashCommand>) -> Self {
+        // Keep the popup list alphabetical: sort by the bare command name
+        // (leading `/`s stripped), case-insensitively, so local and
+        // agent-advertised commands interleave in one readable order.
+        // `sort_by_cached_key` is stable, so entries with equal keys (e.g.
+        // local `/help` and the escaped agent `//help`) keep their relative
+        // order.
+        commands.sort_by_cached_key(|cmd| cmd.name.trim_start_matches('/').to_lowercase());
         Self {
             commands,
             matcher: Matcher::new(Config::DEFAULT),
@@ -177,7 +186,7 @@ impl SlashMatcher {
 
     /// Match `query` against commands, preferring strict prefixes:
     /// 1. If any command name starts with the query, return *only* those
-    ///    (original order). Fuzzy results are deliberately excluded here —
+    ///    (alphabetical order). Fuzzy results are deliberately excluded here —
     ///    mixing them in made `/mem` list `/message_format` (scattered
     ///    `m…e…m`) and `/mo` append `/memory`, which looked unsorted.
     /// 2. Otherwise fall back to fuzzy matching against the *base* name only
@@ -185,7 +194,7 @@ impl SlashMatcher {
     ///    argument never produce a match.
     ///
     /// Returns indices into the command slice, best match first. An empty
-    /// query returns all commands in their original order.
+    /// query returns all commands in alphabetical order.
     pub fn match_indices(&mut self, query: &str) -> Vec<usize> {
         if query.is_empty() {
             return (0..self.commands.len()).collect();
