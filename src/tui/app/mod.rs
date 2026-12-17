@@ -489,8 +489,6 @@ pub enum LocalCommandOutcome {
     ForwardToAgent(String),
     AttachFile(String),
     ClearAttachments,
-    SetMode(String),
-    SetModel(String),
     SwitchAgent(String),
     SetTitle(String),
     ModifyTags(String),
@@ -1982,20 +1980,12 @@ impl AppState {
                 }
             }
             "/mode" => {
-                if rest.is_empty() {
-                    self.open_mode_picker();
-                    LocalCommandOutcome::Handled
-                } else {
-                    LocalCommandOutcome::SetMode(rest.to_string())
-                }
+                self.open_mode_picker();
+                LocalCommandOutcome::Handled
             }
             "/model" => {
-                if rest.is_empty() {
-                    self.open_model_picker();
-                    LocalCommandOutcome::Handled
-                } else {
-                    LocalCommandOutcome::SetModel(rest.to_string())
-                }
+                self.open_model_picker();
+                LocalCommandOutcome::Handled
             }
             "/config" => {
                 self.open_config_picker();

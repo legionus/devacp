@@ -18,9 +18,8 @@ use crate::tui::markdown::extract_last_code_block;
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
-    MAX_PENDING_ATTACHMENTS, apply_model_selection, build_attachment_from_path,
+    MAX_PENDING_ATTACHMENTS, build_attachment_from_path,
     build_prompt_blocks_for_submit, fork_session_and_attach, rebuild_acp_session_for_context,
-    switch_mode,
 };
 use crate::tui::runner::events::{flush_unlogged_items, switch_agent_preset};
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
@@ -558,28 +557,6 @@ pub(crate) async fn handle_chat_key(
                     }
                     LocalCommandOutcome::EditBrief => {
                         return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
-                    }
-                    LocalCommandOutcome::SetMode(mode_id) => {
-                        if let Some(client) = runtime_mgr.ready_client()
-                            && !app.session_id.is_empty()
-                        {
-                            switch_mode(app, &client, mode_id.clone(), &mode_id, logger).await;
-                        } else {
-                            app.items.push(ChatItem::SystemNotice(
-                                "No active ACP session to switch mode.".to_string(),
-                            ));
-                        }
-                    }
-                    LocalCommandOutcome::SetModel(model_id) => {
-                        if let Some(client) = runtime_mgr.ready_client()
-                            && !app.session_id.is_empty()
-                        {
-                            apply_model_selection(app, &client, model_id, logger).await;
-                        } else {
-                            app.items.push(ChatItem::SystemNotice(
-                                "No active ACP session to switch model.".to_string(),
-                            ));
-                        }
                     }
                     LocalCommandOutcome::SwitchAgent(target_name) => {
                         switch_agent_preset(&target_name, app, runtime_mgr, logger, env).await;

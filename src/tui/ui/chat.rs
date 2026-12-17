@@ -218,8 +218,7 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
     // Row content: name + argument in one left-aligned column, description in
     // a second column that starts right after the longest visible entry, so
     // descriptions line up vertically (like opencode's command palette).
-    // The argument is rendered as `[hint]` for local commands and appended
-    // verbatim for agent variants (`/mode build`, `/model <id>`).
+    // A command's argument hint, if any, is rendered as `[hint]` after the name.
     let label_of = |cmd: &crate::tui::slash_complete::SlashCommand| -> String {
         if cmd.args_hint.is_empty() {
             cmd.name.clone()

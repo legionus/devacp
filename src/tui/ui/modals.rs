@@ -1369,8 +1369,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "Switch ACP agent (or open picker)".to_string(),
                 ),
                 (
-                    "/mode /model [id]".to_string(),
-                    "Switch mode or model (or open picker)".to_string(),
+                    "/mode /model".to_string(),
+                    "Open the mode or model picker".to_string(),
                 ),
                 (
                     "/config".to_string(),

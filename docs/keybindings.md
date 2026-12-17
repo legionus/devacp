@@ -132,8 +132,8 @@ focus the conversation transcript and select individual user/assistant messages:
 - **Memory viewer:** `Up`/`Down`/`j`/`k`/`PgUp`/`PgDn` to scroll,
   `Esc`/`Enter`/`q` to close.
 - **Help popup:** `help` (`F1`), `cancel` (`Esc`), `Enter`, or `q` to close.
-- **Local slash commands:** `/help`, `/agent [name]`, `/mode [id]`,
-  `/model [id]`, `/thoughts`, `/message_format [markdown|raw]`, `/copy [code]`,
+- **Local slash commands:** `/help`, `/agent [name]`, `/mode`,
+  `/model`, `/thoughts`, `/message_format [markdown|raw]`, `/copy [code]`,
   `/repo`, `/refs`, `/diff`, `/rollback [force]`, `/brief`, `/title <text>`,
   `/tag [+|-tag ...]`, `/fork`, `/sessions`, `/memory`, `/clear`, `/quit`
   (`/exit`). Any other `/command` (such as `/plan` or `/compact`) is forwarded
