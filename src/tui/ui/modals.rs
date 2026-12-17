@@ -1258,8 +1258,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
-    // Full-screen help: a floating panel would blend into the
-    // ui_panel_bg-colored index sidebar, so cover the whole screen.
+    // Full-screen help: cover the whole screen to present the complete
+    // keybinding reference.
     let popup = area;
     let help_color = theme.modal_help.color();
     let help_key = app
@@ -1325,10 +1325,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "Filter (~a ~r ~m ~t ~k ~s ~b, free text)".to_string(),
                 ),
                 ("o".to_string(), "Cycle sort order".to_string()),
-                (
-                    "c / Tab / b".to_string(),
-                    "Change folder / focus sidebar / toggle sidebar".to_string(),
-                ),
+                ("c".to_string(), "Change repository folder".to_string()),
                 (
                     format!("a / {}", kb.agent_picker.display_joined()),
                     "Switch ACP agent preset".to_string(),

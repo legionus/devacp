@@ -30,21 +30,10 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
     };
 
     let body_area = v_chunks[0];
-    let show_sidebar = app.index.sidebar_visible && body_area.width >= 80;
-    let table_area = if show_sidebar {
-        let h_chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(26), Constraint::Min(40)])
-            .split(body_area);
-        render_folders_sidebar(frame, h_chunks[0], app);
-        h_chunks[1]
-    } else {
-        body_area
-    };
 
     match app.index.mode {
-        IndexMode::Sessions => render_sessions_table(frame, table_area, app),
-        IndexMode::Memories => render_memories_table(frame, table_area, app),
+        IndexMode::Sessions => render_sessions_table(frame, body_area, app),
+        IndexMode::Memories => render_memories_table(frame, body_area, app),
     }
 
     if show_prompt_bar {
@@ -104,87 +93,6 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 }
 
-fn render_folders_sidebar(frame: &mut Frame, area: Rect, app: &AppState) {
-    let theme = &app.theme;
-    let focused = app.index.focus == IndexFocus::Folders;
-
-    // Borderless sidebar: fill the whole area with the panel background color.
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::raw(" ".repeat(area.width as usize))))
-            .style(Style::default().bg(theme.ui_panel_bg.color())),
-        area,
-    );
-
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    let hdr_style = if focused {
-        fg_style(theme.ui_selected_fg.color())
-            .bg(theme.ui_accent.color())
-            .add_modifier(Modifier::BOLD)
-    } else {
-        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
-    };
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-    let hdr = format!("{:<width$}", " Folders (Tab)", width = area.width as usize);
-    lines.push(Line::from(Span::styled(hdr, hdr_style)));
-
-    let is_mem = app.index.mode == IndexMode::Memories;
-    let total_count: usize = app
-        .index
-        .folders
-        .iter()
-        .map(|f| if is_mem { f.memory_count } else { f.session_count })
-        .sum();
-    let max_rows = area.height.saturating_sub(1) as usize;
-    let total_folders = app.index.folder_count();
-    let start = app
-        .index
-        .selected_folder
-        .saturating_sub(max_rows.saturating_sub(1));
-
-    for idx in start..total_folders.min(start + max_rows) {
-        let is_cursor = idx == app.index.selected_folder;
-        let is_active = if idx == 0 {
-            app.index.active_repo_filter.is_none()
-        } else {
-            app.index
-                .active_repo_filter
-                .as_deref()
-                .map(|p| p.to_string_lossy() == app.index.folders[idx - 1].repo_root)
-                .unwrap_or(false)
-        };
-        let mark = if is_active { "▶" } else { " " };
-        let label = if idx == 0 {
-            format!("{mark} All ({total_count})")
-        } else {
-            let f = &app.index.folders[idx - 1];
-            let count = if is_mem {
-                f.memory_count
-            } else {
-                f.session_count
-            };
-            format!("{mark} {} ({count})", f.repo_name)
-        };
-        let clipped = truncate_chars(&label, area.width as usize);
-        let padded = format!("{:<width$}", clipped, width = area.width as usize);
-
-        let style = if is_cursor && focused {
-            fg_style(theme.ui_selected_fg.color())
-                .bg(theme.ui_selected_bg.color())
-                .add_modifier(Modifier::BOLD)
-        } else if is_active {
-            fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
-        } else {
-            fg_style(theme.ui_text.color())
-        };
-        lines.push(Line::from(Span::styled(padded, style)));
-    }
-
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
 fn adjust_scroll_window(selected: usize, scroll_offset: &mut usize, visible_rows: usize) {
     if selected < *scroll_offset {
         *scroll_offset = selected;
@@ -193,33 +101,18 @@ fn adjust_scroll_window(selected: usize, scroll_offset: &mut usize, visible_rows
     }
 }
 
-fn index_header_line(hdr_text: &str, width: usize, theme: &Theme) -> Line<'static> {
-    let hdr_padded = format!(
-        "{:<width$}",
-        truncate_chars(hdr_text, width),
-        width = width
-    );
-    let hdr_style = fg_style(theme.ui_text.color())
-        .bg(theme.ui_panel_bg.color())
-        .add_modifier(Modifier::BOLD);
-    Line::from(Span::styled(hdr_padded, hdr_style))
-}
-
 fn index_row_style(
     is_selected: bool,
-    focused_list: bool,
     is_marked_del: bool,
     is_highlighted: bool,
     theme: &Theme,
 ) -> Style {
-    if is_selected && focused_list {
+    if is_selected {
         fg_style(theme.ui_selected_fg.color())
             .bg(theme.ui_selected_bg.color())
             .add_modifier(Modifier::BOLD)
     } else if is_marked_del {
         fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
-    } else if is_selected {
-        fg_style(theme.ui_text.color()).bg(theme.ui_selected_bg.color())
     } else if is_highlighted {
         fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
     } else {
@@ -233,116 +126,114 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     let theme = &app.theme;
-    let width = area.width as usize;
+    let narrow = (area.width as usize) < 92;
     let show_repo = app.index.active_repo_filter.is_none();
-    let narrow = width < 92;
     let date_w = if narrow { 11 } else { 16 };
     let repo_w = if show_repo { 14 } else { 0 };
     let agent_w = if narrow { 12 } else { 18 };
 
-    let fixed_prefix =
-        3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + agent_w + 1 + 4 + 2;
-    let subj_w = width.saturating_sub(fixed_prefix).max(8);
-
-    let mut hdr_text = format!("{:>3} {:<2} {:<date_w$} ", "#", "F", "Date", date_w = date_w);
+    let mut widths: Vec<Constraint> = vec![
+        Constraint::Length(3), // #
+        Constraint::Length(2), // flags
+        Constraint::Length(date_w as u16),
+    ];
     if show_repo {
-        hdr_text.push_str(&format!("{:<repo_w$} ", "Repo", repo_w = repo_w));
+        widths.push(Constraint::Length(repo_w as u16));
     }
-    hdr_text.push_str(&format!(
-        "{:<agent_w$} {:>4}  Subject",
-        "Agent",
-        "Msgs",
-        agent_w = agent_w
-    ));
+    widths.push(Constraint::Length(agent_w as u16));
+    widths.push(Constraint::Length(4)); // Msgs
+    widths.push(Constraint::Min(0)); // Subject
 
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-    lines.push(index_header_line(&hdr_text, width, theme));
+    let header_style = fg_style(theme.ui_text.color())
+        .bg(theme.ui_panel_bg.color())
+        .add_modifier(Modifier::BOLD);
+    let mut header_cells: Vec<Cell> = vec![
+        Cell::from(Line::from("#").alignment(Alignment::Right)),
+        Cell::from("F"),
+        Cell::from("Date"),
+    ];
+    if show_repo {
+        header_cells.push(Cell::from("Repo"));
+    }
+    header_cells.push(Cell::from("Agent"));
+    header_cells.push(Cell::from(Line::from("Msgs").alignment(Alignment::Right)));
+    header_cells.push(Cell::from("Subject"));
+    let header = Row::new(header_cells).style(header_style);
 
+    // Window the rows so only the visible slice (plus the header row) is built.
     let visible_rows = area.height.saturating_sub(1) as usize;
-    if visible_rows == 0 {
-        frame.render_widget(Paragraph::new(lines), area);
-        return;
-    }
-
-    if app.index.rows.is_empty() {
-        frame.render_widget(Paragraph::new(lines), area);
-        return;
-    }
-
-    adjust_scroll_window(app.index.selected_row, &mut app.index.scroll_offset, visible_rows);
-
-    let end = (app.index.scroll_offset + visible_rows).min(app.index.rows.len());
-    let focused_list = app.index.focus == IndexFocus::Sessions;
-
-    for row_idx in app.index.scroll_offset..end {
-        let row = &app.index.rows[row_idx];
-        let s = &row.summary;
-        let is_selected = row_idx == app.index.selected_row;
-        let is_marked_del = app.index.marked_delete.contains(&s.id);
-        let is_current = app.devacp_session_id.as_deref() == Some(s.id.as_str());
-        let repo_missing = !Path::new(&s.repo_root).exists();
-
-        let f0 = if is_marked_del {
-            'D'
-        } else if is_current {
-            '*'
-        } else {
-            ' '
-        };
-        let f1 = if repo_missing {
-            '!'
-        } else if !s.agent_session_deleted {
-            'A'
-        } else {
-            ' '
-        };
-        let flags = format!("{f0}{f1}");
-
-        let dt_full = format_unix_datetime(s.updated_ts);
-        let dt_str = if narrow && dt_full.len() >= 16 {
-            dt_full[5..16].to_string()
-        } else {
-            dt_full
-        };
-
-        let agent_model = if s.model.is_empty() {
-            s.agent.clone()
-        } else {
-            format!("{}/{}", s.agent, s.model)
-        };
-        let agent_col = truncate_chars(&agent_model, agent_w);
-
-        let tag_badge = if s.tags.is_empty() {
-            String::new()
-        } else {
-            format!("[{}] ", s.tags.join(","))
-        };
-        let subject_full = format!("{}{}{}", row.tree_prefix, tag_badge, s.display_subject());
-        let subject_col = truncate_chars(&subject_full, subj_w);
-
-        let mut line_str = format!(
-            "{:>3} {:<2} {:<date_w$} ",
-            row_idx + 1,
-            flags,
-            dt_str,
-            date_w = date_w
+    let mut rows: Vec<Row> = Vec::with_capacity(visible_rows.min(app.index.rows.len()));
+    if visible_rows > 0 && !app.index.rows.is_empty() {
+        adjust_scroll_window(
+            app.index.selected_row,
+            &mut app.index.scroll_offset,
+            visible_rows,
         );
-        if show_repo {
-            let repo_col = truncate_chars(&s.repo_name, repo_w);
-            line_str.push_str(&format!("{repo_col:<repo_w$} ", repo_w = repo_w));
+        let end = (app.index.scroll_offset + visible_rows).min(app.index.rows.len());
+        for row_idx in app.index.scroll_offset..end {
+            let row = &app.index.rows[row_idx];
+            let s = &row.summary;
+            let is_selected = row_idx == app.index.selected_row;
+            let is_marked_del = app.index.marked_delete.contains(&s.id);
+            let is_current = app.devacp_session_id.as_deref() == Some(s.id.as_str());
+            let repo_missing = !Path::new(&s.repo_root).exists();
+
+            let f0 = if is_marked_del {
+                'D'
+            } else if is_current {
+                '*'
+            } else {
+                ' '
+            };
+            let f1 = if repo_missing {
+                '!'
+            } else if !s.agent_session_deleted {
+                'A'
+            } else {
+                ' '
+            };
+            let flags = format!("{f0}{f1}");
+
+            let dt_full = format_unix_datetime(s.updated_ts);
+            let dt_str = if narrow && dt_full.len() >= 16 {
+                dt_full[5..16].to_string()
+            } else {
+                dt_full
+            };
+
+            let agent_model = if s.model.is_empty() {
+                s.agent.clone()
+            } else {
+                format!("{}/{}", s.agent, s.model)
+            };
+
+            let tag_badge = if s.tags.is_empty() {
+                String::new()
+            } else {
+                format!("[{}] ", s.tags.join(","))
+            };
+            let subject_full = format!("{}{}{}", row.tree_prefix, tag_badge, s.display_subject());
+
+            let style = index_row_style(is_selected, is_marked_del, is_current, theme);
+            let mut cells: Vec<Cell> = vec![
+                Cell::from(Line::from(format!("{}", row_idx + 1)).alignment(Alignment::Right)),
+                Cell::from(flags),
+                Cell::from(dt_str),
+            ];
+            if show_repo {
+                cells.push(Cell::from(s.repo_name.clone()));
+            }
+            cells.push(Cell::from(agent_model));
+            cells.push(Cell::from(
+                Line::from(format!("{}", s.message_count)).alignment(Alignment::Right),
+            ));
+            cells.push(Cell::from(subject_full));
+            rows.push(Row::new(cells).style(style));
         }
-        line_str.push_str(&format!(
-            "{agent_col:<agent_w$} {:>4}  {subject_col}",
-            s.message_count,
-            agent_w = agent_w
-        ));
-        let clipped = truncate_chars(&line_str, width);
-        let padded = format!("{clipped:<width$}");
-        let style = index_row_style(is_selected, focused_list, is_marked_del, is_current, theme);
-        lines.push(Line::from(Span::styled(padded, style)));
     }
 
-    frame.render_widget(Paragraph::new(lines), area);
+    let table = Table::new(rows, widths).column_spacing(1).header(header);
+    frame.render_widget(table, area);
 }
 
 fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
@@ -377,97 +268,88 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         16
     };
 
-    let fixed_prefix =
-        3 + 1 + 2 + 1 + date_w + 1 + if show_repo { repo_w + 1 } else { 0 } + key_w + 1 + tags_w + 2;
-    let title_w = width.saturating_sub(fixed_prefix).max(8);
-
-    let mut hdr_text = format!("{:>3} {:<2} {:<date_w$} ", "#", "F", "Date", date_w = date_w);
+    let mut widths: Vec<Constraint> = vec![
+        Constraint::Length(3), // #
+        Constraint::Length(2), // flags
+        Constraint::Length(date_w as u16),
+    ];
     if show_repo {
-        hdr_text.push_str(&format!("{:<repo_w$} ", "Repo", repo_w = repo_w));
+        widths.push(Constraint::Length(repo_w as u16));
     }
-    hdr_text.push_str(&format!(
-        "{:<key_w$} {:<tags_w$}  Title",
-        "Key",
-        "Tags",
-        key_w = key_w,
-        tags_w = tags_w
-    ));
+    widths.push(Constraint::Length(key_w as u16));
+    widths.push(Constraint::Length(tags_w as u16));
+    widths.push(Constraint::Min(0)); // Title
 
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-    lines.push(index_header_line(&hdr_text, width, theme));
+    let header_style = fg_style(theme.ui_text.color())
+        .bg(theme.ui_panel_bg.color())
+        .add_modifier(Modifier::BOLD);
+    let mut header_cells: Vec<Cell> = vec![
+        Cell::from(Line::from("#").alignment(Alignment::Right)),
+        Cell::from("F"),
+        Cell::from("Date"),
+    ];
+    if show_repo {
+        header_cells.push(Cell::from("Repo"));
+    }
+    header_cells.push(Cell::from("Key"));
+    header_cells.push(Cell::from("Tags"));
+    header_cells.push(Cell::from("Title"));
+    let header = Row::new(header_cells).style(header_style);
 
+    // Window the rows so only the visible slice (plus the header row) is built.
     let visible_rows = area.height.saturating_sub(1) as usize;
-    if visible_rows == 0 {
-        frame.render_widget(Paragraph::new(lines), area);
-        return;
-    }
-
-    if app.index.memory_rows.is_empty() {
-        frame.render_widget(Paragraph::new(lines), area);
-        return;
-    }
-
-    adjust_scroll_window(
-        app.index.selected_memory_row,
-        &mut app.index.memory_scroll_offset,
-        visible_rows,
-    );
-
-    let end = (app.index.memory_scroll_offset + visible_rows).min(app.index.memory_rows.len());
-    let focused_list = app.index.focus == IndexFocus::Sessions;
-
-    for row_idx in app.index.memory_scroll_offset..end {
-        let m = &app.index.memory_rows[row_idx];
-        let is_selected = row_idx == app.index.selected_memory_row;
-        let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
-        let repo_missing = !Path::new(&m.repo_root).exists();
-
-        let f0 = if is_marked_del { 'D' } else { ' ' };
-        let f1 = if repo_missing {
-            '!'
-        } else {
-            match m.source {
-                crate::sessions::MemorySource::User => 'U',
-                crate::sessions::MemorySource::Agent => 'A',
-            }
-        };
-        let flags = format!("{f0}{f1}");
-
-        let dt_full = format_unix_datetime(m.updated_ts);
-        let dt_str = if narrow && dt_full.len() >= 16 {
-            dt_full[5..16].to_string()
-        } else {
-            dt_full
-        };
-
-        let key_col = truncate_chars(&m.key, key_w);
-        let tags_joined = m.tags.join(",");
-        let tags_col = truncate_chars(&tags_joined, tags_w);
-        let title_col = truncate_chars(m.display_title(), title_w);
-
-        let mut line_str = format!(
-            "{:>3} {:<2} {:<date_w$} ",
-            row_idx + 1,
-            flags,
-            dt_str,
-            date_w = date_w
+    let mut rows: Vec<Row> = Vec::with_capacity(visible_rows.min(app.index.memory_rows.len()));
+    if visible_rows > 0 && !app.index.memory_rows.is_empty() {
+        adjust_scroll_window(
+            app.index.selected_memory_row,
+            &mut app.index.memory_scroll_offset,
+            visible_rows,
         );
-        if show_repo {
-            let repo_col = truncate_chars(&m.repo_name, repo_w);
-            line_str.push_str(&format!("{repo_col:<repo_w$} ", repo_w = repo_w));
+        let end = (app.index.memory_scroll_offset + visible_rows).min(app.index.memory_rows.len());
+        for row_idx in app.index.memory_scroll_offset..end {
+            let m = &app.index.memory_rows[row_idx];
+            let is_selected = row_idx == app.index.selected_memory_row;
+            let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
+            let repo_missing = !Path::new(&m.repo_root).exists();
+
+            let f0 = if is_marked_del { 'D' } else { ' ' };
+            let f1 = if repo_missing {
+                '!'
+            } else {
+                match m.source {
+                    crate::sessions::MemorySource::User => 'U',
+                    crate::sessions::MemorySource::Agent => 'A',
+                }
+            };
+            let flags = format!("{f0}{f1}");
+
+            let dt_full = format_unix_datetime(m.updated_ts);
+            let dt_str = if narrow && dt_full.len() >= 16 {
+                dt_full[5..16].to_string()
+            } else {
+                dt_full
+            };
+
+            let tags_joined = m.tags.join(",");
+
+            let style = index_row_style(is_selected, is_marked_del, false, theme);
+            let mut cells: Vec<Cell> = vec![
+                Cell::from(Line::from(format!("{}", row_idx + 1)).alignment(Alignment::Right)),
+                Cell::from(flags),
+                Cell::from(dt_str),
+            ];
+            if show_repo {
+                cells.push(Cell::from(m.repo_name.clone()));
+            }
+            cells.push(Cell::from(m.key.clone()));
+            cells.push(Cell::from(tags_joined));
+            cells.push(Cell::from(m.display_title()));
+            rows.push(Row::new(cells).style(style));
         }
-        line_str.push_str(&format!(
-            "{key_col:<key_w$} {tags_col:<tags_w$}  {title_col}",
-            key_w = key_w,
-            tags_w = tags_w
-        ));
-        let clipped = truncate_chars(&line_str, width);
-        let padded = format!("{clipped:<width$}");
-        let style = index_row_style(is_selected, focused_list, is_marked_del, false, theme);
-        lines.push(Line::from(Span::styled(padded, style)));
     }
 
-    frame.render_widget(Paragraph::new(lines), area);
+    let table = Table::new(rows, widths).column_spacing(1).header(header);
+    frame.render_widget(table, area);
 }
 
 fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {

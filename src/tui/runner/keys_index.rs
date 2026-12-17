@@ -2,10 +2,10 @@
 
 use crate::sessions::SessionLogger;
 use crate::tui::app::{ActiveModal, AppState, MemoryEditorState};
-use crate::tui::index::{AppView, IndexFocus, IndexMode};
+use crate::tui::index::{AppView, IndexMode};
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{fork_session_and_attach, open_existing_session, start_new_chat_session};
-use crate::tui::runner::events::{resolve_target_repo_for_new, switch_folder_and_runtime};
+use crate::tui::runner::events::resolve_target_repo_for_new;
 use crate::tui::runner::runtime::RuntimeManager;
 use crossterm::event::{KeyCode, KeyEvent};
 
@@ -88,23 +88,6 @@ pub(crate) async fn handle_index_key(
         KeyCode::PageDown => app.index.page_down(15),
         KeyCode::Home | KeyCode::Char('g') => app.index.jump_top(),
         KeyCode::End | KeyCode::Char('G') => app.index.jump_bottom(),
-        KeyCode::Tab => {
-            if !app.index.sidebar_visible {
-                app.index.sidebar_visible = true;
-                app.index.focus = IndexFocus::Folders;
-            } else {
-                app.index.focus = match app.index.focus {
-                    IndexFocus::Folders => IndexFocus::Sessions,
-                    IndexFocus::Sessions => IndexFocus::Folders,
-                };
-            }
-        }
-        KeyCode::Char('b') => {
-            app.index.sidebar_visible = !app.index.sidebar_visible;
-            if !app.index.sidebar_visible {
-                app.index.focus = IndexFocus::Sessions;
-            }
-        }
         KeyCode::Char('c') => {
             app.open_folder_picker();
         }
@@ -219,37 +202,30 @@ pub(crate) async fn handle_index_key(
                 app.index.status_flash = Some(msg);
             }
         }
-        KeyCode::Enter => match app.index.focus {
-            IndexFocus::Folders => {
-                let idx = app.index.selected_folder;
-                switch_folder_and_runtime(app, runtime_mgr, idx, store, logger, sess_cfg).await;
-                app.index.focus = IndexFocus::Sessions;
+        KeyCode::Enter => match app.index.mode {
+            IndexMode::Sessions => {
+                let Some(summary) = app.index.selected_session().cloned() else {
+                    return;
+                };
+                open_existing_session(&summary.id, app, runtime_mgr, logger, env).await;
             }
-            IndexFocus::Sessions => match app.index.mode {
-                IndexMode::Sessions => {
-                    let Some(summary) = app.index.selected_session().cloned() else {
-                        return;
-                    };
-                    open_existing_session(&summary.id, app, runtime_mgr, logger, env).await;
-                }
-                IndexMode::Memories => {
-                    let Some(mem) = app.index.selected_memory().cloned() else {
-                        return;
-                    };
-                    match store.get_memory_by_id(mem.id) {
-                        Ok(Some(entry)) => {
-                            app.modal = Some(ActiveModal::MemoryViewer { entry, scroll: 0 });
-                        }
-                        Ok(None) => {
-                            app.index.status_flash = Some("Memory note no longer exists.".into());
-                            let _ = app.index.refresh(store);
-                        }
-                        Err(e) => {
-                            app.index.status_flash = Some(format!("Failed to load memory: {e}"));
-                        }
+            IndexMode::Memories => {
+                let Some(mem) = app.index.selected_memory().cloned() else {
+                    return;
+                };
+                match store.get_memory_by_id(mem.id) {
+                    Ok(Some(entry)) => {
+                        app.modal = Some(ActiveModal::MemoryViewer { entry, scroll: 0 });
+                    }
+                    Ok(None) => {
+                        app.index.status_flash = Some("Memory note no longer exists.".into());
+                        let _ = app.index.refresh(store);
+                    }
+                    Err(e) => {
+                        app.index.status_flash = Some(format!("Failed to load memory: {e}"));
                     }
                 }
-            },
+            }
         },
         _ => {}
     }

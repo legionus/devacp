@@ -25,7 +25,7 @@ pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
     compact_json_preview, display_tool_title,
 };
-pub(super) use crate::tui::index::{AppView, IndexFocus, IndexMode};
+pub(super) use crate::tui::index::{AppView, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;
 pub(super) use crate::tui::text_width::{
     WrappedTextLayout, display_width, render_editor_line_text, wrap_editor_text, wrap_plain_lines,
@@ -151,9 +151,8 @@ pub(super) fn render_status_sections(
 /// theme popup background, and draw an accent-colored title row at the top.
 /// A one-column accent bar runs down the left edge (followed by one spacer
 /// column) so the panel stays visually distinct from same-colored backgrounds
-/// underneath (e.g. the ui_panel_bg index sidebar). Returns the content rect
-/// below the title row, inset past the accent bar (empty when the panel is
-/// too small to show anything).
+/// underneath. Returns the content rect below the title row, inset past the
+/// accent bar (empty when the panel is too small to show anything).
 pub(super) fn render_panel(
     frame: &mut Frame,
     area: Rect,

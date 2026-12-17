@@ -87,8 +87,8 @@ focus the conversation transcript and select individual user/assistant messages:
 - **Switch View Mode:** `1` switches to **Sessions**, `2` switches to
   **Memories**, `M` toggles between them (or `/sessions` / `/memory` from Chat).
 - **Navigation:** `j`/`k` or `Up`/`Down`, `PgUp`/`PgDn`, `g`/`Home`, `G`/`End`.
-- **Folders sidebar:** `Tab` switches focus between repository folders and
-  the item list; `b` toggles the sidebar; `c` opens the Folder Picker modal.
+- **Repository folder:** `c` opens the Folder Picker modal to filter the list by
+  repository (or show all repositories).
 - **Agent switching:** `a` (or `agent_picker`, default `Ctrl+G`) opens the Agent
   Picker modal to switch between discovered agent presets without
   restarting `devacp`. Opening a saved session from the Index automatically
@@ -97,8 +97,8 @@ focus the conversation transcript and select individual user/assistant messages:
   Picker modal to switch between discovered sandbox presets or select `(none)`
   to disable; switching hot-swaps the sandbox (and notifies the agent on the
   next prompt in `edit` mode) without restarting the ACP agent or MCP server.
-- **Open / Create / Edit / Fork:** `Enter` opens the selected session (or
-  Memory Viewer popup in Memories view, or activates the focused folder); `m`
+- **Open / Create / Edit / Fork:** `Enter` opens the selected session (or the
+  Memory Viewer popup in Memories view); `m`
   or `n` is context-dependent (`Sessions`: starts a new chat session;
   `Memories`: opens the inline Memory Editor modal to create a note); `e` edits
   the selected memory note (from the Memories table or `MemoryViewer`); `f`

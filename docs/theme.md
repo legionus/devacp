@@ -71,7 +71,7 @@ chat_bg = "#1e1e2e"
 | `ui_text` | `"#cdd6f4"` | General UI text in pickers, modals, bottom prompts, and index tables |
 | `ui_muted` | `"#6c7086"` | Muted UI metadata, timestamps, hints, placeholders, and collapsed-line footers |
 | `ui_accent` | `"#a6e3a1"` | Focused popup/index highlights, flash notices, and bottom prompt labels |
-| `ui_panel_bg` | `"#313244"` | Folders sidebar and table header background in the index view |
+| `ui_panel_bg` | `"#313244"` | Table header background in the index view |
 | `ui_selected_fg` | `"#1e1e2e"` | Foreground color of highlighted/selected rows in popups, modals, and index lists |
 | `ui_selected_bg` | `"#45475a"` | Background color of the selected message in chat and selected rows in index lists |
 | `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when `Tab` transcript mode is focused |

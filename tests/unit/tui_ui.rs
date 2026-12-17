@@ -553,7 +553,7 @@ chat_format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{h
 }
 
 #[test]
-fn renders_mutt_style_sessions_index_with_sidebar_threads_and_limit_bar() {
+fn renders_mutt_style_sessions_index_threads_and_limit_bar() {
     use crate::sessions::{CreateSessionParams, SessionRecord, SessionStore};
     use crate::status_bar::StatusBarConfig;
 
@@ -620,13 +620,138 @@ fn renders_mutt_style_sessions_index_with_sidebar_threads_and_limit_bar() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full.contains("Folders (Tab)"), "missing sidebar: {full}");
-    assert!(full.contains("All (2)"), "missing All count: {full}");
-    assert!(full.contains("devacp (2)"), "missing repo folder: {full}");
+    // The Folders sidebar was removed; repository filtering now lives in the
+    // Folder Picker modal (opened with `c`).
+    assert!(!full.contains("Folders (Tab)"), "sidebar should be gone: {full}");
+    assert!(full.contains("Subject"), "missing table header: {full}");
     assert!(full.contains("Root thread"), "missing root subject: {full}");
     assert!(full.contains("└─> Child branch"), "missing tree branch: {full}");
     assert!(full.contains("Limit: ~b Hello"), "missing limit bar: {full}");
     assert!(full.contains("sort:threads"), "missing index status bar: {full}");
+}
+
+#[test]
+fn renders_sessions_index_table_selection_and_repo_filter() {
+    use crate::sessions::{CreateSessionParams, SessionStore};
+    use crate::status_bar::StatusBarConfig;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+    for (id, parent, repo, agent, model, title, ts) in [
+        (
+            "1000-r1",
+            None,
+            "/tmp/repo-a",
+            "opencode",
+            "claude-4",
+            "Root thread",
+            1_796_657_040u64,
+        ),
+        (
+            "2000-c1",
+            Some("1000-r1"),
+            "/tmp/repo-a",
+            "opencode",
+            "claude-4",
+            "Child branch",
+            1_796_657_100,
+        ),
+        (
+            "1500-other",
+            None,
+            "/tmp/repo-b",
+            "agy",
+            "gemini",
+            "Kernel check",
+            1_796_657_200,
+        ),
+    ] {
+        store
+            .create_session(&CreateSessionParams {
+                id: id.into(),
+                parent_session_id: parent.map(|s| s.into()),
+                repo_root: repo.into(),
+                repo_name: repo.trim_start_matches("/tmp/").into(),
+                git_branch: "main".into(),
+                agent: agent.into(),
+                model: model.into(),
+                mode: "build".into(),
+                acp_session_id: "acp1".into(),
+                title: title.into(),
+                ts,
+            })
+            .unwrap();
+    }
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.index.refresh(&store).unwrap();
+    app.index.selected_row = 1;
+
+    // Wide layout: the selected row carries the selection background, the
+    // unselected rows do not.
+    let backend = TestBackend::new(120, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let sel_bg = app.theme.ui_selected_bg.color();
+    assert_eq!(buf[(0, 2)].bg, sel_bg, "selected row should be highlighted");
+    assert_ne!(buf[(0, 3)].bg, sel_bg, "unselected row should not be");
+
+    // Narrow layout: the date column collapses to `MM-DD HH:MM` (11 chars).
+    let mut app_narrow = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app_narrow.index.refresh(&store).unwrap();
+    let backend_narrow = TestBackend::new(80, 8);
+    let mut terminal_narrow = Terminal::new(backend_narrow).unwrap();
+    terminal_narrow.draw(|f| render(f, &mut app_narrow)).unwrap();
+    let narrow: String = (0..8)
+        .map(|y| row_text(terminal_narrow.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        narrow.contains("12-07 15:26"),
+        "narrow date should be MM-DD HH:MM: {narrow}"
+    );
+
+    // Repo-filtered layout: the Repo column disappears.
+    let mut app_filtered = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app_filtered.index.refresh(&store).unwrap();
+    app_filtered.index.active_repo_filter = Some(std::path::PathBuf::from("/tmp/repo-a"));
+    app_filtered.index.refresh(&store).unwrap();
+    let backend_filtered = TestBackend::new(120, 8);
+    let mut terminal_filtered = Terminal::new(backend_filtered).unwrap();
+    terminal_filtered.draw(|f| render(f, &mut app_filtered)).unwrap();
+    let filtered: String = (0..8)
+        .map(|y| row_text(terminal_filtered.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !filtered.contains("Repo"),
+        "Repo column should be hidden when filtered: {filtered}"
+    );
 }
 
 #[test]

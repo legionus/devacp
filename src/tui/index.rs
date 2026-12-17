@@ -14,12 +14,6 @@ pub enum AppView {
     Chat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexFocus {
-    Folders,
-    Sessions,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IndexMode {
     #[default]
@@ -32,8 +26,6 @@ pub struct IndexState {
     pub folders: Vec<RepoFolderSummary>,
     pub selected_folder: usize,
     pub active_repo_filter: Option<PathBuf>,
-    pub sidebar_visible: bool,
-    pub focus: IndexFocus,
     pub rows: Vec<ThreadedSessionRow>,
     pub selected_row: usize,
     pub scroll_offset: usize,
@@ -59,8 +51,6 @@ impl IndexState {
             folders: Vec::new(),
             selected_folder: 0,
             active_repo_filter: initial_repo,
-            sidebar_visible: true,
-            focus: IndexFocus::Sessions,
             rows: Vec::new(),
             selected_row: 0,
             scroll_offset: 0,
@@ -344,11 +334,6 @@ impl IndexState {
     }
 
     fn move_cursor_by(&mut self, delta: isize) {
-        if self.focus == IndexFocus::Folders {
-            let count = self.folder_count();
-            shift_index(&mut self.selected_folder, count, delta);
-            return;
-        }
         match self.mode {
             IndexMode::Sessions => {
                 shift_index(&mut self.selected_row, self.rows.len(), delta);
@@ -376,10 +361,6 @@ impl IndexState {
     }
 
     pub fn jump_top(&mut self) {
-        if self.focus == IndexFocus::Folders {
-            self.selected_folder = 0;
-            return;
-        }
         match self.mode {
             IndexMode::Sessions => self.selected_row = 0,
             IndexMode::Memories => self.selected_memory_row = 0,
@@ -387,10 +368,6 @@ impl IndexState {
     }
 
     pub fn jump_bottom(&mut self) {
-        if self.focus == IndexFocus::Folders {
-            self.selected_folder = self.folder_count().saturating_sub(1);
-            return;
-        }
         match self.mode {
             IndexMode::Sessions => self.selected_row = self.rows.len().saturating_sub(1),
             IndexMode::Memories => {
