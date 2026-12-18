@@ -1405,6 +1405,18 @@ fn render_tool_call_block(
     let arg_summary = input_obj.and_then(format_generic_json_summary);
     let is_empty_json_obj = input_obj.is_some_and(|m| m.is_empty());
 
+    // Web-search tool calls (opencode-style `{domain, query}` input) get a
+    // human-readable subject and body instead of the raw JSON preview the
+    // generic branch below would produce.
+    if tool.kind == Some("search")
+        && let Some(obj) = input_obj
+        && let Some(domain) = str_field(obj, "domain")
+        && let Some(query) = str_field(obj, "query")
+    {
+        render_web_search_call(lines, tool, domain, query, opts);
+        return;
+    }
+
     // Universal compact ACP rendering for standard `read` tools: keep to 1 line
     // (avoid dumping raw file contents or JSON tool schemas) and avoid duplicating
     // a path/location that already appears inside `title`.
@@ -1471,6 +1483,78 @@ fn render_tool_call_block(
             opts.width.saturating_sub(6),
         );
     }
+    if let Some(out) = tool.output_preview {
+        let out_color = if matches!(tool.status, "failed" | "error") {
+            theme.status_error.color()
+        } else {
+            theme.tool_output.color()
+        };
+        render_bounded_multiline_output(
+            lines,
+            out,
+            MultilineOutputOpts {
+                gutter: color,
+                first_prefix: " out: ",
+                max_lines: MAX_GENERIC_OUTPUT_LINES,
+                text_style: fg_style(out_color),
+                muted_color: theme.ui_muted.color(),
+                wrap_w: opts.width.saturating_sub(6),
+            },
+        );
+    }
+}
+
+/// Render an opencode-style web-search tool call (`kind: search` carrying a
+/// `{domain, query}` input object) as a human-readable subject plus separate
+/// `Domain:` / `Query:` body lines, instead of the raw JSON preview the generic
+/// branch would produce.
+fn render_web_search_call(
+    lines: &mut Vec<Line<'static>>,
+    tool: ToolCallRenderArgs<'_>,
+    domain: &str,
+    query: &str,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let theme = opts.theme;
+    let color = tool_status_color(tool.status, theme);
+    let subject = format!("Web search on the '{}'", sanitize_single_line(domain));
+    let kind_badge = tool
+        .kind
+        .filter(|k| *k != "other")
+        .map(|k| format!(" [{k}]"))
+        .unwrap_or_default();
+    let status_suffix = format!(" ({})", tool.status);
+
+    let header_spans = vec![
+        Span::styled(
+            subject,
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(kind_badge, fg_style(theme.tool_input.color())),
+        Span::styled(status_suffix, fg_style(color)),
+    ];
+    lines.push(gutter_line(Some(color), header_spans));
+
+    let wrap_w = opts.width.saturating_sub(6);
+    push_wrapped_prefixed(
+        lines,
+        color,
+        "  Domain: ",
+        "          ",
+        &sanitize_single_line(domain),
+        fg_style(theme.tool_input.color()),
+        wrap_w,
+    );
+    push_wrapped_prefixed(
+        lines,
+        color,
+        "  Query: ",
+        "         ",
+        &truncate_chars(&sanitize_single_line(query), 240),
+        fg_style(theme.tool_input.color()),
+        wrap_w,
+    );
+
     if let Some(out) = tool.output_preview {
         let out_color = if matches!(tool.status, "failed" | "error") {
             theme.status_error.color()

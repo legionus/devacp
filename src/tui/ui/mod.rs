@@ -19,7 +19,7 @@ pub use crate::status_bar::format_compact_tokens;
 pub(super) use crate::theme::Theme;
 pub(super) use crate::tool_display::{
     DiffPreviewLine, DisplayTone, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
-    format_generic_json_summary,
+    format_generic_json_summary, str_field,
 };
 pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,

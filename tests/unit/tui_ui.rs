@@ -2977,3 +2977,36 @@ fn renders_plan_priorities_uncapped_agent_help_and_agent_slash_badge() {
     assert!(help_text.contains("/cmd11"), "{help_text}");
     assert!(help_text.contains("/cmd12 [<arg>]"), "{help_text}");
 }
+
+#[test]
+fn renders_web_search_tool_call_with_human_readable_subject_and_body() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "search-1",
+        title: "\"rust async\" on Web",
+        kind: Some("search"),
+        status: "completed",
+        input: Some(r#"{"domain":"docs.rs","query":"rust async"}"#),
+        output: None,
+        ..Default::default()
+    }));
+
+    let backend = TestBackend::new(90, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let screen: String = (0..10)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Human-readable subject replaces the agent-supplied JSON-ish title.
+    assert!(screen.contains("Web search on the 'docs.rs'"), "{screen}");
+    // Domain and query appear as separate labeled body lines.
+    assert!(screen.contains("Domain: docs.rs"), "{screen}");
+    assert!(screen.contains("Query: rust async"), "{screen}");
+    // Raw JSON preview must not leak into the rendered output.
+    assert!(!screen.contains("\"domain\""), "{screen}");
+    assert!(!screen.contains("\"query\""), "{screen}");
+}
