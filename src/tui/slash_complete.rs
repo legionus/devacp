@@ -59,7 +59,7 @@ pub fn local_commands() -> Vec<SlashCommand> {
         local("/mode", "Switch agent mode", ""),
         local("/model", "Switch model", ""),
         local("/config", "Inspect or change session config options", ""),
-        local("/agent", "Switch agent preset", "[agent]"),
+        local("/agent", "Switch agent preset", ""),
         local("/login", "Authenticate with the active ACP agent", ""),
     ]
 }

@@ -1382,8 +1382,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
             vec![
                 ("/help".to_string(), "Show this help".to_string()),
                 (
-                    "/agent [name]".to_string(),
-                    "Switch ACP agent (or open picker)".to_string(),
+                    "/agent".to_string(),
+                    "Open the ACP agent picker".to_string(),
                 ),
                 (
                     "/mode /model".to_string(),

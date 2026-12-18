@@ -92,7 +92,7 @@ Security guards on agent presets:
 - `auth_dirs` entries must be relative paths inside `$HOME` without `..`;
   sensitive directories (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.git`,
   `.config/containers`) are unconditionally rejected.
-- Switching agents at runtime via `Ctrl+G` or `/agent [name]` on the same
+- Switching agents at runtime via `Ctrl+G` or `/agent` on the same
   repository restarts **only** the agent process/container, preserving any
   running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).

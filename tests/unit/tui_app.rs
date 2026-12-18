@@ -315,7 +315,11 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
 
     assert!(matches!(
         app.handle_slash_or_prompt("/agent agy"),
-        LocalCommandOutcome::SwitchAgent(ref name) if name == "agy"
+        LocalCommandOutcome::Handled
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::AgentPicker { ref filter }) if filter.selected == 1
     ));
 }
 

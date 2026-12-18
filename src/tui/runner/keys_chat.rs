@@ -21,7 +21,7 @@ use crate::tui::runner::actions::{
     MAX_PENDING_ATTACHMENTS, build_attachment_from_path,
     build_prompt_blocks_for_submit, fork_session_and_attach, rebuild_acp_session_for_context,
 };
-use crate::tui::runner::events::{flush_unlogged_items, switch_agent_preset};
+use crate::tui::runner::events::flush_unlogged_items;
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
 use crate::tui::runner::terminal::TerminalExternalAction;
 use crate::tui::{clipboard, pipe};
@@ -558,9 +558,7 @@ pub(crate) async fn handle_chat_key(
                     LocalCommandOutcome::EditBrief => {
                         return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
                     }
-                    LocalCommandOutcome::SwitchAgent(target_name) => {
-                        switch_agent_preset(&target_name, app, runtime_mgr, logger, env).await;
-                    }
+
                     LocalCommandOutcome::Authenticate => {
                         let has_terminal_login = runtime_mgr.has_terminal_login();
                         if let RuntimeState::Ready(rt) = &runtime_mgr.state {

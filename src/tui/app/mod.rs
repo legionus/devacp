@@ -489,7 +489,6 @@ pub enum LocalCommandOutcome {
     ForwardToAgent(String),
     AttachFile(String),
     ClearAttachments,
-    SwitchAgent(String),
     SetTitle(String),
     ModifyTags(String),
     CopyLast { code_only: bool },
@@ -1992,12 +1991,8 @@ impl AppState {
                 LocalCommandOutcome::Handled
             }
             "/agent" => {
-                if rest.is_empty() {
-                    self.open_agent_picker();
-                    LocalCommandOutcome::Handled
-                } else {
-                    LocalCommandOutcome::SwitchAgent(rest.to_string())
-                }
+                self.open_agent_picker();
+                LocalCommandOutcome::Handled
             }
             "/permissions" | "/perms" => parse_permissions_command(rest, &mut self.items),
             "/attach" => {
