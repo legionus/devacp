@@ -275,9 +275,12 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
             } else {
                 cmd.description.clone()
             };
+            // Every cell text carries a leading space: with `column_spacing(0)`
+            // that space is the single-space separator between columns and also
+            // pads the text away from the cell edge.
             Row::new(vec![
-                Cell::from(label_of(cmd)).style(name_style),
-                Cell::from(desc_text).style(desc_style),
+                Cell::from(format!(" {}", label_of(cmd))).style(name_style),
+                Cell::from(format!(" {}", desc_text)).style(desc_style),
             ])
         })
         .collect();
@@ -285,7 +288,10 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
     // Column width = longest label among the rows actually rendered (the rest
     // scroll out of view and must not push descriptions off-screen). Both
     // columns are left-aligned; the table clips each cell to its own column,
-    // so a long command name no longer eats into the description.
+    // so a long command name no longer eats into the description. The first
+    // column is exactly one wider than the longest label: the cell text
+    // carries a leading space (the one-space column separator), so the padded
+    // label fills the column without extra slack.
     let visible: Vec<&crate::tui::slash_complete::SlashCommand> = state
         .matches
         .iter()
@@ -302,9 +308,9 @@ fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppSta
         .min(inner_width.saturating_sub(12));
     let table = Table::new(
         rows.into_iter().skip(scroll).take(popup.height as usize).collect::<Vec<_>>(),
-        [Constraint::Length(label_col as u16 + 2), Constraint::Min(0)],
+        [Constraint::Length(label_col as u16 + 1), Constraint::Min(0)],
     )
-    .column_spacing(2)
+    .column_spacing(0)
     .style(Style::default().bg(app.theme.modal_bg.color()));
     frame.render_widget(table, popup);
 }

@@ -1243,11 +1243,11 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
     assert!(picker_full.contains("Select Agent"), "got:\n{picker_full}");
     // Three-column table: name right-aligned, runtime left-aligned, description left-aligned.
     assert!(
-        picker_full.contains("* opencode  podman  OpenCode CLI over ACP"),
+        picker_full.contains("* opencode podman OpenCode CLI over ACP"),
         "got:\n{picker_full}"
     );
     assert!(
-        picker_full.contains("      agy  host    Antigravity CLI over ACP"),
+        picker_full.contains("      agy host   Antigravity CLI over ACP"),
         "got:\n{picker_full}"
     );
 
@@ -1647,15 +1647,15 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("* (none)          Disable sandbox"),
+        rendered.contains("* (none)        Disable sandbox"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("    rust  local   Rust toolchain"),
+        rendered.contains("    rust local  Rust toolchain"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("  fedora  podman  Fedora box"),
+        rendered.contains("  fedora podman Fedora box"),
         "got:\n{rendered}"
     );
 

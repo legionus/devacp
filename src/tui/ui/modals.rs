@@ -1020,7 +1020,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         // Right-align the name column via cell-level alignment.
                         Cell::from(Line::from(format!("  {}", r.name)).alignment(Alignment::Right))
                             .style(name_style),
-                        Cell::from(detail).style(desc_style),
+                        // Leading space = the one-space column separator (the
+                        // name cell is right-aligned and needs no padding).
+                        Cell::from(format!(" {}", detail)).style(desc_style),
                     ])
                 })
                 .collect();
@@ -1249,6 +1251,17 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         frame.set_cursor_position(pos);
         app.cursor_pos = Some(pos);
     }
+}
+
+/// Prefix every line of a multi-line table cell with a single space so the
+/// cell text is padded away from the cell edge. With `column_spacing(0)`
+/// that leading space is the one-space separator between columns.
+fn pad_cell_lines<S: AsRef<str>>(lines: &[S]) -> String {
+    lines
+        .iter()
+        .map(|line| format!(" {}", line.as_ref()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
@@ -1569,14 +1582,16 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 }
                 let skip_top = vis_start - row_start;
                 let take_len = vis_end - vis_start;
-                let key_slice = key_lines
-                    .get(skip_top..(skip_top + take_len).min(key_lines.len()))
-                    .unwrap_or(&[])
-                    .join("\n");
-                let desc_slice = desc_lines
-                    .get(skip_top..(skip_top + take_len).min(desc_lines.len()))
-                    .unwrap_or(&[])
-                    .join("\n");
+                let key_slice = pad_cell_lines(
+                    key_lines
+                        .get(skip_top..(skip_top + take_len).min(key_lines.len()))
+                        .unwrap_or(&[]),
+                );
+                let desc_slice = pad_cell_lines(
+                    desc_lines
+                        .get(skip_top..(skip_top + take_len).min(desc_lines.len()))
+                        .unwrap_or(&[]),
+                );
                 let vis_h = take_len as u16;
                 table_height += vis_h;
                 table_rows.push(
@@ -1594,11 +1609,11 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 let table = Table::new(
                     table_rows,
                     [
-                        Constraint::Length(*key_col_width as u16 + 2),
+                        Constraint::Length(*key_col_width as u16 + 1),
                         Constraint::Min(0),
                     ],
                 )
-                .column_spacing(2);
+                .column_spacing(0);
                 frame.render_widget(table, table_rect);
             }
         }
@@ -2021,14 +2036,17 @@ fn render_tagged_picker_table(
                 fg_style(theme.ui_muted.color())
             };
             let mark = if item.active { "*" } else { " " };
+            // The name cell is right-aligned, so its text never sits flush
+            // against the cell edge; the left-aligned tag/detail cells carry a
+            // leading space that acts as the one-space column separator.
             let name_cell =
                 Cell::from(Line::from(format!("{mark} {}", item.name)).alignment(Alignment::Right))
                     .style(name_style);
-            let detail_cell = Cell::from(item.detail).style(desc_style);
+            let detail_cell = Cell::from(format!(" {}", item.detail)).style(desc_style);
             let cells = if tag_col > 0 {
                 vec![
                     name_cell,
-                    Cell::from(item.tag).style(tag_style),
+                    Cell::from(format!(" {}", item.tag)).style(tag_style),
                     detail_cell,
                 ]
             } else {
@@ -2050,7 +2068,7 @@ fn render_tagged_picker_table(
             rows,
             &[
                 Constraint::Length(name_col as u16 + 2),
-                Constraint::Length(tag_col as u16),
+                Constraint::Length(tag_col as u16 + 1),
                 Constraint::Min(0),
             ],
             theme,
@@ -2094,7 +2112,7 @@ fn render_picker_table(
         .skip(scroll)
         .take(inner.height as usize)
         .collect();
-    let table = Table::new(table_rows, widths.iter().copied()).column_spacing(2);
+    let table = Table::new(table_rows, widths.iter().copied()).column_spacing(0);
     frame.render_widget(table, inner);
     render_filter_overlay(frame, popup, spec, theme);
 }
