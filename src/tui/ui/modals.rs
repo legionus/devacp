@@ -863,18 +863,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::ModePicker { filter } => {
-            let rows: Vec<String> = app
+            let items: Vec<TaggedPickerRow<'_>> = app
                 .available_modes
                 .iter()
-                .enumerate()
-                .filter(|(i, _)| filter.matches.contains(i))
-                .map(|(_, m)| {
-                    let mark = if m.id == app.current_mode { "*" } else { " " };
-                    let desc = m.description.as_deref().unwrap_or("");
-                    format!("{mark} {} — {}", m.name, desc)
+                .map(|m| TaggedPickerRow {
+                    name: &m.name,
+                    active: m.id == app.current_mode,
+                    // Modes carry no separate user-facing tag: the mode id is an
+                    // internal identifier (used for `current_mode` and
+                    // `session/set_mode`), not display text, and agents commonly
+                    // send `name == id`, which would duplicate the name column.
+                    tag: "",
+                    detail: m.description.as_deref().unwrap_or(""),
                 })
                 .collect();
-            render_picker_modal(
+            render_tagged_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: picker_popup_rect(app, (55, 45), area),
@@ -884,7 +887,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     filter_active: filter.active,
                     filter_query: &filter.query,
                 },
-                rows,
+                filter,
+                &items,
                 theme,
             );
         }

@@ -1261,6 +1261,60 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
 }
 
 #[test]
+fn renders_mode_picker_modal_as_table() {
+    use crate::status_bar::StatusBarConfig;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        KeyBindings::default(),
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    app.available_modes = vec![
+        ModeInfo {
+            id: "plan".into(),
+            name: "Plan".into(),
+            description: Some("Disallows all edit tools".into()),
+        },
+        ModeInfo {
+            id: "build".into(),
+            name: "Build".into(),
+            description: Some("The default agent".into()),
+        },
+    ];
+    app.current_mode = "build".into();
+    app.open_mode_picker();
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let picker_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(picker_full.contains("Select Mode"), "got:\n{picker_full}");
+    // Two-column table: the right-aligned name cell carries the `*` active
+    // marker, followed by the left-aligned description. The mode id is an
+    // internal identifier (used for `current_mode` / `session/set_mode`) and is
+    // intentionally not rendered, so it must not appear as a column.
+    assert!(picker_full.contains("* Build"), "got:\n{picker_full}");
+    assert!(
+        picker_full.contains("Disallows all edit tools"),
+        "got:\n{picker_full}"
+    );
+    assert!(
+        picker_full.contains("The default agent"),
+        "got:\n{picker_full}"
+    );
+    // The lowercase mode ids must not be rendered (no tag column).
+    assert!(!picker_full.contains("plan"), "got:\n{picker_full}");
+    assert!(!picker_full.contains("build"), "got:\n{picker_full}");
+}
+
+#[test]
 fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
     use crate::status_bar::StatusBarConfig;
 
