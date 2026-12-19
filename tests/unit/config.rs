@@ -1072,8 +1072,8 @@ mount_in_sandbox = true
     let refs = cfg.resolve_effective_refs(Some(&wt_ctx), &[]).unwrap();
     assert!(refs.get("xkb").is_some());
 
-    // CLI `--sandbox local` triggers validation failure when project has sandbox_prepare.
-    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_err());
+    // CLI `--sandbox local` ignores sandbox_prepare (warns instead of failing).
+    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_ok());
 
     // Repo-local `.devacp.toml` defining `[projects]` must be rejected as untrusted.
     let bad_repo = tmp.path().join("untrusted");

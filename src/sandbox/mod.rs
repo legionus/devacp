@@ -690,9 +690,9 @@ impl SandboxConfig {
             }
             SandboxDriverKind::Local => {
                 if !self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some() {
-                    return Err(anyhow!(
-                        "Local environment '{name}' cannot set 'sandbox_prepare' or 'sandbox_shell' (use podman, ssh, or qemu)"
-                    ));
+                    tracing::warn!(
+                        "Local environment '{name}' ignores 'sandbox_prepare'/'sandbox_shell' (only podman, ssh, or qemu run them)"
+                    );
                 }
                 if self.image.is_some()
                     || self.container.is_some()
@@ -1046,10 +1046,11 @@ impl SandboxSession {
                     ));
                 }
                 (SandboxDriverKind::Local, _) => {
-                    return Err(anyhow!(
-                        "sandbox_prepare is not allowed on local sandbox '{}'",
+                    tracing::warn!(
+                        "Local sandbox '{}' ignores sandbox_prepare commands",
                         self.name
-                    ));
+                    );
+                    continue;
                 }
                 (SandboxDriverKind::Podman, None) => {
                     return Err(anyhow!(
@@ -1114,11 +1115,10 @@ impl SandboxSession {
         match self.config.driver {
             SandboxDriverKind::Local => {
                 if !self.config.sandbox_prepare.is_empty() {
-                    self.live_state.store(SandboxLiveState::Error);
-                    return Err(anyhow!(
-                        "sandbox_prepare is not allowed on local sandbox '{}'",
+                    tracing::warn!(
+                        "Local sandbox '{}' ignores sandbox_prepare commands",
                         self.name
-                    ));
+                    );
                 }
                 self.state = SandboxState::Ready;
                 self.live_state.store(SandboxLiveState::Active);

@@ -526,20 +526,20 @@ auto_pull = false
     };
     assert!(ssh.validate("vm").is_ok());
 
-    // Local driver rejects sandbox_prepare and sandbox_shell.
+    // Local driver ignores sandbox_prepare and sandbox_shell (warns instead of failing).
     let local_prepare = SandboxConfig {
         driver: SandboxDriverKind::Local,
         sandbox_prepare: vec!["echo oops".into()],
         ..Default::default()
     };
-    assert!(local_prepare.validate("local").is_err());
+    assert!(local_prepare.validate("local").is_ok());
 
     let local_shell = SandboxConfig {
         driver: SandboxDriverKind::Local,
         sandbox_shell: Some(s1.shell),
         ..Default::default()
     };
-    assert!(local_shell.validate("local").is_err());
+    assert!(local_shell.validate("local").is_ok());
 
     // Empty prepare step is rejected; multiline prepare script is accepted.
     let bad_empty = SandboxConfig {
@@ -709,7 +709,7 @@ async fn qemu_sandbox_session_start_failure_sets_live_state_to_error() {
 }
 
 #[tokio::test]
-async fn local_sandbox_with_prepare_sets_live_state_to_error() {
+async fn local_sandbox_with_prepare_ignores_prepare_and_starts() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
@@ -725,6 +725,6 @@ async fn local_sandbox_with_prepare_sets_live_state_to_error() {
         Arc::new(repo),
         Arc::new(RefRepoRegistry::default()),
     );
-    assert!(session.start().await.is_err());
-    assert_eq!(session.state_handle().load(), SandboxLiveState::Error);
+    assert!(session.start().await.is_ok());
+    assert!(session.is_running());
 }
