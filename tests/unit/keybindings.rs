@@ -191,3 +191,68 @@ fn partial_toml_preserves_defaults_and_rejects_cross_action_conflicts() {
     assert!(err.contains("help"), "err: {err}");
     assert!(err.contains("mode_picker"), "err: {err}");
 }
+
+#[test]
+fn parses_chord_bindings() {
+    let chord = KeyChord::parse("Ctrl+D N").unwrap();
+    assert_eq!(chord.0.len(), 2);
+    assert_eq!(chord.to_string(), "Ctrl+D N");
+
+    let single = KeyChord::parse("Ctrl+C").unwrap();
+    assert_eq!(single.0.len(), 1);
+    assert!(single.matches_solo(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL
+    )));
+    assert!(!chord.matches_solo(KeyEvent::new(
+        KeyCode::Char('d'),
+        KeyModifiers::CONTROL
+    )));
+
+    let custom: KeyBindings = toml::from_str(
+        r#"
+        view_diff = "Ctrl+D N"
+        "#,
+    )
+    .unwrap();
+    custom.validate().unwrap();
+    assert_eq!(custom.view_diff.display_joined(), "Ctrl+D N");
+    assert_eq!(
+        custom.resolve_chord(&[
+            KeyCombo::parse("Ctrl+D").unwrap(),
+            KeyCombo::parse("N").unwrap(),
+        ]),
+        Some(KeyAction::ViewDiff)
+    );
+    assert!(custom.has_chord_start(&KeyCombo::parse("Ctrl+D").unwrap()));
+    assert!(custom.has_chord_prefix(&[KeyCombo::parse("Ctrl+D").unwrap()]));
+}
+
+#[test]
+fn chord_matcher_tracks_sequence_and_resets_on_timeout() {
+    // Use a chord whose first key is not a solo binding so the matcher's
+    // solo-first policy does not short-circuit it.
+    let kb = KeyBindings {
+        view_diff: KeyBindingList(vec![KeyChord::parse("F9 N").unwrap()]),
+        ..Default::default()
+    };
+    kb.validate().unwrap();
+
+    let mut matcher = ChordMatcher::new(Duration::from_millis(50));
+    let f9 = KeyEvent::new(KeyCode::F(9), KeyModifiers::NONE);
+    let n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::NONE);
+
+    let chord = KeyChord::parse("F9 N").unwrap();
+    assert_eq!(chord.0.len(), 2);
+    assert_eq!(chord.0[0], KeyCombo::new(KeyCode::F(9), KeyModifiers::NONE));
+    assert_eq!(chord.0[1], KeyCombo::new(KeyCode::Char('N'), KeyModifiers::NONE));
+    assert!(kb.has_chord_start(&KeyCombo::new(KeyCode::F(9), KeyModifiers::NONE)));
+    assert!(kb.resolve(f9).is_none());
+
+    assert_eq!(matcher.feed(f9, &kb), ChordFeedResult::Consumed);
+    assert_eq!(matcher.feed(n, &kb), ChordFeedResult::Fired(KeyAction::ViewDiff));
+
+    matcher.feed(f9, &kb);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(matcher.feed(n, &kb), ChordFeedResult::Passthrough);
+}

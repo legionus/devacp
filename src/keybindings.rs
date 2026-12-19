@@ -6,6 +6,7 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyCombo {
@@ -132,7 +133,11 @@ fn parse_key_code(raw: &str, key_part: &str) -> Result<KeyCode> {
             }
             let mut chars = key_part.chars();
             match (chars.next(), chars.next()) {
-                (Some(c), None) if !c.is_control() => KeyCode::Char(c),
+                (Some(c), None) if !c.is_control() => {
+                    // Preserve the case of a bare single character so that
+                    // config strings like "N" and "n" are distinct bindings.
+                    KeyCode::Char(c)
+                }
                 _ => {
                     return Err(anyhow!(
                         "Invalid keybinding '{raw}': unknown key '{key_part}'"
@@ -203,12 +208,53 @@ impl<'de> Deserialize<'de> for KeyCombo {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyChord(pub Vec<KeyCombo>);
+
+impl KeyChord {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let tokens: Vec<&str> = raw.split_whitespace().collect();
+        if tokens.is_empty() {
+            return Err(anyhow!("Keybinding cannot be empty"));
+        }
+        let mut combos = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            combos.push(KeyCombo::parse(token)?);
+        }
+        Ok(Self(combos))
+    }
+
+    pub fn matches_solo(&self, key: KeyEvent) -> bool {
+        self.0.len() == 1 && self.0[0].matches(key)
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        write!(f, "{}", parts.join(" "))
+    }
+}
+
+impl Serialize for KeyChord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyChord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        KeyChord::parse(&s).map_err(de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBindingList(pub Vec<KeyCombo>);
+pub struct KeyBindingList(pub Vec<KeyChord>);
 
 impl KeyBindingList {
     pub fn matches(&self, key: KeyEvent) -> bool {
-        self.0.iter().any(|combo| combo.matches(key))
+        self.0.iter().any(|chord| chord.matches_solo(key))
     }
 
     pub fn primary_label(&self) -> Option<String> {
@@ -227,11 +273,11 @@ impl KeyBindingList {
         }
     }
 
-    fn from_deduped(combos: Vec<KeyCombo>) -> Self {
-        let mut out = Vec::with_capacity(combos.len());
-        for combo in combos {
-            if !out.contains(&combo) {
-                out.push(combo);
+    fn from_deduped(chords: Vec<KeyChord>) -> Self {
+        let mut out = Vec::with_capacity(chords.len());
+        for chord in chords {
+            if !out.contains(&chord) {
+                out.push(chord);
             }
         }
         Self(out)
@@ -260,16 +306,16 @@ impl<'de> Deserialize<'de> for KeyBindingList {
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                let combo = KeyCombo::parse(v).map_err(de::Error::custom)?;
-                Ok(KeyBindingList(vec![combo]))
+                let chord = KeyChord::parse(v).map_err(de::Error::custom)?;
+                Ok(KeyBindingList(vec![chord]))
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut combos = Vec::new();
-                while let Some(elem) = seq.next_element::<KeyCombo>()? {
-                    combos.push(elem);
+                let mut chords = Vec::new();
+                while let Some(elem) = seq.next_element::<KeyChord>()? {
+                    chords.push(elem);
                 }
-                Ok(KeyBindingList::from_deduped(combos))
+                Ok(KeyBindingList::from_deduped(chords))
             }
         }
 
@@ -343,94 +389,110 @@ pub struct KeyBindings {
     pub rollback_checkpoint: KeyBindingList,
     #[serde(default = "default_edit_brief")]
     pub edit_brief: KeyBindingList,
+    #[serde(default = "default_chord_timeout_ms")]
+    pub chord_timeout_ms: u64,
 }
 
 fn combo(code: KeyCode, modifiers: KeyModifiers) -> KeyCombo {
     KeyCombo::new(code, modifiers)
 }
 
+fn solo(code: KeyCode, modifiers: KeyModifiers) -> KeyChord {
+    KeyChord(vec![combo(code, modifiers)])
+}
+
 fn default_quit_or_cancel() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('c'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('c'), KeyModifiers::CONTROL)])
 }
 
 fn default_cancel() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Esc, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::Esc, KeyModifiers::NONE)])
 }
 
 fn default_help() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::F(1), KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::F(1), KeyModifiers::NONE)])
 }
 
 fn default_submit() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Enter, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::Enter, KeyModifiers::NONE)])
 }
 
 fn default_newline() -> KeyBindingList {
     KeyBindingList(vec![
-        combo(KeyCode::Enter, KeyModifiers::SHIFT),
-        combo(KeyCode::Enter, KeyModifiers::ALT),
-        combo(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        KeyChord(vec![
+            combo(KeyCode::Enter, KeyModifiers::SHIFT),
+        ]),
+        KeyChord(vec![
+            combo(KeyCode::Enter, KeyModifiers::ALT),
+        ]),
+        KeyChord(vec![
+            combo(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ]),
     ])
 }
 
 fn default_scroll_up() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::PageUp, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::PageUp, KeyModifiers::NONE)])
 }
 
 fn default_scroll_down() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::PageDown, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::PageDown, KeyModifiers::NONE)])
 }
 
 fn default_history_prev() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Up, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::Up, KeyModifiers::NONE)])
 }
 
 fn default_history_next() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Down, KeyModifiers::NONE)])
+    KeyBindingList(vec![solo(KeyCode::Down, KeyModifiers::NONE)])
 }
 
 fn default_mode_picker() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('m'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('m'), KeyModifiers::CONTROL)])
 }
 
 fn default_model_picker() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('o'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('o'), KeyModifiers::CONTROL)])
 }
 
 fn default_agent_picker() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('g'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('g'), KeyModifiers::CONTROL)])
 }
 
 fn default_sandbox_picker() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('s'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('s'), KeyModifiers::CONTROL)])
 }
 
 fn default_refs_picker() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('r'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('r'), KeyModifiers::CONTROL)])
 }
 
 fn default_toggle_thoughts() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
 }
 
 fn default_sessions_index() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('b'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('b'), KeyModifiers::CONTROL)])
 }
 
 fn default_external_editor() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('e'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('e'), KeyModifiers::CONTROL)])
 }
 
 fn default_view_diff() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('d'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('d'), KeyModifiers::CONTROL)])
 }
 
 fn default_rollback_checkpoint() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('z'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('z'), KeyModifiers::CONTROL)])
 }
 
 fn default_edit_brief() -> KeyBindingList {
-    KeyBindingList(vec![combo(KeyCode::Char('n'), KeyModifiers::CONTROL)])
+    KeyBindingList(vec![solo(KeyCode::Char('n'), KeyModifiers::CONTROL)])
+}
+
+fn default_chord_timeout_ms() -> u64 {
+    1000
 }
 
 impl Default for KeyBindings {
@@ -456,6 +518,7 @@ impl Default for KeyBindings {
             view_diff: default_view_diff(),
             rollback_checkpoint: default_rollback_checkpoint(),
             edit_brief: default_edit_brief(),
+            chord_timeout_ms: default_chord_timeout_ms(),
         }
     }
 }
@@ -491,13 +554,13 @@ impl KeyBindings {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let mut seen: HashMap<KeyCombo, &'static str> = HashMap::new();
+        let mut seen: HashMap<KeyChord, &'static str> = HashMap::new();
         for (name, _, list) in self.entries() {
-            for combo in &list.0 {
-                if let Some(prev) = seen.insert(*combo, name) {
+            for chord in &list.0 {
+                if let Some(prev) = seen.insert(chord.clone(), name) {
                     return Err(anyhow!(
                         "Duplicate keybinding '{}' assigned to both '{}' and '{}'",
-                        combo,
+                        chord,
                         prev,
                         name
                     ));
@@ -514,6 +577,107 @@ impl KeyBindings {
             }
         }
         None
+    }
+
+    pub fn resolve_chord(&self, seq: &[KeyCombo]) -> Option<KeyAction> {
+        for (_, action, list) in self.entries() {
+            for chord in &list.0 {
+                if chord.0.as_slice() == seq {
+                    return Some(action);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn has_chord_start(&self, combo: &KeyCombo) -> bool {
+        self.entries().iter().any(|(_, _, list)| {
+            list.0
+                .iter()
+                .any(|chord| chord.0.len() >= 2 && chord.0[0] == *combo)
+        })
+    }
+
+    pub fn has_chord_prefix(&self, prefix: &[KeyCombo]) -> bool {
+        self.entries().iter().any(|(_, _, list)| {
+            list.0.iter().any(|chord| {
+                chord.0.len() >= 2 && chord.0.len() > prefix.len() && chord.0[..prefix.len()] == *prefix
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChordFeedResult {
+    Fired(KeyAction),
+    Consumed,
+    Passthrough,
+}
+
+#[derive(Debug)]
+pub struct ChordMatcher {
+    buffer: Vec<KeyCombo>,
+    last: Option<Instant>,
+    timeout: Duration,
+}
+
+impl ChordMatcher {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            buffer: Vec::new(),
+            last: None,
+            timeout,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.buffer.clear();
+        self.last = None;
+    }
+
+    pub fn feed(&mut self, key: KeyEvent, kb: &KeyBindings) -> ChordFeedResult {
+        let combo = KeyCombo::new(key.code, key.modifiers);
+
+        if let Some(last) = self.last
+            && last.elapsed() >= self.timeout
+        {
+            self.buffer.clear();
+        }
+
+        if kb.resolve(key).is_some() {
+            self.reset();
+            return ChordFeedResult::Passthrough;
+        }
+
+        if self.buffer.is_empty() {
+            if kb.has_chord_start(&combo) {
+                self.buffer.push(combo);
+                self.last = Some(Instant::now());
+                return ChordFeedResult::Consumed;
+            }
+            return ChordFeedResult::Passthrough;
+        }
+
+        self.buffer.push(combo);
+        self.last = Some(Instant::now());
+
+        if let Some(action) = kb.resolve_chord(&self.buffer) {
+            self.reset();
+            return ChordFeedResult::Fired(action);
+        }
+
+        if kb.has_chord_prefix(&self.buffer) {
+            return ChordFeedResult::Consumed;
+        }
+
+        self.buffer.clear();
+        if kb.has_chord_start(&combo) {
+            self.buffer.push(combo);
+            self.last = Some(Instant::now());
+            return ChordFeedResult::Consumed;
+        }
+
+        ChordFeedResult::Passthrough
     }
 }
 

@@ -21,7 +21,7 @@ use crate::acp::types::{
     UsageCost, find_select_config_option, select_config_option_id,
 };
 use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
-use crate::keybindings::KeyBindings;
+use crate::keybindings::{ChordMatcher, KeyBindings};
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
@@ -547,6 +547,7 @@ pub struct AppState {
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keybindings: KeyBindings,
+    pub chord_matcher: ChordMatcher,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub is_generating: bool,
@@ -845,6 +846,9 @@ impl AppState {
             sandbox_state_handle: None,
             refs_count: 0,
             checkpoint_count: 0,
+            chord_matcher: ChordMatcher::new(std::time::Duration::from_millis(
+                keybindings.chord_timeout_ms,
+            )),
             keybindings,
             theme,
             status_bar,

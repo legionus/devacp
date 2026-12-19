@@ -27,6 +27,7 @@ use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
+use crate::keybindings::ChordFeedResult;
 use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField};
 use crate::tui::index::AppView;
 use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
@@ -706,7 +707,7 @@ async fn event_loop(
     Ok(())
 }
 
-fn cancel_active_turn(
+pub(crate) fn cancel_active_turn(
     app: &mut AppState,
     runtime_mgr: &RuntimeManager,
     logger: &mut Option<SessionLogger>,
@@ -731,6 +732,18 @@ async fn handle_key_event(
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    // Chord bindings are resolved centrally so they work uniformly across the
+    // chat, index, and modal views. A chord that completes fires its action;
+    // a partial chord is consumed; anything else falls through to the normal
+    // per-view dispatch.
+    match app.chord_matcher.feed(key, &app.keybindings) {
+        ChordFeedResult::Fired(action) => {
+            return keys_chat::dispatch_key_action(app, runtime_mgr, action, logger, env).await;
+        }
+        ChordFeedResult::Consumed => return None,
+        ChordFeedResult::Passthrough => {}
+    }
+
     // The slash popup consumes Esc to close itself before the generic
     // quit/cancel binding fires (Esc is also the default Cancel key).
     if (app.slash_popup.is_some() || app.file_popup.is_some()) && app.keybindings.cancel.matches(key) {

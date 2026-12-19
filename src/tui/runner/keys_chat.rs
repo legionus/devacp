@@ -93,6 +93,98 @@ fn guard_external_action(
     Some(action)
 }
 
+/// Dispatch a resolved key action that originated from a chord binding.
+///
+/// Chord bindings are resolved centrally in `handle_key_event`, so this
+/// mirrors the subset of the chat-view dispatch that a chord can plausibly
+/// trigger. Actions that are inherently view-specific (Submit, Newline,
+/// scroll/history navigation) are handled by the existing per-view match
+/// blocks and are not routed here.
+pub(crate) async fn dispatch_key_action(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    action: KeyAction,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) -> Option<TerminalExternalAction> {
+    let store = env.store;
+    match action {
+        KeyAction::QuitOrCancel => {}
+        KeyAction::Help => {
+            app.help_scroll.offset = 0;
+            app.modal = Some(ActiveModal::Help);
+        }
+        KeyAction::ExternalEditor => {
+            return guard_external_action(app, TerminalExternalAction::EditChatInput);
+        }
+        KeyAction::ViewDiff => {
+            return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+        }
+        KeyAction::RollbackCheckpoint => {
+            perform_rollback_checkpoint(app, runtime_mgr, false).await;
+        }
+        KeyAction::EditBrief => {
+            return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
+        }
+        KeyAction::SessionsIndex => {
+            switch_to_index(app, store, logger, IndexMode::Sessions);
+        }
+        KeyAction::Cancel => {
+            if app.is_generating {
+                if let Some(client) = runtime_mgr.ready_client()
+                    && !app.session_id.is_empty()
+                {
+                    let _ = client.cancel(app.session_id.clone());
+                    app.items
+                        .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+                }
+            } else {
+                switch_to_index(app, store, logger, IndexMode::Sessions);
+            }
+        }
+        KeyAction::ToggleThoughts => {
+            app.show_thoughts = !app.show_thoughts;
+        }
+        KeyAction::ModePicker => {
+            app.open_mode_picker();
+        }
+        KeyAction::ModelPicker => {
+            app.open_model_picker();
+        }
+        KeyAction::AgentPicker => {
+            app.open_agent_picker();
+        }
+        KeyAction::SandboxPicker => {
+            app.open_sandbox_picker();
+        }
+        KeyAction::RefsPicker => {
+            app.open_refs_picker();
+        }
+        KeyAction::ScrollUp => {
+            app.scroll_up(10);
+            if app.scroll_offset == 0 {
+                crate::tui::runner::events::load_older_window(app, store);
+            }
+        }
+        KeyAction::ScrollDown => app.scroll_down(10),
+        KeyAction::HistoryPrev => {
+            if !app.move_input_up() {
+                app.history_up();
+            }
+        }
+        KeyAction::HistoryNext => {
+            if !app.move_input_down() {
+                app.history_down();
+            }
+        }
+        KeyAction::Newline => {
+            app.insert_char('\n');
+        }
+        KeyAction::Submit => {}
+    }
+    None
+}
+
 /// Handle a key press while the chat input is focused.
 fn handle_permissions_command(
     app: &mut AppState,

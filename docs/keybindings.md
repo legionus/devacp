@@ -9,12 +9,27 @@ TUI shortcuts are configured under the `[keybindings]` table in
 Each action accepts:
 
 - a single key string (`help = "F2"`),
+- a chord string (`view_diff = "Ctrl+D N"` — keys separated by spaces, pressed
+  in sequence within `chord_timeout_ms`),
 - an array of keys (`newline = ["Shift+Enter", "Alt+Enter", "Ctrl+J"]`), or
 - an empty array to unbind (`toggle_thoughts = []`).
 
 Partial `[keybindings]` overrides keep built-in defaults for all omitted
 actions. At config load time, `devacp` validates that no two actions share the
 same normalized key combination.
+
+### Chord Bindings
+
+A chord is a sequence of key combinations separated by spaces (e.g.
+`"Ctrl+D N"`). The keys must be pressed in order within `chord_timeout_ms`
+milliseconds (default 1000) of each other. Chords are resolved centrally in the
+key event dispatcher, so they work uniformly across the chat, index, and modal
+views.
+
+**Collision policy (fire-immediately):** if a chord's first key is also a solo
+binding for another action, the solo binding fires immediately and the chord is
+effectively unreachable. Avoid binding a chord whose first key is already a
+solo binding.
 
 ## Actions & Defaults
 
@@ -40,6 +55,7 @@ same normalized key combination.
 | `view_diff` | `"Ctrl+D"` | View working-tree `git diff` in `$GIT_PAGER` / `$PAGER` (`less -R`) |
 | `rollback_checkpoint` | `"Ctrl+Z"` | Revert working tree to last agent checkpoint (blocks on external edits unless forced) |
 | `edit_brief` | `"Ctrl+N"` | Edit persistent `task-brief` note in `$VISUAL` / `$EDITOR` |
+| `chord_timeout_ms` | `1000` | Max milliseconds between keys in a chord sequence |
 
 ### `Shift+Enter` and Terminal Compatibility
 

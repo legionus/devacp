@@ -33,7 +33,10 @@ mcp_error_after = 3    # return isError=true without payload on 3rd+ repeat
 tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold
 
 # Optional TUI keybindings override.
-# Each action accepts a key string ("F1", "Ctrl+C", "PgUp") or an array of keys (or [] to unbind).
+# Each action accepts a key string ("F1", "Ctrl+C", "PgUp"), a chord string
+# ("Ctrl+D N" — keys separated by spaces, pressed in sequence), or an array of
+# such strings (or [] to unbind).
+# chord_timeout_ms controls how long to wait between chord keys (default 1000).
 [keybindings]
 quit_or_cancel = "Ctrl+C"
 cancel = "Esc"
@@ -54,6 +57,7 @@ external_editor = "Ctrl+E"
 view_diff = "Ctrl+D"
 rollback_checkpoint = "Ctrl+Z"
 edit_brief = "Ctrl+N"
+chord_timeout_ms = 1000
 
 # Optional TUI color theme. The built-in default is the Catppuccin Muted
 # palette; override colors either inline via a [theme] table below, or (the
