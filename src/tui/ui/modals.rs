@@ -429,23 +429,12 @@ fn permission_option_accent(kind: Option<&PermissionOptionKind>, theme: &Theme) 
 fn render_permission_modal(
     frame: &mut Frame,
     area: Rect,
+    app: &AppState,
     theme: &Theme,
     view: PermissionModalView<'_>,
 ) -> Option<(u16, u16)> {
     let req = view.req;
-    let has_multiline_preview = matches!(
-        req.tool_call.raw_input.as_ref(),
-        Some(serde_json::Value::String(s)) if s.contains('\n')
-    );
-    let has_rich_preview = has_multiline_preview
-        || !req.tool_call.diffs.is_empty()
-        || !req.tool_call.locations.is_empty()
-        || req.tool_call.text_content.as_deref().is_some_and(|t| !t.is_empty());
-    let popup = centered_rect(
-        if has_rich_preview { 80 } else { 76 },
-        if has_rich_preview { 78 } else { 58 },
-        area,
-    );
+    let popup = permission_popup_rect(app, area);
     let perm_color = theme.modal_permission.color();
     let modal_title = if !view.is_acp {
         " MCP Permission Request "
@@ -853,6 +842,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             modal_cursor = render_permission_modal(
                 frame,
                 area,
+                app,
                 theme,
                 PermissionModalView {
                     req,
@@ -1875,6 +1865,29 @@ fn picker_popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
         }
     }
     centered_rect(size_pct.0, size_pct.1, area)
+}
+
+/// Popup rect for the permission modal. In the chat view it mirrors the
+/// pickers: full width, anchored directly above the divider row so the
+/// divider stays visible between the popup and the prompt. In other views
+/// it falls back to a centered box.
+fn permission_popup_rect(app: &AppState, area: Rect) -> Rect {
+    if app.view == AppView::Chat && app.input_viewport.height > 0 {
+        let input_top = app.input_viewport.y;
+        let available = input_top.saturating_sub(area.y).saturating_sub(1);
+        if available > 0 {
+            let height = ((area.height as u32 * 78 / 100) as u16)
+                .min(available)
+                .max(1);
+            return Rect {
+                x: area.x,
+                y: input_top - 1 - height,
+                width: area.width,
+                height,
+            };
+        }
+    }
+    centered_rect(80, 78, area)
 }
 
 struct PickerSpec<'a> {
