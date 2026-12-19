@@ -12,8 +12,9 @@ use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::sandbox::SandboxConfig;
 use crate::sessions::{
-    CreateSessionParams, ForkSessionParams, HandoffContextParams, SessionLogger, SessionRecord,
-    SessionStore, build_handoff_context, build_replay_context, generate_session_id, unix_now,
+    CreateSessionParams, ForkSessionParams, HandoffContextParams, ResumeMetaParams, SessionLogger,
+    SessionRecord, SessionStore, build_handoff_context, build_replay_context, generate_session_id,
+    unix_now,
 };
 use crate::tui::app::{AgentOption, AppState, ChatItem, PendingAttachment, SandboxOption};
 use crate::tui::runner::PendingChatAction;
@@ -156,7 +157,8 @@ pub(crate) async fn run_pending_chat_action(
     logger: &mut Option<SessionLogger>,
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
-    let (store, sess_cfg, initial_mode) = (env.store, env.sess_cfg, env.initial_mode);
+    let (store, sess_cfg, initial_mode, initial_model) =
+        (env.store, env.sess_cfg, env.initial_mode, env.initial_model);
     crate::tui::runner::events::flush_unlogged_items(app, logger);
 
     // Close any previous ACP session on the same runtime before creating/attaching another.
@@ -221,6 +223,7 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             apply_initial_mode(&rt.client, app, initial_mode).await;
+            apply_initial_model(&rt.client, app, initial_model).await;
 
             app.items.clear();
             app.transcript_cache.invalidate_all();
@@ -249,6 +252,7 @@ pub(crate) async fn run_pending_chat_action(
                     agent: app.agent_label.clone(),
                     model: app.current_model.clone(),
                     mode: app.current_mode.clone(),
+                    sandbox: app.sandbox_name.clone().unwrap_or_default(),
                     acp_session_id: sess.session_id.clone(),
                     title,
                     ts: unix_now(),
@@ -402,6 +406,8 @@ pub(crate) async fn run_pending_chat_action(
             for upd in load_meta_updates {
                 app.apply_session_update(upd);
             }
+            apply_initial_mode(&rt.client, app, loaded.last_mode.as_deref()).await;
+            apply_initial_model(&rt.client, app, loaded.last_model.as_deref()).await;
 
             let resumed_natively = native_how.is_some();
             let how = if let Some(how_label) = native_how {
@@ -433,16 +439,32 @@ pub(crate) async fn run_pending_chat_action(
             app.flushed_item_count = app.items.len();
 
             if sess_cfg.enabled {
-                let _ = store.attach_resume_meta(
-                    &loaded.id,
-                    &app.agent_label,
-                    &app.current_model,
-                    &app.current_mode,
-                    &sess.session_id,
-                    rt.repo.branch.as_deref().unwrap_or(""),
-                );
+                let _ = store.attach_resume_meta(ResumeMetaParams {
+                    session_id: &loaded.id,
+                    agent: &app.agent_label,
+                    model: &app.current_model,
+                    mode: &app.current_mode,
+                    sandbox: loaded
+                        .last_sandbox
+                        .as_deref()
+                        .or(app.sandbox_name.as_deref())
+                        .unwrap_or(""),
+                    acp_session_id: &sess.session_id,
+                    git_branch: rt.repo.branch.as_deref().unwrap_or(""),
+                });
                 *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
             }
+
+            if let Some(ref sandbox_name) = loaded.last_sandbox {
+                crate::tui::runner::events::switch_sandbox_preset(
+                    Some(sandbox_name),
+                    app,
+                    runtime_mgr,
+                    env.sandboxes,
+                )
+                .await;
+            }
+
             let _ = app.index.refresh(store);
         }
         PendingChatAction::ContinueCurrentSession {
@@ -482,6 +504,7 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             apply_initial_mode(&rt.client, app, initial_mode).await;
+            apply_initial_model(&rt.client, app, initial_model).await;
 
             let active_turns = app.active_replay_turns();
             app.pending_replay_context = match handoff_from_agent {
@@ -511,14 +534,15 @@ pub(crate) async fn run_pending_chat_action(
 
             if sess_cfg.enabled {
                 if was_persisted && let Some(ref sid) = app.devacp_session_id {
-                    let _ = store.attach_resume_meta(
-                        sid,
-                        &app.agent_label,
-                        &app.current_model,
-                        &app.current_mode,
-                        &sess.session_id,
-                        rt.repo.branch.as_deref().unwrap_or(""),
-                    );
+                    let _ = store.attach_resume_meta(ResumeMetaParams {
+                        session_id: sid,
+                        agent: &app.agent_label,
+                        model: &app.current_model,
+                        mode: &app.current_mode,
+                        sandbox: app.sandbox_name.as_deref().unwrap_or(""),
+                        acp_session_id: &sess.session_id,
+                        git_branch: rt.repo.branch.as_deref().unwrap_or(""),
+                    });
                     *logger = SessionLogger::from_existing(store, sid.clone()).ok();
                 } else if let Some(sid) = app
                     .devacp_session_id
@@ -534,6 +558,10 @@ pub(crate) async fn run_pending_chat_action(
                         agent: app.agent_label.clone(),
                         model: app.current_model.clone(),
                         mode: app.current_mode.clone(),
+                        sandbox: app
+                            .sandbox_name
+                            .clone()
+                            .unwrap_or_default(),
                         acp_session_id: sess.session_id.clone(),
                         title: app.session_title.clone().unwrap_or_default(),
                         ts: unix_now(),
@@ -746,6 +774,9 @@ pub(crate) async fn fork_session_and_attach(
                 .last_model
                 .unwrap_or_else(|| app.current_model.clone()),
             mode: source.last_mode.unwrap_or_else(|| app.current_mode.clone()),
+            sandbox: source
+                .last_sandbox
+                .unwrap_or_else(|| app.sandbox_name.clone().unwrap_or_default()),
             ts: unix_now(),
         })
         .map_err(|e| format!("Failed to fork session: {e}"))?;
@@ -770,9 +801,11 @@ pub(crate) async fn rebuild_acp_session_for_context(
     // Ensure the full transcript is resident before building replay context.
     // In windowed mode only a subset of items may be in memory; reload the
     // complete session from the store so `active_replay_turns()` sees everything.
+    let mut loaded_last_sandbox: Option<String> = None;
     if let Some(sid) = app.devacp_session_id.as_deref()
         && let Ok(loaded) = store.load_session(sid)
     {
+        loaded_last_sandbox = loaded.last_sandbox;
         app.items = loaded.items.clone();
         app.transcript_cache.invalidate_all();
         app.flushed_item_count = app.items.len();
@@ -829,14 +862,19 @@ pub(crate) async fn rebuild_acp_session_for_context(
     if sess_cfg.enabled
         && let Some(ref sid) = app.devacp_session_id
     {
-        let _ = store.attach_resume_meta(
-            sid,
-            &app.agent_label,
-            &app.current_model,
-            &app.current_mode,
-            &sess.session_id,
-            rt.repo.branch.as_deref().unwrap_or(""),
-        );
+        let _ = store.attach_resume_meta(ResumeMetaParams {
+            session_id: sid,
+            agent: &app.agent_label,
+            model: &app.current_model,
+            mode: &app.current_mode,
+            sandbox: app
+                .sandbox_name
+                .as_deref()
+                .or(loaded_last_sandbox.as_deref())
+                .unwrap_or(""),
+            acp_session_id: &sess.session_id,
+            git_branch: rt.repo.branch.as_deref().unwrap_or(""),
+        });
     }
 
     app.pending_replay_context =
@@ -877,6 +915,38 @@ async fn apply_initial_mode(
     .await
     {
         app.apply_mode_result(mode_id, res);
+    }
+}
+
+async fn apply_initial_model(
+    client: &Arc<AcpClient>,
+    app: &mut AppState,
+    initial_model: Option<&str>,
+) {
+    let Some(model_id) = initial_model else {
+        return;
+    };
+    let model_config_id = app.config_option_id("model").map(str::to_string);
+    match request_model_selection(
+        client,
+        app.session_id.clone(),
+        model_config_id.as_deref(),
+        model_id.to_string(),
+    )
+    .await
+    {
+        Ok(res) => {
+            app.apply_model_result(model_id, res);
+        }
+        Err(e) => {
+            tracing::warn!("Failed to apply initial model '{}': {}", model_id, e);
+            app.apply_model_result(model_id, None);
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to restore model '{}': {}",
+                sanitize_single_line(model_id),
+                sanitize_single_line(&e.to_string())
+            )));
+        }
     }
 }
 

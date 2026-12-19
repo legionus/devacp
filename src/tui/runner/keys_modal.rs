@@ -405,6 +405,17 @@ async fn handle_modal_key_inner(
                             env.sandboxes,
                         )
                         .await;
+                        if let Some(ref sid) = app.devacp_session_id {
+                            let _ = env.store.attach_resume_meta(crate::sessions::ResumeMetaParams {
+                                session_id: sid,
+                                agent: &app.agent_label,
+                                model: &app.current_model,
+                                mode: &app.current_mode,
+                                sandbox: app.sandbox_name.as_deref().unwrap_or(""),
+                                acp_session_id: &app.session_id,
+                                git_branch: "",
+                            });
+                        }
                     }
                 }
                 _ => {

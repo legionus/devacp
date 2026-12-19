@@ -141,6 +141,7 @@ impl SessionStore {
         let clean_agent = sanitize_single_line(&p.agent);
         let clean_model = sanitize_single_line(&p.model);
         let clean_mode = sanitize_single_line(&p.mode);
+        let clean_sandbox = sanitize_single_line(&p.sandbox);
         let clean_title = truncate_chars(&sanitize_single_line(&p.title), 200);
         let clean_acp_sid = sanitize_single_line(&p.acp_session_id);
 
@@ -180,9 +181,9 @@ impl SessionStore {
         tx.execute(
             "INSERT INTO sessions (
                 id, parent_session_id, repo_root, repo_name, git_branch,
-                agent, model, mode, title, preview,
+                agent, model, mode, sandbox, title, preview,
                 created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?10, 0, ?11, 0)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?11, 0, ?12, 0)",
             params![
                 p.id,
                 valid_parent,
@@ -192,6 +193,7 @@ impl SessionStore {
                 clean_agent,
                 clean_model,
                 clean_mode,
+                clean_sandbox,
                 clean_title,
                 p.ts as i64,
                 clean_acp_sid,
@@ -215,20 +217,22 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn attach_resume_meta(
-        &self,
-        session_id: &str,
-        agent: &str,
-        model: &str,
-        mode: &str,
-        acp_session_id: &str,
-        git_branch: &str,
-    ) -> Result<()> {
+    pub fn attach_resume_meta(&self, p: ResumeMetaParams<'_>) -> Result<()> {
+        let ResumeMetaParams {
+            session_id,
+            agent,
+            model,
+            mode,
+            sandbox,
+            acp_session_id,
+            git_branch,
+        } = p;
         validate_session_id(session_id)?;
         let ts = unix_now();
         let clean_agent = sanitize_single_line(agent);
         let clean_model = sanitize_single_line(model);
         let clean_mode = sanitize_single_line(mode);
+        let clean_sandbox = sanitize_single_line(sandbox);
         let clean_acp_sid = sanitize_single_line(acp_session_id);
         let clean_branch = sanitize_single_line(git_branch);
 
@@ -248,14 +252,15 @@ impl SessionStore {
 
         tx.execute(
             "UPDATE sessions
-             SET agent = ?2, model = ?3, mode = ?4, last_acp_session_id = ?5,
-                 git_branch = ?6, agent_session_deleted = 0, updated_ts = MAX(updated_ts, ?7)
+             SET agent = ?2, model = ?3, mode = ?4, sandbox = ?5, last_acp_session_id = ?6,
+                 git_branch = ?7, agent_session_deleted = 0, updated_ts = MAX(updated_ts, ?8)
              WHERE id = ?1",
             params![
                 session_id,
                 clean_agent,
                 clean_model,
                 clean_mode,
+                clean_sandbox,
                 clean_acp_sid,
                 clean_branch,
                 ts as i64,
@@ -515,13 +520,14 @@ impl SessionStore {
             let clean_agent = sanitize_single_line(&p.agent);
             let clean_model = sanitize_single_line(&p.model);
             let clean_mode = sanitize_single_line(&p.mode);
+            let clean_sandbox = sanitize_single_line(&p.sandbox);
 
             tx.execute(
                 "INSERT INTO sessions (
                     id, parent_session_id, fork_from_seq, repo_root, repo_name, git_branch,
-                    agent, model, mode, title, preview,
+                    agent, model, mode, sandbox, title, preview,
                     created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '', ?11, ?11, 0, '', 1)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, '', ?12, ?12, 0, '', 1)",
                 params![
                     p.new_session_id,
                     p.source_session_id,
@@ -532,6 +538,7 @@ impl SessionStore {
                     clean_agent,
                     clean_model,
                     clean_mode,
+                    clean_sandbox,
                     clean_title,
                     p.ts as i64,
                 ],
@@ -984,6 +991,50 @@ impl SessionStore {
         })
     }
 
+    pub fn latest_session_defaults(
+        &self,
+        repo_root: Option<&Path>,
+    ) -> Result<Option<SessionStartupDefaults>> {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut sql_params: Vec<SqlValue> = Vec::new();
+        if let Some(repo) = repo_root {
+            clauses.push("repo_root = ?1".to_string());
+            sql_params.push(SqlValue::Text(repo.to_string_lossy().into_owned()));
+        }
+        let where_clause = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT agent, model, mode, sandbox
+             FROM sessions
+             {where_clause}
+             ORDER BY updated_ts DESC, created_ts DESC
+             LIMIT 1"
+        );
+        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut stmt = conn.prepare(&sql)?;
+        let param_refs: Vec<&dyn rusqlite::ToSql> =
+            sql_params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        let row = stmt
+            .query_row(param_refs.as_slice(), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .optional()?;
+        Ok(row.map(|(agent, model, mode, sandbox)| SessionStartupDefaults {
+            agent: (!agent.is_empty()).then(|| sanitize_single_line(&agent)),
+            model: (!model.is_empty()).then(|| sanitize_single_line(&model)),
+            mode: (!mode.is_empty()).then(|| sanitize_single_line(&mode)),
+            sandbox: (!sandbox.is_empty()).then(|| sanitize_single_line(&sandbox)),
+        }))
+    }
+
     pub fn resolve_session(&self, repo_root: Option<&Path>, query: Option<&str>) -> Result<String> {
         let list = self.list_sessions(repo_root, "")?;
         if list.is_empty() {
@@ -1027,6 +1078,7 @@ impl SessionStore {
             agent: String,
             model: String,
             mode: String,
+            sandbox: String,
             title: String,
             last_acp_sid: String,
             deleted_col: i64,
@@ -1034,7 +1086,7 @@ impl SessionStore {
 
         let meta = conn
             .query_row(
-                "SELECT parent_session_id, fork_from_seq, repo_root, agent, model, mode, title,
+                "SELECT parent_session_id, fork_from_seq, repo_root, agent, model, mode, sandbox, title,
                         last_acp_session_id, agent_session_deleted
                  FROM sessions WHERE id = ?1",
                 params![session_id],
@@ -1046,9 +1098,10 @@ impl SessionStore {
                         agent: r.get(3)?,
                         model: r.get(4)?,
                         mode: r.get(5)?,
-                        title: r.get(6)?,
-                        last_acp_sid: r.get(7)?,
-                        deleted_col: r.get(8)?,
+                        sandbox: r.get(6)?,
+                        title: r.get(7)?,
+                        last_acp_sid: r.get(8)?,
+                        deleted_col: r.get(9)?,
                     })
                 },
             )
@@ -1061,6 +1114,7 @@ impl SessionStore {
             agent,
             model,
             mode,
+            sandbox,
             title,
             last_acp_sid: last_acp_sid_col,
             deleted_col,
@@ -1100,6 +1154,11 @@ impl SessionStore {
             None
         } else {
             Some(sanitize_single_line(&mode))
+        };
+        let last_sandbox: Option<String> = if sandbox.is_empty() {
+            None
+        } else {
+            Some(sanitize_single_line(&sandbox))
         };
         let mut resolved_title = sanitize_single_line(&title);
 
@@ -1225,6 +1284,7 @@ impl SessionStore {
             last_agent,
             last_model,
             last_mode,
+            last_sandbox,
             agent_session_deleted: deleted_col != 0,
         })
     }

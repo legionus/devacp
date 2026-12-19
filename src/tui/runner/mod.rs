@@ -164,6 +164,7 @@ pub struct TuiSessionOptions {
     pub project_defaults: ProjectRuntimeDefaults,
     pub start: TuiStartMode,
     pub initial_mode: Option<String>,
+    pub initial_model: Option<String>,
     pub cwd_repo: Option<RepoContext>,
     pub config_path: Option<PathBuf>,
 }
@@ -190,6 +191,7 @@ pub(crate) struct RunnerEnv<'a> {
     pub(crate) sess_cfg: &'a SessionsConfig,
     pub(crate) mem_cfg: &'a MemoryConfig,
     pub(crate) initial_mode: Option<&'a str>,
+    pub(crate) initial_model: Option<&'a str>,
     pub(crate) interactive_shell: Option<&'a str>,
     pub(crate) sandboxes: &'a BTreeMap<String, SandboxConfig>,
 }
@@ -409,6 +411,7 @@ pub async fn run_tui(
         sess_cfg: &sess_opts.config,
         mem_cfg: &sess_opts.memory,
         initial_mode: sess_opts.initial_mode.as_deref(),
+        initial_model: sess_opts.initial_model.as_deref(),
         interactive_shell: ui_cfg.interactive_shell.as_deref(),
         sandboxes: &ui_cfg.sandboxes,
     };

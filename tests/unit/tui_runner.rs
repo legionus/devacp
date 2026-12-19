@@ -251,6 +251,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -895,6 +896,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1099,6 +1101,7 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1195,6 +1198,7 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1659,6 +1663,7 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1780,6 +1785,7 @@ async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1866,6 +1872,7 @@ async fn permission_modal_hotkeys_y_and_n_select_allow_once_and_reject_only() {
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
         initial_mode: None,
+        initial_model: None,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };

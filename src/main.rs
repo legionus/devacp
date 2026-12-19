@@ -540,10 +540,33 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         .as_ref()
         .or_else(|| cwd_repo.as_ref().filter(|r| r.is_git));
     let ref_registry = Arc::new(cfg.resolve_effective_refs(initial_repo, &cli_refs)?);
+    let cli_sandbox_override = args.common.sandbox.clone();
+    let session_defaults = SessionStore::from_config(&cfg.sessions)
+        .ok()
+        .and_then(|store| {
+            store
+                .latest_session_defaults(initial_repo.map(|r| r.root.as_path()))
+                .ok()
+                .flatten()
+        })
+        .unwrap_or_default();
+    let saved_agent = session_defaults
+        .agent
+        .as_deref()
+        .filter(|agent| cfg.agents.contains_key(*agent))
+        .map(str::to_string);
+    let saved_sandbox = session_defaults
+        .sandbox
+        .as_deref()
+        .filter(|sandbox| cfg.sandboxes.contains_key(*sandbox))
+        .map(str::to_string);
+    let effective_cli_sandbox = cli_sandbox_override.or(saved_sandbox);
     let resolved_sandbox =
-        cfg.resolve_effective_sandbox(args.common.sandbox.as_deref(), initial_repo)?;
-    let (agent_label, preset) =
-        cfg.resolve_agent(args.common.agent.as_deref(), args.common.agent_cmd.as_deref())?;
+        cfg.resolve_effective_sandbox(effective_cli_sandbox.as_deref(), initial_repo)?;
+    let (agent_label, preset) = cfg.resolve_agent(
+        args.common.agent.as_deref().or(saved_agent.as_deref()),
+        args.common.agent_cmd.as_deref(),
+    )?;
     let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
 
     let agents = tui::runner::build_agent_catalog(cfg.agents, &agent_label, &preset);
@@ -551,7 +574,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         projects: cfg.projects,
         sandboxes: cfg.sandboxes.clone(),
         default_sandbox: cfg.default_sandbox,
-        cli_sandbox: args.common.sandbox,
+        cli_sandbox: effective_cli_sandbox,
         base_refs: cfg.refs,
         cli_refs,
         base_sandbox_allow_commands: cfg.sandbox_allow_commands,
@@ -586,7 +609,8 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         sandbox: resolved_sandbox,
         project_defaults,
         start,
-        initial_mode: args.mode,
+        initial_mode: args.mode.or(session_defaults.mode),
+        initial_model: session_defaults.model,
         cwd_repo,
         config_path: args.common.config,
     };

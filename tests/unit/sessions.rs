@@ -30,6 +30,7 @@ fn create_basic_session(store: &SessionStore, spec: BasicSession<'_>) -> Session
             agent: spec.agent.to_string(),
             model: spec.model.to_string(),
             mode: "build".to_string(),
+            sandbox: String::new(),
             acp_session_id: format!("acp_{}", spec.id),
             title: String::new(),
             ts: spec.ts,
@@ -671,6 +672,7 @@ fn deferred_session_only_persists_after_first_message() {
             agent: "opencode".into(),
             model: "big".into(),
             mode: "build".into(),
+            sandbox: String::new(),
             acp_session_id: "acp_1".into(),
             title: String::new(),
             ts: 1000,
@@ -702,6 +704,7 @@ fn deferred_session_only_persists_after_first_message() {
             agent: "opencode".into(),
             model: "big".into(),
             mode: "build".into(),
+            sandbox: String::new(),
             acp_session_id: "acp_2".into(),
             title: String::new(),
             ts: 2000,
@@ -758,6 +761,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
             agent: "opencode".into(),
             model: "big".into(),
             mode: "build".into(),
+            sandbox: String::new(),
             acp_session_id: "acp_1".into(),
             title: "Branchable thread".into(),
             ts: 1000,
@@ -865,6 +869,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
             agent: "opencode".into(),
             model: "big".into(),
             mode: "build".into(),
+            sandbox: String::new(),
             ts: 2000,
         })
         .unwrap();
@@ -930,6 +935,7 @@ fn session_exists_and_deferred_pending_tags_track_persistence() {
         agent: "opencode".into(),
         model: "m".into(),
         mode: "build".into(),
+        sandbox: String::new(),
         acp_session_id: "acp-3".into(),
         title: String::new(),
         ts: 1000,
@@ -1291,4 +1297,175 @@ fn tool_call_display_persists_and_legacy_records_default_to_none() {
         legacy,
         SessionRecord::ToolCall { id, display: None, .. } if id == "tc-old"
     ));
+}
+
+#[test]
+fn startup_defaults_persist_repo_scope_and_sandbox() {
+    let (_tmp, store) = open_temp_store();
+    let repo_a = Path::new("/tmp/repo-alpha");
+    let repo_b = Path::new("/tmp/repo-beta");
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "1000-old".into(),
+            parent_session_id: None,
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "repo-alpha".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            sandbox: "podman".into(),
+            acp_session_id: "acp-1000".into(),
+            title: "Old".into(),
+            ts: 1000,
+        })
+        .unwrap();
+    store
+        .create_session(&CreateSessionParams {
+            id: "2000-new".into(),
+            parent_session_id: None,
+            repo_root: repo_a.to_string_lossy().into_owned(),
+            repo_name: "repo-alpha".into(),
+            git_branch: "feature".into(),
+            agent: "agy".into(),
+            model: "gemini".into(),
+            mode: "default".into(),
+            sandbox: "qemu".into(),
+            acp_session_id: "acp-2000".into(),
+            title: "New".into(),
+            ts: 2000,
+        })
+        .unwrap();
+    store
+        .create_session(&CreateSessionParams {
+            id: "3000-other".into(),
+            parent_session_id: None,
+            repo_root: repo_b.to_string_lossy().into_owned(),
+            repo_name: "repo-beta".into(),
+            git_branch: "main".into(),
+            agent: "codex".into(),
+            model: "o3".into(),
+            mode: "plan".into(),
+            sandbox: "local".into(),
+            acp_session_id: "acp-3000".into(),
+            title: "Other".into(),
+            ts: 3000,
+        })
+        .unwrap();
+
+    assert_eq!(
+        store.latest_session_defaults(Some(repo_a)).unwrap(),
+        Some(SessionStartupDefaults {
+            agent: Some("agy".into()),
+            model: Some("gemini".into()),
+            mode: Some("default".into()),
+            sandbox: Some("qemu".into()),
+        })
+    );
+    assert_eq!(
+        store.latest_session_defaults(Some(repo_b)).unwrap(),
+        Some(SessionStartupDefaults {
+            agent: Some("codex".into()),
+            model: Some("o3".into()),
+            mode: Some("plan".into()),
+            sandbox: Some("local".into()),
+        })
+    );
+    assert_eq!(
+        store.latest_session_defaults(None).unwrap(),
+        Some(SessionStartupDefaults {
+            agent: Some("codex".into()),
+            model: Some("o3".into()),
+            mode: Some("plan".into()),
+            sandbox: Some("local".into()),
+        })
+    );
+    assert!(store
+        .latest_session_defaults(Some(Path::new("/tmp/unknown")))
+        .unwrap()
+        .is_none());
+
+    store
+        .append_event(
+            "2000-new",
+            &SessionRecord::ModelChange {
+                ts: 4000,
+                model: "claude-4".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "2000-new",
+            &SessionRecord::ModeChange {
+                ts: 4001,
+                mode: "plan".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.latest_session_defaults(Some(repo_a)).unwrap(),
+        Some(SessionStartupDefaults {
+            agent: Some("agy".into()),
+            model: Some("claude-4".into()),
+            mode: Some("plan".into()),
+            sandbox: Some("qemu".into()),
+        })
+    );
+
+    store
+        .attach_resume_meta(ResumeMetaParams {
+            session_id: "2000-new",
+            agent: "opencode",
+            model: "big",
+            mode: "build",
+            sandbox: "fedora",
+            acp_session_id: "acp-2000-updated",
+            git_branch: "feature",
+        })
+        .unwrap();
+    assert_eq!(
+        store.latest_session_defaults(Some(repo_a)).unwrap(),
+        Some(SessionStartupDefaults {
+            agent: Some("opencode".into()),
+            model: Some("big".into()),
+            mode: Some("build".into()),
+            sandbox: Some("fedora".into()),
+        })
+    );
+    let loaded = store.load_session("2000-new").unwrap();
+    assert_eq!(loaded.last_sandbox.as_deref(), Some("fedora"));
+
+    let forked = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: "2000-new".into(),
+            new_session_id: "4000-fork".into(),
+            up_to_seq: None,
+            title: "Fork: startup defaults".into(),
+            agent: "opencode".into(),
+            model: "big".into(),
+            mode: "build".into(),
+            sandbox: loaded.last_sandbox.clone().unwrap_or_default(),
+            ts: 5000,
+        })
+        .unwrap();
+    assert_eq!(forked.last_sandbox.as_deref(), Some("fedora"));
+
+    store
+        .attach_resume_meta(ResumeMetaParams {
+            session_id: "2000-new",
+            agent: "opencode",
+            model: "big",
+            mode: "build",
+            sandbox: "",
+            acp_session_id: "acp-2000-updated",
+            git_branch: "feature",
+        })
+        .unwrap();
+    assert_eq!(
+        store.latest_session_defaults(Some(repo_a)).unwrap().unwrap().sandbox,
+        None
+    );
+    assert_eq!(store.load_session("2000-new").unwrap().last_sandbox, None);
 }

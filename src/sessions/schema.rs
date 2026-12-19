@@ -16,7 +16,7 @@ pub(super) const MAX_SESSION_EVENTS: usize = 10_000;
 pub(super) const MAX_LIST_RESULTS: usize = 2_000;
 pub(super) const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
 pub(super) const MAX_TAGS_PER_ITEM: usize = 32;
-pub(super) const SCHEMA_VERSION: i32 = 4;
+pub(super) const SCHEMA_VERSION: i32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -288,6 +288,7 @@ pub struct LoadedSession {
     pub last_agent: Option<String>,
     pub last_model: Option<String>,
     pub last_mode: Option<String>,
+    pub last_sandbox: Option<String>,
     pub agent_session_deleted: bool,
 }
 
@@ -301,9 +302,29 @@ pub struct CreateSessionParams {
     pub agent: String,
     pub model: String,
     pub mode: String,
+    pub sandbox: String,
     pub acp_session_id: String,
     pub title: String,
     pub ts: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionStartupDefaults {
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub sandbox: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResumeMetaParams<'a> {
+    pub session_id: &'a str,
+    pub agent: &'a str,
+    pub model: &'a str,
+    pub mode: &'a str,
+    pub sandbox: &'a str,
+    pub acp_session_id: &'a str,
+    pub git_branch: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +336,7 @@ pub struct ForkSessionParams {
     pub agent: String,
     pub model: String,
     pub mode: String,
+    pub sandbox: String,
     pub ts: u64,
 }
 
@@ -671,6 +693,7 @@ pub(super) fn init_schema(conn: &Connection) -> Result<()> {
             agent                 TEXT NOT NULL,
             model                 TEXT NOT NULL DEFAULT '',
             mode                  TEXT NOT NULL DEFAULT '',
+            sandbox               TEXT NOT NULL DEFAULT '',
             title                 TEXT NOT NULL DEFAULT '',
             preview               TEXT NOT NULL DEFAULT '',
             created_ts            INTEGER NOT NULL,
@@ -748,6 +771,12 @@ pub(super) fn init_schema(conn: &Connection) -> Result<()> {
     if !has_column(conn, "session_events", "excluded")? {
         conn.execute(
             "ALTER TABLE session_events ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !has_column(conn, "sessions", "sandbox")? {
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN sandbox TEXT NOT NULL DEFAULT ''",
             [],
         )?;
     }
