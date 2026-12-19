@@ -107,6 +107,10 @@ max_memory_bytes = 16384
 #   command = "opencode" # optional when the image already sets ENTRYPOINT
 #   args = ["acp"]
 #   auth_dirs = [".local/share/opencode", { path = ".config/opencode", read_only = true }]
+#
+# Fields not applicable to the selected runtime (e.g. image/auth_dirs/network on
+# a host or ssh preset) are ignored with a warning, so presets can be shared
+# across runtimes without duplication.
 
 # Example reproducible build/test sandbox presets (standalone TOML files, not
 # part of this config). Each file lives in a sandboxes directory

@@ -1,3 +1,6 @@
 name = "claude"
 description = "Claude Code"
 command = "claude-acp"
+auth_dirs = [
+	".claude"
+]

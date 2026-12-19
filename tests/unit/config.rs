@@ -601,9 +601,6 @@ env = { LOG_LEVEL = "warn" }
     let invalid_cases = [
         // Missing image with runtime = "podman"
         "name = \"bad\"\nruntime = \"podman\"\ncommand = \"agy\"\n",
-        // Podman fields set with default host runtime
-        "name = \"bad\"\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
-        "name = \"bad\"\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
         // Leading '-' injection in image / network
         "name = \"bad\"\nruntime = \"podman\"\nimage = \"-v/etc:/etc\"\ncommand = \"agy\"\n",
         "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\nnetwork = \"--privileged\"\ncommand = \"agy\"\n",
@@ -625,6 +622,21 @@ env = { LOG_LEVEL = "warn" }
             AppConfig::load_with_presets(None, None, Some(d.path()), None, None).is_err(),
             "expected error for:\n{bad_toml}"
         );
+    }
+
+    // Podman/ssh fields set with default host runtime are ignored with a warning.
+    let ignored_cases = [
+        "name = \"ignored\"\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
+        "name = \"ignored\"\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
+        "name = \"ignored\"\ncommand = \"agy\"\nnetwork = \"bridge\"\n",
+        "name = \"ignored\"\ncommand = \"agy\"\nhost = \"box\"\n",
+    ];
+
+    for ignored_toml in ignored_cases {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("ignored.toml"), ignored_toml).unwrap();
+        let cfg = AppConfig::load_with_presets(None, None, Some(d.path()), None, None).unwrap();
+        assert_eq!(cfg.agents["ignored"].runtime, AgentRuntime::Host);
     }
 }
 
@@ -837,10 +849,6 @@ args = ["acp"]
         // Empty command on host or ssh runtime
         "name = \"bad\"\ncommand = \"\"\n",
         "name = \"bad\"\nruntime = \"ssh\"\nhost = \"box\"\ncommand = \"\"\n",
-        // Podman fields on ssh runtime
-        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"box\"\nimage = \"img:1\"\ncommand = \"opencode\"\n",
-        // Host runtime with ssh host
-        "name = \"bad\"\nhost = \"box\"\ncommand = \"opencode\"\n",
         // Invalid host token on ssh
         "name = \"bad\"\nruntime = \"ssh\"\nhost = \"-oProxyCommand=evil\"\ncommand = \"opencode\"\n",
     ] {

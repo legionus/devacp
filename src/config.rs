@@ -376,9 +376,9 @@ impl AgentPreset {
                     return Err(anyhow!("Agent '{name}' command cannot be empty"));
                 }
                 if self.image.is_some() || !self.auth_dirs.is_empty() || self.network.is_some() {
-                    return Err(anyhow!(
-                        "Agent '{name}' with runtime = \"ssh\" cannot set podman fields"
-                    ));
+                    tracing::warn!(
+                        "Agent '{name}' with runtime = \"ssh\" ignores podman fields (image, auth_dirs, network)"
+                    );
                 }
                 let host = self.host.as_deref().ok_or_else(|| {
                     anyhow!("Agent '{name}' with runtime = \"ssh\" must specify 'host'")
@@ -394,9 +394,9 @@ impl AgentPreset {
                     || self.network.is_some()
                     || self.host.is_some()
                 {
-                    return Err(anyhow!(
-                        "Agent '{name}' sets podman/ssh fields without runtime = \"podman\" or \"ssh\""
-                    ));
+                    tracing::warn!(
+                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, auth_dirs, network, host)"
+                    );
                 }
             }
         }
