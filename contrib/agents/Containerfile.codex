@@ -1,0 +1,16 @@
+FROM docker.io/library/ubuntu:latest
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PATH=/root/bin:/root/.local/bin:$PATH
+
+RUN \
+ apt-get -y -q update; \
+ apt-get -y -q --no-install-recommends install ca-certificates curl bash; \
+ apt-get -y -q clean; \
+ rm -rf -- /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://chatgpt.com/codex/install.sh" | bash
+
+RUN bin="`command -v codex`" && [ -x "$bin" ] && { [ "$bin" = "/usr/local/bin/agent" ] || ln -vs -- "$bin" "/usr/local/bin/agent"; }
+
+ENTRYPOINT ["/usr/local/bin/agent"]

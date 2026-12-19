@@ -1,3 +1,3 @@
 name = "claude"
-description = "Claude Code ACP bridge"
+description = "Claude Code"
 command = "claude-acp"
