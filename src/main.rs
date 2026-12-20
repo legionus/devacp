@@ -654,7 +654,30 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
         }
     }
     if let Some((sandbox_name, sandbox_cfg)) = &resolved_sandbox {
-        println!("Sandbox         : {} ({})", sandbox_name, sandbox_cfg.driver.as_str());
+        let mut os = sandbox_cfg.effective_os().map(str::to_string);
+        let mut arch = sandbox_cfg.effective_arch().map(str::to_string);
+        if sandbox_cfg.driver == sandbox::SandboxDriverKind::Podman && (os.is_none() || arch.is_none()) {
+            let inspected = if let Some(image) = sandbox_cfg.image.as_deref() {
+                sandbox::podman::inspect_image_platform(image).await.ok()
+            } else if let Some(container) = sandbox_cfg.container.as_deref() {
+                sandbox::podman::inspect_container_platform(container).await.ok()
+            } else {
+                None
+            };
+            if let Some((img_os, img_arch)) = inspected {
+                if os.is_none() {
+                    os = img_os;
+                }
+                if arch.is_none() {
+                    arch = img_arch;
+                }
+            }
+        }
+        let sandbox_desc = match sandbox::format_platform(os.as_deref(), arch.as_deref()) {
+            Some(plat) => format!("{}, {plat}", sandbox_cfg.driver.as_str()),
+            None => sandbox_cfg.driver.as_str().to_string(),
+        };
+        println!("Sandbox         : {sandbox_name} ({sandbox_desc})");
         if !sandbox_cfg.sandbox_prepare.is_empty() {
             println!(
                 "Sandbox prepare : {} step(s) (commit_changes={})",

@@ -3,8 +3,9 @@
 //! Podman container build and test environment driver.
 
 use crate::sandbox::{
-    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, inspect,
-    prepared_cache_key, resolve_effective_build_dir, run_command_bounded, run_command_with_options,
+    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, host_arch, inspect,
+    normalize_sandbox_arch, normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir,
+    run_command_bounded, run_command_with_options,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -59,6 +60,78 @@ pub(crate) fn render_prepare_containerfile(
     Ok(out)
 }
 
+/// Compute the `--platform` argument for Podman when `os` or `arch` is
+/// explicitly configured on a Podman sandbox.
+pub(crate) fn podman_platform_arg(cfg: &SandboxConfig) -> Option<String> {
+    match (cfg.os.as_deref(), cfg.arch.as_deref()) {
+        (Some(os), Some(arch)) => Some(format!("{os}/{arch}")),
+        (None, Some(arch)) => Some(format!("linux/{arch}")),
+        (Some(os), None) => Some(format!("{os}/{}", host_arch())),
+        (None, None) => None,
+    }
+}
+
+/// Parse the two-line `{{.Os}}\n{{.Architecture}}` output from `podman image inspect`.
+pub(crate) fn parse_inspect_platform(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut lines = stdout.lines();
+    let parse_line = |line: Option<&str>, norm: fn(&str) -> Result<String>| {
+        line.map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "<no value>")
+            .and_then(|s| norm(s).ok())
+    };
+    let os = parse_line(lines.next(), normalize_sandbox_os);
+    let arch = parse_line(lines.next(), normalize_sandbox_arch);
+    (os, arch)
+}
+
+pub(crate) async fn inspect_image_platform(image: &str) -> Result<(Option<String>, Option<String>)> {
+    let mut cmd = Command::new("podman");
+    cmd.args([
+        "image",
+        "inspect",
+        "--format",
+        "{{.Os}}\n{{.Architecture}}",
+        "--",
+        image,
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 4096).await?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to inspect platform for Podman image '{image}': {}",
+            out.stderr.trim()
+        ));
+    }
+    Ok(parse_inspect_platform(&out.stdout))
+}
+
+pub(crate) async fn inspect_container_platform(
+    container: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    let mut cmd = Command::new("podman");
+    cmd.args([
+        "container",
+        "inspect",
+        "--format",
+        "{{.Image}}",
+        "--",
+        container,
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 4096).await?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to inspect image for Podman container '{container}': {}",
+            out.stderr.trim()
+        ));
+    }
+    let image_id = out.stdout.trim();
+    if image_id.is_empty() {
+        return Err(anyhow!(
+            "Podman returned empty image id for container '{container}'"
+        ));
+    }
+    inspect_image_platform(image_id).await
+}
+
 pub(crate) async fn inspect_image_id(image: &str) -> Result<String> {
     let mut cmd = Command::new("podman");
     cmd.args(["image", "inspect", "--format", "{{.Id}}", "--", image]);
@@ -87,9 +160,20 @@ pub(crate) async fn image_exists(tag: &str) -> bool {
         .is_ok_and(|o| o.exit_code == Some(0))
 }
 
-pub(crate) async fn pull_image(image: &str, timeout: Duration) -> Result<()> {
+pub(crate) async fn pull_image(
+    image: &str,
+    platform: Option<&str>,
+    timeout: Duration,
+) -> Result<()> {
     let mut cmd = Command::new("podman");
-    cmd.args(["pull", "--quiet", "--", image]);
+    let mut args = vec!["pull", "--quiet"];
+    if let Some(p) = platform {
+        args.push("--platform");
+        args.push(p);
+    }
+    args.push("--");
+    args.push(image);
+    cmd.args(&args);
     let out = run_command_bounded(&mut cmd, timeout, 64 * 1024).await?;
     if out.timed_out {
         return Err(anyhow!(
@@ -118,13 +202,31 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         .image
         .as_deref()
         .ok_or_else(|| anyhow!("Podman environment requires an image"))?;
-    if !image_exists(base_image).await {
+    let platform = podman_platform_arg(cfg);
+    let exists = image_exists(base_image).await;
+    let platform_matches = if exists && platform.is_some() {
+        match inspect_image_platform(base_image).await {
+            Ok((img_os, img_arch)) => {
+                cfg.os.as_deref().is_none_or(|want| img_os.as_deref() == Some(want))
+                    && cfg.arch.as_deref().is_none_or(|want| img_arch.as_deref() == Some(want))
+            }
+            Err(_) => false,
+        }
+    } else {
+        true
+    };
+    if !exists || !platform_matches {
         if cfg.auto_pull {
             let pull_timeout = cfg.bounded_infra_timeout(60, 3600, 1800);
-            pull_image(base_image, pull_timeout).await?;
-        } else {
+            pull_image(base_image, platform.as_deref(), pull_timeout).await?;
+        } else if !exists {
             return Err(anyhow!(
                 "Podman base image '{base_image}' is not present locally and auto_pull = false; pull it manually first"
+            ));
+        } else {
+            return Err(anyhow!(
+                "Local Podman base image '{base_image}' does not match requested platform '{}' and auto_pull = false",
+                platform.as_deref().unwrap_or("")
             ));
         }
     }
@@ -164,15 +266,19 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         .prepare_step_timeout()
         .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
     let mut cmd = Command::new("podman");
-    cmd.args([
-        "build",
-        "--pull=never",
-        "-t",
-        &tag,
-        "-f",
-        &containerfile_path.to_string_lossy(),
-        &build_dir.to_string_lossy(),
+    let mut build_args = vec!["build".to_string(), "--pull=never".to_string()];
+    if let Some(p) = platform.as_deref() {
+        build_args.push("--platform".to_string());
+        build_args.push(p.to_string());
+    }
+    build_args.extend([
+        "-t".to_string(),
+        tag.clone(),
+        "-f".to_string(),
+        containerfile_path.to_string_lossy().into_owned(),
+        build_dir.to_string_lossy().into_owned(),
     ]);
+    cmd.args(&build_args);
     let out = run_command_with_options(
         &mut cmd,
         CommandRunOptions {
@@ -227,6 +333,12 @@ pub(crate) fn build_start_args(
     ];
     if !cfg.auto_pull || image_override.is_some() {
         args.push("--pull=never".to_string());
+    }
+    if image_override.is_none()
+        && let Some(platform) = podman_platform_arg(cfg)
+    {
+        args.push("--platform".to_string());
+        args.push(platform);
     }
     args.extend([
         "--name".to_string(),

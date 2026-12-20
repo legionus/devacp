@@ -127,3 +127,61 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
         build_start_args("c3", &no_pull_cfg, &repo, &RefRepoRegistry::default(), None).unwrap();
     assert!(no_pull_args.contains(&"--pull=never".to_string()));
 }
+
+#[test]
+fn platform_arg_inspect_parsing_and_start_args() {
+    let base = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("docker.io/library/ubuntu:24.04".into()),
+        ..Default::default()
+    };
+    assert_eq!(podman_platform_arg(&base), None);
+
+    let arch_only = SandboxConfig {
+        arch: Some("arm64".into()),
+        ..base.clone()
+    };
+    assert_eq!(podman_platform_arg(&arch_only).as_deref(), Some("linux/arm64"));
+
+    let os_only = SandboxConfig {
+        os: Some("freebsd".into()),
+        ..base.clone()
+    };
+    assert_eq!(
+        podman_platform_arg(&os_only).as_deref(),
+        Some(format!("freebsd/{}", host_arch()).as_str())
+    );
+
+    let full = SandboxConfig {
+        os: Some("linux".into()),
+        arch: Some("riscv64".into()),
+        ..base
+    };
+    assert_eq!(podman_platform_arg(&full).as_deref(), Some("linux/riscv64"));
+
+    assert_eq!(
+        parse_inspect_platform("linux\namd64\n"),
+        (Some("linux".into()), Some("amd64".into()))
+    );
+    assert_eq!(
+        parse_inspect_platform("Linux\naarch64\n"),
+        (Some("linux".into()), Some("arm64".into()))
+    );
+    assert_eq!(parse_inspect_platform("<no value>\n\n"), (None, None));
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let args = build_start_args("c-riscv", &full, &repo, &RefRepoRegistry::default(), None).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--platform", "linux/riscv64"]));
+
+    // image_override omits --platform because the prepared image is already built for it.
+    let override_args = build_start_args(
+        "c-riscv-prep",
+        &full,
+        &repo,
+        &RefRepoRegistry::default(),
+        Some("localhost/devacp-prepared:0123456789abcdef"),
+    )
+    .unwrap();
+    assert!(!override_args.contains(&"--platform".to_string()));
+}

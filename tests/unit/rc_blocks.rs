@@ -132,7 +132,44 @@ fn rejects_invalid_or_unclosed_blocks() {
         "agent bad { unknown_key = \"x\" }\n",
         "agent bad { runtime = \"podman\"\n command = \"x\"\n}\n",
         "project bad { path = \"/tmp\"\n sandbox-allow bash -c\n}\n",
+        "sandbox bad_local { driver = \"local\"\n arch = \"amd64\"\n}\n",
+        "sandbox bad_arch { driver = \"podman\"\n image = \"alpine\"\n arch = \"bad arch\"\n}\n",
+        "sandbox bad_os { driver = \"podman\"\n image = \"alpine\"\n os = \"-linux\"\n}\n",
     ] {
         assert!(eval(bad, None).is_err(), "expected error for:\n{bad}");
     }
+}
+
+#[test]
+fn parses_and_normalizes_sandbox_os_and_arch() {
+    let cfg = eval(
+        r#"
+sandbox s_amd {
+    driver = "podman"
+    image = "alpine:latest"
+    os = "Linux"
+    arch = "x86_64"
+}
+sandbox s_arm {
+    driver = "qemu"
+    image_url = "https://example.invalid/arm64.img"
+    os = "macOS"
+    arch = "aarch64"
+}
+sandbox s_rv {
+    driver = "qemu"
+    image_url = "https://example.invalid/rv.img"
+    arch = "riscv64"
+}
+"#,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(cfg.sandboxes["s_amd"].os.as_deref(), Some("linux"));
+    assert_eq!(cfg.sandboxes["s_amd"].arch.as_deref(), Some("amd64"));
+    assert_eq!(cfg.sandboxes["s_arm"].os.as_deref(), Some("darwin"));
+    assert_eq!(cfg.sandboxes["s_arm"].arch.as_deref(), Some("arm64"));
+    assert_eq!(cfg.sandboxes["s_rv"].effective_os(), Some("linux"));
+    assert_eq!(cfg.sandboxes["s_rv"].arch.as_deref(), Some("riscv64"));
 }

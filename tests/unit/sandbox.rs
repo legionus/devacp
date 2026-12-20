@@ -735,3 +735,81 @@ async fn local_sandbox_with_prepare_ignores_prepare_and_starts() {
     assert!(session.start().await.is_ok());
     assert!(session.is_running());
 }
+
+#[test]
+fn normalizes_os_arch_and_computes_effective_platform() {
+    assert_eq!(normalize_sandbox_arch("x86_64").unwrap(), "amd64");
+    assert_eq!(normalize_sandbox_arch("AMD64").unwrap(), "amd64");
+    assert_eq!(normalize_sandbox_arch("aarch64").unwrap(), "arm64");
+    assert_eq!(normalize_sandbox_arch("arm64").unwrap(), "arm64");
+    assert_eq!(normalize_sandbox_arch("riscv64gc").unwrap(), "riscv64");
+    assert_eq!(normalize_sandbox_arch("i686").unwrap(), "386");
+    assert_eq!(normalize_sandbox_arch("armv7l").unwrap(), "arm");
+    assert_eq!(normalize_sandbox_arch("powerpc64le").unwrap(), "ppc64le");
+    assert!(normalize_sandbox_arch("").is_err());
+    assert!(normalize_sandbox_arch("-arm64").is_err());
+    assert!(normalize_sandbox_arch("amd 64").is_err());
+    assert!(normalize_sandbox_arch("amd64\n").is_err());
+
+    assert_eq!(normalize_sandbox_os("Linux").unwrap(), "linux");
+    assert_eq!(normalize_sandbox_os("FreeBSD").unwrap(), "freebsd");
+    assert_eq!(normalize_sandbox_os("macOS").unwrap(), "darwin");
+    assert!(normalize_sandbox_os("").is_err());
+    assert!(normalize_sandbox_os("-linux").is_err());
+    assert!(normalize_sandbox_os("linux/amd64").is_err());
+
+    assert!(!host_arch().is_empty());
+    assert!(!host_os().is_empty());
+    assert_eq!(format_platform(Some("linux"), Some("arm64")).as_deref(), Some("linux/arm64"));
+    assert_eq!(format_platform(Some("freebsd"), None).as_deref(), Some("freebsd"));
+    assert_eq!(format_platform(None, Some("riscv64")).as_deref(), Some("riscv64"));
+    assert_eq!(format_platform(None, None), None);
+
+    let local = SandboxConfig::default();
+    assert_eq!(local.effective_os(), Some(host_os()));
+    assert_eq!(local.effective_arch(), Some(host_arch()));
+    assert_eq!(
+        local.effective_platform(),
+        Some(format!("{}/{}", host_os(), host_arch()))
+    );
+    assert!(local.validate("host").is_ok());
+
+    let bad_local = SandboxConfig {
+        os: Some("linux".into()),
+        ..Default::default()
+    };
+    assert!(bad_local.validate("host").is_err());
+
+    let bad_local_arch = SandboxConfig {
+        arch: Some("amd64".into()),
+        ..Default::default()
+    };
+    assert!(bad_local_arch.validate("host").is_err());
+
+    let podman = base_podman_env();
+    assert_eq!(podman.effective_os(), None);
+    assert_eq!(podman.effective_arch(), None);
+    assert_eq!(podman.effective_platform(), None);
+
+    let podman_arm64 = SandboxConfig {
+        os: Some("linux".into()),
+        arch: Some("arm64".into()),
+        ..base_podman_env()
+    };
+    assert_eq!(podman_arm64.effective_platform().as_deref(), Some("linux/arm64"));
+    assert!(podman_arm64.validate("arm-box").is_ok());
+
+    let bad_arch = SandboxConfig {
+        arch: Some("-bad".into()),
+        ..base_podman_env()
+    };
+    assert!(bad_arch.validate("bad").is_err());
+
+    let qemu = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("/tmp/vm.qcow2".into()),
+        ..Default::default()
+    };
+    assert_eq!(qemu.effective_os(), Some("linux"));
+    assert_eq!(qemu.effective_arch(), Some(host_arch()));
+}

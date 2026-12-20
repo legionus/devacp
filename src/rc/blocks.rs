@@ -14,6 +14,7 @@ use crate::rc::options::{
 use crate::rc::parser::{expect_word, parse_ref_add_args};
 use crate::sandbox::{
     QemuAccel, SandboxCacheMount, SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxShell,
+    normalize_sandbox_arch, normalize_sandbox_os,
 };
 use crate::validate::{
     resolve_relative_path, validate_identifier, validate_no_control_chars,
@@ -407,6 +408,18 @@ fn eval_sandbox_stmt(
                 }
             };
             *has_driver = true;
+        }
+        "os" => {
+            let val = parse_assign_value(args, source_name, line_no, "os")?;
+            sb.os = parse_opt_string("os", &val)?
+                .map(|s| normalize_sandbox_os(&s))
+                .transpose()?;
+        }
+        "arch" => {
+            let val = parse_assign_value(args, source_name, line_no, "arch")?;
+            sb.arch = parse_opt_string("arch", &val)?
+                .map(|s| normalize_sandbox_arch(&s))
+                .transpose()?;
         }
         "image" => {
             let val = parse_assign_value(args, source_name, line_no, "image")?;

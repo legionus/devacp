@@ -368,11 +368,105 @@ pub fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Canonical host architecture name using OCI/Go conventions (`x86_64` -> `amd64`,
+/// `aarch64` -> `arm64`, etc.).
+pub fn host_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "riscv64" => "riscv64",
+        "s390x" => "s390x",
+        "arm" => "arm",
+        "powerpc64" => {
+            if cfg!(target_endian = "little") {
+                "ppc64le"
+            } else {
+                "ppc64"
+            }
+        }
+        other => other,
+    }
+}
+
+/// Canonical host OS name using OCI/Go lowercase conventions (`macos` -> `darwin`).
+pub fn host_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+fn validate_platform_token(raw: &str, label: &str) -> Result<String> {
+    validate_no_control_chars(raw, label)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(char::is_whitespace) {
+        return Err(anyhow!(
+            "Invalid {label} '{trimmed}': must not start with '-' or contain whitespace"
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut chars = lower.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if !first_ok || !rest_ok {
+        return Err(anyhow!(
+            "Invalid {label} '{trimmed}': expected alphanumeric characters, '_', or '-'"
+        ));
+    }
+    Ok(lower)
+}
+
+/// Normalize a sandbox architecture string to canonical OCI/Go naming.
+pub fn normalize_sandbox_arch(raw: &str) -> Result<String> {
+    let lower = validate_platform_token(raw, "sandbox arch")?;
+    let canonical = match lower.as_str() {
+        "x86_64" | "x64" | "amd64" => "amd64",
+        "aarch64" | "arm64" => "arm64",
+        "i386" | "i686" | "x86" | "386" => "386",
+        "riscv64" | "riscv64gc" => "riscv64",
+        "ppc64le" | "powerpc64le" => "ppc64le",
+        "s390x" => "s390x",
+        "armv7l" | "armv7" | "arm" => "arm",
+        other => return Ok(other.to_string()),
+    };
+    Ok(canonical.to_string())
+}
+
+/// Normalize a sandbox OS string to canonical lowercase OCI/Go naming.
+pub fn normalize_sandbox_os(raw: &str) -> Result<String> {
+    let lower = validate_platform_token(raw, "sandbox os")?;
+    let canonical = match lower.as_str() {
+        "macos" | "darwin" => "darwin",
+        other => return Ok(other.to_string()),
+    };
+    Ok(canonical.to_string())
+}
+
+/// Format an optional `(os, arch)` pair as `os/arch`, `os`, `arch`, or `None`.
+pub fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<String> {
+    match (os, arch) {
+        (Some(o), Some(a)) => Some(format!("{o}/{a}")),
+        (Some(o), None) => Some(o.to_string()),
+        (None, Some(a)) => Some(a.to_string()),
+        (None, None) => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SandboxConfig {
     #[serde(default)]
     pub description: Option<String>,
     pub driver: SandboxDriverKind,
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub arch: Option<String>,
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
@@ -428,6 +522,8 @@ impl Default for SandboxConfig {
         Self {
             description: None,
             driver: SandboxDriverKind::Local,
+            os: None,
+            arch: None,
             image: None,
             container: None,
             mount: SandboxMountMode::Rw,
@@ -471,6 +567,37 @@ impl SandboxConfig {
             default_secs
         };
         Duration::from_secs(secs)
+    }
+
+    /// Effective OS of the sandbox, falling back to host OS for `local` and
+    /// `"linux"` for `qemu`.
+    pub fn effective_os(&self) -> Option<&str> {
+        if let Some(os) = self.os.as_deref() {
+            return Some(os);
+        }
+        match self.driver {
+            SandboxDriverKind::Local => Some(host_os()),
+            SandboxDriverKind::Qemu => Some("linux"),
+            SandboxDriverKind::Podman | SandboxDriverKind::Ssh => None,
+        }
+    }
+
+    /// Effective architecture of the sandbox, falling back to host arch for
+    /// `local` and `qemu`.
+    pub fn effective_arch(&self) -> Option<&str> {
+        if let Some(arch) = self.arch.as_deref() {
+            return Some(arch);
+        }
+        match self.driver {
+            SandboxDriverKind::Local | SandboxDriverKind::Qemu => Some(host_arch()),
+            SandboxDriverKind::Podman | SandboxDriverKind::Ssh => None,
+        }
+    }
+
+    /// Formatted effective platform (`os/arch`, `os`, or `arch`).
+    #[cfg(test)]
+    pub fn effective_platform(&self) -> Option<String> {
+        format_platform(self.effective_os(), self.effective_arch())
     }
 
     /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
@@ -541,6 +668,14 @@ impl SandboxConfig {
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_identifier(name, "Environment name")?;
         validate_env_map(&self.env, &format!("environment '{name}'"))?;
+        if let Some(os) = self.os.as_deref() {
+            normalize_sandbox_os(os)
+                .map_err(|e| anyhow!("Invalid os of environment '{name}': {e}"))?;
+        }
+        if let Some(arch) = self.arch.as_deref() {
+            normalize_sandbox_arch(arch)
+                .map_err(|e| anyhow!("Invalid arch of environment '{name}': {e}"))?;
+        }
         if let Some(shell) = self.sandbox_shell.as_ref() {
             shell.validate(&format!("sandbox_shell of environment '{name}'"))?;
         }
@@ -689,6 +824,11 @@ impl SandboxConfig {
                 }
             }
             SandboxDriverKind::Local => {
+                if self.os.is_some() || self.arch.is_some() {
+                    return Err(anyhow!(
+                        "Local environment '{name}' automatically detects host os and arch"
+                    ));
+                }
                 if !self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some() {
                     tracing::warn!(
                         "Local environment '{name}' ignores 'sandbox_prepare'/'sandbox_shell' (only podman, ssh, or qemu run them)"
