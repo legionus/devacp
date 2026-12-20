@@ -71,7 +71,7 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "CMD")]
     agent_cmd: Option<String>,
 
-    /// Explicit path to devacp TOML config file
+    /// Explicit path to devacprc configuration file
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -581,9 +581,11 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         base_sandbox_allow_commands: cfg.sandbox_allow_commands,
     };
     let ui_cfg = TuiUiConfig {
-        keybindings: cfg.keybindings,
+        keymap: cfg.keymap,
+        slash_commands: cfg.slash_commands,
         theme: cfg.theme,
         status_bar: cfg.status_bar,
+        show_thoughts: cfg.show_thoughts,
         default_message_format,
         edit_preview_lines: cfg.edit_preview_lines,
         search_preview_lines: cfg.search_preview_lines,

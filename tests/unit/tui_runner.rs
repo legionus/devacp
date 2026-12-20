@@ -15,7 +15,6 @@ use crate::config::{
     AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat,
     SessionsConfig,
 };
-use crate::keybindings::KeyBindings;
 use crate::mcp::tools::McpStoreContext;
 use crate::sessions::{SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
@@ -62,7 +61,7 @@ fn test_runtime_and_app(
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -1181,7 +1180,7 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
 async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitizes() {
     use super::RunnerEnv;
     use super::handle_paste_event;
-    use super::keys_chat::handle_chat_key;
+    use super::handle_key_event;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::BTreeMap;
 
@@ -1210,7 +1209,7 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
     };
 
     // First Up moves from row 1 to row 0 without overwriting input with history.
-    handle_chat_key(
+    handle_key_event(
         &mut app,
         &mut runtime_mgr,
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
@@ -1222,7 +1221,7 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
     assert!(app.cursor_chars <= "first line".chars().count());
 
     // Typing inserts on line 0 instead of jumping to history.
-    handle_chat_key(
+    handle_key_event(
         &mut app,
         &mut runtime_mgr,
         KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
@@ -1233,7 +1232,7 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
     assert!(app.input.starts_with("first lineX\n"));
 
     // Second Up from line 0 falls back to input history.
-    handle_chat_key(
+    handle_key_event(
         &mut app,
         &mut runtime_mgr,
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::acp::types::{AgentCapabilities, AgentInfo, ModeInfo, ModelInfo, SessionInitState};
-use crate::keybindings::KeyBindings;
+use crate::keybindings::KeyMap;
 use crate::repo::RepoContext;
 use crate::theme::Theme;
 use ratatui::Terminal;
@@ -44,7 +44,7 @@ fn make_test_app() -> (tempfile::TempDir, AppState) {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     (tmp, app)
@@ -425,14 +425,16 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
         session_id: "ses_1".into(),
         ..Default::default()
     };
-    let custom_kb: KeyBindings = toml::from_str(
+    let custom_cfg = crate::config::AppConfig::from_rc_str(
         r#"
-        help = "F2"
-        cancel = "Ctrl+G"
-        mode_picker = "Ctrl+P"
-        "#,
+bind global "F2" "%help" "Help"
+bind chat "Ctrl+G" "%cancel" "Cancel"
+bind chat "Ctrl+P" "%mode" "Mode"
+"#,
+        None,
     )
     .unwrap();
+    let custom_kb: KeyMap = custom_cfg.keymap;
     let mut app = AppState::new(
         repo,
         "opencode".into(),
@@ -585,7 +587,7 @@ fn renders_mutt_style_sessions_index_threads_and_limit_bar() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -670,7 +672,7 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -693,7 +695,7 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -716,7 +718,7 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -764,7 +766,7 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -813,7 +815,7 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -886,7 +888,7 @@ fn renders_memory_editor_modal_new_edit_and_error() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -1226,7 +1228,7 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -1282,7 +1284,7 @@ fn renders_mode_picker_modal_as_table() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -1336,7 +1338,7 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );
@@ -1461,7 +1463,7 @@ fn model_picker_keeps_highlight_on_selected_row_after_scrolling() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         StatusBarConfig::default(),
     );

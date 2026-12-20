@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::keybindings::BindContext;
+use crate::rc::commands::CommandId;
+use ratatui::style::Color;
+
+#[test]
+fn evaluates_all_directives_and_default_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let theme_path = dir.path().join("theme.rc");
+    std::fs::write(&theme_path, "color ui_divider \"#112233\"\n").unwrap();
+
+    let rc = r#"
+# Comment line
+set default_agent = "opencode"
+set sessions_enabled
+unset show_thoughts
+bind index "X" "%mark-delete; %expunge"
+bind chat "Ctrl+Y" "%copy code" "Copy last code block"
+command /forget "%permissions reset" "Revoke MCP rules"
+command /raw "%message-format raw"
+source "theme.rc"
+ref add linux trees/linux --mount-in-sandbox --desc "Mainline tree"
+sandbox-allow cargo test
+"#;
+
+    let mut cfg = AppConfig::default();
+    let mut stack = Vec::new();
+    eval_rc_str(&mut cfg, rc, "devacprc", Some(dir.path()), &mut stack).unwrap();
+
+    assert_eq!(cfg.default_agent, "opencode");
+    assert!(cfg.sessions.enabled);
+    assert!(!cfg.show_thoughts);
+    assert_eq!(cfg.theme.ui_divider.color(), Color::Rgb(0x11, 0x22, 0x33));
+    assert_eq!(cfg.refs["linux"].path, dir.path().join("trees/linux"));
+    assert!(cfg.refs["linux"].mount_in_sandbox);
+    assert_eq!(cfg.refs["linux"].description.as_deref(), Some("Mainline tree"));
+    assert_eq!(cfg.sandbox_allow_commands, vec![vec!["cargo", "test"]]);
+
+    let x_binding = cfg
+        .keymap
+        .entries_for(BindContext::Index)
+        .iter()
+        .find(|b| b.chord.to_string() == "X")
+        .unwrap();
+    assert_eq!(x_binding.description, DEFAULT_DESCRIPTION);
+    assert_eq!(x_binding.commands.0.len(), 2);
+
+    let y_binding = cfg
+        .keymap
+        .entries_for(BindContext::Chat)
+        .iter()
+        .find(|b| b.chord.to_string() == "Ctrl+Y")
+        .unwrap();
+    assert_eq!(y_binding.description, "Copy last code block");
+    assert_eq!(y_binding.commands.0[0].id, CommandId::Copy);
+    assert_eq!(y_binding.commands.0[0].args, vec!["code"]);
+
+    assert_eq!(
+        cfg.slash_commands.get_bare("forget").unwrap().description,
+        "Revoke MCP rules"
+    );
+    assert_eq!(
+        cfg.slash_commands.get_bare("raw").unwrap().description,
+        DEFAULT_DESCRIPTION
+    );
+}
+
+#[test]
+fn detects_circular_source_and_enforces_depth_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.rc");
+    let b = dir.path().join("b.rc");
+    std::fs::write(&a, "source \"b.rc\"\n").unwrap();
+    std::fs::write(&b, "source \"a.rc\"\n").unwrap();
+
+    let mut cfg = AppConfig::default();
+    let mut stack = Vec::new();
+    let err = eval_rc_file(&mut cfg, &a, &mut stack).unwrap_err();
+    assert!(format!("{err:#}").contains("Circular source"), "got: {err:#}");
+
+    let mut prev = dir.path().join("d0.rc");
+    std::fs::write(&prev, "set show_thoughts\n").unwrap();
+    for i in 1..=(MAX_SOURCE_DEPTH + 1) {
+        let next = dir.path().join(format!("d{i}.rc"));
+        std::fs::write(&next, format!("source \"{}\"\n", prev.display())).unwrap();
+        prev = next;
+    }
+    let mut cfg2 = AppConfig::default();
+    let mut stack2 = Vec::new();
+    let err2 = eval_rc_file(&mut cfg2, &prev, &mut stack2).unwrap_err();
+    assert!(format!("{err2:#}").contains("Maximum source depth"), "got: {err2:#}");
+}

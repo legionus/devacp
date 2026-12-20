@@ -30,19 +30,17 @@ fn resolve_agent_cmd_with_quotes() {
 }
 
 #[test]
-fn parse_toml_and_merge_defaults() {
+fn parse_devacprc_and_merge_defaults() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         tmp.path(),
         r#"
-default_agent = "custom"
-
-[mcp]
-enabled = false
-transport = "http"
-bind = "0.0.0.0:9090"
-advertise_url = "http://host.containers.internal:{port}/mcp"
-max_search_matches = 25
+set default_agent = "custom"
+set mcp_enabled = false
+set mcp_transport = "http"
+set mcp_bind = "0.0.0.0:9090"
+set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
+set mcp_max_search_matches = 25
 "#,
     )
     .unwrap();
@@ -78,67 +76,73 @@ fn parses_and_validates_keybindings_in_config() {
     std::fs::write(
         tmp.path(),
         r#"
-[keybindings]
-help = "F2"
-cancel = ["Esc", "Ctrl+Q"]
+bind global "F2" "%help" "Open help"
+bind chat "Ctrl+Q" "%cancel" "Cancel turn"
 "#,
     )
     .unwrap();
 
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
-    assert_eq!(cfg.keybindings.help.display_joined(), "F2");
-    assert_eq!(cfg.keybindings.cancel.display_joined(), "Esc / Ctrl+Q");
-    assert_eq!(cfg.keybindings.mode_picker.display_joined(), "Ctrl+M");
-    assert_eq!(cfg.keybindings.agent_picker.display_joined(), "Ctrl+G");
+    assert_eq!(
+        cfg.keymap
+            .primary_key_for(crate::keybindings::BindContext::Global, crate::rc::commands::CommandId::Help)
+            .as_deref(),
+        Some("F2")
+    );
+    assert_eq!(
+        cfg.keymap
+            .display_keys_for(crate::keybindings::BindContext::Chat, crate::rc::commands::CommandId::Cancel),
+        "Esc / Ctrl+Q"
+    );
 
-    // Invalid key string in TOML fails cleanly
+    // Invalid key string fails cleanly
     let bad_key = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        bad_key.path(),
-        r#"
-[keybindings]
-help = "Ctrl+NotAKey"
-"#,
-    )
-    .unwrap();
+    std::fs::write(bad_key.path(), "bind global \"Ctrl+NotAKey\" \"%help\"\n").unwrap();
     assert!(AppConfig::from_file(bad_key.path()).is_err());
 
-    // Conflicting keybindings fail validation
-    let conflict = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        conflict.path(),
-        r#"
-[keybindings]
-help = "Ctrl+T"
-"#,
-    )
-    .unwrap();
-    let err = AppConfig::from_file(conflict.path()).unwrap_err();
-    assert!(format!("{err:#}").contains("Invalid keybindings"));
+    // Unknown internal command fails cleanly
+    let bad_cmd = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(bad_cmd.path(), "bind global \"F2\" \"%nope\"\n").unwrap();
+    assert!(AppConfig::from_file(bad_cmd.path()).is_err());
 }
 
 #[test]
-fn parses_and_validates_theme_in_config() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
+fn parses_and_validates_theme_and_sourced_theme_rc() {
+    let dir = tempfile::tempdir().unwrap();
+    let theme_path = dir.path().join("theme.rc");
     std::fs::write(
-        tmp.path(),
+        &theme_path,
         r##"
-[theme]
-chat_user_gutter = "#123456"
-chat_agent_gutter = "magenta"
-chat_thinking_gutter = 240
+color chat_user_gutter "#abcdef"
+color chat_agent_text "red"
 "##,
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
+    let cfg_path = dir.path().join("devacprc");
+    std::fs::write(
+        &cfg_path,
+        r##"
+color chat_user_gutter "#123456"
+color chat_agent_gutter "magenta"
+color chat_thinking_gutter 240
+source "theme.rc"
+"##,
+    )
+    .unwrap();
+
+    let cfg = AppConfig::from_file(&cfg_path).unwrap();
     assert_eq!(
         cfg.theme.chat_user_gutter.color(),
-        ratatui::style::Color::Rgb(0x12, 0x34, 0x56)
+        ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
     );
     assert_eq!(
         cfg.theme.chat_agent_gutter.color(),
         ratatui::style::Color::Magenta
+    );
+    assert_eq!(
+        cfg.theme.chat_agent_text.color(),
+        ratatui::style::Color::Red
     );
     assert_eq!(
         cfg.theme.chat_thinking_gutter.color(),
@@ -150,115 +154,12 @@ chat_thinking_gutter = 240
     );
 
     let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        bad.path(),
-        r#"
-[theme]
-chat_user_gutter = "not_a_color"
-"#,
-    )
-    .unwrap();
+    std::fs::write(bad.path(), "color chat_user_gutter \"not_a_color\"\n").unwrap();
     assert!(AppConfig::from_file(bad.path()).is_err());
-}
 
-#[test]
-fn theme_file_overrides_inline_theme_and_resolves_relative_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let theme_path = dir.path().join("theme.toml");
-    std::fs::write(
-        &theme_path,
-        r##"
-chat_user_gutter = "#abcdef"
-chat_agent_text = "red"
-"##,
-    )
-    .unwrap();
-
-    // Explicit absolute theme_file path wins over inline [theme].
-    let cfg_path = dir.path().join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        format!(
-            r##"
-theme_file = "{}"
-
-[theme]
-chat_user_gutter = "#123456"
-"##,
-            theme_path.display()
-        ),
-    )
-    .unwrap();
-    let cfg = AppConfig::from_file(&cfg_path).unwrap();
-    assert_eq!(
-        cfg.theme.chat_user_gutter.color(),
-        ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
-    );
-    assert_eq!(
-        cfg.theme.chat_agent_text.color(),
-        ratatui::style::Color::Red
-    );
-
-    // Relative theme_file resolves against the config file directory.
-    let cfg_path2 = dir.path().join("config2.toml");
-    std::fs::write(
-        &cfg_path2,
-        r#"
-theme_file = "theme.toml"
-"#,
-    )
-    .unwrap();
-    let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
-    assert_eq!(
-        cfg2.theme.chat_user_gutter.color(),
-        ratatui::style::Color::Rgb(0xab, 0xcd, 0xef)
-    );
-
-    // Missing theme file is a hard error.
-    let cfg_path3 = dir.path().join("config3.toml");
-    std::fs::write(&cfg_path3, "theme_file = \"missing.toml\"\n").unwrap();
-    assert!(AppConfig::from_file(&cfg_path3).is_err());
-
-    // Invalid theme file TOML is a hard error.
-    let bad_theme = dir.path().join("bad_theme.toml");
-    std::fs::write(&bad_theme, "chat_user_gutter = \"not_a_color\"\n").unwrap();
-    let cfg_path4 = dir.path().join("config4.toml");
-    std::fs::write(
-        &cfg_path4,
-        format!("theme_file = \"{}\"\n", bad_theme.display()),
-    )
-    .unwrap();
-    assert!(AppConfig::from_file(&cfg_path4).is_err());
-}
-
-#[test]
-fn theme_toml_auto_discovered_next_to_config_file() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("theme.toml"),
-        r##"
-chat_user_gutter = "#654321"
-"##,
-    )
-    .unwrap();
-
-    let cfg_path = dir.path().join("config.toml");
-    std::fs::write(&cfg_path, "default_agent = \"opencode\"\n").unwrap();
-    let cfg = AppConfig::from_file(&cfg_path).unwrap();
-    assert_eq!(
-        cfg.theme.chat_user_gutter.color(),
-        ratatui::style::Color::Rgb(0x65, 0x43, 0x21)
-    );
-
-    // Without a theme.toml next to the config, built-in defaults apply.
-    let dir2 = tempfile::tempdir().unwrap();
-    let cfg_path2 = dir2.path().join("config.toml");
-    std::fs::write(&cfg_path2, "default_agent = \"opencode\"\n").unwrap();
-    let cfg2 = AppConfig::from_file(&cfg_path2).unwrap();
-    assert_eq!(
-        cfg2.theme.chat_user_gutter.color(),
-        ratatui::style::Color::Rgb(0xa6, 0xe3, 0xa1)
-    );
+    let missing = dir.path().join("missing_src.rc");
+    std::fs::write(&missing, "source \"missing.rc\"\n").unwrap();
+    assert!(AppConfig::from_file(&missing).is_err());
 }
 
 #[test]
@@ -267,9 +168,8 @@ fn parses_and_validates_status_bar_in_config() {
     std::fs::write(
         tmp.path(),
         r#"
-[status_bar]
-chat_format = " #{agent} [#{mode}]%=#{help}"
-index_format = " #{mode} | #{messages}%=#{help}"
+set chat_format = " #{agent} [#{mode}]%=#{help}"
+set index_format = " #{mode} | #{messages}%=#{help}"
 "#,
     )
     .unwrap();
@@ -284,12 +184,12 @@ index_format = " #{mode} | #{messages}%=#{help}"
         crate::status_bar::IndexStatusBarFormat::parse(" #{mode} | #{messages}%=#{help}").unwrap()
     );
 
-    for bad_toml in [
-        "[status_bar]\nchat_format = \"#{unknown_var}\"\n",
-        "[status_bar]\nindex_format = \"#{ctx}\"\n",
+    for bad_rc in [
+        "set chat_format = \"#{unknown_var}\"\n",
+        "set index_format = \"#{ctx}\"\n",
     ] {
         let bad = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(bad.path(), bad_toml).unwrap();
+        std::fs::write(bad.path(), bad_rc).unwrap();
         assert!(AppConfig::from_file(bad.path()).is_err());
     }
 }
@@ -306,11 +206,10 @@ fn parses_sessions_config_with_delete_on_exit_default_true() {
     std::fs::write(
         tmp.path(),
         r#"
-[sessions]
-enabled = true
-db_path = "/tmp/devacp-custom-sessions.db"
-delete_agent_session_on_exit = false
-max_replay_bytes = 4096
+set sessions_enabled = true
+set sessions_db_path = "/tmp/devacp-custom-sessions.db"
+set sessions_delete_agent_session_on_exit = false
+set sessions_max_replay_bytes = 4096
 "#,
     )
     .unwrap();
@@ -331,25 +230,17 @@ fn parses_interactive_shell_with_default_none_and_validation() {
     assert!(defaults.interactive_shell.is_none());
 
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
-        r#"
-interactive_shell = "/bin/bash"
-"#,
-    )
-    .unwrap();
+    std::fs::write(tmp.path(), "set interactive_shell = \"/bin/bash\"\n").unwrap();
     let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert_eq!(cfg.interactive_shell.as_deref(), Some("/bin/bash"));
 
-    // Control characters in the shell string must be rejected.
     let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), "interactive_shell = \"/bin/ba\nsh\"\n").unwrap();
+    std::fs::write(bad.path(), "set interactive_shell = \"/bin/ba\\nsh\"\n").unwrap();
     assert!(AppConfig::from_file(bad.path()).is_err());
 
-    // An empty shell string must be rejected.
-    let empty = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(empty.path(), "interactive_shell = \"   \"\n").unwrap();
-    assert!(AppConfig::from_file(empty.path()).is_err());
+    let cleared = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(cleared.path(), "set interactive_shell = \"   \"\n").unwrap();
+    assert!(AppConfig::from_file(cleared.path()).unwrap().interactive_shell.is_none());
 }
 
 #[test]
@@ -364,11 +255,10 @@ fn parses_memory_config_with_allow_agent_write_default_true() {
     std::fs::write(
         tmp.path(),
         r#"
-[memory]
-enabled = true
-allow_agent_write = false
-max_memories_per_repo = 100
-max_memory_bytes = 4096
+set memory_enabled = true
+set memory_allow_agent_write = false
+set memory_max_memories_per_repo = 100
+set memory_max_memory_bytes = 4096
 "#,
     )
     .unwrap();
@@ -388,10 +278,7 @@ fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         tmp.path(),
-        r#"
-default_agent = "opencode"
-message_format = "raw"
-"#,
+        "set default_agent = \"opencode\"\nset message_format = \"raw\"\n",
     )
     .unwrap();
 
@@ -423,19 +310,19 @@ message_format = "raw"
     );
 
     let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), "message_format = \"html\"\n").unwrap();
+    std::fs::write(bad.path(), "set message_format = \"html\"\n").unwrap();
     assert!(AppConfig::from_file(bad.path()).is_err());
 }
 
 #[test]
-fn parses_clipboard_command_as_string_or_array_and_rejects_invalid() {
+fn parses_clipboard_command_and_rejects_invalid() {
     let defaults = AppConfig::default();
     assert!(defaults.clipboard_command.is_none());
 
     let as_str = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         as_str.path(),
-        "clipboard_command = \"xclip -selection clipboard\"\n",
+        "set clipboard_command = \"xclip -selection clipboard\"\n",
     )
     .unwrap();
     let cfg_str = AppConfig::from_file(as_str.path()).unwrap();
@@ -447,33 +334,15 @@ fn parses_clipboard_command_as_string_or_array_and_rejects_invalid() {
         })
     );
 
-    let as_arr = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        as_arr.path(),
-        "clipboard_command = [\"wl-copy\", \"--trim-newline\"]\n",
-    )
-    .unwrap();
-    let cfg_arr = AppConfig::from_file(as_arr.path()).unwrap();
-    assert_eq!(
-        cfg_arr.clipboard_command,
-        Some(ClipboardCommand {
-            program: "wl-copy".into(),
-            args: vec!["--trim-newline".into()],
-        })
-    );
-
-    for bad_toml in [
-        "clipboard_command = \"\"\n",
-        "clipboard_command = []\n",
-        "clipboard_command = [\"   \"]\n",
-        "clipboard_command = \"wl-copy 'unclosed\"\n",
-        "clipboard_command = [\"wl-copy\\n\"]\n",
+    for bad_rc in [
+        "set clipboard_command = \"wl-copy 'unclosed\"\n",
+        "set clipboard_command = \"wl-copy\\n\"\n",
     ] {
         let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), bad_toml).unwrap();
+        std::fs::write(f.path(), bad_rc).unwrap();
         assert!(
             AppConfig::from_file(f.path()).is_err(),
-            "expected error for {bad_toml:?}"
+            "expected error for {bad_rc:?}"
         );
     }
 }
@@ -567,18 +436,12 @@ env = { LOG_LEVEL = "warn" }
 fn parses_and_resolves_reference_repos() {
     let global_dir = tempfile::tempdir().unwrap();
 
-    let global_cfg = global_dir.path().join("config.toml");
+    let global_cfg = global_dir.path().join("devacprc");
     std::fs::write(
         &global_cfg,
         r#"
-[refs.linux]
-path = "trees/linux"
-description = "Linux kernel source"
-mount_in_sandbox = true
-
-[refs.xkbcommon]
-path = "../xkbcommon"
-description = "libxkbcommon"
+ref add linux trees/linux --mount-in-sandbox --desc "Linux kernel source"
+ref add xkbcommon ../xkbcommon --desc "libxkbcommon"
 "#,
     )
     .unwrap();
@@ -597,11 +460,7 @@ description = "libxkbcommon"
 
     for bad_name in ["primary", "main", "-bad", "foo/bar"] {
         let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            f.path(),
-            format!("[refs.\"{bad_name}\"]\npath = \"/tmp\"\n"),
-        )
-        .unwrap();
+        std::fs::write(f.path(), format!("ref add \"{bad_name}\" /tmp\n")).unwrap();
         assert!(
             AppConfig::from_file(f.path()).is_err(),
             "expected error for ref name {bad_name:?}"
@@ -698,12 +557,12 @@ network = "none"
     // Unknown default_sandbox fails config load cleanly.
     let bad_default = tempfile::tempdir().unwrap();
     std::fs::write(
-        bad_default.path().join("config.toml"),
-        "default_sandbox = \"nonexistent\"\n",
+        bad_default.path().join("devacprc"),
+        "set default_sandbox = \"nonexistent\"\n",
     )
     .unwrap();
     assert!(AppConfig::load_with_presets(
-        Some(&bad_default.path().join("config.toml")),
+        Some(&bad_default.path().join("devacprc")),
         None,
         None,
         None
@@ -714,7 +573,7 @@ network = "none"
 #[test]
 fn parses_http_mcp_transport_and_edit_access_mode() {
     let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), "[mcp]\ntransport = \"http\"\naccess = \"edit\"\n").unwrap();
+    std::fs::write(f.path(), "set mcp_transport = \"http\"\nset mcp_access = \"edit\"\n").unwrap();
     let cfg = AppConfig::from_file(f.path()).unwrap();
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
     assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
@@ -776,27 +635,16 @@ args = ["acp"]
 }
 
 #[test]
-fn example_config_parses_and_validates() {
+fn preview_lines_zero_disables_truncation() {
     let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), include_str!("../../devacp.toml.example")).unwrap();
-    let cfg = AppConfig::from_file(f.path()).unwrap();
-    assert_eq!(cfg.default_agent, "agy");
-    assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
-    assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
-    assert_eq!(cfg.keybindings, KeyBindings::default());
-    assert_eq!(cfg.status_bar, StatusBarConfig::default());
-    cfg.keybindings.validate().unwrap();
-
-    // Custom edit_preview_lines / search_preview_lines = 0 disables inline truncation.
-    let f2 = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
-        f2.path(),
-        "edit_preview_lines = 0\nsearch_preview_lines = 0\n",
+        f.path(),
+        "set edit_preview_lines = 0\nset search_preview_lines = 0\n",
     )
     .unwrap();
-    let cfg2 = AppConfig::from_file(f2.path()).unwrap();
-    assert_eq!(cfg2.edit_preview_lines, 0);
-    assert_eq!(cfg2.search_preview_lines, 0);
+    let cfg = AppConfig::from_file(f.path()).unwrap();
+    assert_eq!(cfg.edit_preview_lines, 0);
+    assert_eq!(cfg.search_preview_lines, 0);
 }
 
 #[test]
@@ -915,24 +763,8 @@ sandbox_prepare = ["dnf install -y gcc"]
 
     let projects_dir = tmp.path().join("projects");
     std::fs::create_dir_all(&projects_dir).unwrap();
-    let user_cfg = tmp.path().join("config.toml");
-    std::fs::write(
-        &user_cfg,
-        format!(
-            r#"
-[projects.kbd]
-path = "{}"
-sandbox = "fedora"
-sandbox_prepare = ["dnf install -y flex"]
-
-[projects.kbd.refs.linux]
-path = "{}"
-"#,
-            repo_dir.display(),
-            ref_linux.display(),
-        ),
-    )
-    .unwrap();
+    let user_cfg = tmp.path().join("devacprc");
+    std::fs::write(&user_cfg, "# user config\n").unwrap();
 
     // Standalone file overrides `[projects.kbd]` wholesale.
     std::fs::write(
@@ -1062,7 +894,7 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
     std::fs::create_dir_all(&repo_dir).unwrap();
     assert!(Command::new("git").arg("-C").arg(&repo_dir).arg("init").output().unwrap().status.success());
 
-    let global_cfg = tmp.path().join("config.toml");
+    let global_cfg = tmp.path().join("devacprc");
     let projects_dir = tmp.path().join("projects");
     let sandboxes_dir = tmp.path().join("sandboxes");
     std::fs::create_dir_all(&projects_dir).unwrap();
@@ -1070,9 +902,7 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
 
     std::fs::write(
         &global_cfg,
-        r#"
-sandbox_allow_commands = [["cargo", "check"], ["make"]]
-"#,
+        "sandbox-allow cargo check\nsandbox-allow make\n",
     )
     .unwrap();
     std::fs::write(
@@ -1103,8 +933,8 @@ sandbox_allow_commands = [["cargo", "check"], ["make"]]
     );
 
     // Reject shell/interpreter wrapper in global config and project profile.
-    let bad_global = tmp.path().join("bad.toml");
-    std::fs::write(&bad_global, "sandbox_allow_commands = [[\"bash\", \"-c\"]]\n").unwrap();
+    let bad_global = tmp.path().join("bad.rc");
+    std::fs::write(&bad_global, "sandbox-allow bash -c\n").unwrap();
     assert!(AppConfig::from_file(&bad_global).is_err());
 
     let bad_proj_dir = tmp.path().join("bad_projects");
@@ -1130,16 +960,15 @@ fn parses_and_validates_loop_guard_in_config() {
     use crate::loop_guard::{LoopGuardConfig, LoopGuardMode};
 
     let tmp = tempfile::tempdir().unwrap();
-    let cfg_path = tmp.path().join("config.toml");
+    let cfg_path = tmp.path().join("devacprc");
     std::fs::write(
         &cfg_path,
         r#"
-[loop_guard]
-mode = "cancel"
-window_size = 20
-mcp_warn_after = 2
-mcp_error_after = 3
-tui_trigger_after = 4
+set loop_guard_mode = "cancel"
+set loop_guard_window_size = 20
+set loop_guard_mcp_warn_after = 2
+set loop_guard_mcp_error_after = 3
+set loop_guard_tui_trigger_after = 4
 "#,
     )
     .unwrap();
@@ -1153,13 +982,13 @@ tui_trigger_after = 4
 
     assert_eq!(AppConfig::default().loop_guard, LoopGuardConfig::default());
 
-    for bad_toml in [
-        "[loop_guard]\nmcp_error_after = 2\nmcp_warn_after = 3\n",
-        "[loop_guard]\nwindow_size = 3\ntui_trigger_after = 5\n",
+    for bad_rc in [
+        "set loop_guard_mcp_error_after = 2\nset loop_guard_mcp_warn_after = 3\n",
+        "set loop_guard_window_size = 3\nset loop_guard_tui_trigger_after = 5\n",
     ] {
-        let bad = tmp.path().join("bad_loop.toml");
-        std::fs::write(&bad, bad_toml).unwrap();
-        assert!(AppConfig::from_file(&bad).is_err(), "expected validation failure for:\n{bad_toml}");
+        let bad = tmp.path().join("bad_loop.rc");
+        std::fs::write(&bad, bad_rc).unwrap();
+        assert!(AppConfig::from_file(&bad).is_err(), "expected validation failure for:\n{bad_rc}");
     }
 }
 

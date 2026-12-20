@@ -149,11 +149,11 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
     assert!(list_stdout.contains("feat/cli-wt"), "got:\n{list_stdout}");
 
     let db_path = tmp.path().join("sessions.db");
-    let cfg_path = tmp.path().join("devacp.toml");
+    let cfg_path = tmp.path().join("devacprc");
     std::fs::write(
         &cfg_path,
         format!(
-            "[sessions]\ndb_path = \"{}\"\n",
+            "set sessions_db_path = \"{}\"\n",
             db_path.to_string_lossy().replace('\\', "\\\\")
         ),
     )

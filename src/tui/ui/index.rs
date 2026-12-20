@@ -378,7 +378,10 @@ fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let limit_query = sanitize_single_line(&app.index.limit_query);
     let agent_name = sanitize_single_line(&app.agent_label);
     let agent_status = sanitize_single_line(&app.agent_status);
-    let help_label = app.keybindings.help.primary_label();
+    let help_label = app.keymap.primary_key_for(
+        crate::keybindings::BindContext::Index,
+        crate::rc::commands::CommandId::Help,
+    );
 
     let ctx = IndexStatusBarContext {
         mode: mode_label,

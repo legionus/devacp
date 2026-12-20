@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 pub(crate) mod actions;
+pub(crate) mod commands;
 pub(crate) mod events;
 pub(crate) mod keys_chat;
 pub(crate) mod keys_index;
@@ -27,16 +28,18 @@ use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::keybindings::ChordFeedResult;
+use crate::keybindings::{BindContext, ChordFeedResult};
+use crate::rc::commands::CommandId;
 use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField};
-use crate::tui::index::AppView;
+use crate::tui::index::{AppView, IndexMode};
 use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 
 pub(crate) use actions::build_agent_catalog;
 pub use runtime::ProjectRuntimeDefaults;
+use crate::tui::runner::commands::execute_command_seq;
 use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
-use crate::tui::runner::keys_index::handle_index_key;
+use crate::tui::runner::keys_index::handle_index_prompt_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
 use crate::tui::runner::runtime::{
     PipeDoneMsg, RuntimeBootMsg, RuntimeChannelEvent, RuntimeManager, RuntimeManagerConfig,
@@ -69,9 +72,11 @@ pub struct TuiMcpOptions {
 }
 
 pub struct TuiUiConfig {
-    pub keybindings: crate::keybindings::KeyBindings,
+    pub keymap: crate::keybindings::KeyMap,
+    pub slash_commands: crate::rc::commands::SlashCommandTable,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
+    pub show_thoughts: bool,
     pub default_message_format: MessageFormat,
     pub edit_preview_lines: usize,
     pub search_preview_lines: usize,
@@ -267,7 +272,7 @@ pub async fn run_tui(
             sess_opts.cwd_repo.clone(),
             agent_label.clone(),
             mcp_label_hint(&mcp_opts),
-            ui_cfg.keybindings.clone(),
+            ui_cfg.keymap.clone(),
             ui_cfg.theme.clone(),
             ui_cfg.status_bar.clone(),
         ),
@@ -277,7 +282,7 @@ pub async fn run_tui(
                 sess_opts.cwd_repo.clone(),
                 agent_label.clone(),
                 mcp_label_hint(&mcp_opts),
-                ui_cfg.keybindings.clone(),
+                ui_cfg.keymap.clone(),
                 ui_cfg.theme.clone(),
                 ui_cfg.status_bar.clone(),
             );
@@ -309,6 +314,8 @@ pub async fn run_tui(
         }
     };
 
+    initial_app.set_slash_commands(ui_cfg.slash_commands);
+    initial_app.show_thoughts = ui_cfg.show_thoughts;
     initial_app.message_format = preset
         .message_format
         .unwrap_or(ui_cfg.default_message_format);
@@ -739,6 +746,19 @@ pub(crate) fn cancel_active_turn(
     app.items.push(ChatItem::SystemNotice(notice));
 }
 
+fn active_bind_context(app: &AppState) -> BindContext {
+    match app.view {
+        AppView::Index => match app.index.mode {
+            IndexMode::Sessions => BindContext::Index,
+            IndexMode::Memories => BindContext::Memories,
+        },
+        AppView::Chat => match app.chat_focus {
+            ChatFocus::Input => BindContext::Chat,
+            ChatFocus::Transcript => BindContext::Transcript,
+        },
+    }
+}
+
 async fn handle_key_event(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -746,27 +766,13 @@ async fn handle_key_event(
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
-    // Chord bindings are resolved centrally so they work uniformly across the
-    // chat, index, and modal views. A chord that completes fires its action;
-    // a partial chord is consumed; anything else falls through to the normal
-    // per-view dispatch.
-    match app.chord_matcher.feed(key, &app.keybindings) {
-        ChordFeedResult::Fired(action) => {
-            return keys_chat::dispatch_key_action(app, runtime_mgr, action, logger, env).await;
-        }
-        ChordFeedResult::Consumed => return None,
-        ChordFeedResult::Passthrough => {}
-    }
+    let ctx = active_bind_context(app);
 
-    // The slash popup consumes Esc to close itself before the generic
-    // quit/cancel binding fires (Esc is also the default Cancel key).
-    if (app.slash_popup.is_some() || app.file_popup.is_some()) && app.keybindings.cancel.matches(key) {
-        app.slash_popup = None;
-        app.file_popup = None;
-        return None;
-    }
-
-    if app.keybindings.quit_or_cancel.matches(key) {
+    // Global quit/cancel takes priority even inside modals and active prompts.
+    if app
+        .keymap
+        .matches_command(ctx, key, CommandId::QuitOrCancel)
+    {
         if app.view == AppView::Chat && app.is_generating {
             cancel_active_turn(
                 app,
@@ -784,13 +790,49 @@ async fn handle_key_event(
         return handle_modal_key(app, runtime_mgr, key, logger, env).await;
     }
 
-    match app.view {
-        AppView::Index => {
-            handle_index_key(app, runtime_mgr, key, logger, env).await;
-            None
+    // Inline text prompts and autocomplete popups consume keys before chords/bindings.
+    match ctx {
+        BindContext::Index | BindContext::Memories => {
+            if handle_index_prompt_key(app, key, env) {
+                return None;
+            }
         }
-        AppView::Chat => keys_chat::handle_chat_key(app, runtime_mgr, key, logger, env).await,
+        BindContext::Transcript => {
+            if keys_chat::handle_transcript_prompt_key(app, runtime_mgr, key) {
+                return None;
+            }
+        }
+        BindContext::Chat => {
+            if (app.slash_popup.is_some() || app.file_popup.is_some())
+                && app.keymap.matches_command(ctx, key, CommandId::Cancel)
+            {
+                app.slash_popup = None;
+                app.file_popup = None;
+                return None;
+            }
+            if keys_chat::handle_chat_popup_key(app, key) {
+                return None;
+            }
+        }
+        BindContext::Global => {}
     }
+
+    match app.chord_matcher.feed(key, ctx, &app.keymap) {
+        ChordFeedResult::Fired(seq) => {
+            return execute_command_seq(app, runtime_mgr, &seq, logger, env).await;
+        }
+        ChordFeedResult::Consumed => return None,
+        ChordFeedResult::Passthrough => {}
+    }
+
+    if let Some(seq) = app.keymap.resolve_solo(ctx, key).cloned() {
+        return execute_command_seq(app, runtime_mgr, &seq, logger, env).await;
+    }
+
+    if ctx == BindContext::Chat {
+        keys_chat::handle_chat_text_input(app, key);
+    }
+    None
 }
 
 fn handle_paste_event(app: &mut AppState, raw: &str) {
@@ -1152,7 +1194,7 @@ fn prepare_resumed_app(
         resume.cwd_repo.cloned(),
         agent_label.clone(),
         mcp_label,
-        ui_cfg.keybindings.clone(),
+        ui_cfg.keymap.clone(),
         ui_cfg.theme.clone(),
         ui_cfg.status_bar.clone(),
     );

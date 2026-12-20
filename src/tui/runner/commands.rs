@@ -1,0 +1,1038 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Unified executor for compiled internal `%`-command sequences in the TUI.
+
+use crate::config::MessageFormat;
+use crate::rc::commands::{CommandCall, CommandId, CommandSeq};
+use crate::sanitize::sanitize_single_line;
+use crate::sessions::{SessionLogger, parse_tag_list};
+use crate::tui::app::{
+    ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorState, parse_permissions_command,
+};
+use crate::tui::index::{AppView, IndexMode};
+use crate::tui::markdown::extract_last_code_block;
+use crate::tui::runner::PendingChatAction;
+use crate::tui::runner::RunnerEnv;
+use crate::tui::runner::actions::{
+    MAX_PENDING_ATTACHMENTS, build_attachment_from_path, fork_session_and_attach,
+    open_existing_session, start_new_chat_session,
+};
+use crate::tui::runner::events::{flush_unlogged_items, load_older_window, resolve_target_repo_for_new};
+use crate::tui::runner::keys_chat::{
+    apply_permissions_command, copy_text_and_notify, forward_prompt_to_agent,
+    guard_external_action, perform_rollback_checkpoint, submit_chat_input, switch_to_index,
+};
+use crate::tui::runner::runtime::{RuntimeManager, RuntimeState};
+use crate::tui::runner::terminal::TerminalExternalAction;
+use crate::util::truncate_chars;
+
+/// Execute a sequence of compiled `%`-commands in order.
+/// Stops early if the application quits or an external terminal action is requested.
+pub(crate) async fn execute_command_seq(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    seq: &CommandSeq,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) -> Option<TerminalExternalAction> {
+    for call in &seq.0 {
+        let ext = execute_command_call(app, runtime_mgr, call, logger, env).await;
+        if ext.is_some() || app.should_quit {
+            return ext;
+        }
+    }
+    None
+}
+
+async fn execute_command_call(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    call: &CommandCall,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) -> Option<TerminalExternalAction> {
+    let (store, sess_cfg, mem_cfg) = (env.store, env.sess_cfg, env.mem_cfg);
+    match call.id {
+        // Global / pickers
+        CommandId::Quit => {
+            app.should_quit = true;
+        }
+        CommandId::QuitOrCancel => {
+            if app.view == AppView::Chat && app.is_generating {
+                crate::tui::runner::cancel_active_turn(
+                    app,
+                    runtime_mgr,
+                    logger,
+                    "Generation cancelled.".to_string(),
+                );
+            } else {
+                app.should_quit = true;
+            }
+        }
+        CommandId::Cancel => {
+            if app.view == AppView::Chat && app.chat_focus == ChatFocus::Transcript {
+                app.exit_transcript_focus();
+            } else if app.view == AppView::Chat && app.is_generating {
+                if let Some(client) = runtime_mgr.ready_client()
+                    && !app.session_id.is_empty()
+                {
+                    let _ = client.cancel(app.session_id.clone());
+                    app.items
+                        .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+                }
+            } else if app.view == AppView::Chat {
+                switch_to_index(app, store, logger, IndexMode::Sessions);
+            }
+        }
+        CommandId::Help => {
+            app.help_scroll.offset = 0;
+            app.modal = Some(ActiveModal::Help);
+        }
+        CommandId::Sessions => {
+            if app.view == AppView::Index {
+                app.index.set_mode(IndexMode::Sessions);
+            } else {
+                switch_to_index(app, store, logger, IndexMode::Sessions);
+            }
+        }
+        CommandId::Memories => {
+            if app.view == AppView::Index {
+                app.index.set_mode(IndexMode::Memories);
+            } else {
+                switch_to_index(app, store, logger, IndexMode::Memories);
+            }
+        }
+        CommandId::ToggleIndexMode => {
+            if app.view == AppView::Index {
+                app.index.toggle_mode();
+            }
+        }
+        CommandId::ReturnToChat => {
+            if app.view == AppView::Index && (!app.session_id.is_empty() || !app.items.is_empty()) {
+                app.view = AppView::Chat;
+            }
+        }
+        CommandId::Agent => app.open_agent_picker(),
+        CommandId::Model => app.open_model_picker(),
+        CommandId::Mode => app.open_mode_picker(),
+        CommandId::Sandbox => app.open_sandbox_picker(),
+        CommandId::Refs => app.open_refs_picker(),
+        CommandId::Config => app.open_config_picker(),
+        CommandId::Folder => app.open_folder_picker(),
+        CommandId::Login => open_auth_dialog(app, runtime_mgr),
+
+        // Chat / session
+        CommandId::Submit => {
+            return submit_chat_input(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::Newline => {
+            app.insert_char('\n');
+        }
+        CommandId::ExternalEditor => {
+            return guard_external_action(app, TerminalExternalAction::EditChatInput);
+        }
+        CommandId::FocusTranscript => {
+            if !app.enter_transcript_focus() {
+                app.items.push(ChatItem::SystemNotice(
+                    "No messages in transcript to select.".to_string(),
+                ));
+            }
+        }
+        CommandId::ScrollUp => {
+            let step = parse_step_arg(&call.args, 10);
+            app.scroll_up(step);
+            if app.scroll_offset == 0 && app.chat_focus == ChatFocus::Input {
+                load_older_window(app, store);
+            }
+        }
+        CommandId::ScrollDown => {
+            let step = parse_step_arg(&call.args, 10);
+            app.scroll_down(step);
+        }
+        CommandId::HistoryPrev => {
+            if !app.move_input_up() {
+                app.history_up();
+            }
+        }
+        CommandId::HistoryNext => {
+            if !app.move_input_down() {
+                app.history_down();
+            }
+        }
+        CommandId::Clear => {
+            flush_unlogged_items(app, logger);
+            app.items.clear();
+            app.transcript_cache.invalidate_all();
+            app.exit_transcript_focus();
+            app.selected_message_key = None;
+            app.selection_pinned = true;
+            app.scroll_offset = 0;
+            app.auto_scroll = true;
+            app.window_start_seq = None;
+            app.pending_attachments.clear();
+            app.items
+                .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
+            app.flushed_item_count = app.items.len();
+        }
+        CommandId::Copy => {
+            handle_copy_command(app, runtime_mgr, &call.args).await;
+        }
+        CommandId::Fork => {
+            handle_fork_current(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::Title => {
+            handle_title_command(app, runtime_mgr, logger, store, &call.args).await;
+        }
+        CommandId::Tag => {
+            handle_tag_command(app, logger, store, &call.args);
+        }
+        CommandId::Repo => {
+            handle_repo_command(app);
+        }
+        CommandId::Diff => {
+            return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+        }
+        CommandId::Shell => {
+            return handle_shell_command(app);
+        }
+        CommandId::Brief => {
+            return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
+        }
+        CommandId::Rollback => {
+            let force = match call.args.as_slice() {
+                [] => false,
+                [flag] if flag.eq_ignore_ascii_case("force") || flag == "--force" => true,
+                _ => {
+                    app.items.push(ChatItem::SystemNotice(
+                        "Usage: /rollback [force]".to_string(),
+                    ));
+                    return None;
+                }
+            };
+            perform_rollback_checkpoint(app, runtime_mgr, force).await;
+        }
+        CommandId::Permissions => match parse_permissions_command(&call.args) {
+            Ok(cmd) => {
+                let policy_opt = runtime_mgr.active_mcp_policy();
+                apply_permissions_command(
+                    app,
+                    &runtime_mgr.sandbox_allow_commands,
+                    policy_opt.as_ref(),
+                    cmd,
+                );
+            }
+            Err(usage) => {
+                app.items.push(ChatItem::SystemNotice(usage.to_string()));
+            }
+        },
+        CommandId::Attach => {
+            handle_attach_command(app, runtime_mgr, &call.args);
+        }
+        CommandId::Thoughts => {
+            app.show_thoughts = !app.show_thoughts;
+            if app.chat_focus == ChatFocus::Transcript {
+                app.sync_selection_after_visibility_change();
+            } else {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Reasoning/thoughts visibility: {}",
+                    if app.show_thoughts { "shown" } else { "hidden" }
+                )));
+            }
+        }
+        CommandId::MessageFormat => {
+            if call.args.is_empty() {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Message format: {} (usage: `/message_format markdown` or `/message_format raw`)",
+                    app.message_format.as_str()
+                )));
+            } else {
+                match MessageFormat::parse(&call.args.join(" ")) {
+                    Ok(fmt) => {
+                        app.message_format = fmt;
+                        app.items.push(ChatItem::SystemNotice(format!(
+                            "Message format set to '{}'.",
+                            fmt.as_str()
+                        )));
+                    }
+                    Err(e) => {
+                        app.items.push(ChatItem::SystemNotice(e.to_string()));
+                    }
+                }
+            }
+        }
+        CommandId::Send => {
+            if call.args.is_empty() {
+                app.items.push(ChatItem::SystemNotice(
+                    "Usage: %send <prompt text>".to_string(),
+                ));
+            } else {
+                let text = call.args.join(" ");
+                forward_prompt_to_agent(app, runtime_mgr, logger, env, text).await;
+            }
+        }
+
+        // Transcript selection mode
+        CommandId::ExitTranscript => app.exit_transcript_focus(),
+        CommandId::SelectPrev => app.select_prev_message(),
+        CommandId::SelectNext => app.select_next_message(),
+        CommandId::SelectFirst => app.select_first_message(),
+        CommandId::SelectLast => app.select_last_message(),
+        CommandId::OpenItem => {
+            let _ = app.open_selected_item_viewer();
+        }
+        CommandId::SearchTranscript => app.open_transcript_search(),
+        CommandId::SearchNext => jump_search(app, true),
+        CommandId::SearchPrev => jump_search(app, false),
+        CommandId::CopySelected => {
+            if let Some(text) = app
+                .selected_message_index()
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+            {
+                copy_text_and_notify(
+                    app,
+                    text,
+                    "selected message",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to copy.".to_string(),
+                ));
+            }
+        }
+        CommandId::PipeSelected => {
+            let has_text = app
+                .selected_message_index()
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+                .is_some();
+            if has_text {
+                app.open_pipe_prompt();
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to pipe.".to_string(),
+                ));
+            }
+        }
+        CommandId::ForkSelected => {
+            handle_fork_selected(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::ToggleExcludeSelected => {
+            handle_toggle_exclude_selected(app, logger, store);
+        }
+        CommandId::DeleteSelected => {
+            handle_delete_selected(app, logger, store);
+        }
+
+        // Index & Memories
+        CommandId::IndexUp => app.index.move_up(),
+        CommandId::IndexDown => app.index.move_down(),
+        CommandId::IndexPageUp => app.index.page_up(parse_step_arg(&call.args, 15)),
+        CommandId::IndexPageDown => app.index.page_down(parse_step_arg(&call.args, 15)),
+        CommandId::IndexTop => app.index.jump_top(),
+        CommandId::IndexBottom => app.index.jump_bottom(),
+        CommandId::IndexOpen => {
+            handle_index_open(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::IndexNew => {
+            handle_index_new(app, runtime_mgr, logger, env, mem_cfg).await;
+        }
+        CommandId::IndexEdit => {
+            handle_index_edit(app, store, mem_cfg);
+        }
+        CommandId::IndexFork => {
+            handle_index_fork(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::IndexTag => {
+            let _ = app.index.begin_tag_edit();
+        }
+        CommandId::IndexLimit => {
+            app.index.limit_draft = app.index.limit_query.clone();
+            app.index.limit_editing = true;
+        }
+        CommandId::IndexSort => {
+            if let Err(e) = app.index.cycle_sort(store) {
+                app.index.status_flash = Some(format!("Sort failed: {e}"));
+            }
+        }
+        CommandId::MarkDelete => app.index.toggle_mark_delete(),
+        CommandId::UnmarkDelete => app.index.unmark_delete(),
+        CommandId::Expunge => {
+            handle_expunge(app, runtime_mgr, logger, store, sess_cfg).await;
+        }
+    }
+    None
+}
+
+fn parse_step_arg(args: &[String], default: usize) -> usize {
+    args.first()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(default)
+}
+
+fn jump_search(app: &mut AppState, forward: bool) {
+    if !app.transcript_search_query.is_empty() && !app.jump_transcript_search(forward) {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "No matches for '{}'.",
+            app.transcript_search_query
+        )));
+    }
+}
+
+fn open_auth_dialog(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
+    let has_terminal_login = runtime_mgr.has_terminal_login();
+    if let RuntimeState::Ready(rt) = &runtime_mgr.state {
+        if !rt.init.auth_methods.is_empty() || has_terminal_login {
+            let methods = rt.init.auth_methods.clone();
+            if app.session_id.is_empty() && runtime_mgr.pending_action.is_none() {
+                runtime_mgr.pending_action = Some(PendingChatAction::NewSession {
+                    parent_session_id: None,
+                    replay_context: None,
+                    title: String::new(),
+                });
+            }
+            app.open_auth_dialog(&methods, has_terminal_login, None);
+        } else {
+            app.items.push(ChatItem::SystemNotice(
+                "Active ACP agent does not advertise any authentication methods.".to_string(),
+            ));
+        }
+    } else {
+        app.items.push(ChatItem::SystemNotice(
+            "ACP agent is not connected.".to_string(),
+        ));
+    }
+}
+
+async fn handle_copy_command(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    args: &[String],
+) {
+    let code_only = match args {
+        [] => false,
+        [arg] if arg.eq_ignore_ascii_case("code") => true,
+        _ => {
+            app.items
+                .push(ChatItem::SystemNotice("Usage: /copy or /copy code".to_string()));
+            return;
+        }
+    };
+    let last_reply = app.items.iter().rev().find_map(|item| match item {
+        ChatItem::AssistantMessage { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    match last_reply {
+        None => {
+            app.items.push(ChatItem::SystemNotice(
+                "No assistant reply to copy.".to_string(),
+            ));
+        }
+        Some(text) if code_only => match extract_last_code_block(text) {
+            Some(code) => {
+                copy_text_and_notify(
+                    app,
+                    code,
+                    "last code block",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+            }
+            None => {
+                app.items.push(ChatItem::SystemNotice(
+                    "No code block found in the last assistant message.".to_string(),
+                ));
+            }
+        },
+        Some(text) => {
+            copy_text_and_notify(
+                app,
+                text.to_string(),
+                "last assistant message",
+                runtime_mgr.clipboard_command.clone(),
+            )
+            .await;
+        }
+    }
+}
+
+async fn handle_fork_current(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    flush_unlogged_items(app, logger);
+    if !logger.as_ref().is_some_and(|l| l.is_persisted()) {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork: send at least one message first.".to_string(),
+        ));
+        return;
+    }
+    let Some(cur_id) = app.devacp_session_id.clone() else {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork: no active saved session.".to_string(),
+        ));
+        return;
+    };
+    if let Err(msg) = fork_session_and_attach(&cur_id, None, app, runtime_mgr, logger, env).await {
+        app.items.push(ChatItem::SystemNotice(msg));
+    }
+}
+
+async fn handle_title_command(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    store: &crate::sessions::SessionStore,
+    args: &[String],
+) {
+    if args.is_empty() {
+        let msg = match &app.session_title {
+            Some(t) if !t.is_empty() => format!("Session title: {t}"),
+            _ => "Usage: /title <new session title>".to_string(),
+        };
+        app.items.push(ChatItem::SystemNotice(msg));
+        return;
+    }
+    let title = args.join(" ");
+    let clean = truncate_chars(&sanitize_single_line(&title), 200);
+    app.session_title = Some(clean.clone());
+    if let Some(log) = logger.as_mut() {
+        let _ = log.update_title(&clean);
+        if log.is_persisted() {
+            let _ = app.index.refresh(store);
+        }
+    }
+    if !app.session_id.is_empty()
+        && let RuntimeState::Ready(rt) = &runtime_mgr.state
+        && rt.init.supports_session_title()
+    {
+        match rt
+            .client
+            .session_set_title(app.session_id.clone(), clean.clone())
+            .await
+        {
+            Ok(()) => {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Session title updated to '{clean}'."
+                )));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "ACP session/set_title failed for '{}': {}",
+                    app.session_id,
+                    e
+                );
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Session title updated locally to '{clean}' (agent sync failed: {}).",
+                    sanitize_single_line(&e.to_string())
+                )));
+            }
+        }
+    } else {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Session title updated to '{clean}'."
+        )));
+    }
+    app.flushed_item_count = app.items.len();
+}
+
+fn handle_tag_command(
+    app: &mut AppState,
+    logger: &mut Option<SessionLogger>,
+    store: &crate::sessions::SessionStore,
+    args: &[String],
+) {
+    let Some(log) = logger.as_mut() else {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot manage tags: session logging is disabled.".to_string(),
+        ));
+        return;
+    };
+    let joined = args.join(" ");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        match log.get_tags() {
+            Ok(tags) if tags.is_empty() => {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session has no tags (use `/tag +bug -wip` or `/tag auth,api`).".to_string(),
+                ));
+            }
+            Ok(tags) => {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Session tags: [{}]",
+                    tags.join(", ")
+                )));
+            }
+            Err(e) => {
+                app.items
+                    .push(ChatItem::SystemNotice(format!("Failed to read tags: {e}")));
+            }
+        }
+        app.flushed_item_count = app.items.len();
+        return;
+    }
+
+    let res = if trimmed
+        .split_whitespace()
+        .any(|t| t.starts_with('+') || t.starts_with('-'))
+    {
+        let mut add = Vec::new();
+        let mut remove = Vec::new();
+        for tok in trimmed.split_whitespace() {
+            if let Some(rest) = tok.strip_prefix('-') {
+                remove.push(rest.to_string());
+            } else if let Some(rest) = tok.strip_prefix('+') {
+                add.push(rest.to_string());
+            } else {
+                add.push(tok.to_string());
+            }
+        }
+        log.modify_tags(&add, &remove)
+    } else {
+        parse_tag_list(trimmed).and_then(|tags| log.modify_tags(&tags, &[]))
+    };
+    match res {
+        Ok(updated) => {
+            if log.is_persisted() {
+                let _ = app.index.refresh(store);
+            }
+            app.items.push(ChatItem::SystemNotice(if updated.is_empty() {
+                "Session tags cleared.".to_string()
+            } else {
+                format!("Session tags: [{}]", updated.join(", "))
+            }));
+        }
+        Err(e) => {
+            app.items
+                .push(ChatItem::SystemNotice(format!("Failed to update tags: {e}")));
+        }
+    }
+    app.flushed_item_count = app.items.len();
+}
+
+fn handle_repo_command(app: &mut AppState) {
+    app.repo.refresh_git_meta();
+    let info = if app.repo.is_git {
+        let dirty = app
+            .repo
+            .run_git(&["status", "--short"])
+            .unwrap_or_default();
+        let count = dirty.lines().filter(|l| !l.is_empty()).count();
+        format!(
+            "Repo: {} | branch: {} | HEAD: {} | dirty files: {}",
+            app.repo.root.display(),
+            app.repo.branch.as_deref().unwrap_or("?"),
+            app.repo.head_short.as_deref().unwrap_or("?"),
+            count
+        )
+    } else {
+        format!("Directory: {} (not a git repo)", app.repo.root.display())
+    };
+    app.items.push(ChatItem::SystemNotice(info));
+}
+
+fn handle_shell_command(app: &mut AppState) -> Option<TerminalExternalAction> {
+    match app.sandbox_name.as_deref() {
+        None => {
+            app.items.push(ChatItem::SystemNotice(
+                "No sandbox is configured for this session (select one via /sandbox)."
+                    .to_string(),
+            ));
+            None
+        }
+        Some(name) => match crate::sandbox::inspect::load_live_runtime_info(name) {
+            Ok(Some(info)) => {
+                guard_external_action(app, TerminalExternalAction::OpenSandboxShell(info.endpoint))
+            }
+            Ok(None) => {
+                let dir_hint = crate::sandbox::inspect::sandbox_state_dir(name)
+                    .ok()
+                    .filter(|d| d.is_dir())
+                    .map(|d| format!(" Logs: {}", d.display()))
+                    .unwrap_or_default();
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Sandbox '{name}' has no live VM/container runtime right now.{dir_hint}"
+                )));
+                None
+            }
+            Err(e) => {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Cannot inspect sandbox '{name}': {e}"
+                )));
+                None
+            }
+        },
+    }
+}
+
+fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args: &[String]) {
+    if args.is_empty() {
+        if app.pending_attachments.is_empty() {
+            app.items.push(ChatItem::SystemNotice(
+                "No staged attachments. Usage: /attach <path> or /attach clear".to_string(),
+            ));
+        } else {
+            let list = app
+                .pending_attachments
+                .iter()
+                .enumerate()
+                .map(|(i, a)| format!("  [{}] {}", i + 1, a.label))
+                .collect::<Vec<_>>()
+                .join("\n");
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Staged attachments for next prompt:\n{list}"
+            )));
+        }
+        return;
+    }
+    let path = args.join(" ");
+    if path.eq_ignore_ascii_case("clear") {
+        let count = app.pending_attachments.len();
+        app.pending_attachments.clear();
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Cleared {count} staged attachment(s)."
+        )));
+        return;
+    }
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.pending_attachments.len() >= MAX_PENDING_ATTACHMENTS {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Attachment limit reached (max {MAX_PENDING_ATTACHMENTS}); send prompt or `/attach clear`."
+        )));
+        return;
+    }
+    let RuntimeState::Ready(rt) = &runtime_mgr.state else {
+        app.items.push(ChatItem::SystemNotice(
+            "ACP agent is not connected yet; cannot inspect prompt capabilities for /attach."
+                .to_string(),
+        ));
+        return;
+    };
+    match build_attachment_from_path(
+        &app.repo,
+        &path,
+        &rt.init.agent_capabilities.prompt,
+        rt.runtime_kind,
+    ) {
+        Ok(att) => {
+            let label = att.label.clone();
+            app.pending_attachments.push(att);
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Staged attachment: {label} ({} staged)",
+                app.pending_attachments.len()
+            )));
+        }
+        Err(e) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Cannot attach '{}': {}",
+                sanitize_single_line(&path),
+                sanitize_single_line(&e.to_string())
+            )));
+        }
+    }
+}
+
+fn handle_toggle_exclude_selected(
+    app: &mut AppState,
+    logger: &mut Option<SessionLogger>,
+    store: &crate::sessions::SessionStore,
+) {
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before excluding messages.".to_string(),
+        ));
+        return;
+    }
+    flush_unlogged_items(app, logger);
+    let Some(idx) = app.selected_message_index() else {
+        return;
+    };
+    let Some(item) = app.items.get_mut(idx) else {
+        return;
+    };
+    if matches!(
+        item,
+        ChatItem::ThoughtBlock { .. } | ChatItem::ToolCallBlock { .. }
+    ) {
+        app.items.push(ChatItem::SystemNotice(
+            "Thinking and tool call blocks are already omitted from agent context; press 'd' to delete."
+                .to_string(),
+        ));
+        return;
+    }
+    let new_excluded = !item.is_excluded();
+    if let (Some(sid), Some(seq)) = (&app.devacp_session_id, item.event_seq())
+        && logger.as_ref().is_some_and(|l| l.is_persisted())
+        && let Err(e) = store.set_event_excluded(sid, seq, new_excluded)
+    {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Failed to update message flag: {e}"
+        )));
+        return;
+    }
+    item.set_excluded(new_excluded);
+    app.transcript_cache.invalidate_item(idx);
+    app.needs_acp_rebuild = true;
+}
+
+fn handle_delete_selected(
+    app: &mut AppState,
+    logger: &mut Option<SessionLogger>,
+    store: &crate::sessions::SessionStore,
+) {
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before deleting messages.".to_string(),
+        ));
+        return;
+    }
+    flush_unlogged_items(app, logger);
+    let Some(idx) = app.selected_message_index() else {
+        return;
+    };
+    let deleted_key = app.selection_key_at(idx);
+    let seq = app.items.get(idx).and_then(ChatItem::event_seq);
+    let affects_context = app
+        .items
+        .get(idx)
+        .is_some_and(ChatItem::is_in_replay_context);
+    if let (Some(sid), Some(event_seq)) = (&app.devacp_session_id, seq)
+        && logger.as_ref().is_some_and(|l| l.is_persisted())
+        && let Err(e) = store.delete_event(sid, event_seq)
+    {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Failed to delete message: {e}"
+        )));
+        return;
+    }
+    if idx < app.items.len() {
+        app.items.remove(idx);
+        app.transcript_cache.remove_item(idx);
+        if idx < app.items.len() {
+            app.transcript_cache.invalidate_item(idx);
+        }
+        if idx < app.flushed_item_count {
+            app.flushed_item_count -= 1;
+        }
+    }
+    if affects_context {
+        app.needs_acp_rebuild = true;
+    }
+    let _ = app.index.refresh(store);
+    if app.selected_message_key == deleted_key {
+        let remaining = app.selectable_message_keys();
+        if remaining.is_empty() {
+            app.selected_message_key = None;
+            app.exit_transcript_focus();
+        } else {
+            app.selected_message_key = Some(remaining[0]);
+            app.selection_pinned = true;
+        }
+    }
+}
+
+async fn handle_fork_selected(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before forking.".to_string(),
+        ));
+        return;
+    }
+    flush_unlogged_items(app, logger);
+    let Some(idx) = app.selected_message_index() else {
+        return;
+    };
+    let Some(seq) = app.items.get(idx).and_then(ChatItem::event_seq) else {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork: selected message is not persisted yet.".to_string(),
+        ));
+        return;
+    };
+    if !logger.as_ref().is_some_and(|l| l.is_persisted()) {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork: session is not persisted yet.".to_string(),
+        ));
+        return;
+    }
+    let Some(cur_id) = app.devacp_session_id.clone() else {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork: no active saved session.".to_string(),
+        ));
+        return;
+    };
+    if let Err(msg) =
+        fork_session_and_attach(&cur_id, Some(seq), app, runtime_mgr, logger, env).await
+    {
+        app.items.push(ChatItem::SystemNotice(msg));
+    }
+}
+
+async fn handle_index_open(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    let store = env.store;
+    match app.index.mode {
+        IndexMode::Sessions => {
+            let Some(summary) = app.index.selected_session().cloned() else {
+                return;
+            };
+            open_existing_session(&summary.id, app, runtime_mgr, logger, env).await;
+        }
+        IndexMode::Memories => {
+            let Some(mem) = app.index.selected_memory().cloned() else {
+                return;
+            };
+            match store.get_memory_by_id(mem.id) {
+                Ok(Some(entry)) => {
+                    app.modal = Some(ActiveModal::MemoryViewer { entry, scroll: 0 });
+                }
+                Ok(None) => {
+                    app.index.status_flash = Some("Memory note no longer exists.".into());
+                    let _ = app.index.refresh(store);
+                }
+                Err(e) => {
+                    app.index.status_flash = Some(format!("Failed to load memory: {e}"));
+                }
+            }
+        }
+    }
+}
+
+async fn handle_index_new(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+    mem_cfg: &crate::config::MemoryConfig,
+) {
+    let Some(repo_ctx) = resolve_target_repo_for_new(app) else {
+        app.index.status_flash = Some("No existing repository directory selected.".to_string());
+        return;
+    };
+    match app.index.mode {
+        IndexMode::Sessions => {
+            start_new_chat_session(repo_ctx, app, runtime_mgr, logger, env).await;
+        }
+        IndexMode::Memories => {
+            if !mem_cfg.enabled {
+                app.index.status_flash =
+                    Some("Memory storage is disabled in config.".to_string());
+                return;
+            }
+            app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::new_blank(
+                repo_ctx.root.clone(),
+                repo_ctx.repo_name(),
+            )));
+        }
+    }
+}
+
+fn handle_index_edit(
+    app: &mut AppState,
+    store: &crate::sessions::SessionStore,
+    mem_cfg: &crate::config::MemoryConfig,
+) {
+    if app.index.mode != IndexMode::Memories {
+        return;
+    }
+    if !mem_cfg.enabled {
+        app.index.status_flash = Some("Memory storage is disabled in config.".to_string());
+        return;
+    }
+    let Some(mem) = app.index.selected_memory().cloned() else {
+        app.index.status_flash = Some("No memory note selected to edit.".to_string());
+        return;
+    };
+    match store.get_memory_by_id(mem.id) {
+        Ok(Some(entry)) => {
+            app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::from_entry(
+                &entry,
+            )));
+        }
+        Ok(None) => {
+            app.index.status_flash = Some("Memory note no longer exists.".into());
+            let _ = app.index.refresh(store);
+        }
+        Err(e) => {
+            app.index.status_flash = Some(format!("Failed to load memory: {e}"));
+        }
+    }
+}
+
+async fn handle_index_fork(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    let Some(summary) = app.index.selected_session().cloned() else {
+        app.index.status_flash = Some("No session selected to fork.".to_string());
+        return;
+    };
+    if let Err(msg) =
+        fork_session_and_attach(&summary.id, None, app, runtime_mgr, logger, env).await
+    {
+        app.index.status_flash = Some(msg);
+    }
+}
+
+async fn handle_expunge(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    store: &crate::sessions::SessionStore,
+    sess_cfg: &crate::config::SessionsConfig,
+) {
+    match app.index.expunge_marked(store) {
+        Ok(deleted_ids) => {
+            if let Some(cur) = &app.devacp_session_id
+                && deleted_ids.iter().any(|d| d == cur)
+            {
+                runtime_mgr
+                    .close_active_session_and_shutdown(
+                        app,
+                        logger,
+                        sess_cfg.delete_agent_session_on_exit,
+                    )
+                    .await;
+                app.devacp_session_id = None;
+                app.items.clear();
+                app.transcript_cache.invalidate_all();
+                app.window_start_seq = None;
+            }
+        }
+        Err(e) => {
+            app.index.status_flash = Some(format!("Expunge failed: {e}"));
+        }
+    }
+}

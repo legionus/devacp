@@ -3,6 +3,8 @@
 //! Chat view layout: virtualized transcript, divider, prompt input,
 //! autocomplete popups, and chat status bar.
 
+use crate::keybindings::BindContext;
+use crate::rc::commands::CommandId;
 use super::*;
 
 const MAX_INPUT_HEIGHT: usize = 7;
@@ -81,7 +83,11 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         Some(match app.chat_focus {
             ChatFocus::Transcript => " ↓ New output (G) ".to_string(),
             ChatFocus::Input => {
-                format!(" ↓ New output ({}) ", app.keybindings.scroll_down.display_joined())
+                format!(
+                    " ↓ New output ({}) ",
+                    app.keymap
+                        .display_keys_for(BindContext::Chat, CommandId::ScrollDown)
+                )
             }
         })
     } else if app.chat_focus == ChatFocus::Transcript && !app.transcript_search_query.trim().is_empty() {
@@ -113,7 +119,9 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         )
     } else if app.is_generating {
         let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
-        let cancel = app.keybindings.cancel.display_joined();
+        let cancel = app
+            .keymap
+            .display_keys_for(BindContext::Chat, CommandId::Cancel);
         let text = match app.turn_started_at {
             Some(started) => format!(
                 " {spinner} Working… {}  ({cancel}: cancel)",
@@ -1713,11 +1721,12 @@ fn render_input(
 fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
     let cancel_label = app
-        .keybindings
-        .cancel
-        .primary_label()
+        .keymap
+        .primary_key_for(BindContext::Chat, CommandId::Cancel)
         .unwrap_or_else(|| "Esc".to_string());
-    let help_label = app.keybindings.help.primary_label();
+    let help_label = app
+        .keymap
+        .primary_key_for(BindContext::Chat, CommandId::Help);
     let repo_name = sanitize_single_line(&app.repo.repo_name());
     let git_branch = app.repo.branch.as_deref().map(sanitize_single_line);
     let session_title = app.session_title.as_deref().map(sanitize_single_line);

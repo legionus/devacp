@@ -3,9 +3,12 @@
 use crate::sandbox::{
     SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
 };
-use crate::keybindings::KeyBindings;
+use crate::keybindings::KeyMap;
 use crate::loop_guard::LoopGuardConfig;
 use crate::mcp::gate::validate_sandbox_allow_commands;
+use crate::rc::commands::SlashCommandTable;
+use crate::rc::parser::{eval_rc_file, eval_rc_str};
+use crate::rc::DEFAULT_RC;
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
 use crate::status_bar::StatusBarConfig;
@@ -620,70 +623,41 @@ impl<'de> Deserialize<'de> for ClipboardCommand {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AppConfig {
-    #[serde(default = "default_agent_name")]
     pub default_agent: String,
-    #[serde(default)]
     pub message_format: MessageFormat,
     /// Maximum inline diff/content lines rendered for `repo_edit`,
     /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
-    #[serde(default = "default_edit_preview_lines")]
     pub edit_preview_lines: usize,
     /// Maximum inline match lines rendered for `repo_search` (`0` = show all matches).
-    #[serde(default = "default_search_preview_lines")]
     pub search_preview_lines: usize,
-    #[serde(default)]
     pub clipboard_command: Option<ClipboardCommand>,
-    #[serde(default)]
+    pub show_thoughts: bool,
     pub mcp: McpConfig,
-    #[serde(default)]
     pub loop_guard: LoopGuardConfig,
-    #[serde(default)]
-    pub keybindings: KeyBindings,
-    #[serde(default)]
+    pub keymap: KeyMap,
+    pub slash_commands: SlashCommandTable,
     pub theme: Theme,
-    /// Optional path to a separate `theme.toml` file. Relative paths are
-    /// resolved against the directory of the config file that declares it.
-    #[serde(default)]
-    pub theme_file: Option<PathBuf>,
-    #[serde(default)]
     pub status_bar: StatusBarConfig,
-    #[serde(default)]
     pub sessions: SessionsConfig,
-    #[serde(default)]
     pub memory: MemoryConfig,
     /// Agent presets discovered from agents directories (not part of the main config).
-    #[serde(skip)]
     pub agents: HashMap<String, AgentPreset>,
-    #[serde(default)]
     pub default_sandbox: Option<String>,
     /// Program (absolute path or name) of the shell started by `/shell` in the
     /// TUI and `devacp sandbox shell`. When unset, the guest's `$SHELL`
     /// (falling back to `/bin/sh`) is used.
-    #[serde(default)]
     pub interactive_shell: Option<String>,
-    #[serde(default)]
     pub sandbox_allow_commands: Vec<Vec<String>>,
     /// Sandbox presets discovered from sandboxes directories (not part of the main config).
-    #[serde(skip)]
     pub sandboxes: BTreeMap<String, SandboxConfig>,
-    #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
-    #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
 }
 
 pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
 pub const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
-
-fn default_edit_preview_lines() -> usize {
-    DEFAULT_EDIT_PREVIEW_LINES
-}
-
-fn default_search_preview_lines() -> usize {
-    DEFAULT_SEARCH_PREVIEW_LINES
-}
 
 fn default_agent_name() -> String {
     "agy".to_string()
@@ -730,17 +704,28 @@ pub fn discover_project_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, Pro
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let mut cfg = Self::empty_defaults();
+        let mut stack = Vec::new();
+        eval_rc_str(&mut cfg, DEFAULT_RC, "<default.rc>", None, &mut stack)
+            .expect("built-in default.rc must be valid");
+        cfg
+    }
+}
+
+impl AppConfig {
+    fn empty_defaults() -> Self {
         Self {
             default_agent: default_agent_name(),
             message_format: MessageFormat::default(),
             edit_preview_lines: DEFAULT_EDIT_PREVIEW_LINES,
             search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
             clipboard_command: None,
+            show_thoughts: true,
             mcp: McpConfig::default(),
             loop_guard: LoopGuardConfig::default(),
-            keybindings: KeyBindings::default(),
+            keymap: KeyMap::default(),
+            slash_commands: SlashCommandTable::default(),
             theme: Theme::default(),
-            theme_file: None,
             status_bar: StatusBarConfig::default(),
             sessions: SessionsConfig::default(),
             memory: MemoryConfig::default(),
@@ -753,12 +738,10 @@ impl Default for AppConfig {
             projects: BTreeMap::new(),
         }
     }
-}
 
-impl AppConfig {
-    /// Load configuration from an explicit path, or from the user XDG config
+    /// Load configuration from an explicit path, or from the user XDG `devacprc`
     /// file (falling back to built-in defaults if absent). Repo-local config
-    /// files are never loaded.
+    /// files and legacy `config.toml` are never loaded.
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::from_file(path);
@@ -816,76 +799,38 @@ impl AppConfig {
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
-        let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-        let mut parsed: AppConfig = toml::from_str(&raw)
-            .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
-        let base_dir = path.parent();
-        resolve_config_paths(&mut parsed, base_dir);
-        let display_path = path.display().to_string();
-        parsed
-            .keybindings
-            .validate()
-            .with_context(|| format!("Invalid keybindings in config: {display_path}"))?;
-        parsed
-            .loop_guard
-            .validate()
-            .with_context(|| format!("Invalid loop_guard config: {display_path}"))?;
-
-        for name in parsed.refs.keys() {
-            validate_ref_name(name)?;
-        }
-        if let Some(shell) = parsed.interactive_shell.as_deref() {
-            parse_command_words(shell, "interactive_shell")?;
-        }
-        validate_sandbox_allow_commands(&parsed.sandbox_allow_commands, "sandbox_allow_commands")?;
-        Self::apply_theme_file(&mut parsed, base_dir)?;
+        let mut parsed = Self::default();
+        let mut stack = Vec::new();
+        eval_rc_file(&mut parsed, path, &mut stack)?;
+        parsed.validate(&path.display().to_string())?;
         Ok(parsed)
     }
 
-    /// Resolve and apply the theme file: explicit `theme_file` first, then
-    /// auto-discovery next to the config file or in the XDG config directory.
-    fn apply_theme_file(parsed: &mut AppConfig, base_dir: Option<&Path>) -> Result<()> {
-        if let Some(theme_file) = parsed.theme_file.as_ref() {
-            let resolved = resolve_relative_path(theme_file, base_dir);
-            let raw = std::fs::read_to_string(&resolved).with_context(|| {
-                format!("Failed to read theme file: {}", resolved.display())
-            })?;
-            let theme: Theme = toml::from_str(&raw)
-                .with_context(|| format!("Failed to parse theme file: {}", resolved.display()))?;
-            parsed.theme = theme;
-            return Ok(());
-        }
+    #[cfg(test)]
+    pub fn from_rc_str(raw: &str, base_dir: Option<&Path>) -> Result<Self> {
+        let mut parsed = Self::default();
+        let mut stack = Vec::new();
+        eval_rc_str(&mut parsed, raw, "<test>", base_dir, &mut stack)?;
+        parsed.validate("<test>")?;
+        Ok(parsed)
+    }
 
-        // Auto-discovery: theme.toml next to config file, then XDG.
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(dir) = base_dir {
-            candidates.push(dir.join("theme.toml"));
+    fn validate(&self, display_path: &str) -> Result<()> {
+        self.loop_guard
+            .validate()
+            .with_context(|| format!("Invalid loop_guard config: {display_path}"))?;
+        for name in self.refs.keys() {
+            validate_ref_name(name)?;
         }
-        if let Some(xdg) = Self::xdg_theme_path() {
-            candidates.push(xdg);
+        if let Some(shell) = self.interactive_shell.as_deref() {
+            parse_command_words(shell, "interactive_shell")?;
         }
-        for candidate in candidates {
-            if !candidate.is_file() {
-                continue;
-            }
-            let raw = std::fs::read_to_string(&candidate)
-                .with_context(|| format!("Failed to read theme file: {}", candidate.display()))?;
-            let theme: Theme = toml::from_str(&raw)
-                .with_context(|| format!("Failed to parse theme file: {}", candidate.display()))?;
-            parsed.theme = theme;
-            return Ok(());
-        }
-
+        validate_sandbox_allow_commands(&self.sandbox_allow_commands, "sandbox_allow_commands")?;
         Ok(())
     }
 
     fn xdg_config_path() -> Option<PathBuf> {
-        xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "config.toml"])
-    }
-
-    fn xdg_theme_path() -> Option<PathBuf> {
-        xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "theme.toml"])
+        xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "devacprc"])
     }
 
     #[cfg(test)]
@@ -1115,22 +1060,6 @@ pub fn resolve_refs_for_repo(
         }
     }
     RefRepoRegistry::build(&merged, cli_refs)
-}
-
-/// Resolve relative paths inside a loaded config against its parent directory.
-fn resolve_config_paths(cfg: &mut AppConfig, base_dir: Option<&Path>) {
-    if let Some(theme_file) = cfg.theme_file.take() {
-        cfg.theme_file = Some(resolve_relative_path(&theme_file, base_dir));
-    }
-    for ref_cfg in cfg.refs.values_mut() {
-        ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
-    }
-    for proj in cfg.projects.values_mut() {
-        proj.path = resolve_relative_path(&proj.path, base_dir);
-        for ref_cfg in proj.refs.values_mut() {
-            ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
-        }
-    }
 }
 
 /// Simple shell-like word splitting supporting single/double quotes and backslash escapes.

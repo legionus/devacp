@@ -66,35 +66,30 @@ fn rejects_invalid_colors_cleanly() {
 }
 
 #[test]
-fn partial_theme_toml_preserves_defaults_and_round_trips() {
-    let theme: Theme = toml::from_str(
-        r##"
-chat_user_gutter = "#112233"
-chat_agent_gutter = "magenta"
-chat_thinking_gutter = 240
-"##,
-    )
-    .unwrap();
+fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
+    let mut theme = Theme::default();
+    theme
+        .set_color("chat_user_gutter", ThemeColor::parse("#112233").unwrap())
+        .unwrap();
+    theme
+        .set_color("chat_agent_gutter", ThemeColor::parse("magenta").unwrap())
+        .unwrap();
+    theme
+        .set_color("chat_thinking_gutter", ThemeColor::parse("240").unwrap())
+        .unwrap();
+
     assert_eq!(
         theme.chat_user_gutter.color(),
         Color::Rgb(0x11, 0x22, 0x33)
     );
     assert_eq!(theme.chat_agent_gutter.color(), Color::Magenta);
     assert_eq!(theme.chat_thinking_gutter.color(), Color::Indexed(240));
-    // Unspecified fields fall back to the built-in Catppuccin Muted defaults.
-    assert_eq!(
-        theme.chat_thinking_text.color(),
-        Color::Rgb(0x93, 0x99, 0xb2)
-    );
     assert_eq!(theme.ui_divider.color(), Color::Rgb(0x45, 0x47, 0x5a));
-    assert_eq!(
-        theme.ui_selected_gutter.color(),
-        Color::Rgb(0xf9, 0xe2, 0xaf)
+    assert!(
+        theme
+            .set_color("nonexistent_key", ThemeColor::parse("red").unwrap())
+            .is_err()
     );
-
-    let serialized = toml::to_string(&theme).unwrap();
-    let round_trip: Theme = toml::from_str(&serialized).unwrap();
-    assert_eq!(theme, round_trip);
 }
 
 #[test]

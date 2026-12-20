@@ -22,6 +22,26 @@ fn splits_quotes_escapes_and_preserves_rc_operators() {
 }
 
 #[test]
+fn tokenizes_rc_operators_and_comments_and_joins_continuations() {
+    let toks = tokenize_line(r#"set a="x;y" # comment"#, "devacprc", 3, true).unwrap();
+    assert_eq!(toks.len(), 4);
+    assert_eq!(toks[0].kind, TokenKind::Word("set".into()));
+    assert_eq!(toks[1].kind, TokenKind::Word("a".into()));
+    assert_eq!(toks[2].kind, TokenKind::Equals);
+    assert_eq!(toks[3].kind, TokenKind::Quoted("x;y".into()));
+    assert_eq!(toks[0].span.line, 3);
+
+    let chain = tokenize_line(r#"%mark-delete; %expunge"#, "devacprc", 1, true).unwrap();
+    assert_eq!(chain.len(), 3);
+    assert_eq!(chain[1].kind, TokenKind::Semicolon);
+
+    let joined = join_continuation_lines("set a = \\\n  1\nset b = 2\n");
+    assert_eq!(joined[0], (1, "set a =   1".to_string()));
+    assert_eq!(joined[1], (3, "set b = 2".to_string()));
+    assert_eq!(joined[2], (4, String::new()));
+}
+
+#[test]
 fn reports_unterminated_quotes_and_trailing_escapes_with_position() {
     let err = split_words(r#"cmd "unterminated"#).unwrap_err();
     let msg = err.to_string();

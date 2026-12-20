@@ -20,9 +20,10 @@ use crate::acp::types::{
     SessionInitState, SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome,
     UsageCost, find_select_config_option, select_config_option_id,
 };
-use crate::config::{AgentRuntime, McpAccessMode, MessageFormat};
-use crate::keybindings::{ChordMatcher, KeyBindings};
+use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
+use crate::keybindings::{ChordMatcher, KeyMap};
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
+use crate::rc::commands::{CommandSeq, SlashCommandTable};
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sandbox::{AtomicSandboxState, SandboxDriverKind, SandboxLiveState};
@@ -481,25 +482,10 @@ pub struct PendingAttachment {
     pub block: PromptBlock,
 }
 
-pub enum LocalCommandOutcome {
-    Handled,
-    Clear,
-    OpenIndex,
-    OpenMemories,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashResolution {
+    RunCommands(CommandSeq),
     ForwardToAgent(String),
-    AttachFile(String),
-    ClearAttachments,
-    SetTitle(String),
-    ModifyTags(String),
-    CopyLast { code_only: bool },
-    ForkSession,
-    ViewDiff,
-    OpenSandboxShell,
-    RollbackCheckpoint { force: bool },
-    Permissions(PermissionsCommand),
-    EditBrief,
-    Authenticate,
-    Quit,
 }
 
 pub struct AppState {
@@ -546,7 +532,8 @@ pub struct AppState {
     pub sandbox_state_handle: Option<AtomicSandboxState>,
     pub refs_count: usize,
     pub checkpoint_count: usize,
-    pub keybindings: KeyBindings,
+    pub keymap: KeyMap,
+    pub slash_commands: SlashCommandTable,
     pub chord_matcher: ChordMatcher,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
@@ -757,7 +744,7 @@ impl AppState {
         init: &InitializeResult,
         sess: &SessionInitState,
         mcp_mode: String,
-        keybindings: KeyBindings,
+        keymap: KeyMap,
         theme: Theme,
     ) -> Self {
         let mut app = Self::new_standalone(
@@ -765,7 +752,7 @@ impl AppState {
             None,
             agent_label,
             mcp_mode.clone(),
-            keybindings,
+            keymap,
             theme,
             StatusBarConfig::default(),
         );
@@ -779,10 +766,12 @@ impl AppState {
         cwd_repo: Option<RepoContext>,
         agent_label: String,
         mcp_mode: String,
-        keybindings: KeyBindings,
+        keymap: KeyMap,
         theme: Theme,
         status_bar: StatusBarConfig,
     ) -> Self {
+        let slash_commands = AppConfig::default().slash_commands;
+        let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&slash_commands, &[]));
         let initial_filter = initial_repo.as_ref().map(|r| r.root.clone());
         let agent_status = if initial_repo.is_some() {
             "connecting...".to_string()
@@ -847,9 +836,10 @@ impl AppState {
             refs_count: 0,
             checkpoint_count: 0,
             chord_matcher: ChordMatcher::new(std::time::Duration::from_millis(
-                keybindings.chord_timeout_ms,
+                keymap.chord_timeout_ms,
             )),
-            keybindings,
+            keymap,
+            slash_commands,
             theme,
             status_bar,
             is_generating: false,
@@ -885,7 +875,7 @@ impl AppState {
             pending_acp_permissions: VecDeque::new(),
             help_scroll: HelpScroll::default(),
             should_quit: false,
-            slash_matcher: SlashMatcher::new(slash_complete::all_commands(&[])),
+            slash_matcher,
             slash_popup: None,
             file_matcher: FileMatcher::new(),
             file_popup: None,
@@ -1238,11 +1228,15 @@ impl AppState {
         self.tool_call_hashes.clear();
     }
 
-    /// Rebuild the slash-command matcher after the agent's dynamic commands
-    /// change. Modes and models are intentionally not part of the matcher (they
-    /// are picked through the picker modals), so this only depends on commands.
+    pub fn set_slash_commands(&mut self, table: SlashCommandTable) {
+        self.slash_commands = table;
+        self.rebuild_slash_matcher();
+    }
+
+    /// Rebuild the slash-command matcher after registered or agent-advertised
+    /// commands change.
     pub fn rebuild_slash_matcher(&mut self) {
-        let cmds = slash_complete::all_commands(&self.available_commands);
+        let cmds = slash_complete::all_commands(&self.slash_commands, &self.available_commands);
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
         if self.slash_popup.is_some() {
@@ -1860,7 +1854,11 @@ impl AppState {
             .collect()
     }
 
-    pub fn handle_slash_or_prompt(&mut self, raw: &str) -> LocalCommandOutcome {
+    /// Resolve chat input against registered `/slash` commands.
+    /// `//...` unescapes to `/...` and forwards directly to the agent.
+    /// Known `/name [args]` appends trailing args directly to the last
+    /// compiled command call without re-splitting on `;`.
+    pub fn resolve_slash_or_prompt(&self, raw: &str) -> SlashResolution {
         let trimmed = raw.trim();
         if let Some(after_double) = trimmed.strip_prefix("//")
             && after_double
@@ -1868,166 +1866,34 @@ impl AppState {
                 .next()
                 .is_some_and(|c| !c.is_whitespace() && c != '/')
         {
-            return LocalCommandOutcome::ForwardToAgent(format!("/{after_double}"));
+            return SlashResolution::ForwardToAgent(format!("/{after_double}"));
         }
         if !trimmed.starts_with('/') {
-            return LocalCommandOutcome::ForwardToAgent(raw.to_string());
+            return SlashResolution::ForwardToAgent(raw.to_string());
         }
 
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
+        let bare = &cmd[1..];
 
-        match cmd {
-            "/quit" | "/exit" => LocalCommandOutcome::Quit,
-            "/help" => {
-                self.modal = Some(ActiveModal::Help);
-                LocalCommandOutcome::Handled
+        let Some(entry) = self.slash_commands.get_bare(bare) else {
+            return SlashResolution::ForwardToAgent(raw.to_string());
+        };
+
+        let mut seq = entry.commands.clone();
+        if !rest.is_empty()
+            && let Some(last) = seq.0.last_mut()
+        {
+            if last.id.takes_raw_rest_arg() {
+                last.args.push(rest.to_string());
+            } else if let Ok(words) = crate::rc::lexer::split_words(rest) {
+                last.args.extend(words);
+            } else {
+                last.args.extend(rest.split_whitespace().map(str::to_string));
             }
-            "/clear" => LocalCommandOutcome::Clear,
-            "/copy" => {
-                if rest.is_empty() {
-                    LocalCommandOutcome::CopyLast { code_only: false }
-                } else if rest.eq_ignore_ascii_case("code") {
-                    LocalCommandOutcome::CopyLast { code_only: true }
-                } else {
-                    self.items.push(ChatItem::SystemNotice(
-                        "Usage: /copy or /copy code".to_string(),
-                    ));
-                    LocalCommandOutcome::Handled
-                }
-            }
-            "/sessions" => LocalCommandOutcome::OpenIndex,
-            "/memory" | "/memories" => LocalCommandOutcome::OpenMemories,
-            "/fork" => LocalCommandOutcome::ForkSession,
-            "/title" => {
-                if rest.is_empty() {
-                    let msg = match &self.session_title {
-                        Some(t) if !t.is_empty() => format!("Session title: {t}"),
-                        _ => "Usage: /title <new session title>".to_string(),
-                    };
-                    self.items.push(ChatItem::SystemNotice(msg));
-                    LocalCommandOutcome::Handled
-                } else {
-                    LocalCommandOutcome::SetTitle(rest.to_string())
-                }
-            }
-            "/tag" | "/tags" => LocalCommandOutcome::ModifyTags(rest.to_string()),
-            "/thoughts" => {
-                self.show_thoughts = !self.show_thoughts;
-                self.items.push(ChatItem::SystemNotice(format!(
-                    "Reasoning/thoughts visibility: {}",
-                    if self.show_thoughts { "shown" } else { "hidden" }
-                )));
-                LocalCommandOutcome::Handled
-            }
-            "/message_format" => {
-                if rest.is_empty() {
-                    self.items.push(ChatItem::SystemNotice(format!(
-                        "Message format: {} (usage: `/message_format markdown` or `/message_format raw`)",
-                        self.message_format.as_str()
-                    )));
-                } else {
-                    match MessageFormat::parse(rest) {
-                        Ok(fmt) => {
-                            self.message_format = fmt;
-                            self.items.push(ChatItem::SystemNotice(format!(
-                                "Message format set to '{}'.",
-                                fmt.as_str()
-                            )));
-                        }
-                        Err(e) => {
-                            self.items.push(ChatItem::SystemNotice(e.to_string()));
-                        }
-                    }
-                }
-                LocalCommandOutcome::Handled
-            }
-            "/repo" => {
-                self.repo.refresh_git_meta();
-                let info = if self.repo.is_git {
-                    let dirty = self
-                        .repo
-                        .run_git(&["status", "--short"])
-                        .unwrap_or_default();
-                    let count = dirty.lines().filter(|l| !l.is_empty()).count();
-                    format!(
-                        "Repo: {} | branch: {} | HEAD: {} | dirty files: {}",
-                        self.repo.root.display(),
-                        self.repo.branch.as_deref().unwrap_or("?"),
-                        self.repo.head_short.as_deref().unwrap_or("?"),
-                        count
-                    )
-                } else {
-                    format!("Directory: {} (not a git repo)", self.repo.root.display())
-                };
-                self.items.push(ChatItem::SystemNotice(info));
-                LocalCommandOutcome::Handled
-            }
-            "/refs" => {
-                self.open_refs_picker();
-                LocalCommandOutcome::Handled
-            }
-            "/diff" => LocalCommandOutcome::ViewDiff,
-            "/shell" => LocalCommandOutcome::OpenSandboxShell,
-            "/brief" => LocalCommandOutcome::EditBrief,
-            "/rollback" => {
-                let force = rest.eq_ignore_ascii_case("force") || rest == "--force";
-                if !rest.is_empty() && !force {
-                    self.items.push(ChatItem::SystemNotice(
-                        "Usage: /rollback [force]".to_string(),
-                    ));
-                    LocalCommandOutcome::Handled
-                } else {
-                    LocalCommandOutcome::RollbackCheckpoint { force }
-                }
-            }
-            "/mode" => {
-                self.open_mode_picker();
-                LocalCommandOutcome::Handled
-            }
-            "/model" => {
-                self.open_model_picker();
-                LocalCommandOutcome::Handled
-            }
-            "/config" => {
-                self.open_config_picker();
-                LocalCommandOutcome::Handled
-            }
-            "/agent" => {
-                self.open_agent_picker();
-                LocalCommandOutcome::Handled
-            }
-            "/permissions" | "/perms" => parse_permissions_command(rest, &mut self.items),
-            "/attach" => {
-                if rest.is_empty() {
-                    if self.pending_attachments.is_empty() {
-                        self.items.push(ChatItem::SystemNotice(
-                            "No staged attachments. Usage: /attach <path> or /attach clear"
-                                .to_string(),
-                        ));
-                    } else {
-                        let list = self
-                            .pending_attachments
-                            .iter()
-                            .enumerate()
-                            .map(|(i, a)| format!("  [{}] {}", i + 1, a.label))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        self.items.push(ChatItem::SystemNotice(format!(
-                            "Staged attachments for next prompt:\n{list}"
-                        )));
-                    }
-                    LocalCommandOutcome::Handled
-                } else if rest.eq_ignore_ascii_case("clear") {
-                    LocalCommandOutcome::ClearAttachments
-                } else {
-                    LocalCommandOutcome::AttachFile(rest.to_string())
-                }
-            }
-            "/login" | "/auth" => LocalCommandOutcome::Authenticate,
-            _ => LocalCommandOutcome::ForwardToAgent(raw.to_string()),
         }
+        SlashResolution::RunCommands(seq)
     }
 
     pub fn open_mode_picker(&mut self) {
@@ -2638,31 +2504,21 @@ fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Opti
     })
 }
 
-fn parse_permissions_command(rest: &str, items: &mut Vec<ChatItem>) -> LocalCommandOutcome {
-    let mut parts = rest.split_whitespace();
-    let Some(sub) = parts.next() else {
-        return LocalCommandOutcome::Permissions(PermissionsCommand::List);
-    };
-    if sub.eq_ignore_ascii_case("list") && parts.next().is_none() {
-        return LocalCommandOutcome::Permissions(PermissionsCommand::List);
+pub(crate) fn parse_permissions_command(args: &[String]) -> Result<PermissionsCommand, &'static str> {
+    match args {
+        [] => Ok(PermissionsCommand::List),
+        [sub] if sub.eq_ignore_ascii_case("list") => Ok(PermissionsCommand::List),
+        [sub] if sub.eq_ignore_ascii_case("reset") || sub.eq_ignore_ascii_case("clear") => {
+            Ok(PermissionsCommand::Reset)
+        }
+        [sub, num_raw] if sub.eq_ignore_ascii_case("remove") || sub.eq_ignore_ascii_case("rm") => {
+            match num_raw.parse::<usize>() {
+                Ok(n) if n >= 1 => Ok(PermissionsCommand::Remove(n)),
+                _ => Err("Usage: /permissions [list | reset | remove <N>]"),
+            }
+        }
+        _ => Err("Usage: /permissions [list | reset | remove <N>]"),
     }
-    if (sub.eq_ignore_ascii_case("reset") || sub.eq_ignore_ascii_case("clear"))
-        && parts.next().is_none()
-    {
-        return LocalCommandOutcome::Permissions(PermissionsCommand::Reset);
-    }
-    if (sub.eq_ignore_ascii_case("remove") || sub.eq_ignore_ascii_case("rm"))
-        && let Some(num_raw) = parts.next()
-        && parts.next().is_none()
-        && let Ok(n) = num_raw.parse::<usize>()
-        && n >= 1
-    {
-        return LocalCommandOutcome::Permissions(PermissionsCommand::Remove(n));
-    }
-    items.push(ChatItem::SystemNotice(
-        "Usage: /permissions [list | reset | remove <N>]".to_string(),
-    ));
-    LocalCommandOutcome::Handled
 }
 
 

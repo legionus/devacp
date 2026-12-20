@@ -2,6 +2,8 @@
 
 use crate::acp::types::{ConfigOptionValue, PermissionOptionKind};
 use crate::config::MemoryConfig;
+use crate::keybindings::BindContext;
+use crate::rc::commands::CommandId;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
     parse_tag_list, unix_now, validate_memory_key,
@@ -46,7 +48,10 @@ async fn handle_modal_key_inner(
         return None;
     }
     let mut modal = app.modal.take()?;
-    let is_cancel = app.keybindings.cancel.matches(key) || key.code == KeyCode::Esc;
+    let is_cancel = app
+        .keymap
+        .matches_command(BindContext::Chat, key, CommandId::Cancel)
+        || key.code == KeyCode::Esc;
 
     match &mut modal {
         ActiveModal::Permission {
@@ -496,7 +501,10 @@ async fn handle_modal_key_inner(
             if is_cancel {
                 return None;
             }
-            if app.keybindings.external_editor.matches(key) {
+            if app
+                .keymap
+                .matches_command(BindContext::Chat, key, CommandId::ExternalEditor)
+            {
                 app.modal = Some(modal);
                 return Some(TerminalExternalAction::EditMemoryEditorContent);
             }
@@ -576,7 +584,9 @@ async fn handle_modal_key_inner(
             app.modal = Some(modal);
         }
         ActiveModal::Help => {
-            if app.keybindings.help.matches(key)
+            if app
+                .keymap
+                .matches_command(BindContext::Global, key, CommandId::Help)
                 || is_cancel
                 || matches!(key.code, KeyCode::Enter | KeyCode::Char('q'))
             {

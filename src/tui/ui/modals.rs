@@ -1264,28 +1264,35 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     let popup = area;
     let help_color = theme.modal_help.color();
     let help_key = app
-        .keybindings
-        .help
-        .primary_label()
+        .keymap
+        .primary_key_for(
+            crate::keybindings::BindContext::Chat,
+            crate::rc::commands::CommandId::Help,
+        )
         .unwrap_or_else(|| "Enter".to_string());
     let cancel_key = app
-        .keybindings
-        .cancel
-        .primary_label()
+        .keymap
+        .primary_key_for(
+            crate::keybindings::BindContext::Chat,
+            crate::rc::commands::CommandId::Cancel,
+        )
         .unwrap_or_else(|| "Esc".to_string());
     let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
     let inner = render_panel(frame, popup, theme, &title, help_color);
 
-    let kb = &app.keybindings;
+    let kb = &app.keymap;
+    let chat = crate::keybindings::BindContext::Chat;
+    let idx_ctx = crate::keybindings::BindContext::Index;
+    use crate::rc::commands::CommandId as cmd;
     let scroll_label = format!(
         "{} / {} / Wheel",
-        kb.scroll_up.display_joined(),
-        kb.scroll_down.display_joined()
+        kb.display_keys_for(chat, cmd::ScrollUp),
+        kb.display_keys_for(chat, cmd::ScrollDown)
     );
     let history_label = format!(
         "{} / {}",
-        kb.history_prev.display_joined(),
-        kb.history_next.display_joined()
+        kb.display_keys_for(chat, cmd::HistoryPrev),
+        kb.display_keys_for(chat, cmd::HistoryNext)
     );
 
     // Build a list of sections, each with a title and rows. Each section
@@ -1328,15 +1335,15 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 ("o".to_string(), "Cycle sort order".to_string()),
                 ("c".to_string(), "Change repository folder".to_string()),
                 (
-                    format!("a / {}", kb.agent_picker.display_joined()),
+                    format!("a / {}", kb.display_keys_for(idx_ctx, cmd::Agent)),
                     "Switch ACP agent preset".to_string(),
                 ),
                 (
-                    kb.sessions_index.display_joined(),
+                    kb.display_keys_for(idx_ctx, cmd::ReturnToChat),
                     "Return to active chat session".to_string(),
                 ),
                 (
-                    kb.quit_or_cancel.display_joined(),
+                    kb.display_keys_for(idx_ctx, cmd::QuitOrCancel),
                     "Quit devacp".to_string(),
                 ),
             ],
@@ -1345,24 +1352,24 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         sections.push((
                     "Keybindings:".to_string(),
                     vec![
-                        (kb.help.display_joined(), "Toggle this help popup".to_string()),
-                        (kb.submit.display_joined(), "Send prompt".to_string()),
-                        (kb.newline.display_joined(), "Insert newline in prompt".to_string()),
-                        (kb.external_editor.display_joined(), "Edit prompt in $VISUAL / $EDITOR".to_string()),
-                        (kb.view_diff.display_joined(), "View working tree git diff in $PAGER".to_string()),
-                        (kb.rollback_checkpoint.display_joined(), "Roll back last agent checkpoint".to_string()),
-                        (kb.edit_brief.display_joined(), "Edit Task Brief note in $EDITOR".to_string()),
-                        (kb.cancel.display_joined(), "Cancel generation / back to index when idle".to_string()),
-                        (kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle".to_string()),
+                        (kb.display_keys_for(chat, cmd::Help), "Toggle this help popup".to_string()),
+                        (kb.display_keys_for(chat, cmd::Submit), "Send prompt".to_string()),
+                        (kb.display_keys_for(chat, cmd::Newline), "Insert newline in prompt".to_string()),
+                        (kb.display_keys_for(chat, cmd::ExternalEditor), "Edit prompt in $VISUAL / $EDITOR".to_string()),
+                        (kb.display_keys_for(chat, cmd::Diff), "View working tree git diff in $PAGER".to_string()),
+                        (kb.display_keys_for(chat, cmd::Rollback), "Roll back last agent checkpoint".to_string()),
+                        (kb.display_keys_for(chat, cmd::Brief), "Edit Task Brief note in $EDITOR".to_string()),
+                        (kb.display_keys_for(chat, cmd::Cancel), "Cancel generation / back to index when idle".to_string()),
+                        (kb.display_keys_for(chat, cmd::QuitOrCancel), "Cancel generation, or quit when idle".to_string()),
                         (history_label, "Navigate prompt input history".to_string()),
                         (scroll_label, "Scroll transcript".to_string()),
-                        (kb.mode_picker.display_joined(), "Open mode selector (/ filters inside)".to_string()),
-                        (kb.model_picker.display_joined(), "Open model selector (/ filters inside)".to_string()),
-                        (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
-                        (kb.refs_picker.display_joined(), "Show reference repositories popup".to_string()),
-                        (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
-                        (kb.sessions_index.display_joined(), "Switch to mutt-style Sessions Index".to_string()),
-                        ("Tab".to_string(), "Focus transcript (j/k, Enter:view, /:find, n/N, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
+                        (kb.display_keys_for(chat, cmd::Mode), "Open mode selector (/ filters inside)".to_string()),
+                        (kb.display_keys_for(chat, cmd::Model), "Open model selector (/ filters inside)".to_string()),
+                        (kb.display_keys_for(chat, cmd::Agent), "Open ACP agent selector".to_string()),
+                        (kb.display_keys_for(chat, cmd::Refs), "Show reference repositories popup".to_string()),
+                        (kb.display_keys_for(chat, cmd::Thoughts), "Toggle thinking/reasoning blocks".to_string()),
+                        (kb.display_keys_for(chat, cmd::Sessions), "Switch to mutt-style Sessions Index".to_string()),
+                        (kb.display_keys_for(chat, cmd::FocusTranscript), "Focus transcript (j/k, Enter:view, /:find, n/N, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
                         ("@path".to_string(), "Fuzzy-complete repository file path in prompt".to_string()),
                         ("1..9 / Enter".to_string(), "Choose option in permission prompt".to_string()),
                     ],
@@ -1664,9 +1671,11 @@ fn render_memory_editor(
         "New"
     };
     let ext_key = app
-        .keybindings
-        .external_editor
-        .primary_label()
+        .keymap
+        .primary_key_for(
+            crate::keybindings::BindContext::Chat,
+            crate::rc::commands::CommandId::ExternalEditor,
+        )
         .unwrap_or_else(|| "Ctrl+E".to_string());
     let title = format!(
         " {action} Memory — {} (Tab=field, Ctrl+S=save, {ext_key}=editor, Esc=cancel) ",

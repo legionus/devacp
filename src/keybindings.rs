@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::rc::commands::{CommandId, CommandSeq};
 use anyhow::{Result, anyhow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -46,15 +45,21 @@ impl KeyCombo {
             (None, "+")
         } else if let Some(prefix) = trimmed.strip_suffix("++") {
             if prefix.is_empty() {
-                return Err(anyhow!("Invalid keybinding '{raw}': empty modifier before '+'"));
+                return Err(anyhow!(
+                    "Invalid keybinding '{raw}': empty modifier before '+'"
+                ));
             }
             (Some(prefix), "+")
         } else if let Some((mods, key)) = trimmed.rsplit_once('+') {
             if mods.is_empty() {
-                return Err(anyhow!("Invalid keybinding '{raw}': empty modifier before '+'"));
+                return Err(anyhow!(
+                    "Invalid keybinding '{raw}': empty modifier before '+'"
+                ));
             }
             if key.is_empty() {
-                return Err(anyhow!("Invalid keybinding '{raw}': missing key after '+'"));
+                return Err(anyhow!(
+                    "Invalid keybinding '{raw}': missing key after '+'"
+                ));
             }
             (Some(mods), key)
         } else {
@@ -121,9 +126,9 @@ fn parse_key_code(raw: &str, key_part: &str) -> Result<KeyCode> {
                 && !rest.is_empty()
                 && rest.bytes().all(|b| b.is_ascii_digit())
             {
-                let num: u8 = rest
-                    .parse()
-                    .map_err(|_| anyhow!("Invalid keybinding '{raw}': unknown function key '{key_part}'"))?;
+                let num: u8 = rest.parse().map_err(|_| {
+                    anyhow!("Invalid keybinding '{raw}': unknown function key '{key_part}'")
+                })?;
                 if (1..=24).contains(&num) {
                     return Ok(KeyCode::F(num));
                 }
@@ -195,19 +200,6 @@ impl fmt::Display for KeyCombo {
     }
 }
 
-impl Serialize for KeyCombo {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for KeyCombo {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        KeyCombo::parse(&s).map_err(de::Error::custom)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyChord(pub Vec<KeyCombo>);
 
@@ -236,386 +228,206 @@ impl fmt::Display for KeyChord {
     }
 }
 
-impl Serialize for KeyChord {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+/// Binding contexts checked in order: active context -> `Global`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BindContext {
+    Chat,
+    Transcript,
+    Index,
+    Memories,
+    Global,
+}
+
+/// Parse a comma-separated list of binding contexts (`all` expands to all view contexts).
+pub fn parse_context_list(raw: &str) -> Result<Vec<BindContext>> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let norm = part.trim().to_ascii_lowercase();
+        let expanded: &[BindContext] = match norm.as_str() {
+            "chat" => &[BindContext::Chat],
+            "transcript" => &[BindContext::Transcript],
+            "index" => &[BindContext::Index],
+            "memories" => &[BindContext::Memories],
+            "global" => &[BindContext::Global],
+            "all" => &[
+                BindContext::Chat,
+                BindContext::Transcript,
+                BindContext::Index,
+                BindContext::Memories,
+            ],
+            "" => return Err(anyhow!("Empty context name in '{raw}'")),
+            other => {
+                return Err(anyhow!(
+                    "Unknown binding context '{other}': expected chat, transcript, index, memories, global, or all"
+                ));
+            }
+        };
+        for &ctx in expanded {
+            if !out.contains(&ctx) {
+                out.push(ctx);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(anyhow!("Binding context list cannot be empty"));
+    }
+    Ok(out)
+}
+
+/// A single key or chord binding inside a [`BindContext`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub chord: KeyChord,
+    pub commands: CommandSeq,
+    pub description: String,
+}
+
+/// Context-aware keymap holding all bindings and chord timeout configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyMap {
+    bindings: BTreeMap<BindContext, Vec<KeyBinding>>,
+    pub chord_timeout_ms: u64,
+}
+
+impl Default for KeyMap {
+    fn default() -> Self {
+        Self {
+            bindings: BTreeMap::new(),
+            chord_timeout_ms: 1000,
+        }
     }
 }
 
-impl<'de> Deserialize<'de> for KeyChord {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        KeyChord::parse(&s).map_err(de::Error::custom)
+impl KeyMap {
+    pub fn bind(
+        &mut self,
+        ctx: BindContext,
+        chord: KeyChord,
+        commands: CommandSeq,
+        description: String,
+    ) {
+        let list = self.bindings.entry(ctx).or_default();
+        if let Some(existing) = list.iter_mut().find(|b| b.chord == chord) {
+            existing.commands = commands;
+            existing.description = description;
+        } else {
+            list.push(KeyBinding {
+                chord,
+                commands,
+                description,
+            });
+        }
+    }
+
+    pub fn unbind(&mut self, ctx: BindContext, chord: &KeyChord) {
+        if let Some(list) = self.bindings.get_mut(&ctx) {
+            list.retain(|b| &b.chord != chord);
+        }
+    }
+
+    pub fn unbind_all(&mut self, ctx: BindContext) {
+        self.bindings.remove(&ctx);
+    }
+
+    pub fn entries_for(&self, ctx: BindContext) -> &[KeyBinding] {
+        self.bindings.get(&ctx).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn search_order(ctx: BindContext) -> [BindContext; 2] {
+        [ctx, BindContext::Global]
+    }
+
+    fn iter_lookup(&self, ctx: BindContext) -> impl Iterator<Item = &KeyBinding> {
+        let order = Self::search_order(ctx);
+        let first = self.entries_for(order[0]);
+        let second = if order[1] == order[0] {
+            &[]
+        } else {
+            self.entries_for(order[1])
+        };
+        first.iter().chain(second.iter())
+    }
+
+    /// Resolve a single key press in `ctx`, falling back to `Global`.
+    pub fn resolve_solo(&self, ctx: BindContext, key: KeyEvent) -> Option<&CommandSeq> {
+        self.iter_lookup(ctx)
+            .find(|b| b.chord.matches_solo(key))
+            .map(|b| &b.commands)
+    }
+
+    /// Resolve a completed multi-key chord sequence in `ctx`, falling back to `Global`.
+    pub fn resolve_chord(&self, ctx: BindContext, seq: &[KeyCombo]) -> Option<&CommandSeq> {
+        self.iter_lookup(ctx)
+            .find(|b| b.chord.0.as_slice() == seq)
+            .map(|b| &b.commands)
+    }
+
+    pub fn has_chord_start(&self, ctx: BindContext, combo: &KeyCombo) -> bool {
+        self.iter_lookup(ctx)
+            .any(|b| b.chord.0.len() >= 2 && b.chord.0[0] == *combo)
+    }
+
+    pub fn has_chord_prefix(&self, ctx: BindContext, prefix: &[KeyCombo]) -> bool {
+        self.iter_lookup(ctx).any(|b| {
+            b.chord.0.len() >= 2
+                && b.chord.0.len() > prefix.len()
+                && b.chord.0[..prefix.len()] == *prefix
+        })
+    }
+
+    /// Check whether `key` is bound as a solo trigger for the single command `cmd`.
+    pub fn matches_command(&self, ctx: BindContext, key: KeyEvent, cmd: CommandId) -> bool {
+        self.resolve_solo(ctx, key)
+            .and_then(CommandSeq::single_id)
+            == Some(cmd)
+    }
+
+    /// Return the primary key label bound to single command `cmd` in `ctx` or `Global`.
+    /// Searches the most recently added binding first within `ctx`, then `Global`,
+    /// so user overrides appended after `default.rc` take display precedence.
+    pub fn primary_key_for(&self, ctx: BindContext, cmd: CommandId) -> Option<String> {
+        let order = Self::search_order(ctx);
+        for c in order {
+            if let Some(b) = self
+                .entries_for(c)
+                .iter()
+                .rev()
+                .find(|b| b.commands.single_id() == Some(cmd))
+            {
+                return Some(b.chord.to_string());
+            }
+            if c == BindContext::Global {
+                break;
+            }
+        }
+        None
+    }
+
+    /// Return all key labels bound to single command `cmd` joined by ` / `.
+    pub fn display_keys_for(&self, ctx: BindContext, cmd: CommandId) -> String {
+        let labels: Vec<String> = self
+            .iter_lookup(ctx)
+            .filter(|b| b.commands.single_id() == Some(cmd))
+            .map(|b| b.chord.to_string())
+            .collect();
+        if labels.is_empty() {
+            "(unbound)".to_string()
+        } else {
+            labels.join(" / ")
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBindingList(pub Vec<KeyChord>);
-
-impl KeyBindingList {
-    pub fn matches(&self, key: KeyEvent) -> bool {
-        self.0.iter().any(|chord| chord.matches_solo(key))
-    }
-
-    pub fn primary_label(&self) -> Option<String> {
-        self.0.first().map(ToString::to_string)
-    }
-
-    pub fn display_joined(&self) -> String {
-        if self.0.is_empty() {
-            "(unbound)".to_string()
-        } else {
-            self.0
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" / ")
-        }
-    }
-
-    fn from_deduped(chords: Vec<KeyChord>) -> Self {
-        let mut out = Vec::with_capacity(chords.len());
-        for chord in chords {
-            if !out.contains(&chord) {
-                out.push(chord);
-            }
-        }
-        Self(out)
-    }
-}
-
-impl Serialize for KeyBindingList {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.0.len() == 1 {
-            self.0[0].serialize(serializer)
-        } else {
-            self.0.serialize(serializer)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for KeyBindingList {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct KeyBindingListVisitor;
-
-        impl<'de> Visitor<'de> for KeyBindingListVisitor {
-            type Value = KeyBindingList;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a keybinding string or list of keybinding strings")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                let chord = KeyChord::parse(v).map_err(de::Error::custom)?;
-                Ok(KeyBindingList(vec![chord]))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut chords = Vec::new();
-                while let Some(elem) = seq.next_element::<KeyChord>()? {
-                    chords.push(elem);
-                }
-                Ok(KeyBindingList::from_deduped(chords))
-            }
-        }
-
-        deserializer.deserialize_any(KeyBindingListVisitor)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyAction {
-    QuitOrCancel,
-    Cancel,
-    Help,
-    Submit,
-    Newline,
-    ScrollUp,
-    ScrollDown,
-    HistoryPrev,
-    HistoryNext,
-    ModePicker,
-    ModelPicker,
-    AgentPicker,
-    SandboxPicker,
-    RefsPicker,
-    ToggleThoughts,
-    SessionsIndex,
-    ExternalEditor,
-    ViewDiff,
-    RollbackCheckpoint,
-    EditBrief,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct KeyBindings {
-    #[serde(default = "default_quit_or_cancel")]
-    pub quit_or_cancel: KeyBindingList,
-    #[serde(default = "default_cancel")]
-    pub cancel: KeyBindingList,
-    #[serde(default = "default_help")]
-    pub help: KeyBindingList,
-    #[serde(default = "default_submit")]
-    pub submit: KeyBindingList,
-    #[serde(default = "default_newline")]
-    pub newline: KeyBindingList,
-    #[serde(default = "default_scroll_up")]
-    pub scroll_up: KeyBindingList,
-    #[serde(default = "default_scroll_down")]
-    pub scroll_down: KeyBindingList,
-    #[serde(default = "default_history_prev")]
-    pub history_prev: KeyBindingList,
-    #[serde(default = "default_history_next")]
-    pub history_next: KeyBindingList,
-    #[serde(default = "default_mode_picker")]
-    pub mode_picker: KeyBindingList,
-    #[serde(default = "default_model_picker")]
-    pub model_picker: KeyBindingList,
-    #[serde(default = "default_agent_picker")]
-    pub agent_picker: KeyBindingList,
-    #[serde(default = "default_sandbox_picker")]
-    pub sandbox_picker: KeyBindingList,
-    #[serde(default = "default_refs_picker")]
-    pub refs_picker: KeyBindingList,
-    #[serde(default = "default_toggle_thoughts")]
-    pub toggle_thoughts: KeyBindingList,
-    #[serde(default = "default_sessions_index")]
-    pub sessions_index: KeyBindingList,
-    #[serde(default = "default_external_editor")]
-    pub external_editor: KeyBindingList,
-    #[serde(default = "default_view_diff")]
-    pub view_diff: KeyBindingList,
-    #[serde(default = "default_rollback_checkpoint")]
-    pub rollback_checkpoint: KeyBindingList,
-    #[serde(default = "default_edit_brief")]
-    pub edit_brief: KeyBindingList,
-    #[serde(default = "default_chord_timeout_ms")]
-    pub chord_timeout_ms: u64,
-}
-
-fn combo(code: KeyCode, modifiers: KeyModifiers) -> KeyCombo {
-    KeyCombo::new(code, modifiers)
-}
-
-fn solo(code: KeyCode, modifiers: KeyModifiers) -> KeyChord {
-    KeyChord(vec![combo(code, modifiers)])
-}
-
-fn default_quit_or_cancel() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('c'), KeyModifiers::CONTROL)])
-}
-
-fn default_cancel() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Esc, KeyModifiers::NONE)])
-}
-
-fn default_help() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::F(1), KeyModifiers::NONE)])
-}
-
-fn default_submit() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Enter, KeyModifiers::NONE)])
-}
-
-fn default_newline() -> KeyBindingList {
-    KeyBindingList(vec![
-        KeyChord(vec![
-            combo(KeyCode::Enter, KeyModifiers::SHIFT),
-        ]),
-        KeyChord(vec![
-            combo(KeyCode::Enter, KeyModifiers::ALT),
-        ]),
-        KeyChord(vec![
-            combo(KeyCode::Char('j'), KeyModifiers::CONTROL),
-        ]),
-    ])
-}
-
-fn default_scroll_up() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::PageUp, KeyModifiers::NONE)])
-}
-
-fn default_scroll_down() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::PageDown, KeyModifiers::NONE)])
-}
-
-fn default_history_prev() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Up, KeyModifiers::NONE)])
-}
-
-fn default_history_next() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Down, KeyModifiers::NONE)])
-}
-
-fn default_mode_picker() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('m'), KeyModifiers::CONTROL)])
-}
-
-fn default_model_picker() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('o'), KeyModifiers::CONTROL)])
-}
-
-fn default_agent_picker() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('g'), KeyModifiers::CONTROL)])
-}
-
-fn default_sandbox_picker() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('s'), KeyModifiers::CONTROL)])
-}
-
-fn default_refs_picker() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('r'), KeyModifiers::CONTROL)])
-}
-
-fn default_toggle_thoughts() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('t'), KeyModifiers::CONTROL)])
-}
-
-fn default_sessions_index() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('b'), KeyModifiers::CONTROL)])
-}
-
-fn default_external_editor() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('e'), KeyModifiers::CONTROL)])
-}
-
-fn default_view_diff() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('d'), KeyModifiers::CONTROL)])
-}
-
-fn default_rollback_checkpoint() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('z'), KeyModifiers::CONTROL)])
-}
-
-fn default_edit_brief() -> KeyBindingList {
-    KeyBindingList(vec![solo(KeyCode::Char('n'), KeyModifiers::CONTROL)])
-}
-
-fn default_chord_timeout_ms() -> u64 {
-    1000
-}
-
-impl Default for KeyBindings {
-    fn default() -> Self {
-        Self {
-            quit_or_cancel: default_quit_or_cancel(),
-            cancel: default_cancel(),
-            help: default_help(),
-            submit: default_submit(),
-            newline: default_newline(),
-            scroll_up: default_scroll_up(),
-            scroll_down: default_scroll_down(),
-            history_prev: default_history_prev(),
-            history_next: default_history_next(),
-            mode_picker: default_mode_picker(),
-            model_picker: default_model_picker(),
-            agent_picker: default_agent_picker(),
-            sandbox_picker: default_sandbox_picker(),
-            refs_picker: default_refs_picker(),
-            toggle_thoughts: default_toggle_thoughts(),
-            sessions_index: default_sessions_index(),
-            external_editor: default_external_editor(),
-            view_diff: default_view_diff(),
-            rollback_checkpoint: default_rollback_checkpoint(),
-            edit_brief: default_edit_brief(),
-            chord_timeout_ms: default_chord_timeout_ms(),
-        }
-    }
-}
-
-impl KeyBindings {
-    fn entries(&self) -> [(&'static str, KeyAction, &KeyBindingList); 20] {
-        [
-            ("quit_or_cancel", KeyAction::QuitOrCancel, &self.quit_or_cancel),
-            ("cancel", KeyAction::Cancel, &self.cancel),
-            ("help", KeyAction::Help, &self.help),
-            ("submit", KeyAction::Submit, &self.submit),
-            ("newline", KeyAction::Newline, &self.newline),
-            ("scroll_up", KeyAction::ScrollUp, &self.scroll_up),
-            ("scroll_down", KeyAction::ScrollDown, &self.scroll_down),
-            ("history_prev", KeyAction::HistoryPrev, &self.history_prev),
-            ("history_next", KeyAction::HistoryNext, &self.history_next),
-            ("mode_picker", KeyAction::ModePicker, &self.mode_picker),
-            ("model_picker", KeyAction::ModelPicker, &self.model_picker),
-            ("agent_picker", KeyAction::AgentPicker, &self.agent_picker),
-            ("sandbox_picker", KeyAction::SandboxPicker, &self.sandbox_picker),
-            ("refs_picker", KeyAction::RefsPicker, &self.refs_picker),
-            ("toggle_thoughts", KeyAction::ToggleThoughts, &self.toggle_thoughts),
-            ("sessions_index", KeyAction::SessionsIndex, &self.sessions_index),
-            ("external_editor", KeyAction::ExternalEditor, &self.external_editor),
-            ("view_diff", KeyAction::ViewDiff, &self.view_diff),
-            (
-                "rollback_checkpoint",
-                KeyAction::RollbackCheckpoint,
-                &self.rollback_checkpoint,
-            ),
-            ("edit_brief", KeyAction::EditBrief, &self.edit_brief),
-        ]
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        let mut seen: HashMap<KeyChord, &'static str> = HashMap::new();
-        for (name, _, list) in self.entries() {
-            for chord in &list.0 {
-                if let Some(prev) = seen.insert(chord.clone(), name) {
-                    return Err(anyhow!(
-                        "Duplicate keybinding '{}' assigned to both '{}' and '{}'",
-                        chord,
-                        prev,
-                        name
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn resolve(&self, key: KeyEvent) -> Option<KeyAction> {
-        for (_, action, list) in self.entries() {
-            if list.matches(key) {
-                return Some(action);
-            }
-        }
-        None
-    }
-
-    pub fn resolve_chord(&self, seq: &[KeyCombo]) -> Option<KeyAction> {
-        for (_, action, list) in self.entries() {
-            for chord in &list.0 {
-                if chord.0.as_slice() == seq {
-                    return Some(action);
-                }
-            }
-        }
-        None
-    }
-
-    pub fn has_chord_start(&self, combo: &KeyCombo) -> bool {
-        self.entries().iter().any(|(_, _, list)| {
-            list.0
-                .iter()
-                .any(|chord| chord.0.len() >= 2 && chord.0[0] == *combo)
-        })
-    }
-
-    pub fn has_chord_prefix(&self, prefix: &[KeyCombo]) -> bool {
-        self.entries().iter().any(|(_, _, list)| {
-            list.0.iter().any(|chord| {
-                chord.0.len() >= 2 && chord.0.len() > prefix.len() && chord.0[..prefix.len()] == *prefix
-            })
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChordFeedResult {
-    Fired(KeyAction),
+    Fired(CommandSeq),
     Consumed,
     Passthrough,
 }
 
 #[derive(Debug)]
 pub struct ChordMatcher {
+    active_ctx: Option<BindContext>,
     buffer: Vec<KeyCombo>,
     last: Option<Instant>,
     timeout: Duration,
@@ -624,6 +436,7 @@ pub struct ChordMatcher {
 impl ChordMatcher {
     pub fn new(timeout: Duration) -> Self {
         Self {
+            active_ctx: None,
             buffer: Vec::new(),
             last: None,
             timeout,
@@ -631,26 +444,30 @@ impl ChordMatcher {
     }
 
     pub fn reset(&mut self) {
+        self.active_ctx = None;
         self.buffer.clear();
         self.last = None;
     }
 
-    pub fn feed(&mut self, key: KeyEvent, kb: &KeyBindings) -> ChordFeedResult {
+    pub fn feed(&mut self, key: KeyEvent, ctx: BindContext, kb: &KeyMap) -> ChordFeedResult {
         let combo = KeyCombo::new(key.code, key.modifiers);
 
-        if let Some(last) = self.last
+        if self.active_ctx != Some(ctx) {
+            self.reset();
+        } else if let Some(last) = self.last
             && last.elapsed() >= self.timeout
         {
-            self.buffer.clear();
+            self.reset();
         }
 
-        if kb.resolve(key).is_some() {
+        if kb.resolve_solo(ctx, key).is_some() {
             self.reset();
             return ChordFeedResult::Passthrough;
         }
 
         if self.buffer.is_empty() {
-            if kb.has_chord_start(&combo) {
+            if kb.has_chord_start(ctx, &combo) {
+                self.active_ctx = Some(ctx);
                 self.buffer.push(combo);
                 self.last = Some(Instant::now());
                 return ChordFeedResult::Consumed;
@@ -661,17 +478,19 @@ impl ChordMatcher {
         self.buffer.push(combo);
         self.last = Some(Instant::now());
 
-        if let Some(action) = kb.resolve_chord(&self.buffer) {
+        if let Some(seq) = kb.resolve_chord(ctx, &self.buffer) {
+            let fired = seq.clone();
             self.reset();
-            return ChordFeedResult::Fired(action);
+            return ChordFeedResult::Fired(fired);
         }
 
-        if kb.has_chord_prefix(&self.buffer) {
+        if kb.has_chord_prefix(ctx, &self.buffer) {
             return ChordFeedResult::Consumed;
         }
 
-        self.buffer.clear();
-        if kb.has_chord_start(&combo) {
+        self.reset();
+        if kb.has_chord_start(ctx, &combo) {
+            self.active_ctx = Some(ctx);
             self.buffer.push(combo);
             self.last = Some(Instant::now());
             return ChordFeedResult::Consumed;

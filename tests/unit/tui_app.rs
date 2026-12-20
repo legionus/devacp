@@ -29,7 +29,7 @@ fn utf8_cyrillic_cursor_editing_never_panics() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     for ch in "Привет, мир!".chars() {
@@ -69,7 +69,7 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     assert_eq!(app.agent_name, "Test Agent");
@@ -94,7 +94,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
             None,
             "test".into(),
             "http".into(),
-            KeyBindings::default(),
+            crate::config::AppConfig::default().keymap,
             Theme::default(),
             crate::status_bar::StatusBarConfig::default(),
         ),
@@ -234,41 +234,42 @@ fn text_buffer_and_memory_editor_state_handle_multiline_utf8_and_fields() {
 
 #[test]
 fn message_format_slash_command_switches_between_markdown_and_raw() {
-    let (_tmp, mut app) = (
+    let (_tmp, app) = (
         tempfile::tempdir().unwrap(),
         AppState::new_standalone(
             None,
             None,
             "test".into(),
             "http".into(),
-            KeyBindings::default(),
+            crate::config::AppConfig::default().keymap,
             Theme::default(),
             crate::status_bar::StatusBarConfig::default(),
         ),
     );
     assert_eq!(app.message_format, MessageFormat::Markdown);
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/message_format"),
-        LocalCommandOutcome::Handled
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/message_format raw"),
-        LocalCommandOutcome::Handled
-    ));
-    assert_eq!(app.message_format, MessageFormat::Raw);
-
-    assert!(matches!(
-        app.handle_slash_or_prompt("/message_format markdown"),
-        LocalCommandOutcome::Handled
-    ));
-    assert_eq!(app.message_format, MessageFormat::Markdown);
-
-    assert!(matches!(
-        app.handle_slash_or_prompt("/message_format invalid"),
-        LocalCommandOutcome::Handled
-    ));
-    assert_eq!(app.message_format, MessageFormat::Markdown);
+    assert_eq!(
+        app.resolve_slash_or_prompt("/message_format"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%message-format", "t", 1).unwrap()
+        )
+    );
+    match app.resolve_slash_or_prompt("/message_format raw") {
+        SlashResolution::RunCommands(seq) => {
+            assert_eq!(seq.0.len(), 1);
+            assert_eq!(seq.0[0].id, crate::rc::commands::CommandId::MessageFormat);
+            assert_eq!(seq.0[0].args, vec!["raw"]);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
+    match app.resolve_slash_or_prompt("/title Fix a; b") {
+        SlashResolution::RunCommands(seq) => {
+            assert_eq!(seq.0.len(), 1);
+            assert_eq!(seq.0[0].id, crate::rc::commands::CommandId::Title);
+            assert_eq!(seq.0[0].args, vec!["Fix a; b"]);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
 }
 
 #[test]
@@ -278,15 +279,18 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/agent"),
-        LocalCommandOutcome::Handled
-    ));
+    assert_eq!(
+        app.resolve_slash_or_prompt("/agent"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%agent", "t", 1).unwrap()
+        )
+    );
+    app.open_agent_picker();
     assert!(app.modal.is_none());
     assert_eq!(
         app.index.status_flash.as_deref(),
@@ -312,45 +316,32 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
         app.modal,
         Some(ActiveModal::AgentPicker { ref filter }) if filter.selected == 1
     ));
-
-    assert!(matches!(
-        app.handle_slash_or_prompt("/agent agy"),
-        LocalCommandOutcome::Handled
-    ));
-    assert!(matches!(
-        app.modal,
-        Some(ActiveModal::AgentPicker { ref filter }) if filter.selected == 1
-    ));
 }
 
 #[test]
 fn copy_slash_command_and_item_copyable_text_work_cleanly() {
-    let mut app = AppState::new_standalone(
+    let app = AppState::new_standalone(
         None,
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/copy"),
-        LocalCommandOutcome::CopyLast { code_only: false }
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/copy code"),
-        LocalCommandOutcome::CopyLast { code_only: true }
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/copy bogus"),
-        LocalCommandOutcome::Handled
-    ));
-    assert!(matches!(
-        app.items.last(),
-        Some(ChatItem::SystemNotice(msg)) if msg.contains("Usage: /copy or /copy code")
-    ));
+    assert_eq!(
+        app.resolve_slash_or_prompt("/copy"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%copy", "t", 1).unwrap()
+        )
+    );
+    assert_eq!(
+        app.resolve_slash_or_prompt("/copy code"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%copy code", "t", 1).unwrap()
+        )
+    );
 
     assert_eq!(
         ChatItem::assistant("hello".into()).copyable_text().as_deref(),
@@ -387,7 +378,7 @@ fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
         None,
         "opencode".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -430,7 +421,7 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -474,7 +465,7 @@ fn prepend_window_items_inserts_at_front_and_reports_count() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -518,7 +509,7 @@ fn selection_key_survives_window_prepend() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -566,7 +557,7 @@ fn slash_popup_opens_on_leading_slash_and_tracks_query() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -607,7 +598,7 @@ fn slash_popup_ignores_slash_mid_sentence() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -625,7 +616,7 @@ fn slash_popup_navigation_wraps_and_substitute_fills_input() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -660,7 +651,7 @@ fn slash_matcher_rebuild_tracks_agent_commands_only() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -742,7 +733,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
@@ -1015,7 +1006,7 @@ fn transcript_search_matches_and_wraps_forward_and_backward() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -1104,7 +1095,7 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
@@ -1122,66 +1113,71 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
 fn parses_permissions_and_perms_slash_commands() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let mut app = AppState::new_standalone(
+    let app = AppState::new_standalone(
         Some(repo),
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/permissions"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::List)
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/perms list"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::List)
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/permissions reset"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::Reset)
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/perms clear"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::Reset)
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/permissions remove 2"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::Remove(2))
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/perms rm 1"),
-        LocalCommandOutcome::Permissions(PermissionsCommand::Remove(1))
-    ));
-
-    let prev = app.items.len();
-    assert!(matches!(
-        app.handle_slash_or_prompt("/permissions remove 0"),
-        LocalCommandOutcome::Handled
-    ));
-    assert!(app.items.len() > prev);
+    assert_eq!(
+        parse_permissions_command(&[]),
+        Ok(PermissionsCommand::List)
+    );
+    assert_eq!(
+        parse_permissions_command(&["list".into()]),
+        Ok(PermissionsCommand::List)
+    );
+    assert_eq!(
+        parse_permissions_command(&["reset".into()]),
+        Ok(PermissionsCommand::Reset)
+    );
+    assert_eq!(
+        parse_permissions_command(&["clear".into()]),
+        Ok(PermissionsCommand::Reset)
+    );
+    assert_eq!(
+        parse_permissions_command(&["remove".into(), "2".into()]),
+        Ok(PermissionsCommand::Remove(2))
+    );
+    assert_eq!(
+        parse_permissions_command(&["rm".into(), "1".into()]),
+        Ok(PermissionsCommand::Remove(1))
+    );
+    assert!(parse_permissions_command(&["remove".into(), "0".into()]).is_err());
+    assert_eq!(
+        app.resolve_slash_or_prompt("/perms reset"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%permissions reset", "t", 1).unwrap()
+        )
+    );
 }
 
 #[test]
 fn shell_slash_command_resolves_to_open_sandbox_shell() {
-    let mut app = AppState::new_standalone(
+    let app = AppState::new_standalone(
         None,
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/shell"),
-        LocalCommandOutcome::OpenSandboxShell
+    assert_eq!(
+        app.resolve_slash_or_prompt("/shell"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%shell", "t", 1).unwrap()
+        )
+    );
+    let mut matcher = slash_complete::SlashMatcher::new(slash_complete::all_commands(
+        &app.slash_commands,
+        &[],
     ));
-    let mut matcher = slash_complete::SlashMatcher::new(slash_complete::local_commands());
     let hits = matcher.match_indices("sh");
     assert!(hits.iter().any(|&i| matcher.command(i).is_some_and(|c| c.name == "/shell")));
 }
@@ -1193,7 +1189,7 @@ fn move_input_up_and_down_navigate_wrapped_rows_and_scroll_clamps() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -1286,7 +1282,7 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -1472,7 +1468,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         &init,
         &sess1,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     app.current_model = "model-a".into();
@@ -1607,20 +1603,24 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
             None,
             "agy".into(),
             "http".into(),
-            KeyBindings::default(),
+            crate::config::AppConfig::default().keymap,
             Theme::default(),
             crate::status_bar::StatusBarConfig::default(),
         ),
     );
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/login"),
-        LocalCommandOutcome::Authenticate
-    ));
-    assert!(matches!(
-        app.handle_slash_or_prompt("/auth"),
-        LocalCommandOutcome::Authenticate
-    ));
+    assert_eq!(
+        app.resolve_slash_or_prompt("/login"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%login", "t", 1).unwrap()
+        )
+    );
+    assert_eq!(
+        app.resolve_slash_or_prompt("/auth"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%login", "t", 1).unwrap()
+        )
+    );
 
     let methods = vec![
         AuthMethod {
@@ -1741,7 +1741,7 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -1796,7 +1796,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         None,
         "test".into(),
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
@@ -1970,7 +1970,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
         &init_with_title,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     assert_eq!(app_title.agent_name, "Pretty Agent");
@@ -1991,7 +1991,7 @@ fn app_prefers_sanitized_agent_title_and_falls_back_to_name() {
         &init_blank_title,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     assert_eq!(app_fallback.agent_name, "FallbackName");
@@ -2056,7 +2056,7 @@ fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_mat
         &init,
         &initial_sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
     assert_eq!(app.config_option_id("mode"), Some("workflow_mode"));
@@ -2207,7 +2207,7 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
@@ -2295,7 +2295,7 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
@@ -2411,15 +2411,18 @@ fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
-    // When no config_options exist, `/config` pushes an informative notice.
-    assert!(matches!(
-        app.handle_slash_or_prompt("/config"),
-        LocalCommandOutcome::Handled
-    ));
+    // When no config_options exist, opening config picker pushes an informative notice.
+    assert_eq!(
+        app.resolve_slash_or_prompt("/config"),
+        SlashResolution::RunCommands(
+            crate::rc::commands::parse_command_seq("%config", "t", 1).unwrap()
+        )
+    );
+    app.open_config_picker();
     assert!(app.modal.is_none());
     assert!(app.items.iter().any(|i| matches!(
         i,
@@ -2458,10 +2461,7 @@ fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
         },
     ];
 
-    assert!(matches!(
-        app.handle_slash_or_prompt("/config"),
-        LocalCommandOutcome::Handled
-    ));
+    app.open_config_picker();
     assert!(matches!(app.modal, Some(ActiveModal::ConfigPicker(_))));
 
     // Applying empty SetSessionConfigOptionResult updates the matching option locally.
@@ -2519,7 +2519,7 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
         &init,
         &sess,
         "http".into(),
-        KeyBindings::default(),
+        crate::config::AppConfig::default().keymap,
         Theme::default(),
     );
 
@@ -2574,8 +2574,8 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
             .filter_map(|&i| app.slash_matcher.command(i))
             .any(|c| c.name == "//help" && c.is_agent && c.args_hint == "<topic>")
     );
-    match app.handle_slash_or_prompt("//help topics") {
-        LocalCommandOutcome::ForwardToAgent(cmd) => assert_eq!(cmd, "/help topics"),
+    match app.resolve_slash_or_prompt("//help topics") {
+        SlashResolution::ForwardToAgent(cmd) => assert_eq!(cmd, "/help topics"),
         _ => panic!("expected //help to forward to agent"),
     }
 
