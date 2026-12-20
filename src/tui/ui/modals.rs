@@ -1263,212 +1263,62 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
     // keybinding reference.
     let popup = area;
     let help_color = theme.modal_help.color();
+    use crate::keybindings::BindContext;
+    use crate::rc::commands::CommandId as cmd;
+
+    let active_ctx = match app.view {
+        AppView::Index => match app.index.mode {
+            crate::tui::index::IndexMode::Sessions => BindContext::Index,
+            crate::tui::index::IndexMode::Memories => BindContext::Memories,
+        },
+        AppView::Chat => match app.chat_focus {
+            ChatFocus::Input => BindContext::Chat,
+            ChatFocus::Transcript => BindContext::Transcript,
+        },
+    };
     let help_key = app
         .keymap
-        .primary_key_for(
-            crate::keybindings::BindContext::Chat,
-            crate::rc::commands::CommandId::Help,
-        )
+        .primary_key_for(active_ctx, cmd::Help)
         .unwrap_or_else(|| "Enter".to_string());
     let cancel_key = app
         .keymap
-        .primary_key_for(
-            crate::keybindings::BindContext::Chat,
-            crate::rc::commands::CommandId::Cancel,
-        )
+        .primary_key_for(active_ctx, cmd::Cancel)
         .unwrap_or_else(|| "Esc".to_string());
     let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
     let inner = render_panel(frame, popup, theme, &title, help_color);
 
-    let kb = &app.keymap;
-    let chat = crate::keybindings::BindContext::Chat;
-    let idx_ctx = crate::keybindings::BindContext::Index;
-    use crate::rc::commands::CommandId as cmd;
-    let scroll_label = format!(
-        "{} / {} / Wheel",
-        kb.display_keys_for(chat, cmd::ScrollUp),
-        kb.display_keys_for(chat, cmd::ScrollDown)
-    );
-    let history_label = format!(
-        "{} / {}",
-        kb.display_keys_for(chat, cmd::HistoryPrev),
-        kb.display_keys_for(chat, cmd::HistoryNext)
-    );
-
-    // Build a list of sections, each with a title and rows. Each section
-    // is rendered as a two-column table (key/command on the left, description
-    // on the right). The whole content scrolls vertically if it exceeds the panel.
     let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
 
-    if app.view == AppView::Index {
+    let ctx_rows: Vec<(String, String)> = app
+        .keymap
+        .entries_for(active_ctx)
+        .iter()
+        .map(|b| (b.chord.to_string(), b.description.clone()))
+        .collect();
+    if !ctx_rows.is_empty() {
         sections.push((
-            "Sessions & Memories Index Keybindings (mutt-style):".to_string(),
-            vec![
-                (
-                    "j/k, Up/Down, g/G".to_string(),
-                    "Move cursor (PgUp/PgDn to page)".to_string(),
-                ),
-                (
-                    "1 / 2 / M".to_string(),
-                    "Switch view: Sessions / Memories / Toggle".to_string(),
-                ),
-                (
-                    "Enter".to_string(),
-                    "Open session or memory / switch folder".to_string(),
-                ),
-                (
-                    "m / n / e / f".to_string(),
-                    "New session or memory / Edit memory / Fork session".to_string(),
-                ),
-                (
-                    "T".to_string(),
-                    "Edit tags on selected session or memory".to_string(),
-                ),
-                (
-                    "d / u / $".to_string(),
-                    "Mark delete / unmark / expunge marked".to_string(),
-                ),
-                (
-                    "l or /".to_string(),
-                    "Filter (~a ~r ~m ~t ~k ~s ~b, free text)".to_string(),
-                ),
-                ("o".to_string(), "Cycle sort order".to_string()),
-                ("c".to_string(), "Change repository folder".to_string()),
-                (
-                    format!("a / {}", kb.display_keys_for(idx_ctx, cmd::Agent)),
-                    "Switch ACP agent preset".to_string(),
-                ),
-                (
-                    kb.display_keys_for(idx_ctx, cmd::ReturnToChat),
-                    "Return to active chat session".to_string(),
-                ),
-                (
-                    kb.display_keys_for(idx_ctx, cmd::QuitOrCancel),
-                    "Quit devacp".to_string(),
-                ),
-            ],
+            format!("Keybindings ({}):", active_ctx.as_str()),
+            ctx_rows,
         ));
-    } else {
-        sections.push((
-                    "Keybindings:".to_string(),
-                    vec![
-                        (kb.display_keys_for(chat, cmd::Help), "Toggle this help popup".to_string()),
-                        (kb.display_keys_for(chat, cmd::Submit), "Send prompt".to_string()),
-                        (kb.display_keys_for(chat, cmd::Newline), "Insert newline in prompt".to_string()),
-                        (kb.display_keys_for(chat, cmd::ExternalEditor), "Edit prompt in $VISUAL / $EDITOR".to_string()),
-                        (kb.display_keys_for(chat, cmd::Diff), "View working tree git diff in $PAGER".to_string()),
-                        (kb.display_keys_for(chat, cmd::Rollback), "Roll back last agent checkpoint".to_string()),
-                        (kb.display_keys_for(chat, cmd::Brief), "Edit Task Brief note in $EDITOR".to_string()),
-                        (kb.display_keys_for(chat, cmd::Cancel), "Cancel generation / back to index when idle".to_string()),
-                        (kb.display_keys_for(chat, cmd::QuitOrCancel), "Cancel generation, or quit when idle".to_string()),
-                        (history_label, "Navigate prompt input history".to_string()),
-                        (scroll_label, "Scroll transcript".to_string()),
-                        (kb.display_keys_for(chat, cmd::Mode), "Open mode selector (/ filters inside)".to_string()),
-                        (kb.display_keys_for(chat, cmd::Model), "Open model selector (/ filters inside)".to_string()),
-                        (kb.display_keys_for(chat, cmd::Agent), "Open ACP agent selector".to_string()),
-                        (kb.display_keys_for(chat, cmd::Refs), "Show reference repositories popup".to_string()),
-                        (kb.display_keys_for(chat, cmd::Thoughts), "Toggle thinking/reasoning blocks".to_string()),
-                        (kb.display_keys_for(chat, cmd::Sessions), "Switch to mutt-style Sessions Index".to_string()),
-                        (kb.display_keys_for(chat, cmd::FocusTranscript), "Focus transcript (j/k, Enter:view, /:find, n/N, y:copy, |:pipe, f:fork, x:exclude, d:delete)".to_string()),
-                        ("@path".to_string(), "Fuzzy-complete repository file path in prompt".to_string()),
-                        ("1..9 / Enter".to_string(), "Choose option in permission prompt".to_string()),
-                    ],
-                ));
+    }
 
-        sections.push((
-            "Local Slash Commands:".to_string(),
-            vec![
-                ("/help".to_string(), "Show this help".to_string()),
-                (
-                    "/agent".to_string(),
-                    "Open the ACP agent picker".to_string(),
-                ),
-                (
-                    "/mode".to_string(),
-                    "Open the mode picker".to_string(),
-                ),
-                (
-                    "/model".to_string(),
-                    "Open the model picker".to_string(),
-                ),
-                (
-                    "/config".to_string(),
-                    "Inspect or change session config options".to_string(),
-                ),
-                (
-                    "/thoughts".to_string(),
-                    "Toggle reasoning block visibility".to_string(),
-                ),
-                (
-                    "/message_format [f]".to_string(),
-                    "Set message rendering ('markdown' or 'raw')".to_string(),
-                ),
-                (
-                    "/repo".to_string(),
-                    "Show current git repo summary".to_string(),
-                ),
-                (
-                    "/refs".to_string(),
-                    "List attached reference repositories".to_string(),
-                ),
-                (
-                    "/diff".to_string(),
-                    "View working tree git diff in $PAGER".to_string(),
-                ),
-                (
-                    "/brief".to_string(),
-                    "Edit Task Brief note in $EDITOR".to_string(),
-                ),
-                (
-                    "/shell".to_string(),
-                    "Open sandbox shell".to_string(),
-                ),
-                (
-                    "/rollback [force]".to_string(),
-                    "Revert working tree to last checkpoint".to_string(),
-                ),
-                (
-                    "/permissions [reset|remove <N>]".to_string(),
-                    "Inspect or revoke MCP permission rules".to_string(),
-                ),
-                (
-                    "/attach <path|clear>".to_string(),
-                    "Attach repository file/image to next prompt".to_string(),
-                ),
-                (
-                    "/title <text>".to_string(),
-                    "Set title for current session".to_string(),
-                ),
-                (
-                    "/tag [+|-tag ...]".to_string(),
-                    "Show or update tags for current session".to_string(),
-                ),
-                (
-                    "/fork".to_string(),
-                    "Branch current session into a child thread".to_string(),
-                ),
-                (
-                    "/sessions".to_string(),
-                    "Switch to Sessions Index".to_string(),
-                ),
-                (
-                    "/memory".to_string(),
-                    "Switch to Memories Index".to_string(),
-                ),
-                (
-                    "/copy [code]".to_string(),
-                    "Copy last reply (or its last code block)".to_string(),
-                ),
-                (
-                    "/clear".to_string(),
-                    "Clear chat transcript".to_string(),
-                ),
-                (
-                    "/quit".to_string(),
-                    "Exit devacp".to_string(),
-                ),
-            ],
-        ));
+    let global_rows: Vec<(String, String)> = app
+        .keymap
+        .entries_for(BindContext::Global)
+        .iter()
+        .map(|b| (b.chord.to_string(), b.description.clone()))
+        .collect();
+    if !global_rows.is_empty() {
+        sections.push(("Global Keybindings:".to_string(), global_rows));
+    }
+
+    let slash_rows: Vec<(String, String)> = app
+        .slash_commands
+        .iter()
+        .map(|c| (c.name.clone(), c.description.clone()))
+        .collect();
+    if !slash_rows.is_empty() {
+        sections.push(("Local Slash Commands:".to_string(), slash_rows));
     }
 
     if !app.available_commands.is_empty() {

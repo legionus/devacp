@@ -2043,3 +2043,44 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         other => panic!("Expected text block, got {other:?}"),
     }
 }
+
+#[test]
+fn runtime_rc_commands_mutate_live_tui_state() {
+    use super::commands::execute_runtime_rc_command;
+    use crate::rc::commands::parse_command_seq;
+
+    let (tmp, _store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let theme_file = tmp.path().join("live-theme.rc");
+    std::fs::write(&theme_file, "color ui_accent \"#224466\"\n").unwrap();
+
+    for raw in [
+        "%set message_format = raw",
+        "%toggle show_thoughts",
+        r#"%bind chat "Ctrl+Y" "%copy code" "Copy code""#,
+        r#"%command /zap "%clear" "Quick clear""#,
+        r##"%color ui_divider "#112233""##,
+        &format!(r#"%source "{}""#, theme_file.display()),
+    ] {
+        let seq = parse_command_seq(raw, "test", 1).unwrap();
+        execute_runtime_rc_command(&mut app, &mut runtime_mgr, &seq.0[0]);
+    }
+
+    assert_eq!(app.message_format, MessageFormat::Raw);
+    assert!(!app.show_thoughts);
+    assert!(
+        app.keymap
+            .entries_for(crate::keybindings::BindContext::Chat)
+            .iter()
+            .any(|b| b.chord.to_string() == "Ctrl+Y")
+    );
+    assert!(app.slash_commands.contains_bare("zap"));
+    assert_eq!(
+        app.theme.ui_divider.color(),
+        ratatui::style::Color::Rgb(0x11, 0x22, 0x33)
+    );
+    assert_eq!(
+        app.theme.ui_accent.color(),
+        ratatui::style::Color::Rgb(0x22, 0x44, 0x66)
+    );
+}

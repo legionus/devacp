@@ -238,6 +238,18 @@ pub enum BindContext {
     Global,
 }
 
+impl BindContext {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Transcript => "transcript",
+            Self::Index => "index",
+            Self::Memories => "memories",
+            Self::Global => "global",
+        }
+    }
+}
+
 /// Parse a comma-separated list of binding contexts (`all` expands to all view contexts).
 pub fn parse_context_list(raw: &str) -> Result<Vec<BindContext>> {
     let mut out = Vec::new();
@@ -441,6 +453,10 @@ impl ChordMatcher {
             last: None,
             timeout,
         }
+    }
+
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     pub fn reset(&mut self) {

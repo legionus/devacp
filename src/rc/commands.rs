@@ -12,7 +12,7 @@ pub const DEFAULT_DESCRIPTION: &str = "without description";
 /// Internal action identifiers executable from keybindings, slash commands, and command chains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
-    // Global / pickers
+    // Global / pickers / runtime configuration
     Quit,
     QuitOrCancel,
     Cancel,
@@ -29,6 +29,16 @@ pub enum CommandId {
     Config,
     Folder,
     Login,
+    Set,
+    Unset,
+    Reset,
+    Toggle,
+    Bind,
+    Unbind,
+    Command,
+    Uncommand,
+    Color,
+    Source,
 
     // Chat / session
     Submit,
@@ -111,6 +121,16 @@ impl CommandId {
             "config" => Some(Self::Config),
             "folder" => Some(Self::Folder),
             "login" => Some(Self::Login),
+            "set" => Some(Self::Set),
+            "unset" => Some(Self::Unset),
+            "reset" => Some(Self::Reset),
+            "toggle" => Some(Self::Toggle),
+            "bind" => Some(Self::Bind),
+            "unbind" => Some(Self::Unbind),
+            "command" => Some(Self::Command),
+            "uncommand" => Some(Self::Uncommand),
+            "color" => Some(Self::Color),
+            "source" => Some(Self::Source),
 
             "submit" => Some(Self::Submit),
             "newline" => Some(Self::Newline),

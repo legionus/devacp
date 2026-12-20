@@ -120,6 +120,18 @@ async fn execute_command_call(
         CommandId::Config => app.open_config_picker(),
         CommandId::Folder => app.open_folder_picker(),
         CommandId::Login => open_auth_dialog(app, runtime_mgr),
+        CommandId::Set
+        | CommandId::Unset
+        | CommandId::Reset
+        | CommandId::Toggle
+        | CommandId::Bind
+        | CommandId::Unbind
+        | CommandId::Command
+        | CommandId::Uncommand
+        | CommandId::Color
+        | CommandId::Source => {
+            execute_runtime_rc_command(app, runtime_mgr, call);
+        }
 
         // Chat / session
         CommandId::Submit => {
@@ -1034,5 +1046,238 @@ async fn handle_expunge(
         Err(e) => {
             app.index.status_flash = Some(format!("Expunge failed: {e}"));
         }
+    }
+}
+
+fn quote_rc_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    for ch in arg.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn snapshot_runtime_config(app: &AppState, runtime_mgr: &RuntimeManager) -> crate::config::AppConfig {
+    crate::config::AppConfig {
+        message_format: app.message_format,
+        edit_preview_lines: app.edit_preview_lines,
+        search_preview_lines: app.search_preview_lines,
+        show_thoughts: app.show_thoughts,
+        keymap: app.keymap.clone(),
+        slash_commands: app.slash_commands.clone(),
+        theme: app.theme.clone(),
+        status_bar: app.status_bar.clone(),
+        loop_guard: app.loop_guard.clone(),
+        clipboard_command: runtime_mgr.clipboard_command.clone(),
+        ..Default::default()
+    }
+}
+
+fn apply_runtime_config(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    cfg: crate::config::AppConfig,
+    prev_default_agent: &str,
+    prev_default_sandbox: &Option<String>,
+) -> bool {
+    let prev_slash = app.slash_commands.clone();
+    let prev_timeout = app.keymap.chord_timeout_ms;
+
+    app.message_format = cfg.message_format;
+    app.edit_preview_lines = cfg.edit_preview_lines;
+    app.search_preview_lines = cfg.search_preview_lines;
+    let thoughts_changed = app.show_thoughts != cfg.show_thoughts;
+    app.show_thoughts = cfg.show_thoughts;
+    if thoughts_changed && app.chat_focus == ChatFocus::Transcript {
+        app.sync_selection_after_visibility_change();
+    }
+    app.keymap = cfg.keymap;
+    if app.keymap.chord_timeout_ms != prev_timeout {
+        app.chord_matcher
+            .set_timeout(std::time::Duration::from_millis(app.keymap.chord_timeout_ms));
+    }
+    app.theme = cfg.theme;
+    app.status_bar = cfg.status_bar;
+    app.set_loop_guard(cfg.loop_guard.clone());
+    runtime_mgr.mcp_opts.loop_guard = cfg.loop_guard;
+    runtime_mgr.clipboard_command = cfg.clipboard_command;
+    if cfg.slash_commands != prev_slash {
+        app.set_slash_commands(cfg.slash_commands);
+    }
+
+    let defaults = crate::config::AppConfig::default();
+    cfg.default_agent != prev_default_agent
+        || &cfg.default_sandbox != prev_default_sandbox
+        || cfg.mcp != defaults.mcp
+        || cfg.sessions != defaults.sessions
+        || cfg.memory != defaults.memory
+}
+
+fn is_startup_only_option(name: &str) -> bool {
+    matches!(
+        name.trim(),
+        "default_agent"
+            | "default_sandbox"
+            | "interactive_shell"
+            | "mcp_enabled"
+            | "mcp_transport"
+            | "mcp_access"
+            | "mcp_bind"
+            | "mcp_advertise_url"
+            | "mcp_max_search_matches"
+            | "mcp_max_tree_entries"
+            | "sessions_enabled"
+            | "sessions_db_path"
+            | "sessions_delete_agent_session_on_exit"
+            | "sessions_max_replay_bytes"
+            | "memory_enabled"
+            | "memory_allow_agent_write"
+            | "memory_max_memories_per_repo"
+            | "memory_max_memory_bytes"
+    )
+}
+
+pub(crate) fn execute_runtime_rc_command(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    call: &CommandCall,
+) {
+    let mut cfg = snapshot_runtime_config(app, runtime_mgr);
+    let prev_default_agent = cfg.default_agent.clone();
+    let prev_default_sandbox = cfg.default_sandbox.clone();
+    let base_dir = runtime_mgr
+        .config_path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let mut stack = Vec::new();
+
+    let (result, notice) = match call.id {
+        CommandId::Toggle => match call.args.as_slice() {
+            [opt] => match crate::rc::options::toggle_option(&mut cfg, opt) {
+                Ok(val) => {
+                    let startup_note = if is_startup_only_option(opt) {
+                        " (takes effect on next session/restart)"
+                    } else {
+                        ""
+                    };
+                    (Ok(()), Some(format!("Set {opt} = {val}{startup_note}")))
+                }
+                Err(e) => (Err(e), None),
+            },
+            _ => (Err(anyhow::anyhow!("Usage: %toggle <bool_option>")), None),
+        },
+        CommandId::Set => {
+            let line = match call.args.as_slice() {
+                [opt] => format!("set {}", quote_rc_arg(opt)),
+                [opt, eq, val] if eq == "=" => {
+                    format!("set {} = {}", quote_rc_arg(opt), quote_rc_arg(val))
+                }
+                [opt, val] => format!("set {} = {}", quote_rc_arg(opt), quote_rc_arg(val)),
+                _ => {
+                    app.items.push(ChatItem::SystemNotice(
+                        "Usage: %set <option> [=] <value> or %set <bool_option>".to_string(),
+                    ));
+                    return;
+                }
+            };
+            let res = crate::rc::parser::eval_rc_str(
+                &mut cfg,
+                &line,
+                "<runtime>",
+                base_dir,
+                &mut stack,
+            );
+            let msg = if res.is_ok()
+                && let Some(opt) = call.args.first()
+                && is_startup_only_option(opt)
+            {
+                Some(format!(
+                    "Option '{opt}' updated (takes effect on next session/restart)."
+                ))
+            } else {
+                None
+            };
+            (res, msg)
+        }
+        CommandId::Unset
+        | CommandId::Reset
+        | CommandId::Bind
+        | CommandId::Unbind
+        | CommandId::Command
+        | CommandId::Uncommand
+        | CommandId::Color
+        | CommandId::Source => {
+            let directive = match call.id {
+                CommandId::Unset => "unset",
+                CommandId::Reset => "reset",
+                CommandId::Bind => "bind",
+                CommandId::Unbind => "unbind",
+                CommandId::Command => "command",
+                CommandId::Uncommand => "uncommand",
+                CommandId::Color => "color",
+                CommandId::Source => "source",
+                _ => unreachable!(),
+            };
+            let mut line = directive.to_string();
+            for arg in &call.args {
+                line.push(' ');
+                line.push_str(&quote_rc_arg(arg));
+            }
+            let res = crate::rc::parser::eval_rc_str(
+                &mut cfg,
+                &line,
+                "<runtime>",
+                base_dir,
+                &mut stack,
+            );
+            let msg = if res.is_ok() && call.id == CommandId::Source {
+                call.args
+                    .first()
+                    .map(|p| format!("Sourced '{}'.", sanitize_single_line(p)))
+            } else {
+                None
+            };
+            (res, msg)
+        }
+        _ => return,
+    };
+
+    if let Err(e) = result {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Command failed: {}",
+            sanitize_single_line(&e.to_string())
+        )));
+        return;
+    }
+
+    if let Err(e) = cfg.loop_guard.validate() {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Invalid loop_guard configuration: {}",
+            sanitize_single_line(&e.to_string())
+        )));
+        return;
+    }
+
+    let startup_changed = apply_runtime_config(
+        app,
+        runtime_mgr,
+        cfg,
+        &prev_default_agent,
+        &prev_default_sandbox,
+    );
+    if let Some(msg) = notice {
+        app.items.push(ChatItem::SystemNotice(msg));
+    } else if startup_changed {
+        app.items.push(ChatItem::SystemNotice(
+            "Startup-only option updated (takes effect on next session/restart).".to_string(),
+        ));
     }
 }

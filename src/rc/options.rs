@@ -319,6 +319,25 @@ pub fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Toggle a boolean configuration option and return its new value.
+pub fn toggle_option(cfg: &mut AppConfig, name: &str) -> Result<bool> {
+    let slot = match name.trim() {
+        "show_thoughts" => &mut cfg.show_thoughts,
+        "mcp_enabled" => &mut cfg.mcp.enabled,
+        "sessions_enabled" => &mut cfg.sessions.enabled,
+        "sessions_delete_agent_session_on_exit" => &mut cfg.sessions.delete_agent_session_on_exit,
+        "memory_enabled" => &mut cfg.memory.enabled,
+        "memory_allow_agent_write" => &mut cfg.memory.allow_agent_write,
+        other => {
+            return Err(anyhow!(
+                "Option '{other}' is not a boolean flag and cannot be toggled"
+            ));
+        }
+    };
+    *slot = !*slot;
+    Ok(*slot)
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/rc_options.rs"]
 mod tests;

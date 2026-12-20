@@ -349,8 +349,8 @@ fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("Keybindings:"));
-    assert!(help_full.contains("F1"));
+    assert!(help_full.contains("Keybindings (chat):"), "got:\n{help_full}");
+    assert!(help_full.contains("Esc"));
 
     // The help content overflows a 24-row viewport, so later sections are
     // only visible after scrolling.
@@ -457,14 +457,50 @@ bind chat "Ctrl+P" "%mode" "Mode"
 
     app.modal = Some(ActiveModal::Help);
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let help_full: String = (0..48)
+    let help_top: String = (0..48)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("F2 / Ctrl+G / q to close"));
-    assert!(help_full.contains("Ctrl+P"));
-    assert!(help_full.contains("Ctrl+G"));
-    assert!(help_full.contains("/rollback [force]"));
+    assert!(help_top.contains("F2 / Ctrl+G / q to close"));
+    assert!(help_top.contains("Ctrl+P"));
+    assert!(help_top.contains("Ctrl+G"));
+
+    app.help_scroll.offset = usize::MAX;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_bot: String = (0..48)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_bot.contains("/rollback"), "got:\n{help_bot}");
+    assert!(help_bot.contains("[force]"), "got:\n{help_bot}");
+}
+
+#[test]
+fn dynamic_help_shows_custom_bind_command_and_default_description() {
+    let (_tmp, mut app) = make_test_app();
+    let cfg = crate::config::AppConfig::from_rc_str(
+        r#"
+bind chat "Ctrl+Y" "%copy code"
+command /zap "%clear"
+"#,
+        None,
+    )
+    .unwrap();
+    app.keymap = cfg.keymap;
+    app.set_slash_commands(cfg.slash_commands);
+    app.view = AppView::Chat;
+    app.modal = Some(ActiveModal::Help);
+
+    let backend = TestBackend::new(120, 80);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_full: String = (0..80)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_full.contains("Ctrl+Y"), "got:\n{help_full}");
+    assert!(help_full.contains("/zap"), "got:\n{help_full}");
+    assert!(help_full.contains("without description"), "got:\n{help_full}");
 }
 
 #[test]
@@ -1272,7 +1308,8 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("a / Ctrl+G"), "got:\n{help_full}");
+    assert!(help_full.contains("Keybindings (index):"), "got:\n{help_full}");
+    assert!(help_full.contains("Open ACP agent selector"), "got:\n{help_full}");
 }
 
 #[test]
@@ -1377,20 +1414,21 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        help_top.contains("Sessions & Memories Index Keybindings"),
+        help_top.contains("Keybindings (index):"),
         "got:\n{help_top}"
     );
 
-    // Offset beyond the content clamps to the top (index help fits on screen).
+    // Index help is now dynamically generated from KeyMap + SlashCommandTable
+    // and is tall enough to scroll in a 24-row viewport.
     app.help_scroll.offset = 15;
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let help_clamped: String = (0..24)
+    let help_scrolled: String = (0..24)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert_eq!(help_top, help_clamped);
+    assert_ne!(help_top, help_scrolled);
 
-    // The chat help variant is long enough to actually scroll.
+    // The chat help variant also lists Keybindings (chat) and scrolls.
     app.view = AppView::Chat;
     app.help_scroll.offset = 0;
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -1398,7 +1436,10 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(chat_help_top.contains("Keybindings:"), "got:\n{chat_help_top}");
+    assert!(
+        chat_help_top.contains("Keybindings (chat):"),
+        "got:\n{chat_help_top}"
+    );
 
     app.help_scroll.offset = 15;
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -1807,21 +1848,24 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(top.contains("Keybindings:"), "got:\n{top}");
+    assert!(top.contains("Keybindings (chat):"), "got:\n{top}");
     assert!(
         top.contains("Submit prompt") || top.contains("Send prompt"),
         "expected keybinding descriptions in top help viewport:\n{top}"
     );
 
-    // Middle view (`scroll = 14`): previous sections must scroll off the top,
+    // Middle view (`scroll = 20`): previous sections must scroll off the top,
     // advancing smoothly into later sections/slash commands without overlap.
-    app.help_scroll.offset = 14;
+    app.help_scroll.offset = 20;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let mid: String = (0..18)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(!mid.contains("Keybindings:"), "top header should scroll away:\n{mid}");
+    assert!(
+        !mid.contains("Keybindings (chat):"),
+        "top header should scroll away:\n{mid}"
+    );
     assert!(mid.contains("Local Slash Commands:"), "got:\n{mid}");
 
     // Bottom view (`scroll = usize::MAX`): clamps cleanly and shows the final rows.
@@ -1831,7 +1875,7 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(bot.contains("/quit") || bot.contains("/q"), "got:\n{bot}");
+    assert!(bot.contains("/unset"), "got:\n{bot}");
 }
 
 #[test]
