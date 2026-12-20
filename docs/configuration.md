@@ -1,21 +1,25 @@
 # Configuration & CLI
 
-`devacp` uses a hybrid configuration model:
+`devacp` uses a single unified mutt-style configuration format (`devacprc`) for
+options, keybindings, slash commands, colors, agent presets, sandbox presets,
+and per-repository project profiles.
 
-- **Main configuration (`devacprc`):** a mutt-style rc file at
-  `$XDG_CONFIG_HOME/devacp/devacprc` (or `~/.config/devacp/devacprc`), loaded
-  on top of built-in defaults (`src/rc/default.rc`). Pass `--config <PATH>` to
-  load an explicit file instead (fails immediately if missing or invalid).
-  Repo-local `.devacp.toml` / `devacp.toml` and legacy `config.toml` are never
+- **Default discovery (when `--config` is omitted):** built-in defaults
+  (`src/rc/default.rc`), then `/usr/share/devacp/devacprc` (if present), then
+  `$XDG_CONFIG_HOME/devacp/devacprc` (or `~/.config/devacp/devacprc`, if present).
+- **Explicit config:** pass `--config <PATH>` (for example,
+  `devacp --config config/devacprc` from a checkout) to load only that file on
+  top of `default.rc`. Relative `source` and `ref add` paths resolve from the
+  directory of the rc file that declares them.
+- Repo-local `.devacp.toml` / `devacp.toml` and legacy `config.toml` are never
   loaded.
-- **Presets (TOML):** standalone declarative files discovered from
-  `agents/*.toml`, `sandboxes/*.toml`, and `projects/*.toml`.
 
-See [`devacprc.example`](../devacprc.example) for a complete reference file,
+See [`config/devacprc`](../config/devacprc) for a ready-to-run configuration
+loading `config/agents/*.rc`, `config/sandboxes/*.rc`, and `config/theme.rc`,
 and the dedicated guides for TUI customization:
 
 - [Keybindings & Commands](keybindings.md) (`bind`, `command`, `%`-commands)
-- [Theme & Colors](theme.md) (`color`, `source "theme.rc"`, see also [`theme.rc.example`](../theme.rc.example))
+- [Theme & Colors](theme.md) (`color`, `source "theme.rc"`, see also [`config/theme.rc`](../config/theme.rc))
 - [Status Bar Format](status-bar.md) (`set chat_format` / `set index_format`)
 
 ## `devacprc` Directives
@@ -34,59 +38,48 @@ ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]
 ref remove <name>
 sandbox-allow <program> [arg ...]
 sandbox-allow-clear
-source "<path>"
+agent <name> { ... }   | agent remove <name>
+sandbox <name> { ... } | sandbox remove <name>
+project <name> { ... } | project remove <name>
+source "<path_or_glob>"
 ```
 
 - Relative paths in `source` and `ref add` resolve against the directory of
-  the rc file that declared them (`~` is expanded). `source` enforces a maximum
-  depth of 16 and detects cycles.
+  the rc file that declared them (`~` is expanded). `source` supports simple
+  filename globs (`*`, `?`, `[...]`) sorted lexicographically; zero matches or a
+  missing parent directory for a glob pattern is a silent no-op, while a missing
+  explicit non-glob path is an error. `source` enforces a maximum depth of 16
+  and detects cycles.
 - Comments start with `#` outside quotes (quote hex colors like `"#45475a"`).
 - Long lines can be continued with a trailing `\`.
 
-## Agent Presets (standalone files)
+## Agent Presets (`agent <name> { ... }`)
 
-Agent presets are **not** part of the main config. Each preset is a standalone
-TOML file discovered from agents directories in ascending precedence:
+Define agent presets inline in `devacprc` or in standalone files included via
+`source "agents/*.rc"`. Re-declaring an existing preset name replaces it
+wholesale; remove one with `agent remove <name>`.
 
-1. System: `/usr/share/devacp/agents/`
-2. User: `$XDG_CONFIG_HOME/devacp/agents/` (or `~/.config/devacp/agents/`)
-3. Extra directory from `--agents-dir <PATH>` or `DEVACP_CONFIG_AGENTS_DIR`
+Stock presets for `agy`, `opencode`, `claude`, and `codex` ship under
+`config/agents/*.rc` and are included by `config/devacprc`.
 
-Each file defines exactly one preset via its `name` field (the filename is
-free-form) and an optional `description`. A preset with the same `name` in a
-higher-precedence directory replaces the lower one wholesale — there is no
-field-level merging. Duplicate `name=` within a single directory is an error.
+```text
+agent opencode_podman {
+    description = "OpenCode in Podman"
+    runtime = "podman"
+    image = "ghcr.io/anomalyco/opencode:latest"
+    command = "opencode"
+    args "acp"
+    login_args "auth" "login"
+    auth-dir ".local/share/opencode"
+    auth-dir ".config/opencode" --ro
+}
 
-Set the default preset with `default_agent = "<name>"` (defaults to `"agy"`).
-The built-in presets (`agy`, `gemini`, `opencode`, `claude`, `codex`) ship as
-files in `config/agents/` in the repository; when running from a dev checkout,
-point `--agents-dir` (or `DEVACP_CONFIG_AGENTS_DIR`) at that directory.
-
-Each preset file supports `runtime = "host"` (default), `"podman"`, or
-`"ssh"`:
-
-```toml
-# Project-agnostic Podman agent: source tree is NOT mounted.
-# Only auth_dirs (relative to $HOME) and Bearer-authenticated HTTP MCP are exposed.
-name = "opencode_podman"
-runtime = "podman"
-image = "ghcr.io/anomalyco/opencode:latest"
-command = "opencode" # optional if the image defines ENTRYPOINT (e.g. ["opencode"])
-args = ["acp"]
-login_args = ["auth", "login"] # optional interactive TTY command for `devacp login` / `t` in AuthDialog
-auth_dirs = [
-  ".local/share/opencode",
-  { path = ".config/opencode", read_only = true },
-]
-```
-
-```toml
-# Remote SSH agent using automatic `ssh -R` loopback HTTP MCP forwarding:
-name = "opencode_ssh"
-runtime = "ssh"
-host = "devbox"
-command = "opencode"
-args = ["acp"]
+agent opencode_ssh {
+    runtime = "ssh"
+    host = "devbox"
+    command = "opencode"
+    args "acp"
+}
 ```
 
 Security guards on agent presets:
@@ -96,11 +89,11 @@ Security guards on agent presets:
   browser; set `network = "bridge"` explicitly in the preset if isolated
   networking is desired.
 - Interactive terminal login: when a preset defines `login_args` (such as
-  `login_args = ["acp", "--login"]` for `agy` or `["auth", "login"]` for
+  `login_args "acp" "--login"` for `agy` or `login_args "auth" "login"` for
   `opencode`), run `devacp login --agent <name>` or press `t` in the TUI
   authentication modal. For Podman presets, `login_args` runs inside
   `podman run -it --rm --network <net>` with `auth_dirs` mounted `:rw` (even
-  entries marked `read_only = true`) and without mounting the repository, so
+  entries marked `--ro`) and without mounting the repository, so
   saved OAuth/API tokens persist in `auth_dirs` across container restarts.
 - Containerized (`podman`) and remote (`ssh`) agents isolate `repo.root` behind
   an empty `--tmpfs` (for Podman) and serve the repository strictly through the
@@ -118,68 +111,24 @@ Security guards on agent presets:
   running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).
 
-## Build & Test Sandboxes (standalone files)
+## Build & Test Sandboxes (`sandbox <name> { ... }`)
 
-Separate from agents (which have auth tokens/network access), sandbox presets
-define clean build/test environments driven by `local`, `podman`, `qemu`, or
-`ssh`. Like agent presets, they are **not** part of the main config: each preset is a
-standalone TOML file discovered from sandboxes directories in ascending
-precedence:
+Define reproducible build/test environments driven by `local`, `podman`, `qemu`,
+or `ssh` inline in `devacprc` or in files included via `source "sandboxes/*.rc"`.
+Set the default preset with `set default_sandbox = "<name>"`. Stock presets for
+`host`, `fedora`, `ubuntu`, and `ubuntu-vm` ship under `config/sandboxes/*.rc`.
 
-1. System: `/usr/share/devacp/sandboxes/`
-2. User: `$XDG_CONFIG_HOME/devacp/sandboxes/` (or `~/.config/devacp/sandboxes/`)
-3. Extra directory from `--sandboxes-dir <PATH>` or `DEVACP_CONFIG_SANDBOXES_DIR`
-
-Each file defines exactly one preset via its `name` field (the filename is
-free-form) and an optional `description`. A preset with the same `name` in a
-higher-precedence directory replaces the lower one wholesale — there is no
-field-level merging. Duplicate `name=` within a single directory is an error.
-Set the default preset with `default_sandbox = "<name>"`. Stock presets for
-`host` (`local`), `fedora` (`podman`), `ubuntu` (`podman`), and `ubuntu-vm`
-(`qemu`) ship as files in `config/sandboxes/` in the repository; when running
-from a dev checkout, point `--sandboxes-dir` (or `DEVACP_CONFIG_SANDBOXES_DIR`)
-at that directory.
-
-```toml
-# Podman build sandbox:
-name = "linux-clang"
-driver = "podman"
-image = "localhost/linux-dev:clang-19"
-mount = "rw" # "rw" or "ro"
-network = "none" # defaults to "none" for Podman
-build_dir = "/srv/builds/linux-clang"
-cache_dirs = [{ host = "/srv/cache/ccache", container = "/ccache", read_only = false }]
-env = { LLVM = "1", ARCH = "x86_64" }
-```
-
-```toml
-# Local build sandbox:
-name = "host"
-driver = "local"
-build_dir = "/tmp/devacp-build"
-```
-
-```toml
-# QEMU/KVM cloud-image sandbox:
-name = "ubuntu-vm"
-driver = "qemu"
-image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
-# image_sha256 = "..."       # optional SHA-256 verification of downloaded base image
-memory_mb = 2048
-cpus = 2
-disk_size_gb = 20            # minimum virtual qcow2 overlay size in GiB (default 20)
-accel = "kvm"                # "kvm" (default) or "tcg" software fallback
-allow_sudo = false           # default false for runtime exec; enabled during cached prepare
-# virtiofsd_bin = "/usr/libexec/virtiofsd" # optional explicit path
-network = "none"             # "none" (default, QEMU user-net restrict=on) or "user"
-```
-
-```toml
-# Remote SSH build sandbox:
-name = "qemu-vm"
-driver = "ssh"
-host = "kernel-vm"
-workdir = "/src/linux"
+```text
+sandbox linux-clang {
+    driver = "podman"
+    image = "localhost/linux-dev:clang-19"
+    mount = "rw"
+    network = "none"
+    build_dir = "/srv/builds/linux-clang"
+    cache-dir "/srv/cache/ccache" "/ccache"
+    env LLVM = "1"
+    env ARCH = "x86_64"
+}
 ```
 
 - When the repository is a linked `git worktree`, `devacp` automatically isolates
@@ -246,27 +195,25 @@ When unset (the default), the guest's `$SHELL` is used, falling back to
 empty strings are rejected) and is passed to the sandbox as a single quoted
 command word, so it can never inject additional shell syntax.
 
-## Per-Repository Project Profiles (`projects/*.toml`)
+## Per-Repository Project Profiles (`project <name> { ... }`)
 
 Bind a repository (and its linked `git worktree` checkouts via `common_root`)
 to per-repo overrides (`default_agent`, `mcp_access`, `message_format`,
-`sandbox`, `sandbox_prepare`, `sandbox_allow_commands`, and `[refs.*]`) using
-standalone files in `~/.config/devacp/projects/*.toml`:
+`sandbox`, `prepare`, `sandbox-allow`, and `ref add`) inline in `devacprc` or
+via `source "projects/*.rc"`:
 
-```toml
-# ~/.config/devacp/projects/kbd.toml
-name = "kbd"
-path = "~/scm/kbd"
-default_agent = "opencode"
-mcp_access = "edit"
-message_format = "markdown"
-sandbox = "fedora-c"
-commit_changes = true
-sandbox_prepare = ["dnf install -y flex bison autoconf"]
-
-[refs.linux]
-path = "~/scm/linux"
-mount_in_sandbox = true
+```text
+project kbd {
+    path = "~/scm/kbd"
+    default_agent = "opencode"
+    mcp_access = "edit"
+    message_format = "markdown"
+    sandbox = "fedora"
+    commit_changes = true
+    prepare "dnf install -y flex bison autoconf"
+    sandbox-allow cargo check
+    ref add linux "~/scm/linux" --mount-in-sandbox
+}
 ```
 
 For security, repo-local `.devacp.toml` / `devacp.toml` files are forbidden
@@ -359,14 +306,11 @@ TUI flags (apply to `devacp` and `devacp new`):
 
 - `--repo <PATH>` — Target repository or workspace directory (defaults to CWD inside a git repo).
 - `--index` — Start in the Sessions & Memories Index instead of opening the current git repository directly.
-- `--agent <NAME>` — Agent preset name from the discovered agents directories.
+- `--agent <NAME>` — Agent preset name defined via `agent <name> { ... }`.
 - `--agent-cmd <CMD>` — Ad-hoc ACP command string (e.g. `"opencode acp"`).
-- `--agents-dir <PATH>` — Extra directory with agent preset TOML files (highest precedence; overrides `DEVACP_CONFIG_AGENTS_DIR`).
-- `--sandbox <NAME>` — Sandbox preset name from the discovered sandboxes directories (overrides `default_sandbox`).
-- `--sandboxes-dir <PATH>` — Extra directory with sandbox preset TOML files (highest precedence; overrides `DEVACP_CONFIG_SANDBOXES_DIR`).
-- `--projects-dir <PATH>` — Extra directory with trusted project profile TOML files (highest precedence; overrides `DEVACP_CONFIG_PROJECTS_DIR`).
+- `--sandbox <NAME>` — Sandbox preset name defined via `sandbox <name> { ... }` (overrides `default_sandbox`).
 - `--ref <NAME=PATH>` — Attach a read-only reference repository (repeatable).
-- `--config <PATH>` — Explicit TOML config file path (disables layered auto-discovery).
+- `--config <PATH>` — Explicit `devacprc` config file path (loads only this file on top of `default.rc`).
 - `--mode <MODE>` — Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`).
 - `--no-mcp` — Disable attaching the embedded `devacp-repo` MCP server.
 - `--mcp-transport <auto|http|stdio>` — Override `[mcp].transport`.

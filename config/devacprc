@@ -1,10 +1,10 @@
 # devacp configuration example (mutt-style rc)
-# Copy to $XDG_CONFIG_HOME/devacp/devacprc (or ~/.config/devacp/devacprc).
-# Repo-local .devacp.toml / devacp.toml and legacy config.toml are NOT loaded.
+# Run directly with:
+#   devacp --config config/devacprc
+# Or copy config/ to $XDG_CONFIG_HOME/devacp/ (or ~/.config/devacp/).
 #
-# Per-repository profiles, agent presets, and sandbox presets remain TOML files
-# under ~/.config/devacp/projects/*.toml, ~/.config/devacp/agents/*.toml, and
-# ~/.config/devacp/sandboxes/*.toml.
+# All configuration — options, bindings, slash commands, colors, agents,
+# sandboxes, and project profiles — uses this single rc format.
 #
 # Directives:
 #   set <option> = <value>
@@ -20,7 +20,10 @@
 #   ref remove <name>
 #   sandbox-allow <program> [arg ...]
 #   sandbox-allow-clear
-#   source "<path>"
+#   agent <name> { ... }   | agent remove <name>
+#   sandbox <name> { ... } | sandbox remove <name>
+#   project <name> { ... } | project remove <name>
+#   source "<path_or_glob>"
 
 # ----------------------------------------------------------------------------
 # General / TUI options
@@ -96,6 +99,9 @@ set memory_max_memory_bytes = 16384
 # command /raw "%set message_format = raw" "Switch transcript to raw mode"
 
 # ----------------------------------------------------------------------------
-# Color theme (source a separate rc file with `color` directives)
+# Agents, sandboxes, projects & color theme (relative paths resolve from this file)
 # ----------------------------------------------------------------------------
-# source "theme.rc"
+source "agents/*.rc"
+source "sandboxes/*.rc"
+source "projects/*.rc"
+source "theme.rc"

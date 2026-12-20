@@ -473,13 +473,29 @@ set loop_guard_tui_trigger_after = 4
 }
 
 #[test]
-fn example_devacprc_and_theme_rc_parse_cleanly() {
-    let cfg = AppConfig::from_rc_str(include_str!("../../devacprc.example"), None).unwrap();
+fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
+    use crate::sandbox::SandboxMountMode;
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
+    let cfg = AppConfig::from_file(&path).unwrap();
     assert_eq!(cfg.default_agent, "agy");
     assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
     assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
     assert_eq!(cfg.status_bar, StatusBarConfig::default());
+    assert_eq!(cfg.theme, Theme::catppuccin_muted());
 
-    let themed = AppConfig::from_rc_str(include_str!("../../theme.rc.example"), None).unwrap();
-    assert_eq!(themed.theme, Theme::catppuccin_muted());
+    for name in ["agy", "claude", "codex", "opencode"] {
+        assert!(cfg.agents.contains_key(name), "missing stock agent '{name}'");
+    }
+    for name in ["host", "fedora", "ubuntu", "ubuntu-vm"] {
+        assert!(
+            cfg.sandboxes.contains_key(name),
+            "missing stock sandbox '{name}'"
+        );
+    }
+    assert_eq!(cfg.sandboxes["host"].driver, SandboxDriverKind::Local);
+    assert_eq!(cfg.sandboxes["fedora"].driver, SandboxDriverKind::Podman);
+    assert_eq!(cfg.sandboxes["fedora"].mount, SandboxMountMode::Rw);
+    assert_eq!(cfg.sandboxes["ubuntu"].driver, SandboxDriverKind::Podman);
+    assert_eq!(cfg.sandboxes["ubuntu-vm"].driver, SandboxDriverKind::Qemu);
 }

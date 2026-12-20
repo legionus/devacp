@@ -1,8 +1,0 @@
-name = "antigraviry"
-description = "Antigravity CLI"
-command = "agy"
-args = ["acp"]
-login_args = ["acp", "--login"]
-auth_dirs = [
-	".gemini"
-]

@@ -1,0 +1,9 @@
+sandbox fedora {
+    description = "Clean Fedora Linux Podman build sandbox (network disabled)"
+    driver = "podman"
+    image = "registry.fedoraproject.org/fedora:latest"
+    mount = "rw"
+    network = "none"
+    commit_changes = true
+    auto_pull = true
+}

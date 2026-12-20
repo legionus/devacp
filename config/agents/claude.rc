@@ -1,0 +1,5 @@
+agent claude {
+    description = "Claude Code"
+    command = "claude-acp"
+    auth-dir ".claude"
+}

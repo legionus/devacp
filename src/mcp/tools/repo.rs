@@ -245,8 +245,7 @@ impl ToolRegistry {
             "Dockerfile",
             "docker-compose.yml",
             "README.md",
-            "devacp.toml",
-            "devacp.toml.example",
+            "devacprc",
         ]
         .into_iter()
         .collect();

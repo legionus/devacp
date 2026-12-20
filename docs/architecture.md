@@ -67,7 +67,8 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
 
 ## Build environments and background jobs
 
-Sandbox presets are standalone TOML files (discovered like agent presets) driven
+Sandbox presets are defined with `sandbox <name> { ... }` blocks (typically
+sourced via `source "sandboxes/*.rc"`) driven
 by `local`, `podman`, `qemu`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
 `edit` mode, the configured sandbox starts eagerly in the background on repo
 attach or hot-swap (`Ctrl+S`), executing any configured `sandbox_prepare`
@@ -101,12 +102,11 @@ the TUI show live sandbox state while a build runs.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/config.rs` | `devacprc` loading, TOML preset discovery (`agents/`, `sandboxes/`, `projects/`), `ref`, `mcp` validation |
-| `src/rc/` | Mutt-style lexer, parser, typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
+| `src/config.rs` | `devacprc` loading, `agent`/`sandbox`/`project` validation, `ref`, `mcp` |
+| `src/rc/` | Mutt-style lexer, parser (with glob `source` and named blocks), typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
 | `src/keybindings.rs` | Context-aware `KeyMap` (`chat`, `transcript`, `index`, `memories`, `global`) and `ChordMatcher` |
-| `src/presets.rs` | Shared standalone-preset discovery machinery (directory precedence, wholesale replacement by `name`) |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
-| `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
+| `src/refs.rs` | Read-only reference repository registry (`ref add`, `--ref`) |
 | `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, session lifecycle, container watcher, background job registry |
 | `src/acp/` | ACP client, agent launcher (host/podman/ssh), protocol types |
 | `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |

@@ -35,7 +35,7 @@ The recommended way to customize colors is a dedicated rc file sourced from
 source "theme.rc" # relative paths resolve against the current rc file's directory
 ```
 
-See [`theme.rc.example`](../theme.rc.example) for a complete annotated example
+See [`config/theme.rc`](../config/theme.rc) for a complete annotated example
 with all 61 color keys:
 
 ```text

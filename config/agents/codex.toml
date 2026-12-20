@@ -1,6 +1,0 @@
-name = "codex"
-description = "OpenAI Codex"
-command = "codex-acp"
-auth_dirs = [
-	".codex"
-]

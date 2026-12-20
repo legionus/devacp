@@ -1,0 +1,5 @@
+sandbox host {
+    description = "Local build sandbox without containerization"
+    driver = "local"
+    build_dir = "/tmp/devacp-build"
+}

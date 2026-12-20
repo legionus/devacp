@@ -76,7 +76,7 @@ For manual or ignored E2E ACP checks, use **`--agent opencode`**
 (`opencode acp`) rather than `agy acp` so Antigravity quota is not spent:
 
 ```bash
-./target/debug/devacp check --config devacp.toml.example --agent opencode --repo .
+./target/debug/devacp check --config config/devacprc --agent opencode --repo .
 cargo test http_mcp_e2e_opencode -- --ignored --nocapture
 ```
 

@@ -1,8 +1,0 @@
-name = "opencode"
-description = "OpenCode CLI"
-command = "opencode"
-args = ["acp"]
-auth_dirs = [
-	".local/share/opencode",
-	{ path = ".config/opencode", read_only = true }
-]
