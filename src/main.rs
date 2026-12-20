@@ -11,6 +11,7 @@ mod keybindings;
 mod loop_guard;
 mod mcp;
 mod presets;
+mod rc;
 mod refs;
 mod repo;
 mod sanitize;

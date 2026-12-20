@@ -1135,72 +1135,7 @@ fn resolve_config_paths(cfg: &mut AppConfig, base_dir: Option<&Path>) {
 
 /// Simple shell-like word splitting supporting single/double quotes and backslash escapes.
 pub fn split_shell_words(input: &str) -> Result<Vec<String>> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escape = false;
-    let mut has_token = false;
-
-    for ch in input.chars() {
-        if escape {
-            current.push(ch);
-            escape = false;
-            has_token = true;
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            has_token = true;
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => escape = true,
-                _ => current.push(ch),
-            }
-            has_token = true;
-            continue;
-        }
-
-        match ch {
-            '\\' => {
-                escape = true;
-                has_token = true;
-            }
-            '\'' => {
-                in_single = true;
-                has_token = true;
-            }
-            '"' => {
-                in_double = true;
-                has_token = true;
-            }
-            c if c.is_whitespace() => {
-                if has_token {
-                    words.push(std::mem::take(&mut current));
-                    has_token = false;
-                }
-            }
-            c => {
-                current.push(c);
-                has_token = true;
-            }
-        }
-    }
-
-    if escape || in_single || in_double {
-        return Err(anyhow!("Unterminated quote or escape in command string"));
-    }
-    if has_token {
-        words.push(current);
-    }
-    Ok(words)
+    crate::rc::lexer::split_words(input)
 }
 
 /// Parse a command string into `(program, args)` while rejecting control characters and empty input.
