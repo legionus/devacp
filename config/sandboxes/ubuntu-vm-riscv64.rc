@@ -1,0 +1,14 @@
+sandbox ubuntu-vm-riscv64 {
+    description = "Ubuntu 26.04 LTS (Resolute) riscv64 QEMU cloud VM sandbox (network disabled)"
+    driver = "qemu"
+    os = "linux"
+    arch = "riscv64"
+    image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-riscv64.img"
+    memory_mb = 2048
+    cpus = 2
+    disk_size_gb = 20
+    mount = "rw"
+    network = "none"
+    commit_changes = true
+    auto_pull = true
+}

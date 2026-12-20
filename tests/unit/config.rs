@@ -487,15 +487,56 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     for name in ["agy", "claude", "codex", "opencode"] {
         assert!(cfg.agents.contains_key(name), "missing stock agent '{name}'");
     }
-    for name in ["host", "fedora", "ubuntu", "ubuntu-vm"] {
+    for name in [
+        "host",
+        "fedora",
+        "ubuntu",
+        "ubuntu-vm",
+        "ubuntu-vm-arm64",
+        "ubuntu-vm-riscv64",
+    ] {
         assert!(
             cfg.sandboxes.contains_key(name),
             "missing stock sandbox '{name}'"
         );
     }
     assert_eq!(cfg.sandboxes["host"].driver, SandboxDriverKind::Local);
+    assert_eq!(
+        cfg.sandboxes["host"].effective_os(),
+        Some(crate::sandbox::host_os())
+    );
+    assert_eq!(
+        cfg.sandboxes["host"].effective_arch(),
+        Some(crate::sandbox::host_arch())
+    );
     assert_eq!(cfg.sandboxes["fedora"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["fedora"].mount, SandboxMountMode::Rw);
     assert_eq!(cfg.sandboxes["ubuntu"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["ubuntu-vm"].driver, SandboxDriverKind::Qemu);
+    assert_eq!(cfg.sandboxes["ubuntu-vm"].os.as_deref(), Some("linux"));
+    assert_eq!(cfg.sandboxes["ubuntu-vm"].arch.as_deref(), Some("amd64"));
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-arm64"].driver,
+        SandboxDriverKind::Qemu
+    );
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-arm64"].os.as_deref(),
+        Some("linux")
+    );
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-arm64"].arch.as_deref(),
+        Some("arm64")
+    );
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-riscv64"].driver,
+        SandboxDriverKind::Qemu
+    );
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-riscv64"].os.as_deref(),
+        Some("linux")
+    );
+    assert_eq!(
+        cfg.sandboxes["ubuntu-vm-riscv64"].arch.as_deref(),
+        Some("riscv64")
+    );
 }

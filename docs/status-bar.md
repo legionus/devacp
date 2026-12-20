@@ -35,6 +35,8 @@ characters) are rejected at config load time.
 | `#{sandbox}` | Active sandbox status (`sandbox:<name> (active)`, `(starting)`, `(idle)`, or `(error)`), empty when none | `status_ok` / `status_running` / `status_pending` / `status_error` |
 | `#{sandbox_name}` | Configured sandbox preset name (empty when none) | `status_bar_ctx` |
 | `#{sandbox_state}` | `"active"`, `"starting"`, `"idle"`, or `"error"` when a sandbox is configured, empty otherwise | `status_ok` / `status_running` / `status_pending` / `status_error` |
+| `#{sandbox_os}` | Effective or inspected sandbox OS (e.g. `linux`, `freebsd`; empty if unknown) | `status_bar_ctx` |
+| `#{sandbox_arch}` | Effective or inspected sandbox architecture (e.g. `amd64`, `arm64`, `riscv64`; empty if unknown) | `status_bar_ctx` |
 | `#{refs}` | Reference repo summary (`refs:<N>`) when attached, empty when `0` | `status_bar_mcp` |
 | `#{refs_count}` | Number of attached reference repos (`1`, `2`, ...), empty when `0` | `status_bar_mcp` |
 | `#{mcp}` | `MCP:devacp-repo(http:N)`, `MCP:devacp-repo(stdio)`, or `MCP:off` | `status_bar_mcp` |

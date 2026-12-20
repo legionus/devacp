@@ -1,6 +1,8 @@
 sandbox ubuntu-vm {
     description = "Ubuntu 26.04 LTS (Resolute) QEMU/KVM cloud VM sandbox (network disabled)"
     driver = "qemu"
+    os = "linux"
+    arch = "amd64"
     image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
     memory_mb = 2048
     cpus = 2

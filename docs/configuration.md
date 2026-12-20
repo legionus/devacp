@@ -146,11 +146,39 @@ sandbox linux-clang {
   container dies mid-session (OOM, manual removal), the next `sandbox_exec`
   transparently recreates it. External containers (`container = "..."`) are not
   owned by `devacp` and are only liveness-checked before exec.
+- Sandboxes accept optional normalized `os` and `arch` fields using OCI/Go
+  naming (`x86_64` -> `amd64`, `aarch64` -> `arm64`, `macos` -> `darwin`,
+  etc.):
+  - `local` sandboxes automatically detect host `os`/`arch` and reject explicit
+    overrides.
+  - `podman` sandboxes inspect image/container metadata (`{{.Os}}`,
+    `{{.Architecture}}`) when unset, and forward `--platform <os>/<arch>` on
+    `pull`, `build`, and `run` when explicitly configured (re-pulling if a
+    local image mismatches and `auto_pull = true`).
+  - `qemu` sandboxes default to `os = "linux"` and host `arch`, and support
+    cross-architecture guests (`amd64`, `arm64`, `riscv64`).
+  - The resolved platform is surfaced in `devacp check`, the sandbox picker
+    (`Ctrl+S`), status bar variables (`#{sandbox_os}`, `#{sandbox_arch}`),
+    `sandbox_exec` prompts/responses, and `<sandbox_environment>` notices.
 - For `driver = "qemu"`, `devacp` requires `image` (local qcow2) and/or
   `image_url` (`http://`/`https://` cloud image):
   - With `auto_pull = true`, missing images from `image_url` are downloaded
-    into `~/.cache/devacp/qemu/base/` (verifying `image_sha256` if set); with
+    into `~/.cache/devacp/images/` (verifying `image_sha256` if set); with
     `auto_pull = false`, network download is refused.
+  - Compressed base images (`.gz`, `.xz`, `.zst`, `.bz2`, `.lz4`, detected by
+    magic bytes) are stream-decompressed without invoking a shell via the
+    matching host tool (`gzip`, `xz`, `zstd`, `bzip2`, `lz4`). For downloaded
+    images, `image_sha256` verifies the downloaded archive and a `.sha256`
+    sidecar records source and unpacked hashes for cache hits; compressed local
+    `image` files are unpacked into `~/.cache/devacp/images/` without modifying
+    the source archive.
+  - Cross-architecture guests automatically select `qemu-system-x86_64` (`q35`),
+    `qemu-system-aarch64` (`virt`), or `qemu-system-riscv64` (`virt`), default
+    to `accel = "tcg"` when guest arch differs from host arch (explicit
+    `accel = "kvm"` is rejected on cross-arch), and auto-discover UEFI/U-Boot
+    firmware from QEMU JSON descriptors and standard distro paths. Use
+    `firmware = "/path/to/..."` to override (passed via `-kernel` for RISC-V
+    U-Boot ELF/bin, or `-bios` otherwise).
   - The primary repository, optional `build_dir`, `cache_dirs`, and `[refs.*]`
     with `mount_in_sandbox = true` are shared into the guest via `virtiofsd`
     (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
@@ -160,8 +188,8 @@ sandbox linux-clang {
     `network = "none"` (`restrict=on`), and `disk_size_gb = 20` (thin-provisioned
     `qcow2` overlays grow to at least `disk_size_gb` without shrinking larger
     local images, and `cloud-init` expands `/` with `growpart`/`resize_rootfs`).
-    Optional `ssh_user`, `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, and
-    `virtiofsd_bin` override defaults.
+    Optional `ssh_user`, `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, `firmware`,
+    and `virtiofsd_bin` override defaults.
 - Sandbox presets (and trusted `[projects.*]` profiles) can define
   `sandbox_prepare = ["..."]`, `sandbox_shell = "/bin/bash"`,
   `commit_changes = true` (default), `auto_pull = true` (default), and
