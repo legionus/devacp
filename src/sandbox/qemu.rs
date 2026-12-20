@@ -3,6 +3,7 @@
 //! QEMU/KVM cloud VM sandbox driver with `virtiofsd`, pure-Rust `NoCloud` seed
 //! ISOs, ephemeral loopback SSH, and thin `qcow2` prepare-layer caching.
 
+use crate::io_util::read_bounded_stream_to_log;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::inspect::{
@@ -12,7 +13,7 @@ use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
     AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig,
-    SandboxLiveState, SandboxMountMode, SandboxShell, prepared_cache_key,
+    SandboxLiveState, SandboxMountMode, SandboxShell, host_arch, prepared_cache_key,
     resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
@@ -20,6 +21,7 @@ use crate::validate::{expand_tilde_path, validate_host_bind_path};
 use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -64,11 +66,258 @@ impl Drop for TempPathGuard {
     }
 }
 
-pub(crate) fn default_qemu_bin() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "qemu-system-aarch64"
-    } else {
-        "qemu-system-x86_64"
+/// Supported QEMU guest architectures with built-in binary, machine, and
+/// firmware discovery defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QemuArch {
+    Amd64,
+    Arm64,
+    Riscv64,
+}
+
+impl QemuArch {
+    pub(crate) fn parse(arch: &str) -> Option<Self> {
+        match arch {
+            "amd64" => Some(Self::Amd64),
+            "arm64" => Some(Self::Arm64),
+            "riscv64" => Some(Self::Riscv64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Amd64 => "amd64",
+            Self::Arm64 => "arm64",
+            Self::Riscv64 => "riscv64",
+        }
+    }
+
+    pub(crate) fn default_qemu_bin(self) -> &'static str {
+        match self {
+            Self::Amd64 => "qemu-system-x86_64",
+            Self::Arm64 => "qemu-system-aarch64",
+            Self::Riscv64 => "qemu-system-riscv64",
+        }
+    }
+
+    pub(crate) fn machine_base(self) -> &'static str {
+        match self {
+            Self::Amd64 => "q35",
+            Self::Arm64 | Self::Riscv64 => "virt",
+        }
+    }
+
+    pub(crate) fn is_host_arch(self) -> bool {
+        self.as_str() == host_arch()
+    }
+
+    pub(crate) fn from_config(cfg: &SandboxConfig) -> Result<Self> {
+        let arch = cfg.effective_arch().unwrap_or(host_arch());
+        Self::parse(arch).ok_or_else(|| {
+            anyhow!(
+                "Unsupported QEMU arch '{arch}': expected 'amd64', 'arm64', or 'riscv64'"
+            )
+        })
+    }
+
+    pub(crate) fn effective_accel(self, configured: Option<QemuAccel>) -> Result<QemuAccel> {
+        match configured {
+            Some(QemuAccel::Kvm) if !self.is_host_arch() => Err(anyhow!(
+                "Cannot use accel = \"kvm\" for guest arch '{}' on host arch '{}'; omit accel or set accel = \"tcg\"",
+                self.as_str(),
+                host_arch()
+            )),
+            Some(accel) => Ok(accel),
+            None if self.is_host_arch() => Ok(QemuAccel::Kvm),
+            None => Ok(QemuAccel::Tcg),
+        }
+    }
+}
+
+/// Firmware image passed to QEMU via `-bios` or `-kernel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QemuFirmwareArg {
+    Bios(PathBuf),
+    Kernel(PathBuf),
+}
+
+#[derive(serde::Deserialize)]
+struct QemuFirmwareDescriptor {
+    #[serde(rename = "interface-types", default)]
+    interface_types: Vec<String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    targets: Vec<QemuFirmwareTarget>,
+    mapping: Option<QemuFirmwareMapping>,
+}
+
+#[derive(serde::Deserialize)]
+struct QemuFirmwareTarget {
+    architecture: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct QemuFirmwareMapping {
+    executable: Option<QemuFirmwareFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct QemuFirmwareFile {
+    filename: Option<PathBuf>,
+}
+
+pub(crate) fn discover_qemu_firmware_from_dirs(
+    dirs: &[&Path],
+    qemu_target_arch: &str,
+) -> Option<PathBuf> {
+    let mut fallback: Option<PathBuf> = None;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut json_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        json_paths.sort();
+
+        for path in json_paths {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > 64 * 1024 {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(desc) = serde_json::from_str::<QemuFirmwareDescriptor>(&content) else {
+                continue;
+            };
+            if !desc.interface_types.iter().any(|t| t == "uefi") {
+                continue;
+            }
+            if !desc
+                .targets
+                .iter()
+                .any(|t| t.architecture.as_deref() == Some(qemu_target_arch))
+            {
+                continue;
+            }
+            let Some(filename) = desc
+                .mapping
+                .and_then(|m| m.executable)
+                .and_then(|e| e.filename)
+            else {
+                continue;
+            };
+            if !filename.is_absolute() || !filename.is_file() {
+                continue;
+            }
+            let has_restricted_features = desc
+                .features
+                .iter()
+                .any(|f| matches!(f.as_str(), "enrolled-keys" | "requires-smm"));
+            if !has_restricted_features {
+                return Some(filename);
+            }
+            if fallback.is_none() {
+                fallback = Some(filename);
+            }
+        }
+    }
+    fallback
+}
+
+pub(crate) fn resolve_qemu_firmware(
+    arch: QemuArch,
+    override_path: Option<&Path>,
+) -> Result<Option<QemuFirmwareArg>> {
+    if let Some(raw) = override_path {
+        let expanded = expand_tilde_path(raw);
+        if !expanded.is_file() {
+            return Err(anyhow!(
+                "QEMU firmware file '{}' does not exist",
+                expanded.display()
+            ));
+        }
+        if arch == QemuArch::Riscv64 {
+            let name = expanded
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name.contains("uboot") || name.contains("u-boot") {
+                return Ok(Some(QemuFirmwareArg::Kernel(expanded)));
+            }
+        }
+        return Ok(Some(QemuFirmwareArg::Bios(expanded)));
+    }
+
+    let desc_dirs = [
+        Path::new("/etc/qemu/firmware"),
+        Path::new("/usr/share/qemu/firmware"),
+        Path::new("/usr/local/share/qemu/firmware"),
+    ];
+
+    match arch {
+        QemuArch::Amd64 => Ok(None),
+        QemuArch::Arm64 => {
+            if let Some(found) = discover_qemu_firmware_from_dirs(&desc_dirs, "aarch64") {
+                return Ok(Some(QemuFirmwareArg::Bios(found)));
+            }
+            for candidate in [
+                "/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd",
+                "/usr/share/AAVMF/AAVMF_CODE.fd",
+                "/usr/share/edk2/aarch64/QEMU_EFI.fd",
+                "/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw",
+                "/usr/share/edk2-armvirt/aarch64/QEMU_EFI.fd",
+                "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+                "/usr/share/OVMF/AAVMF_CODE.fd",
+                "/usr/share/qemu/edk2-aarch64-code.fd",
+                "/usr/local/share/qemu/edk2-aarch64-code.fd",
+            ] {
+                let p = Path::new(candidate);
+                if p.is_file() {
+                    return Ok(Some(QemuFirmwareArg::Bios(p.to_path_buf())));
+                }
+            }
+            Err(anyhow!(
+                "No UEFI firmware found for QEMU arm64 (install qemu-efi-aarch64 / edk2-aarch64 or set firmware = \"/path/to/QEMU_EFI.fd\")"
+            ))
+        }
+        QemuArch::Riscv64 => {
+            for candidate in [
+                "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf",
+                "/usr/lib/u-boot/qemu-riscv64_smode/u-boot.bin",
+                "/usr/share/uboot/qemu-riscv64_smode/u-boot.bin",
+                "/usr/share/u-boot/qemu-riscv64_smode/uboot.elf",
+                "/usr/share/qemu/u-boot-qemu-riscv64.bin",
+            ] {
+                let p = Path::new(candidate);
+                if p.is_file() {
+                    return Ok(Some(QemuFirmwareArg::Kernel(p.to_path_buf())));
+                }
+            }
+            if let Some(found) = discover_qemu_firmware_from_dirs(&desc_dirs, "riscv64") {
+                return Ok(Some(QemuFirmwareArg::Bios(found)));
+            }
+            for candidate in [
+                "/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd",
+                "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
+            ] {
+                let p = Path::new(candidate);
+                if p.is_file() {
+                    return Ok(Some(QemuFirmwareArg::Bios(p.to_path_buf())));
+                }
+            }
+            Err(anyhow!(
+                "No firmware found for QEMU riscv64 (install u-boot-qemu / edk2-riscv64 or set firmware = \"/path/to/uboot.elf\")"
+            ))
+        }
     }
 }
 
@@ -337,6 +586,8 @@ pub(crate) fn ephemeral_disk_path(env_name: &str, run_id: Uuid) -> PathBuf {
 }
 
 pub(crate) struct QemuLaunchSpec<'a> {
+    pub arch: QemuArch,
+    pub firmware: Option<&'a QemuFirmwareArg>,
     pub disk_path: &'a Path,
     pub seed_iso_path: &'a Path,
     pub console_log_path: &'a Path,
@@ -349,11 +600,7 @@ pub(crate) struct QemuLaunchSpec<'a> {
 }
 
 pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
-    let machine_base = if cfg!(target_arch = "aarch64") {
-        "virt"
-    } else {
-        "q35"
-    };
+    let machine_base = spec.arch.machine_base();
     let cpu = match spec.accel {
         QemuAccel::Kvm => "host",
         QemuAccel::Tcg => "max",
@@ -369,6 +616,19 @@ pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
         spec.memory_mb.to_string(),
         "-smp".to_string(),
         spec.cpus.to_string(),
+    ];
+    match spec.firmware {
+        Some(QemuFirmwareArg::Bios(path)) => {
+            args.push("-bios".to_string());
+            args.push(path.to_string_lossy().into_owned());
+        }
+        Some(QemuFirmwareArg::Kernel(path)) => {
+            args.push("-kernel".to_string());
+            args.push(path.to_string_lossy().into_owned());
+        }
+        None => {}
+    }
+    args.extend([
         "-nographic".to_string(),
         "-display".to_string(),
         "none".to_string(),
@@ -390,7 +650,7 @@ pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
         ),
         "-device".to_string(),
         "virtio-net-pci,netdev=net0".to_string(),
-    ];
+    ]);
 
     if !spec.virtiofs_sockets.is_empty() {
         args.push("-object".to_string());
@@ -469,8 +729,223 @@ pub(crate) fn base_image_fingerprint(path: &Path, cfg: &SandboxConfig) -> Result
     ))
 }
 
+/// Compression formats supported when unpacking downloaded or local QEMU base images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageCompression {
+    None,
+    Gzip,
+    Xz,
+    Zstd,
+    Bzip2,
+    Lz4,
+}
+
+impl ImageCompression {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Gzip => "gzip",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
+            Self::Bzip2 => "bzip2",
+            Self::Lz4 => "lz4",
+        }
+    }
+}
+
+pub(crate) fn detect_compression_from_magic(header: &[u8]) -> ImageCompression {
+    if header.starts_with(&[0x1f, 0x8b]) {
+        ImageCompression::Gzip
+    } else if header.starts_with(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) {
+        ImageCompression::Xz
+    } else if header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        ImageCompression::Zstd
+    } else if header.starts_with(b"BZh") {
+        ImageCompression::Bzip2
+    } else if header.starts_with(&[0x04, 0x22, 0x4d, 0x18]) {
+        ImageCompression::Lz4
+    } else {
+        ImageCompression::None
+    }
+}
+
+fn detect_compression_from_file(path: &Path) -> Result<ImageCompression> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("Failed to open QEMU image '{}' to inspect compression", path.display()))?;
+    let mut header = [0u8; 8];
+    let n = file.read(&mut header).with_context(|| {
+        format!("Failed to read header of QEMU image '{}'", path.display())
+    })?;
+    Ok(detect_compression_from_magic(&header[..n]))
+}
+
+pub(crate) fn build_decompress_command(
+    kind: ImageCompression,
+    src: &Path,
+) -> Option<(&'static str, Vec<String>)> {
+    let bin = match kind {
+        ImageCompression::None => return None,
+        ImageCompression::Gzip => "gzip",
+        ImageCompression::Xz => "xz",
+        ImageCompression::Zstd => "zstd",
+        ImageCompression::Bzip2 => "bzip2",
+        ImageCompression::Lz4 => "lz4",
+    };
+    Some((
+        bin,
+        vec![
+            "-d".to_string(),
+            "-c".to_string(),
+            "--".to_string(),
+            src.to_string_lossy().into_owned(),
+        ],
+    ))
+}
+
+pub(crate) async fn decompress_image_file(
+    kind: ImageCompression,
+    src: &Path,
+    dest: &Path,
+    timeout: Duration,
+) -> Result<()> {
+    let Some((bin, args)) = build_decompress_command(kind, src) else {
+        return Err(anyhow!("Cannot decompress uncompressed image '{}'", src.display()));
+    };
+    let out_file = std::fs::File::create(dest).with_context(|| {
+        format!(
+            "Failed to create unpacked QEMU image '{}'",
+            dest.display()
+        )
+    })?;
+    let mut cmd = Command::new(bin);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "Failed to spawn '{bin}' to decompress {} QEMU image '{}' (install '{bin}')",
+            kind.as_str(),
+            src.display()
+        )
+    })?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("'{bin}' stderr pipe unavailable"))?;
+    let stderr_task = tokio::spawn(async move {
+        read_bounded_stream_to_log(&mut stderr, 16 * 1024, None).await
+    });
+
+    let exit_code = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(res) => res
+            .context("Failed waiting for QEMU image decompression")?
+            .code(),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            let _ = stderr_task.await;
+            return Err(anyhow!(
+                "Timed out after {}s decompressing {} QEMU image '{}' with '{bin}'",
+                timeout.as_secs(),
+                kind.as_str(),
+                src.display()
+            ));
+        }
+    };
+    let err_bytes = match tokio::time::timeout(Duration::from_millis(500), stderr_task).await {
+        Ok(Ok(Ok((bytes, _)))) => bytes,
+        _ => Vec::new(),
+    };
+    if exit_code != Some(0) {
+        let stderr_text = String::from_utf8_lossy(&err_bytes);
+        return Err(anyhow!(
+            "Failed to decompress {} QEMU image '{}' with '{bin}' (code {exit_code:?}): {}",
+            kind.as_str(),
+            src.display(),
+            stderr_text.trim()
+        ));
+    }
+    Ok(())
+}
+
+fn sha256_sidecar_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".sha256");
+    dest.with_file_name(name)
+}
+
+fn write_sha256_sidecar(dest: &Path, source_sha: &str, unpacked_sha: &str) -> Result<()> {
+    let sidecar = sha256_sidecar_path(dest);
+    let content = format!(
+        "source={}\nunpacked={}\n",
+        source_sha.to_ascii_lowercase(),
+        unpacked_sha.to_ascii_lowercase()
+    );
+    std::fs::write(&sidecar, content).with_context(|| {
+        format!(
+            "Failed to write QEMU image checksum sidecar '{}'",
+            sidecar.display()
+        )
+    })
+}
+
+fn read_sha256_sidecar(dest: &Path) -> Option<(String, String)> {
+    let content = std::fs::read_to_string(sha256_sidecar_path(dest)).ok()?;
+    let mut source = None;
+    let mut unpacked = None;
+    for line in content.lines() {
+        if let Some(val) = line.strip_prefix("source=") {
+            source = Some(val.trim().to_ascii_lowercase());
+        } else if let Some(val) = line.strip_prefix("unpacked=") {
+            unpacked = Some(val.trim().to_ascii_lowercase());
+        }
+    }
+    Some((source?, unpacked?))
+}
+
+fn verify_cached_image_sha256(dest: &Path, expected: &str) -> Result<()> {
+    if let Some((source_sha, unpacked_sha)) = read_sha256_sidecar(dest) {
+        if !source_sha.eq_ignore_ascii_case(expected) {
+            return Err(anyhow!(
+                "SHA-256 mismatch for cached QEMU image source '{}': expected {expected}, got {source_sha}",
+                dest.display()
+            ));
+        }
+        let actual_unpacked = sha256_file_hex(dest)?;
+        if !actual_unpacked.eq_ignore_ascii_case(&unpacked_sha) {
+            return Err(anyhow!(
+                "SHA-256 mismatch for unpacked QEMU image '{}': expected {unpacked_sha}, got {actual_unpacked}",
+                dest.display()
+            ));
+        }
+        return Ok(());
+    }
+    let actual = sha256_file_hex(dest)?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(anyhow!(
+            "SHA-256 mismatch for local QEMU image '{}': expected {expected}, got {actual}",
+            dest.display()
+        ));
+    }
+    Ok(())
+}
+
+fn images_cache_dir() -> PathBuf {
+    xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "images"])
+        .unwrap_or_else(|| std::env::temp_dir().join("devacp-images"))
+}
+
+fn unpacked_local_image_cache_path(local_path: &Path, cfg: &SandboxConfig) -> Result<PathBuf> {
+    let fp = base_image_fingerprint(local_path, cfg)?;
+    Ok(images_cache_dir().join(format!("unpacked-{}.qcow2", &fp[..16])))
+}
+
 pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
     let dest = base_image_cache_path(cfg)?;
+    let is_local_override = cfg.image.is_some();
+    let timeout = cfg.bounded_infra_timeout(300, 3600, 1800);
     if !dest.is_file() {
         let Some(url) = cfg.image_url.as_deref() else {
             return Err(anyhow!(
@@ -496,7 +971,6 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
 
         let tmp = dest.with_file_name(format!(".download-{}.part", Uuid::new_v4()));
         let mut guard = TempPathGuard::new(tmp.clone());
-        let timeout = cfg.bounded_infra_timeout(300, 3600, 1800);
         let timeout_sec = timeout.as_secs();
         let mut cmd = Command::new("curl");
         cmd.args([
@@ -533,23 +1007,75 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
                 ));
             }
         }
-        std::fs::rename(&tmp, &dest).with_context(|| {
-            format!(
-                "Failed to move downloaded QEMU image into '{}'",
-                dest.display()
-            )
-        })?;
-        guard.disarm();
-        return Ok(dest);
+
+        let compression = detect_compression_from_file(&tmp)?;
+        if compression == ImageCompression::None {
+            std::fs::rename(&tmp, &dest).with_context(|| {
+                format!(
+                    "Failed to move downloaded QEMU image into '{}'",
+                    dest.display()
+                )
+            })?;
+            guard.disarm();
+            return Ok(dest);
+        }
+
+        if is_local_override {
+            // Keep the compressed file at the user-configured path and unpack into cache.
+            std::fs::rename(&tmp, &dest).with_context(|| {
+                format!(
+                    "Failed to move downloaded QEMU image into '{}'",
+                    dest.display()
+                )
+            })?;
+            guard.disarm();
+        } else {
+            let tmp_unpacked = dest.with_file_name(format!(".unpack-{}.qcow2", Uuid::new_v4()));
+            let mut unpack_guard = TempPathGuard::new(tmp_unpacked.clone());
+            decompress_image_file(compression, &tmp, &tmp_unpacked, timeout).await?;
+            if let Some(expected) = cfg.image_sha256.as_deref() {
+                let unpacked_sha = sha256_file_hex(&tmp_unpacked)?;
+                write_sha256_sidecar(&dest, expected, &unpacked_sha)?;
+            }
+            std::fs::rename(&tmp_unpacked, &dest).with_context(|| {
+                format!(
+                    "Failed to move unpacked QEMU image into '{}'",
+                    dest.display()
+                )
+            })?;
+            unpack_guard.disarm();
+            return Ok(dest);
+        }
+    } else if let Some(expected) = cfg.image_sha256.as_deref() {
+        verify_cached_image_sha256(&dest, expected)?;
     }
 
-    if let Some(expected) = cfg.image_sha256.as_deref() {
-        let actual = sha256_file_hex(&dest)?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(anyhow!(
-                "SHA-256 mismatch for local QEMU image '{}': expected {expected}, got {actual}",
-                dest.display()
-            ));
+    if is_local_override {
+        let compression = detect_compression_from_file(&dest)?;
+        if compression != ImageCompression::None {
+            let unpacked_dest = unpacked_local_image_cache_path(&dest, cfg)?;
+            if !unpacked_dest.is_file() {
+                if let Some(parent) = unpacked_dest.parent() {
+                    std::fs::create_dir_all(parent).with_context(|| {
+                        format!(
+                            "Failed to create QEMU image cache directory '{}'",
+                            parent.display()
+                        )
+                    })?;
+                }
+                let tmp_unpacked =
+                    unpacked_dest.with_file_name(format!(".unpack-{}.qcow2", Uuid::new_v4()));
+                let mut unpack_guard = TempPathGuard::new(tmp_unpacked.clone());
+                decompress_image_file(compression, &dest, &tmp_unpacked, timeout).await?;
+                std::fs::rename(&tmp_unpacked, &unpacked_dest).with_context(|| {
+                    format!(
+                        "Failed to move unpacked QEMU image into '{}'",
+                        unpacked_dest.display()
+                    )
+                })?;
+                unpack_guard.disarm();
+            }
+            return Ok(unpacked_dest);
         }
     }
     Ok(dest)
@@ -869,7 +1395,9 @@ impl QemuInstance {
         allow_sudo: bool,
         restrict_net: bool,
     ) -> Result<Self> {
-        let accel = cfg.accel.unwrap_or_default();
+        let arch = QemuArch::from_config(cfg)?;
+        let accel = arch.effective_accel(cfg.accel)?;
+        let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
         check_accel_available(accel)?;
 
         let run_id = Uuid::new_v4();
@@ -979,12 +1507,14 @@ impl QemuInstance {
         let qemu_bin = cfg
             .qemu_bin
             .clone()
-            .unwrap_or_else(|| PathBuf::from(default_qemu_bin()));
+            .unwrap_or_else(|| PathBuf::from(arch.default_qemu_bin()));
         let sock_refs: Vec<(&str, &Path)> = virtiofs_sockets
             .iter()
             .map(|(t, p)| (t.as_str(), p.as_path()))
             .collect();
         let qemu_args = build_qemu_args(&QemuLaunchSpec {
+            arch,
+            firmware: firmware.as_ref(),
             disk_path: &disk_path,
             seed_iso_path: &seed_iso_path,
             console_log_path: &console_log_path,
@@ -1025,7 +1555,8 @@ impl QemuInstance {
         disk_guard.disarm();
         instance.register_runtime(env_name, "running", repo_root, Some(GUEST_WORKDIR));
 
-        let boot_timeout = cfg.bounded_infra_timeout(60, 600, 300);
+        let default_boot = if accel == QemuAccel::Tcg { 600 } else { 300 };
+        let boot_timeout = cfg.bounded_infra_timeout(60, 900, default_boot);
         if let Err(err) = instance.wait_for_ssh(boot_timeout).await {
             instance.shutdown().await;
             return Err(err);
@@ -1320,7 +1851,9 @@ async fn ensure_prepared_qcow2(
     inspect::ensure_private_dir(&run_dir)?;
     let _run_guard = TempPathGuard::new(run_dir.clone());
 
-    let accel = cfg.accel.unwrap_or_default();
+    let arch = QemuArch::from_config(cfg)?;
+    let accel = arch.effective_accel(cfg.accel)?;
+    let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
     check_accel_available(accel)?;
     let identity_path = run_dir.join("client_ed25519");
     let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-prep-client").await?;
@@ -1355,8 +1888,10 @@ async fn ensure_prepared_qcow2(
     let qemu_bin = cfg
         .qemu_bin
         .clone()
-        .unwrap_or_else(|| PathBuf::from(default_qemu_bin()));
+        .unwrap_or_else(|| PathBuf::from(arch.default_qemu_bin()));
     let qemu_args = build_qemu_args(&QemuLaunchSpec {
+        arch,
+        firmware: firmware.as_ref(),
         disk_path: &tmp_disk,
         seed_iso_path: &seed_iso_path,
         console_log_path: &console_log_path,
@@ -1394,7 +1929,8 @@ async fn ensure_prepared_qcow2(
     };
     inst.register_runtime(env_name, "preparing", repo_root, None);
 
-    let boot_timeout = Duration::from_secs(cfg.prepare_timeout_sec.clamp(60, 600));
+    let default_boot = if accel == QemuAccel::Tcg { 600 } else { 300 };
+    let boot_timeout = cfg.bounded_infra_timeout(60, 900, default_boot);
     if let Err(err) = inst.wait_for_ssh(boot_timeout).await {
         inst.shutdown().await;
         return Err(err);

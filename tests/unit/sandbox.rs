@@ -812,4 +812,33 @@ fn normalizes_os_arch_and_computes_effective_platform() {
     };
     assert_eq!(qemu.effective_os(), Some("linux"));
     assert_eq!(qemu.effective_arch(), Some(host_arch()));
+
+    // QEMU validates firmware, supported arch, and cross-arch KVM restrictions.
+    let cross_arch = if host_arch() == "arm64" { "riscv64" } else { "arm64" };
+    let cross_kvm = SandboxConfig {
+        arch: Some(cross_arch.into()),
+        accel: Some(QemuAccel::Kvm),
+        ..qemu.clone()
+    };
+    assert!(cross_kvm.validate("cross-kvm").is_err());
+
+    let cross_tcg = SandboxConfig {
+        arch: Some(cross_arch.into()),
+        accel: Some(QemuAccel::Tcg),
+        firmware: Some(PathBuf::from("/usr/share/AAVMF/AAVMF_CODE.fd")),
+        ..qemu.clone()
+    };
+    assert!(cross_tcg.validate("cross-tcg").is_ok());
+
+    let unsupported_arch = SandboxConfig {
+        arch: Some("s390x".into()),
+        ..qemu
+    };
+    assert!(unsupported_arch.validate("bad-arch").is_err());
+
+    let podman_with_fw = SandboxConfig {
+        firmware: Some(PathBuf::from("/tmp/fw.fd")),
+        ..base_podman_env()
+    };
+    assert!(podman_with_fw.validate("bad-podman").is_err());
 }

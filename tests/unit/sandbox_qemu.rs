@@ -16,6 +16,8 @@ fn build_qemu_args_handles_kvm_tcg_restrict_and_virtiofs() {
         Path::new("/tmp/vfs-ref0.sock"),
     )];
     let args = build_qemu_args(&QemuLaunchSpec {
+        arch: QemuArch::Amd64,
+        firmware: None,
         disk_path: Path::new("/tmp/disk.qcow2"),
         seed_iso_path: Path::new("/tmp/seed.iso"),
         console_log_path: Path::new("/tmp/console.log"),
@@ -317,4 +319,216 @@ fn ephemeral_disk_path_lives_under_qemu_runs_cache_dir() {
     let file_name = sanitized.file_name().and_then(|s| s.to_str()).unwrap();
     assert!(!file_name.contains('/'));
     assert!(!file_name.starts_with('.'));
+}
+
+#[test]
+fn qemu_arch_accel_and_cross_arch_args() {
+    assert_eq!(QemuArch::parse("amd64"), Some(QemuArch::Amd64));
+    assert_eq!(QemuArch::parse("arm64"), Some(QemuArch::Arm64));
+    assert_eq!(QemuArch::parse("riscv64"), Some(QemuArch::Riscv64));
+    assert_eq!(QemuArch::parse("s390x"), None);
+
+    assert_eq!(QemuArch::Amd64.default_qemu_bin(), "qemu-system-x86_64");
+    assert_eq!(QemuArch::Arm64.default_qemu_bin(), "qemu-system-aarch64");
+    assert_eq!(QemuArch::Riscv64.default_qemu_bin(), "qemu-system-riscv64");
+    assert_eq!(QemuArch::Amd64.machine_base(), "q35");
+    assert_eq!(QemuArch::Arm64.machine_base(), "virt");
+    assert_eq!(QemuArch::Riscv64.machine_base(), "virt");
+
+    for arch in [QemuArch::Amd64, QemuArch::Arm64, QemuArch::Riscv64] {
+        if arch.is_host_arch() {
+            assert_eq!(arch.effective_accel(None).unwrap(), QemuAccel::Kvm);
+            assert_eq!(arch.effective_accel(Some(QemuAccel::Kvm)).unwrap(), QemuAccel::Kvm);
+        } else {
+            assert_eq!(arch.effective_accel(None).unwrap(), QemuAccel::Tcg);
+            assert!(arch.effective_accel(Some(QemuAccel::Kvm)).is_err());
+        }
+        assert_eq!(arch.effective_accel(Some(QemuAccel::Tcg)).unwrap(), QemuAccel::Tcg);
+    }
+
+    let arm_fw = QemuFirmwareArg::Bios(PathBuf::from("/usr/share/AAVMF/AAVMF_CODE.fd"));
+    let arm_args = build_qemu_args(&QemuLaunchSpec {
+        arch: QemuArch::Arm64,
+        firmware: Some(&arm_fw),
+        disk_path: Path::new("/tmp/arm.qcow2"),
+        seed_iso_path: Path::new("/tmp/seed.iso"),
+        console_log_path: Path::new("/tmp/console.log"),
+        ssh_port: 22223,
+        memory_mb: 2048,
+        cpus: 2,
+        accel: QemuAccel::Tcg,
+        restrict_net: true,
+        virtiofs_sockets: &[],
+    });
+    assert!(arm_args.windows(2).any(|w| w == ["-machine", "virt,accel=tcg"]));
+    assert!(
+        arm_args
+            .windows(2)
+            .any(|w| w == ["-bios", "/usr/share/AAVMF/AAVMF_CODE.fd"])
+    );
+
+    let rv_fw = QemuFirmwareArg::Kernel(PathBuf::from("/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf"));
+    let rv_args = build_qemu_args(&QemuLaunchSpec {
+        arch: QemuArch::Riscv64,
+        firmware: Some(&rv_fw),
+        disk_path: Path::new("/tmp/rv.qcow2"),
+        seed_iso_path: Path::new("/tmp/seed.iso"),
+        console_log_path: Path::new("/tmp/console.log"),
+        ssh_port: 22224,
+        memory_mb: 2048,
+        cpus: 2,
+        accel: QemuAccel::Tcg,
+        restrict_net: true,
+        virtiofs_sockets: &[],
+    });
+    assert!(rv_args.windows(2).any(|w| w == ["-machine", "virt,accel=tcg"]));
+    assert!(
+        rv_args
+            .windows(2)
+            .any(|w| w == ["-kernel", "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf"])
+    );
+}
+
+#[test]
+fn discovers_qemu_firmware_descriptors_and_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let desc_dir = tmp.path().join("firmware");
+    std::fs::create_dir_all(&desc_dir).unwrap();
+
+    let secboot_fw = tmp.path().join("AAVMF_SECBOOT.fd");
+    let plain_fw = tmp.path().join("AAVMF_PLAIN.fd");
+    let uboot_fw = tmp.path().join("u-boot-qemu.elf");
+    std::fs::write(&secboot_fw, b"fw").unwrap();
+    std::fs::write(&plain_fw, b"fw").unwrap();
+    std::fs::write(&uboot_fw, b"uboot").unwrap();
+
+    std::fs::write(
+        desc_dir.join("10-secboot.json"),
+        format!(
+            r#"{{"interface-types":["uefi"],"features":["enrolled-keys"],"targets":[{{"architecture":"aarch64"}}],"mapping":{{"executable":{{"filename":"{}"}}}}}}"#,
+            secboot_fw.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        desc_dir.join("20-plain.json"),
+        format!(
+            r#"{{"interface-types":["uefi"],"features":[],"targets":[{{"architecture":"aarch64"}}],"mapping":{{"executable":{{"filename":"{}"}}}}}}"#,
+            plain_fw.display()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        discover_qemu_firmware_from_dirs(&[desc_dir.as_path()], "aarch64").as_deref(),
+        Some(plain_fw.as_path())
+    );
+    assert_eq!(
+        discover_qemu_firmware_from_dirs(&[desc_dir.as_path()], "riscv64"),
+        None
+    );
+
+    assert_eq!(
+        resolve_qemu_firmware(QemuArch::Arm64, Some(&plain_fw)).unwrap(),
+        Some(QemuFirmwareArg::Bios(plain_fw))
+    );
+    assert_eq!(
+        resolve_qemu_firmware(QemuArch::Riscv64, Some(&uboot_fw)).unwrap(),
+        Some(QemuFirmwareArg::Kernel(uboot_fw))
+    );
+    assert!(
+        resolve_qemu_firmware(QemuArch::Arm64, Some(Path::new("/nonexistent/QEMU_EFI.fd"))).is_err()
+    );
+}
+
+#[test]
+fn detects_compression_magic_and_builds_safe_decompress_commands() {
+    assert_eq!(
+        detect_compression_from_magic(&[0x1f, 0x8b, 0x08, 0x00]),
+        ImageCompression::Gzip
+    );
+    assert_eq!(
+        detect_compression_from_magic(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04]),
+        ImageCompression::Xz
+    );
+    assert_eq!(
+        detect_compression_from_magic(&[0x28, 0xb5, 0x2f, 0xfd, 0x00]),
+        ImageCompression::Zstd
+    );
+    assert_eq!(
+        detect_compression_from_magic(b"BZh91AY"),
+        ImageCompression::Bzip2
+    );
+    assert_eq!(
+        detect_compression_from_magic(&[0x04, 0x22, 0x4d, 0x18, 0x64]),
+        ImageCompression::Lz4
+    );
+    assert_eq!(
+        detect_compression_from_magic(b"QFI\xfb\x00\x00\x00\x03"),
+        ImageCompression::None
+    );
+    assert_eq!(detect_compression_from_magic(&[0x1f]), ImageCompression::None);
+    assert_eq!(detect_compression_from_magic(&[]), ImageCompression::None);
+
+    let src = Path::new("/tmp/-weird.qcow2.xz");
+    let (bin, args) = build_decompress_command(ImageCompression::Xz, src).unwrap();
+    assert_eq!(bin, "xz");
+    assert_eq!(args, vec!["-d", "-c", "--", "/tmp/-weird.qcow2.xz"]);
+    assert!(build_decompress_command(ImageCompression::None, src).is_none());
+}
+
+#[tokio::test]
+async fn decompresses_gzip_image_and_verifies_sidecar_sha256() {
+    let tmp = tempfile::tempdir().unwrap();
+    let payload = b"QFI\xfb-synthetic-qcow2-payload-data-0123456789";
+    let raw_path = tmp.path().join("raw.qcow2");
+    let gz_path = tmp.path().join("img.qcow2.gz");
+    let out_path = tmp.path().join("out.qcow2");
+    std::fs::write(&raw_path, payload).unwrap();
+
+    let gz_out = std::process::Command::new("gzip")
+        .args(["-c", "--"])
+        .arg(&raw_path)
+        .output()
+        .expect("gzip must be available");
+    assert!(gz_out.status.success());
+    std::fs::write(&gz_path, &gz_out.stdout).unwrap();
+
+    assert_eq!(
+        detect_compression_from_file(&gz_path).unwrap(),
+        ImageCompression::Gzip
+    );
+    decompress_image_file(ImageCompression::Gzip, &gz_path, &out_path, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&out_path).unwrap(), payload);
+
+    // ensure_base_image on a local compressed image caches an unpacked copy
+    // without overwriting the source archive.
+    let gz_sha = sha256_file_hex(&gz_path).unwrap();
+    let cfg = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some(gz_path.to_string_lossy().into_owned()),
+        image_sha256: Some(gz_sha.clone()),
+        ..Default::default()
+    };
+    let unpacked = ensure_base_image(&cfg).await.unwrap();
+    assert_ne!(unpacked, gz_path);
+    assert_eq!(std::fs::read(&unpacked).unwrap(), payload);
+    assert_eq!(
+        detect_compression_from_file(&gz_path).unwrap(),
+        ImageCompression::Gzip
+    );
+
+    // Sidecar checksum verification succeeds for matching hashes and rejects tampering.
+    let cached = tmp.path().join("cached.qcow2");
+    std::fs::write(&cached, payload).unwrap();
+    let unpacked_sha = sha256_file_hex(&cached).unwrap();
+    write_sha256_sidecar(&cached, &gz_sha, &unpacked_sha).unwrap();
+    assert!(verify_cached_image_sha256(&cached, &gz_sha).is_ok());
+    assert!(verify_cached_image_sha256(&cached, &"0".repeat(64)).is_err());
+    std::fs::write(&cached, b"corrupted").unwrap();
+    assert!(verify_cached_image_sha256(&cached, &gz_sha).is_err());
+
+    let _ = std::fs::remove_file(&unpacked);
 }

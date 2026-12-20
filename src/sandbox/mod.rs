@@ -514,6 +514,8 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub qemu_bin: Option<PathBuf>,
     #[serde(default)]
+    pub firmware: Option<PathBuf>,
+    #[serde(default)]
     pub ssh_user: Option<String>,
 }
 
@@ -547,6 +549,7 @@ impl Default for SandboxConfig {
             allow_sudo: false,
             virtiofsd_bin: None,
             qemu_bin: None,
+            firmware: None,
             ssh_user: None,
         }
     }
@@ -644,6 +647,7 @@ impl SandboxConfig {
             || self.allow_sudo
             || self.virtiofsd_bin.is_some()
             || self.qemu_bin.is_some()
+            || self.firmware.is_some()
             || self.ssh_user.is_some()
     }
 
@@ -779,6 +783,7 @@ impl SandboxConfig {
                 for (path_opt, label) in [
                     (self.virtiofsd_bin.as_ref(), "virtiofsd_bin"),
                     (self.qemu_bin.as_ref(), "qemu_bin"),
+                    (self.firmware.as_ref(), "firmware"),
                 ] {
                     if let Some(p) = path_opt {
                         let s = p
@@ -788,6 +793,19 @@ impl SandboxConfig {
                             return Err(anyhow!("{label} of environment '{name}' cannot be empty"));
                         }
                         validate_no_control_chars(s, &format!("{label} of environment '{name}'"))?;
+                    }
+                }
+                if let Some(arch) = self.effective_arch() {
+                    if self.qemu_bin.is_none() && qemu::QemuArch::parse(arch).is_none() {
+                        return Err(anyhow!(
+                            "Unsupported QEMU arch '{arch}' for environment '{name}': expected 'amd64', 'arm64', or 'riscv64' (or set qemu_bin)"
+                        ));
+                    }
+                    if self.accel == Some(QemuAccel::Kvm) && arch != host_arch() {
+                        return Err(anyhow!(
+                            "QEMU environment '{name}' cannot use accel = \"kvm\" for arch '{arch}' on host arch '{}'; omit accel or set accel = \"tcg\"",
+                            host_arch()
+                        ));
                     }
                 }
                 if let Some(user) = self.ssh_user.as_deref() {

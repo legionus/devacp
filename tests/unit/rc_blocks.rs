@@ -160,6 +160,7 @@ sandbox s_rv {
     driver = "qemu"
     image_url = "https://example.invalid/rv.img"
     arch = "riscv64"
+    firmware = "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf"
 }
 "#,
         None,
@@ -172,4 +173,10 @@ sandbox s_rv {
     assert_eq!(cfg.sandboxes["s_arm"].arch.as_deref(), Some("arm64"));
     assert_eq!(cfg.sandboxes["s_rv"].effective_os(), Some("linux"));
     assert_eq!(cfg.sandboxes["s_rv"].arch.as_deref(), Some("riscv64"));
+    assert_eq!(
+        cfg.sandboxes["s_rv"].firmware.as_deref(),
+        Some(std::path::Path::new(
+            "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf"
+        ))
+    );
 }

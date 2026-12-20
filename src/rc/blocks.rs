@@ -533,6 +533,10 @@ fn eval_sandbox_stmt(
             let val = parse_assign_value(args, source_name, line_no, "qemu_bin")?;
             sb.qemu_bin = parse_opt_path("qemu_bin", &val, None)?;
         }
+        "firmware" => {
+            let val = parse_assign_value(args, source_name, line_no, "firmware")?;
+            sb.firmware = parse_opt_path("firmware", &val, None)?;
+        }
         "ssh_user" => {
             let val = parse_assign_value(args, source_name, line_no, "ssh_user")?;
             sb.ssh_user = parse_opt_string("ssh_user", &val)?;
