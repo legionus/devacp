@@ -1741,16 +1741,19 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         SandboxOption {
             name: None,
             driver: None,
+            platform: None,
             description: Some("Disable sandbox".into()),
         },
         SandboxOption {
             name: Some("rust".into()),
             driver: Some(SandboxDriverKind::Local),
+            platform: Some("linux/amd64".into()),
             description: Some("Rust toolchain".into()),
         },
         SandboxOption {
             name: Some("fedora".into()),
             driver: Some(SandboxDriverKind::Podman),
+            platform: None,
             description: Some("Fedora box".into()),
         },
     ];
@@ -1768,15 +1771,15 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("* (none)        Disable sandbox"),
+        rendered.contains("* (none)                   Disable sandbox"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("    rust local  Rust toolchain"),
+        rendered.contains("    rust local linux/amd64 Rust toolchain"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("  fedora podman Fedora box"),
+        rendered.contains("  fedora podman            Fedora box"),
         "got:\n{rendered}"
     );
 

@@ -18,6 +18,8 @@ fn sample_ctx() -> StatusBarContext<'static> {
         git_status: Some("+2/-1"),
         sandbox_name: Some("rust"),
         sandbox_state: SandboxLiveState::Active,
+        sandbox_os: Some("linux"),
+        sandbox_arch: Some("amd64"),
         refs_count: 1,
         mcp_mode: "http",
         mcp_calls: Some(2),
@@ -58,14 +60,28 @@ fn parses_default_format_and_renders_sections() {
     assert_eq!(cfg.status_bar.index_format, IndexStatusBarFormat::default());
 
     let cockpit_fmt = ChatStatusBarFormat::parse(
-        "#{git_status}|#{sandbox_name}:#{sandbox_state}|#{refs_count}|#{access}|#{checkpoints}",
+        "#{git_status}|#{sandbox_name}:#{sandbox_state}|#{sandbox_os}/#{sandbox_arch}|#{refs_count}|#{access}|#{checkpoints}",
     )
     .unwrap();
     let rendered_cockpit: String = cockpit_fmt.render_sections(&ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert_eq!(rendered_cockpit, "+2/-1|rust:active|1|edit|cp:3");
+    assert_eq!(rendered_cockpit, "+2/-1|rust:active|linux/amd64|1|edit|cp:3");
+
+    let empty_plat_ctx = StatusBarContext {
+        sandbox_os: None,
+        sandbox_arch: None,
+        ..ctx
+    };
+    let cond_fmt =
+        ChatStatusBarFormat::parse("#{?sandbox_os,#{sandbox_os},none}/#{?sandbox_arch,#{sandbox_arch},none}")
+            .unwrap();
+    let rendered_empty: String = cond_fmt.render_sections(&empty_plat_ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(rendered_empty, "none/none");
 }
 
 #[test]

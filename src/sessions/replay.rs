@@ -117,20 +117,23 @@ repo_git_status, repo_git_log, repo_git_show, repo_git_diff.{extra_line}\n\
 /// disabled the active build/test sandbox mid-session.
 pub fn build_sandbox_changed_notice(
     prev: Option<&str>,
-    next: Option<(&str, SandboxDriverKind)>,
+    next: Option<(&str, SandboxDriverKind, Option<&str>)>,
 ) -> String {
     match next {
-        Some((name, driver)) => {
+        Some((name, driver, platform)) => {
             let from = prev
                 .map(|p| format!(" from '{p}'"))
                 .unwrap_or_default();
+            let detail = match platform {
+                Some(plat) => format!("driver: {}, platform: {plat}", driver.as_str()),
+                None => format!("driver: {}", driver.as_str()),
+            };
             format!(
                 "<sandbox_environment>\n\
-The active build/test sandbox has changed{from} to '{name}' (driver: {}).\n\
+The active build/test sandbox has changed{from} to '{name}' ({detail}).\n\
 Previous sandbox container/VM state and background jobs were terminated.\n\
 Subsequent `sandbox_exec` calls will run inside '{name}'.\n\
-</sandbox_environment>",
-                driver.as_str()
+</sandbox_environment>"
             )
         }
         None => {

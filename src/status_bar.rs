@@ -37,6 +37,8 @@ pub enum StatusVar {
     Sandbox,
     SandboxName,
     SandboxState,
+    SandboxOs,
+    SandboxArch,
     Refs,
     RefsCount,
     Mcp,
@@ -73,6 +75,8 @@ impl StatusVar {
             "sandbox" => Ok(Self::Sandbox),
             "sandbox_name" => Ok(Self::SandboxName),
             "sandbox_state" => Ok(Self::SandboxState),
+            "sandbox_os" => Ok(Self::SandboxOs),
+            "sandbox_arch" => Ok(Self::SandboxArch),
             "refs" => Ok(Self::Refs),
             "refs_count" => Ok(Self::RefsCount),
             "mcp" => Ok(Self::Mcp),
@@ -258,6 +262,8 @@ pub struct StatusBarContext<'a> {
     pub git_status: Option<&'a str>,
     pub sandbox_name: Option<&'a str>,
     pub sandbox_state: SandboxLiveState,
+    pub sandbox_os: Option<&'a str>,
+    pub sandbox_arch: Option<&'a str>,
     pub refs_count: usize,
     pub mcp_mode: &'a str,
     pub mcp_calls: Option<u64>,
@@ -688,6 +694,14 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             };
             (label, sandbox_state_style(ctx.sandbox_state, theme))
         }
+        StatusVar::SandboxOs => (
+            ctx.sandbox_os.unwrap_or("").to_string(),
+            fg_style(theme.status_bar_ctx.color()),
+        ),
+        StatusVar::SandboxArch => (
+            ctx.sandbox_arch.unwrap_or("").to_string(),
+            fg_style(theme.status_bar_ctx.color()),
+        ),
         StatusVar::Refs => {
             let label = if ctx.refs_count > 0 {
                 format!("refs:{}", ctx.refs_count)

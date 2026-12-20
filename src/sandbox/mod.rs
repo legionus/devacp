@@ -84,6 +84,51 @@ impl AtomicSandboxState {
     }
 }
 
+/// Runtime-resolved `(os, arch)` metadata for an active sandbox session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SandboxPlatform {
+    pub os: Option<String>,
+    pub arch: Option<String>,
+}
+
+impl SandboxPlatform {
+    pub fn from_config(cfg: &SandboxConfig) -> Self {
+        Self {
+            os: cfg.effective_os().map(str::to_string),
+            arch: cfg.effective_arch().map(str::to_string),
+        }
+    }
+
+    pub fn format_label(&self) -> Option<String> {
+        format_platform(self.os.as_deref(), self.arch.as_deref())
+    }
+}
+
+/// Shared handle mirroring a sandbox session's resolved `(os, arch)` so the
+/// TUI and MCP tools can read updates discovered at startup without blocking
+/// on the session mutex.
+#[derive(Clone, Debug)]
+pub struct SharedSandboxPlatform(Arc<std::sync::RwLock<SandboxPlatform>>);
+
+impl SharedSandboxPlatform {
+    pub fn new(initial: SandboxPlatform) -> Self {
+        Self(Arc::new(std::sync::RwLock::new(initial)))
+    }
+
+    pub fn load(&self) -> SandboxPlatform {
+        self.0
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn store(&self, next: SandboxPlatform) {
+        if let Ok(mut g) = self.0.write() {
+            *g = next;
+        }
+    }
+}
+
 /// Error payload emitted when an active sandbox fails to start asynchronously.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxStartError {
@@ -108,6 +153,7 @@ pub struct ActiveSandbox {
     pub session: Arc<Mutex<SandboxSession>>,
     pub jobs: Arc<jobs::SandboxJobRegistry>,
     pub live_state: AtomicSandboxState,
+    pub platform: SharedSandboxPlatform,
     start_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -121,12 +167,14 @@ impl ActiveSandbox {
         let driver = config.driver;
         let sess = SandboxSession::new(name.clone(), config, repo, refs);
         let live_state = sess.state_handle();
+        let platform = sess.platform_handle();
         Self {
             name,
             driver,
             session: Arc::new(Mutex::new(sess)),
             jobs: Arc::new(jobs::SandboxJobRegistry::new()),
             live_state,
+            platform,
             start_task: None,
         }
     }
@@ -598,7 +646,6 @@ impl SandboxConfig {
     }
 
     /// Formatted effective platform (`os/arch`, `os`, or `arch`).
-    #[cfg(test)]
     pub fn effective_platform(&self) -> Option<String> {
         format_platform(self.effective_os(), self.effective_arch())
     }
@@ -958,6 +1005,8 @@ pub struct SandboxSession {
     /// Lock-free mirror of session liveness so the TUI can read it while a
     /// `sandbox_exec` call holds the session mutex.
     live_state: AtomicSandboxState,
+    /// Shared resolved `(os, arch)` updated after runtime inspection (Podman).
+    platform: SharedSandboxPlatform,
     /// Liveness watcher for the currently running owned container, if any.
     watcher: Option<ContainerWatcher>,
     /// Live `runtime.json` guard for Podman / SSH sandboxes.
@@ -971,6 +1020,7 @@ impl SandboxSession {
         repo: Arc<RepoContext>,
         refs: Arc<RefRepoRegistry>,
     ) -> Self {
+        let platform = SharedSandboxPlatform::new(SandboxPlatform::from_config(&config));
         Self {
             name,
             config,
@@ -978,9 +1028,26 @@ impl SandboxSession {
             refs,
             state: SandboxState::Idle,
             live_state: AtomicSandboxState::new(SandboxLiveState::Idle),
+            platform,
             watcher: None,
             runtime_guard: None,
         }
+    }
+
+    pub fn platform_handle(&self) -> SharedSandboxPlatform {
+        self.platform.clone()
+    }
+
+    fn merge_inspected_platform(&self, inspected: (Option<String>, Option<String>)) {
+        let mut next = self.platform.load();
+        let (img_os, img_arch) = inspected;
+        if let Some(os) = img_os {
+            next.os = Some(os);
+        }
+        if let Some(arch) = img_arch {
+            next.arch = Some(arch);
+        }
+        self.platform.store(next);
     }
 
     fn publish_runtime(&mut self, phase: &str, endpoint: inspect::SandboxEndpoint) {
@@ -1355,10 +1422,13 @@ impl SandboxSession {
                     self.publish_runtime(
                         "running",
                         inspect::SandboxEndpoint::Podman {
-                            container_name: existing,
+                            container_name: existing.clone(),
                             workdir: "/work".to_string(),
                         },
                     );
+                    if let Ok(inspected) = podman::inspect_container_platform(&existing).await {
+                        self.merge_inspected_platform(inspected);
+                    }
                     self.live_state.store(SandboxLiveState::Active);
                 } else {
                     self.live_state.store(SandboxLiveState::Starting);
@@ -1394,6 +1464,11 @@ impl SandboxSession {
                             workdir: "/work".to_string(),
                         },
                     );
+                    if let Some(started_img) = image_override.as_deref().or(self.config.image.as_deref())
+                        && let Ok(inspected) = podman::inspect_image_platform(started_img).await
+                    {
+                        self.merge_inspected_platform(inspected);
+                    }
                     if image_override.is_none()
                         && let Err(err) = self.run_prepare_commands(Some(&container_name)).await
                     {

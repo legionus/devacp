@@ -196,9 +196,15 @@ impl ToolRegistry {
             None => None,
         };
 
-        let (sandbox_name, driver_kind, sandbox_session, sandbox_jobs) =
-            self.read_active_sandbox().await?;
-        let driver_str = driver_kind.as_str();
+        let active_sb = self.read_active_sandbox().await?;
+        let sandbox_name = active_sb.name;
+        let driver_kind = active_sb.driver;
+        let sandbox_session = active_sb.session;
+        let sandbox_jobs = active_sb.jobs;
+        let driver_desc = match active_sb.platform.format_label() {
+            Some(plat) => format!("{}, {plat}", driver_kind.as_str()),
+            None => driver_kind.as_str().to_string(),
+        };
         let timeout_sec = parsed.timeout_sec.clamp(1, MAX_SANDBOX_EXEC_TIMEOUT_SEC);
         let cwd_display = rel_cwd
             .as_ref()
@@ -210,16 +216,16 @@ impl ToolRegistry {
         let clean_summary = truncate_chars(&sanitize_single_line(&title_summary), 100);
         let preview = match shell_label {
             Some(shell) => format!(
-                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
+                "sandbox: {sandbox_name} ({driver_desc})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
             ),
             None => format!(
-                "sandbox: {sandbox_name} ({driver_str})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
+                "sandbox: {sandbox_name} ({driver_desc})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
             ),
         };
 
         let approval_req = McpApprovalRequest {
             tool_name: "sandbox_exec".to_string(),
-            title: format!("Run in sandbox '{sandbox_name}' ({driver_str}): {clean_summary}"),
+            title: format!("Run in sandbox '{sandbox_name}' ({driver_desc}): {clean_summary}"),
             preview,
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: sandbox_name.clone(),
@@ -254,7 +260,7 @@ impl ToolRegistry {
                 footer.push(ToolDisplaySpan::new(format!("status={st}"), DisplayTone::Muted));
             }
             footer.push(ToolDisplaySpan::new(
-                format!("sandbox={sandbox_name} ({driver_str})"),
+                format!("sandbox={sandbox_name} ({driver_desc})"),
                 DisplayTone::Muted,
             ));
             footer.push(ToolDisplaySpan::new(
@@ -283,7 +289,7 @@ impl ToolRegistry {
                 let mut resp = String::new();
                 writeln!(
                     resp,
-                    "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
+                    "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
                 )
                 .unwrap();
                 writeln!(
@@ -309,7 +315,7 @@ impl ToolRegistry {
                 let mut resp = String::new();
                 writeln!(
                     resp,
-                    "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_str}) | timeout={timeout_sec}s"
+                    "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
                 )
                 .unwrap();
                 writeln!(
@@ -339,7 +345,7 @@ impl ToolRegistry {
         let (job_id, wait_dur) =
             parse_sandbox_job_status_args(args, self.sandbox_job_status_wait)?;
 
-        let (_, _, _, sandbox_jobs) = self.read_active_sandbox().await?;
+        let sandbox_jobs = self.read_active_sandbox().await?.jobs;
         let Some(snap) = sandbox_jobs.wait_status(&job_id, wait_dur).await else {
             return Err(ToolError::Execution(format!(
                 "Unknown or evicted job id '{job_id}'"
@@ -500,7 +506,9 @@ impl ToolRegistry {
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let job_id = parse_sandbox_job_id(args, "sandbox_job_cancel")?;
 
-        let (_, _, sandbox_session, sandbox_jobs) = self.read_active_sandbox().await?;
+        let active_sb = self.read_active_sandbox().await?;
+        let sandbox_session = active_sb.session;
+        let sandbox_jobs = active_sb.jobs;
         match sandbox_jobs.cancel(&job_id, &sandbox_session).await {
             CancelJobOutcome::Cancelled { argv, elapsed } => {
                 let text = format!(

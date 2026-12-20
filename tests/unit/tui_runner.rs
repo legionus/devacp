@@ -415,6 +415,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         checkpoints: Arc::clone(&checkpoints),
         sandbox: Arc::clone(&sandbox),
         sandbox_state: None,
+        sandbox_platform: None,
     };
     assert!(Arc::ptr_eq(&preserved.checkpoints, &checkpoints));
     assert!(Arc::ptr_eq(&preserved.sandbox, &sandbox));
@@ -560,7 +561,12 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         Some("local")
     );
     let notice = app.pending_sandbox_notice.take().expect("queued swap notice");
-    assert!(notice.contains("to 'local' (driver: local)"));
+    let expected = format!(
+        "to 'local' (driver: local, platform: {}/{})",
+        crate::sandbox::host_os(),
+        crate::sandbox::host_arch()
+    );
+    assert!(notice.contains(&expected), "got:\n{notice}");
     assert!(boot_rx2.try_recv().is_err(), "hot-swap must not reboot ACP");
 
     // Disable sandbox via (none).
@@ -1561,6 +1567,7 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
         checkpoints: Arc::new(Mutex::new(CheckpointManager::new(Arc::new(repo)))),
         sandbox: new_shared_sandbox(None),
         sandbox_state: None,
+        sandbox_platform: None,
         approval_tx,
         mcp_tool_tx,
         mcp_policy: Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default())),

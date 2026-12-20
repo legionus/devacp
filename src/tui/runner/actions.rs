@@ -72,11 +72,13 @@ pub(crate) fn sandbox_options_from_presets(
     out.push(SandboxOption {
         name: None,
         driver: None,
+        platform: None,
         description: Some("Disable sandbox".to_string()),
     });
     out.extend(presets.iter().map(|(name, cfg)| SandboxOption {
         name: Some(name.clone()),
         driver: Some(cfg.driver),
+        platform: cfg.effective_platform(),
         description: cfg.description.as_deref().map(sanitize_single_line),
     }));
     out[1..].sort_by(|a, b| a.driver.cmp(&b.driver).then_with(|| a.name.cmp(&b.name)));

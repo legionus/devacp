@@ -941,13 +941,23 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::SandboxPicker { filter } => {
+            let tags: Vec<String> = app
+                .available_sandboxes
+                .iter()
+                .map(|s| match (s.driver, s.platform.as_deref()) {
+                    (Some(d), Some(p)) => format!("{} {p}", d.as_str()),
+                    (Some(d), None) => d.as_str().to_string(),
+                    (None, _) => String::new(),
+                })
+                .collect();
             let items: Vec<TaggedPickerRow<'_>> = app
                 .available_sandboxes
                 .iter()
-                .map(|s| TaggedPickerRow {
+                .zip(tags.iter())
+                .map(|(s, tag)| TaggedPickerRow {
                     name: s.name.as_deref().unwrap_or("(none)"),
                     active: s.name.as_deref() == app.sandbox_name.as_deref(),
-                    tag: s.driver.map_or("", |d| d.as_str()),
+                    tag: tag.as_str(),
                     detail: s.description.as_deref().unwrap_or(""),
                 })
                 .collect();

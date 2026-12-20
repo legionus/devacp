@@ -390,9 +390,12 @@ async fn handle_modal_key_inner(
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
                 app.available_sandboxes.get(idx).map(|s| {
                     let name = s.name.as_deref().unwrap_or("(none)");
-                    match s.driver {
-                        Some(driver) => format!("{name} {}", driver.as_str()),
-                        None => name.to_string(),
+                    match (s.driver, s.platform.as_deref()) {
+                        (Some(driver), Some(platform)) => {
+                            format!("{name} {} {platform}", driver.as_str())
+                        }
+                        (Some(driver), None) => format!("{name} {}", driver.as_str()),
+                        (None, _) => name.to_string(),
                     }
                 })
             }) {

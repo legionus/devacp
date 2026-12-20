@@ -1156,14 +1156,14 @@ fn builds_sandbox_changed_notice_and_combines_prefixes() {
 
     let switched = build_sandbox_changed_notice(
         Some("old-env"),
-        Some(("linux-gcc", SandboxDriverKind::Podman)),
+        Some(("linux-gcc", SandboxDriverKind::Podman, Some("linux/arm64"))),
     );
     assert!(switched.contains("<sandbox_environment>"));
     assert!(switched.contains("from 'old-env'"));
-    assert!(switched.contains("to 'linux-gcc' (driver: podman)"));
+    assert!(switched.contains("to 'linux-gcc' (driver: podman, platform: linux/arm64)"));
     assert!(switched.contains("sandbox_exec"));
 
-    let enabled = build_sandbox_changed_notice(None, Some(("vm", SandboxDriverKind::Ssh)));
+    let enabled = build_sandbox_changed_notice(None, Some(("vm", SandboxDriverKind::Ssh, None)));
     assert!(enabled.contains("has changed to 'vm' (driver: ssh)"));
     assert!(!enabled.contains("from '"));
 

@@ -518,21 +518,30 @@ pub(crate) async fn switch_sandbox_preset(
     let prev_name = app.sandbox_name.clone();
     let next_meta = next_cfg
         .as_ref()
-        .map(|(n, cfg)| (n.as_str(), cfg.driver));
+        .map(|(n, cfg)| (n.as_str(), cfg.driver, cfg.effective_platform()));
+    let next_notice_meta = next_meta
+        .as_ref()
+        .map(|(n, d, p)| (*n, *d, p.as_deref()));
     let eager = runtime_mgr.mcp_access_is_edit()
         && matches!(runtime_mgr.state, RuntimeState::Ready(_));
-    let msg = match next_meta {
-        Some((name, driver)) if eager && driver != SandboxDriverKind::Local => format!(
+    let format_desc = |driver: SandboxDriverKind, plat: Option<&str>| match plat {
+        Some(p) => format!("{}, {p}", driver.as_str()),
+        None => driver.as_str().to_string(),
+    };
+    let msg = match next_notice_meta {
+        Some((name, driver, plat)) if eager && driver != SandboxDriverKind::Local => format!(
             "Switched sandbox to '{name}' ({}); starting in background...",
-            driver.as_str()
+            format_desc(driver, plat)
         ),
-        Some((name, driver)) => format!("Switched sandbox to '{name}' ({}).", driver.as_str()),
+        Some((name, driver, plat)) => {
+            format!("Switched sandbox to '{name}' ({}).", format_desc(driver, plat))
+        }
         None => "Disabled sandbox.".to_string(),
     };
 
     if app.view == AppView::Chat && !app.session_id.is_empty() && runtime_mgr.mcp_access_is_edit() {
         app.pending_sandbox_notice =
-            Some(build_sandbox_changed_notice(prev_name.as_deref(), next_meta));
+            Some(build_sandbox_changed_notice(prev_name.as_deref(), next_notice_meta));
     }
 
     runtime_mgr.hot_swap_sandbox(next_cfg, app).await;

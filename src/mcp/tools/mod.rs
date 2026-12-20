@@ -329,6 +329,14 @@ pub struct ToolRegistry {
     tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
 }
 
+struct ActiveSandboxHandle {
+    name: String,
+    driver: SandboxDriverKind,
+    platform: crate::sandbox::SandboxPlatform,
+    session: Arc<tokio::sync::Mutex<crate::sandbox::SandboxSession>>,
+    jobs: Arc<crate::sandbox::jobs::SandboxJobRegistry>,
+}
+
 impl ToolRegistry {
     #[cfg(test)]
     pub fn new(repo: RepoContext) -> Self {
@@ -418,17 +426,7 @@ impl ToolRegistry {
         }
     }
 
-    async fn read_active_sandbox(
-        &self,
-    ) -> Result<
-        (
-            String,
-            SandboxDriverKind,
-            Arc<tokio::sync::Mutex<crate::sandbox::SandboxSession>>,
-            Arc<crate::sandbox::jobs::SandboxJobRegistry>,
-        ),
-        ToolError,
-    > {
+    async fn read_active_sandbox(&self) -> Result<ActiveSandboxHandle, ToolError> {
         let guard = self.sandbox.read().await;
         let Some(active) = guard.as_ref() else {
             return Err(ToolError::Execution(
@@ -436,12 +434,13 @@ impl ToolRegistry {
                     .to_string(),
             ));
         };
-        Ok((
-            active.name.clone(),
-            active.driver,
-            Arc::clone(&active.session),
-            Arc::clone(&active.jobs),
-        ))
+        Ok(ActiveSandboxHandle {
+            name: active.name.clone(),
+            driver: active.driver,
+            platform: active.platform.load(),
+            session: Arc::clone(&active.session),
+            jobs: Arc::clone(&active.jobs),
+        })
     }
 
     fn resolve_read_repo(&self, selector: Option<&str>) -> Result<&RepoContext, ToolError> {

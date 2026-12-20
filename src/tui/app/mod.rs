@@ -26,7 +26,10 @@ use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
 use crate::rc::commands::{CommandSeq, SlashCommandTable};
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
-use crate::sandbox::{AtomicSandboxState, SandboxDriverKind, SandboxLiveState};
+use crate::sandbox::{
+    AtomicSandboxState, SandboxDriverKind, SandboxLiveState, SandboxPlatform,
+    SharedSandboxPlatform,
+};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
@@ -453,6 +456,7 @@ pub struct AgentOption {
 pub struct SandboxOption {
     pub name: Option<String>,
     pub driver: Option<SandboxDriverKind>,
+    pub platform: Option<String>,
     pub description: Option<String>,
 }
 
@@ -530,6 +534,9 @@ pub struct AppState {
     pub sandbox_state: SandboxLiveState,
     /// Live handle shared with the active `SandboxSession` (read lock-free on draw).
     pub sandbox_state_handle: Option<AtomicSandboxState>,
+    pub sandbox_platform: SandboxPlatform,
+    /// Shared handle reflecting runtime-inspected sandbox `(os, arch)`.
+    pub sandbox_platform_handle: Option<SharedSandboxPlatform>,
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keymap: KeyMap,
@@ -833,6 +840,8 @@ impl AppState {
             sandbox_name: None,
             sandbox_state: SandboxLiveState::Idle,
             sandbox_state_handle: None,
+            sandbox_platform: SandboxPlatform::default(),
+            sandbox_platform_handle: None,
             refs_count: 0,
             checkpoint_count: 0,
             chord_matcher: ChordMatcher::new(std::time::Duration::from_millis(
@@ -1052,6 +1061,8 @@ impl AppState {
         self.pending_sandbox_notice = None;
         self.sandbox_state_handle = None;
         self.sandbox_state = SandboxLiveState::Idle;
+        self.sandbox_platform_handle = None;
+        self.sandbox_platform = SandboxPlatform::default();
         self.reset_usage();
         self.agent_status = status;
     }
@@ -1191,6 +1202,12 @@ impl AppState {
         self.sandbox_state_handle
             .as_ref()
             .map_or(self.sandbox_state, |h| h.load())
+    }
+
+    pub fn current_sandbox_platform(&self) -> SandboxPlatform {
+        self.sandbox_platform_handle
+            .as_ref()
+            .map_or_else(|| self.sandbox_platform.clone(), |h| h.load())
     }
 
     pub fn mcp_calls(&self) -> Option<u64> {
