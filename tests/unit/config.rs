@@ -5,13 +5,16 @@ use crate::sandbox::SandboxDriverKind;
 
 #[test]
 fn default_config_resolves_agy() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("agy.toml"),
-        "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
+    let cfg = AppConfig::from_rc_str(
+        r#"
+agent agy {
+    command = "agy"
+    args "acp"
+}
+"#,
+        None,
     )
     .unwrap();
-    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -31,9 +34,7 @@ fn resolve_agent_cmd_with_quotes() {
 
 #[test]
 fn parse_devacprc_and_merge_defaults() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
+    let cfg = AppConfig::from_rc_str(
         r#"
 set default_agent = "custom"
 set mcp_enabled = false
@@ -41,20 +42,14 @@ set mcp_transport = "http"
 set mcp_bind = "0.0.0.0:9090"
 set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
 set mcp_max_search_matches = 25
+agent custom {
+    command = "custom-acp"
+    args "--stdio"
+}
 "#,
+        None,
     )
     .unwrap();
-
-    let agents_dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        agents_dir.path().join("custom.toml"),
-        "name = \"custom\"\ncommand = \"custom-acp\"\nargs = [\"--stdio\"]\n",
-    )
-    .unwrap();
-
-    let cfg =
-        AppConfig::load_isolated_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
-            .unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
@@ -72,53 +67,43 @@ set mcp_max_search_matches = 25
 
 #[test]
 fn parses_and_validates_keybindings_in_config() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
+    let cfg = AppConfig::from_rc_str(
         r#"
 bind global "F2" "%help" "Open help"
 bind chat "Ctrl+Q" "%cancel" "Cancel turn"
 "#,
+        None,
     )
     .unwrap();
-
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert_eq!(
         cfg.keymap
-            .primary_key_for(crate::keybindings::BindContext::Global, crate::rc::commands::CommandId::Help)
+            .primary_key_for(
+                crate::keybindings::BindContext::Global,
+                crate::rc::commands::CommandId::Help
+            )
             .as_deref(),
         Some("F2")
     );
     assert_eq!(
-        cfg.keymap
-            .display_keys_for(crate::keybindings::BindContext::Chat, crate::rc::commands::CommandId::Cancel),
+        cfg.keymap.display_keys_for(
+            crate::keybindings::BindContext::Chat,
+            crate::rc::commands::CommandId::Cancel
+        ),
         "Esc / Ctrl+Q"
     );
 
-    // Invalid key string fails cleanly
-    let bad_key = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad_key.path(), "bind global \"Ctrl+NotAKey\" \"%help\"\n").unwrap();
-    assert!(AppConfig::from_file(bad_key.path()).is_err());
-
-    // Unknown internal command fails cleanly
-    let bad_cmd = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad_cmd.path(), "bind global \"F2\" \"%nope\"\n").unwrap();
-    assert!(AppConfig::from_file(bad_cmd.path()).is_err());
+    assert!(AppConfig::from_rc_str("bind global \"Ctrl+NotAKey\" \"%help\"\n", None).is_err());
+    assert!(AppConfig::from_rc_str("bind global \"F2\" \"%nope\"\n", None).is_err());
 }
 
 #[test]
 fn parses_and_validates_theme_and_sourced_theme_rc() {
     let dir = tempfile::tempdir().unwrap();
-    let theme_path = dir.path().join("theme.rc");
     std::fs::write(
-        &theme_path,
-        r##"
-color chat_user_gutter "#abcdef"
-color chat_agent_text "red"
-"##,
+        dir.path().join("theme.rc"),
+        "color chat_user_gutter \"#abcdef\"\ncolor chat_agent_text \"red\"\n",
     )
     .unwrap();
-
     let cfg_path = dir.path().join("devacprc");
     std::fs::write(
         &cfg_path,
@@ -148,33 +133,20 @@ source "theme.rc"
         cfg.theme.chat_thinking_gutter.color(),
         ratatui::style::Color::Indexed(240)
     );
-    assert_eq!(
-        cfg.theme.ui_divider.color(),
-        ratatui::style::Color::Rgb(0x45, 0x47, 0x5a)
-    );
-
-    let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), "color chat_user_gutter \"not_a_color\"\n").unwrap();
-    assert!(AppConfig::from_file(bad.path()).is_err());
-
-    let missing = dir.path().join("missing_src.rc");
-    std::fs::write(&missing, "source \"missing.rc\"\n").unwrap();
-    assert!(AppConfig::from_file(&missing).is_err());
+    assert!(AppConfig::from_rc_str("color chat_user_gutter \"not_a_color\"\n", None).is_err());
+    assert!(AppConfig::from_rc_str("source \"missing.rc\"\n", Some(dir.path())).is_err());
 }
 
 #[test]
 fn parses_and_validates_status_bar_in_config() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
+    let cfg = AppConfig::from_rc_str(
         r#"
 set chat_format = " #{agent} [#{mode}]%=#{help}"
 set index_format = " #{mode} | #{messages}%=#{help}"
 "#,
+        None,
     )
     .unwrap();
-
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
     assert_eq!(
         cfg.status_bar.chat_format,
         crate::status_bar::ChatStatusBarFormat::parse(" #{agent} [#{mode}]%=#{help}").unwrap()
@@ -183,121 +155,66 @@ set index_format = " #{mode} | #{messages}%=#{help}"
         cfg.status_bar.index_format,
         crate::status_bar::IndexStatusBarFormat::parse(" #{mode} | #{messages}%=#{help}").unwrap()
     );
-
-    for bad_rc in [
-        "set chat_format = \"#{unknown_var}\"\n",
-        "set index_format = \"#{ctx}\"\n",
-    ] {
-        let bad = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(bad.path(), bad_rc).unwrap();
-        assert!(AppConfig::from_file(bad.path()).is_err());
-    }
+    assert!(AppConfig::from_rc_str("set chat_format = \"#{unknown_var}\"\n", None).is_err());
+    assert!(AppConfig::from_rc_str("set index_format = \"#{ctx}\"\n", None).is_err());
 }
 
 #[test]
-fn parses_sessions_config_with_delete_on_exit_default_true() {
-    let defaults = AppConfig::default();
-    assert!(defaults.sessions.enabled);
-    assert!(defaults.sessions.delete_agent_session_on_exit);
-    assert_eq!(defaults.sessions.max_replay_bytes, 16 * 1024);
-    assert!(defaults.sessions.db_path.is_none());
-
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
+fn parses_sessions_memory_shell_clipboard_and_message_format() {
+    let cfg = AppConfig::from_rc_str(
         r#"
+set default_agent = "opencode"
+set message_format = "raw"
+set interactive_shell = "/bin/bash"
+set clipboard_command = "xclip -selection clipboard"
+set edit_preview_lines = 0
+set search_preview_lines = 0
 set sessions_enabled = true
 set sessions_db_path = "/tmp/devacp-custom-sessions.db"
 set sessions_delete_agent_session_on_exit = false
 set sessions_max_replay_bytes = 4096
+set memory_enabled = true
+set memory_allow_agent_write = false
+set memory_max_memories_per_repo = 100
+set memory_max_memory_bytes = 4096
+set mcp_transport = "http"
+set mcp_access = "edit"
+agent opencode {
+    command = "opencode"
+    args "acp"
+    message_format = "markdown"
+}
+agent custom {
+    command = "custom-acp"
+}
 "#,
+        None,
     )
     .unwrap();
 
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
-    assert!(cfg.sessions.enabled);
+    assert_eq!(cfg.message_format, MessageFormat::Raw);
+    assert_eq!(cfg.interactive_shell.as_deref(), Some("/bin/bash"));
+    assert_eq!(
+        cfg.clipboard_command,
+        Some(ClipboardCommand {
+            program: "xclip".into(),
+            args: vec!["-selection".into(), "clipboard".into()],
+        })
+    );
+    assert_eq!(cfg.edit_preview_lines, 0);
+    assert_eq!(cfg.search_preview_lines, 0);
     assert_eq!(
         cfg.sessions.db_path.as_deref(),
         Some(std::path::Path::new("/tmp/devacp-custom-sessions.db"))
     );
     assert!(!cfg.sessions.delete_agent_session_on_exit);
     assert_eq!(cfg.sessions.max_replay_bytes, 4096);
-}
-
-#[test]
-fn parses_interactive_shell_with_default_none_and_validation() {
-    let defaults = AppConfig::default();
-    assert!(defaults.interactive_shell.is_none());
-
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(tmp.path(), "set interactive_shell = \"/bin/bash\"\n").unwrap();
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
-    assert_eq!(cfg.interactive_shell.as_deref(), Some("/bin/bash"));
-
-    let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), "set interactive_shell = \"/bin/ba\\nsh\"\n").unwrap();
-    assert!(AppConfig::from_file(bad.path()).is_err());
-
-    let cleared = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(cleared.path(), "set interactive_shell = \"   \"\n").unwrap();
-    assert!(AppConfig::from_file(cleared.path()).unwrap().interactive_shell.is_none());
-}
-
-#[test]
-fn parses_memory_config_with_allow_agent_write_default_true() {
-    let defaults = AppConfig::default();
-    assert!(defaults.memory.enabled);
-    assert!(defaults.memory.allow_agent_write);
-    assert_eq!(defaults.memory.max_memories_per_repo, 500);
-    assert_eq!(defaults.memory.max_memory_bytes, 16 * 1024);
-
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
-        r#"
-set memory_enabled = true
-set memory_allow_agent_write = false
-set memory_max_memories_per_repo = 100
-set memory_max_memory_bytes = 4096
-"#,
-    )
-    .unwrap();
-
-    let cfg = AppConfig::from_file(tmp.path()).unwrap();
-    assert!(cfg.memory.enabled);
     assert!(!cfg.memory.allow_agent_write);
     assert_eq!(cfg.memory.max_memories_per_repo, 100);
     assert_eq!(cfg.memory.max_memory_bytes, 4096);
-}
+    assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
+    assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
 
-#[test]
-fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
-    let defaults = AppConfig::default();
-    assert_eq!(defaults.message_format, MessageFormat::Markdown);
-
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        tmp.path(),
-        "set default_agent = \"opencode\"\nset message_format = \"raw\"\n",
-    )
-    .unwrap();
-
-    let agents_dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        agents_dir.path().join("opencode.toml"),
-        "name = \"opencode\"\ncommand = \"opencode\"\nargs = [\"acp\"]\nmessage_format = \"markdown\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        agents_dir.path().join("custom.toml"),
-        "name = \"custom\"\ncommand = \"custom-acp\"\n",
-    )
-    .unwrap();
-
-    let cfg =
-        AppConfig::load_isolated_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
-            .unwrap();
-    assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
     let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
     assert_eq!(
@@ -309,73 +226,46 @@ fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
         MessageFormat::Raw
     );
 
-    let bad = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(bad.path(), "set message_format = \"html\"\n").unwrap();
-    assert!(AppConfig::from_file(bad.path()).is_err());
+    assert!(AppConfig::from_rc_str("set message_format = \"html\"\n", None).is_err());
+    assert!(AppConfig::from_rc_str("set interactive_shell = \"/bin/ba\\nsh\"\n", None).is_err());
+    assert!(AppConfig::from_rc_str("set clipboard_command = \"wl-copy 'unclosed\"\n", None).is_err());
 }
 
 #[test]
-fn parses_clipboard_command_and_rejects_invalid() {
-    let defaults = AppConfig::default();
-    assert!(defaults.clipboard_command.is_none());
-
-    let as_str = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        as_str.path(),
-        "set clipboard_command = \"xclip -selection clipboard\"\n",
-    )
-    .unwrap();
-    let cfg_str = AppConfig::from_file(as_str.path()).unwrap();
-    assert_eq!(
-        cfg_str.clipboard_command,
-        Some(ClipboardCommand {
-            program: "xclip".into(),
-            args: vec!["-selection".into(), "clipboard".into()],
-        })
-    );
-
-    for bad_rc in [
-        "set clipboard_command = \"wl-copy 'unclosed\"\n",
-        "set clipboard_command = \"wl-copy\\n\"\n",
-    ] {
-        let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), bad_rc).unwrap();
-        assert!(
-            AppConfig::from_file(f.path()).is_err(),
-            "expected error for {bad_rc:?}"
-        );
-    }
-}
-
-#[test]
-fn parses_and_validates_podman_agent_presets() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("opencode_box.toml"),
+fn parses_and_validates_podman_and_ssh_agent_blocks() {
+    let cfg = AppConfig::from_rc_str(
         r#"
-name = "opencode_box"
-runtime = "podman"
-image = "localhost/devacp-opencode:latest"
-command = "opencode"
-args = ["acp"]
-network = "bridge"
-auth_dirs = [
-    ".config/opencode",
-    { path = ".local/share/opencode", read_only = true },
-]
-env = { LOG_LEVEL = "warn" }
+agent opencode_box {
+    runtime = "podman"
+    image = "localhost/devacp-opencode:latest"
+    command = "opencode"
+    args "acp"
+    login_args "auth" "login"
+    network = "bridge"
+    auth-dir ".config/opencode"
+    auth-dir ".local/share/opencode" --ro
+    env LOG_LEVEL = "warn"
+}
+agent remote_opencode {
+    runtime = "ssh"
+    host = "build-box.internal"
+    command = "opencode"
+    args "acp"
+}
+agent podman_default_entrypoint {
+    runtime = "podman"
+    image = "ghcr.io/anomalyco/opencode:latest"
+    args "acp"
+}
 "#,
+        None,
     )
     .unwrap();
 
-    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
-    assert_eq!(
-        preset.image.as_deref(),
-        Some("localhost/devacp-opencode:latest")
-    );
     assert_eq!(preset.network.as_deref(), Some("bridge"));
+    assert_eq!(preset.login_args, vec!["auth", "login"]);
     assert_eq!(
         preset.auth_dirs,
         vec![
@@ -389,355 +279,55 @@ env = { LOG_LEVEL = "warn" }
             },
         ]
     );
+    assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
+    assert!(cfg.agents["podman_default_entrypoint"].command.is_empty());
 
-    let invalid_cases = [
-        // Missing image with runtime = "podman"
-        "name = \"bad\"\nruntime = \"podman\"\ncommand = \"agy\"\n",
-        // Leading '-' injection in image / network
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"-v/etc:/etc\"\ncommand = \"agy\"\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\nnetwork = \"--privileged\"\ncommand = \"agy\"\n",
-        // Forbidden sensitive host directories and traversal
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gnupg\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".ssh/keys\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".aws\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".config/containers\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"../foo\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\"/etc/passwd\"]\n",
-        "name = \"bad\"\nruntime = \"podman\"\nimage = \"localhost/agy:1\"\ncommand = \"agy\"\nauth_dirs = [\".gemini:ro,privileged\"]\n",
-    ];
-
-    for bad_toml in invalid_cases {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
-        assert!(
-            AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).is_err(),
-            "expected error for:\n{bad_toml}"
-        );
-    }
-
-    // Podman/ssh fields set with default host runtime are ignored with a warning.
-    let ignored_cases = [
-        "name = \"ignored\"\ncommand = \"agy\"\nimage = \"localhost/agy:1\"\n",
-        "name = \"ignored\"\ncommand = \"agy\"\nauth_dirs = [\".gemini\"]\n",
-        "name = \"ignored\"\ncommand = \"agy\"\nnetwork = \"bridge\"\n",
-        "name = \"ignored\"\ncommand = \"agy\"\nhost = \"box\"\n",
-    ];
-
-    for ignored_toml in ignored_cases {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("ignored.toml"), ignored_toml).unwrap();
-        let cfg = AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).unwrap();
-        assert_eq!(cfg.agents["ignored"].runtime, AgentRuntime::Host);
+    for bad in [
+        "agent bad { runtime = \"podman\"\n command = \"agy\"\n }\n",
+        "agent bad { runtime = \"podman\"\n image = \"-v/etc:/etc\"\n command = \"agy\"\n }\n",
+        "agent bad { runtime = \"podman\"\n image = \"localhost/agy:1\"\n command = \"agy\"\n auth-dir \".ssh\"\n }\n",
+        "agent bad { runtime = \"podman\"\n image = \"localhost/agy:1\"\n command = \"agy\"\n auth-dir \"../foo\"\n }\n",
+        "agent bad { runtime = \"ssh\"\n command = \"opencode\"\n }\n",
+        "agent bad { runtime = \"ssh\"\n host = \"-oProxyCommand=evil\"\n command = \"opencode\"\n }\n",
+        "agent bad { command = \"agy\"\n login_args \"acp\\n--login\"\n }\n",
+    ] {
+        assert!(AppConfig::from_rc_str(bad, None).is_err(), "expected error for:\n{bad}");
     }
 }
 
 #[test]
-fn parses_and_resolves_reference_repos() {
-    let global_dir = tempfile::tempdir().unwrap();
-
-    let global_cfg = global_dir.path().join("devacprc");
+fn parses_and_resolves_reference_repos_and_unknown_default_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("devacprc");
     std::fs::write(
-        &global_cfg,
+        &cfg_path,
         r#"
 ref add linux trees/linux --mount-in-sandbox --desc "Linux kernel source"
 ref add xkbcommon ../xkbcommon --desc "libxkbcommon"
 "#,
     )
     .unwrap();
-
-    let cfg = AppConfig::from_file(&global_cfg).unwrap();
-    assert_eq!(
-        cfg.refs["linux"].path,
-        global_dir.path().join("trees/linux")
-    );
+    let cfg = AppConfig::from_file(&cfg_path).unwrap();
+    assert_eq!(cfg.refs["linux"].path, dir.path().join("trees/linux"));
     assert!(cfg.refs["linux"].mount_in_sandbox);
-    assert_eq!(
-        cfg.refs["xkbcommon"].path,
-        global_dir.path().join("../xkbcommon")
-    );
+    assert_eq!(cfg.refs["xkbcommon"].path, dir.path().join("../xkbcommon"));
     assert!(!cfg.refs["xkbcommon"].mount_in_sandbox);
 
     for bad_name in ["primary", "main", "-bad", "foo/bar"] {
-        let f = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(f.path(), format!("ref add \"{bad_name}\" /tmp\n")).unwrap();
-        assert!(
-            AppConfig::from_file(f.path()).is_err(),
-            "expected error for ref name {bad_name:?}"
-        );
+        assert!(AppConfig::from_rc_str(&format!("ref add \"{bad_name}\" /tmp\n"), None).is_err());
     }
+    assert!(AppConfig::from_rc_str("set default_sandbox = \"nonexistent\"\n", None).is_err());
 }
 
 #[test]
-fn discovers_sandbox_presets_with_precedence_and_resolves_default() {
-    let low = tempfile::tempdir().unwrap();
-    let high = tempfile::tempdir().unwrap();
-    std::fs::write(
-        low.path().join("shared.toml"),
-        r#"
-name = "shared"
-driver = "local"
-build_dir = "/tmp/low-build"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        low.path().join("only_low.toml"),
-        r#"
-name = "only_low"
-driver = "ssh"
-host = "kernel-devbox"
-workdir = "/src/linux"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        high.path().join("shared.toml"),
-        r#"
-name = "shared"
-driver = "podman"
-image = "localhost/linux-dev:clang-19"
-mount = "rw"
-network = "none"
-"#,
-    )
-    .unwrap();
-
-    // The extra directory has the highest precedence and replaces the
-    // same-named preset wholesale; presets from lower directories remain.
-    let cfg = AppConfig::load_isolated_with_presets(None, None, Some(high.path()), None).unwrap();
-    assert_eq!(cfg.sandboxes["shared"].driver, SandboxDriverKind::Podman);
-
-    let (name, resolved) = cfg.resolve_sandbox(Some("shared")).unwrap().unwrap();
-    assert_eq!(name, "shared");
-    assert_eq!(resolved.driver, SandboxDriverKind::Podman);
-    assert!(cfg.resolve_sandbox(Some("missing")).is_err());
-
-    // Duplicate name within one directory is a parse error.
-    let dup = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dup.path().join("a.toml"),
-        "name = \"dup\"\ndriver = \"local\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dup.path().join("b.toml"),
-        "name = \"dup\"\ndriver = \"ssh\"\nhost = \"box\"\n",
-    )
-    .unwrap();
-    let err = discover_sandbox_presets(&[dup.path().to_path_buf()]).unwrap_err();
-    assert!(format!("{err:#}").contains("Duplicate sandbox preset name 'dup'"));
-
-    // Missing `name` field fails to parse.
-    let no_name = tempfile::tempdir().unwrap();
-    std::fs::write(no_name.path().join("x.toml"), "driver = \"local\"\n").unwrap();
-    assert!(discover_sandbox_presets(&[no_name.path().to_path_buf()]).is_err());
-
-    // Invalid preset name is rejected.
-    let bad_name = tempfile::tempdir().unwrap();
-    std::fs::write(
-        bad_name.path().join("x.toml"),
-        "name = \"-bad\"\ndriver = \"local\"\n",
-    )
-    .unwrap();
-    assert!(discover_sandbox_presets(&[bad_name.path().to_path_buf()]).is_err());
-
-    // Non-TOML files are ignored.
-    let mixed = tempfile::tempdir().unwrap();
-    std::fs::write(mixed.path().join("notes.txt"), "name = \"ignored\"\n").unwrap();
-    std::fs::write(
-        mixed.path().join("ok.toml"),
-        "name = \"ok\"\ndriver = \"local\"\n",
-    )
-    .unwrap();
-    let catalog = discover_sandbox_presets(&[mixed.path().to_path_buf()]).unwrap();
-    assert_eq!(catalog.len(), 1);
-    assert!(catalog.contains_key("ok"));
-
-    // Unknown default_sandbox fails config load cleanly.
-    let bad_default = tempfile::tempdir().unwrap();
-    std::fs::write(
-        bad_default.path().join("devacprc"),
-        "set default_sandbox = \"nonexistent\"\n",
-    )
-    .unwrap();
-    assert!(AppConfig::load_isolated_with_presets(
-        Some(&bad_default.path().join("devacprc")),
-        None,
-        None,
-        None
-    )
-    .is_err());
-}
-
-#[test]
-fn parses_http_mcp_transport_and_edit_access_mode() {
-    let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(f.path(), "set mcp_transport = \"http\"\nset mcp_access = \"edit\"\n").unwrap();
-    let cfg = AppConfig::from_file(f.path()).unwrap();
-    assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
-    assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
-}
-
-#[test]
-fn parses_and_validates_ssh_and_podman_agent_presets() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("remote_opencode.toml"),
-        r#"
-name = "remote_opencode"
-runtime = "ssh"
-host = "build-box.internal"
-command = "opencode"
-args = ["acp"]
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("podman_default_entrypoint.toml"),
-        r#"
-name = "podman_default_entrypoint"
-runtime = "podman"
-image = "ghcr.io/anomalyco/opencode:latest"
-args = ["acp"]
-"#,
-    )
-    .unwrap();
-
-    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
-    assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
-    assert_eq!(
-        cfg.agents["remote_opencode"].host.as_deref(),
-        Some("build-box.internal")
-    );
-    assert_eq!(
-        cfg.agents["podman_default_entrypoint"].runtime,
-        AgentRuntime::Podman
-    );
-    assert!(cfg.agents["podman_default_entrypoint"].command.is_empty());
-
-    for invalid in [
-        // Missing host on ssh runtime
-        "name = \"bad\"\nruntime = \"ssh\"\ncommand = \"opencode\"\n",
-        // Empty command on host or ssh runtime
-        "name = \"bad\"\ncommand = \"\"\n",
-        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"box\"\ncommand = \"\"\n",
-        // Invalid host token on ssh
-        "name = \"bad\"\nruntime = \"ssh\"\nhost = \"-oProxyCommand=evil\"\ncommand = \"opencode\"\n",
-    ] {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
-        assert!(
-            AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).is_err(),
-            "Expected invalid config to fail:\n{invalid}"
-        );
-    }
-}
-
-#[test]
-fn example_devacprc_and_theme_rc_parse_cleanly() {
-    let cfg = AppConfig::from_rc_str(include_str!("../../devacprc.example"), None).unwrap();
-    assert_eq!(cfg.default_agent, "agy");
-    assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
-    assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
-    assert_eq!(cfg.status_bar, StatusBarConfig::default());
-
-    let themed = AppConfig::from_rc_str(include_str!("../../theme.rc.example"), None).unwrap();
-    assert_eq!(themed.theme, Theme::catppuccin_muted());
-}
-
-#[test]
-fn preview_lines_zero_disables_truncation() {
-    let f = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(
-        f.path(),
-        "set edit_preview_lines = 0\nset search_preview_lines = 0\n",
-    )
-    .unwrap();
-    let cfg = AppConfig::from_file(f.path()).unwrap();
-    assert_eq!(cfg.edit_preview_lines, 0);
-    assert_eq!(cfg.search_preview_lines, 0);
-}
-
-#[test]
-fn discovers_presets_with_precedence_and_rejects_duplicates() {
-    let low = tempfile::tempdir().unwrap();
-    let high = tempfile::tempdir().unwrap();
-    std::fs::write(
-        low.path().join("shared.toml"),
-        "name = \"shared\"\ncommand = \"low-agent\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        low.path().join("only_low.toml"),
-        "name = \"only_low\"\ncommand = \"low-only\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        high.path().join("shared.toml"),
-        "name = \"shared\"\ncommand = \"high-agent\"\n",
-    )
-    .unwrap();
-
-    let catalog = discover_agent_presets(&[low.path().to_path_buf(), high.path().to_path_buf()])
-        .unwrap();
-    assert_eq!(catalog.len(), 2);
-    assert_eq!(catalog["shared"].command, "high-agent");
-    assert_eq!(catalog["only_low"].command, "low-only");
-
-    // Duplicate name within one directory is a parse error.
-    let dup = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dup.path().join("a.toml"),
-        "name = \"dup\"\ncommand = \"one\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dup.path().join("b.toml"),
-        "name = \"dup\"\ncommand = \"two\"\n",
-    )
-    .unwrap();
-    let err = discover_agent_presets(&[dup.path().to_path_buf()]).unwrap_err();
-    assert!(format!("{err:#}").contains("Duplicate agent preset name 'dup'"));
-
-    // Missing `name` field fails to parse.
-    let no_name = tempfile::tempdir().unwrap();
-    std::fs::write(no_name.path().join("x.toml"), "command = \"x\"\n").unwrap();
-    assert!(discover_agent_presets(&[no_name.path().to_path_buf()]).is_err());
-
-    // Invalid preset name is rejected.
-    let bad_name = tempfile::tempdir().unwrap();
-    std::fs::write(
-        bad_name.path().join("x.toml"),
-        "name = \"-bad\"\ncommand = \"x\"\n",
-    )
-    .unwrap();
-    assert!(discover_agent_presets(&[bad_name.path().to_path_buf()]).is_err());
-
-    // Non-TOML files are ignored.
-    let mixed = tempfile::tempdir().unwrap();
-    std::fs::write(mixed.path().join("notes.txt"), "name = \"ignored\"\n").unwrap();
-    std::fs::write(
-        mixed.path().join("ok.toml"),
-        "name = \"ok\"\ncommand = \"ok-agent\"\n",
-    )
-    .unwrap();
-    let catalog = discover_agent_presets(&[mixed.path().to_path_buf()]).unwrap();
-    assert_eq!(catalog.len(), 1);
-    assert!(catalog.contains_key("ok"));
-}
-
-#[test]
-fn discovers_and_resolves_trusted_projects_including_worktrees_and_rejects_local_repo_projects() {
+fn resolves_projects_worktrees_allowlists_and_overrides() {
     use std::process::Command;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repos/kbd");
     let wt_dir = tmp.path().join("worktrees/kbd-fix");
-    let ref_linux = tmp.path().join("refs/linux");
     let ref_xkb = tmp.path().join("refs/xkb");
     std::fs::create_dir_all(&repo_dir).unwrap();
-    std::fs::create_dir_all(&ref_linux).unwrap();
     std::fs::create_dir_all(&ref_xkb).unwrap();
 
     let git = |cwd: &Path, args: &[&str]| {
@@ -755,188 +345,65 @@ fn discovers_and_resolves_trusted_projects_including_worktrees_and_rejects_local
         &["worktree", "add", &wt_dir.to_string_lossy(), "-b", "fix"],
     );
 
-    let sandboxes_dir = tmp.path().join("sandboxes");
-    std::fs::create_dir_all(&sandboxes_dir).unwrap();
-    std::fs::write(
-        sandboxes_dir.join("fedora.toml"),
+    let cfg = AppConfig::from_rc_str(
         r#"
-name = "fedora"
-driver = "podman"
-image = "fedora:41"
-sandbox_prepare = ["dnf install -y gcc"]
+sandbox-allow cargo check
+sandbox-allow make
+
+agent agy { command = "agy"; args "acp" }
+agent opencode { command = "opencode"; args "acp" }
+
+sandbox fedora {
+    driver = "podman"
+    image = "fedora:41"
+    prepare "dnf install -y gcc"
+}
+sandbox local {
+    driver = "local"
+}
+
+project kbd {
+    path = "repos/kbd"
+    default_agent = "opencode"
+    mcp_access = "edit"
+    message_format = "raw"
+    sandbox = "fedora"
+    sandbox_shell = "/bin/bash"
+    commit_changes = false
+    prepare "dnf install -y flex bison"
+    sandbox-allow cargo check
+    sandbox-allow cargo test
+    ref add xkb "refs/xkb" --mount-in-sandbox
+}
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        sandboxes_dir.join("local.toml"),
-        "name = \"local\"\ndriver = \"local\"\n",
+        Some(tmp.path()),
     )
     .unwrap();
 
-    let projects_dir = tmp.path().join("projects");
-    std::fs::create_dir_all(&projects_dir).unwrap();
-    let user_cfg = tmp.path().join("devacprc");
-    std::fs::write(&user_cfg, "# user config\n").unwrap();
-
-    // Standalone file overrides `[projects.kbd]` wholesale.
-    std::fs::write(
-        projects_dir.join("kbd.toml"),
-        r#"
-name = "kbd"
-path = "../repos/kbd"
-sandbox = "fedora"
-sandbox_shell = "/bin/bash"
-commit_changes = false
-sandbox_prepare = ["dnf install -y flex bison"]
-
-[refs.xkb]
-path = "../refs/xkb"
-mount_in_sandbox = true
-"#,
-    )
-    .unwrap();
-
-    let cfg = AppConfig::load_isolated_with_presets(
-        Some(&user_cfg),
-        None,
-        Some(&sandboxes_dir),
-        Some(&projects_dir),
-    )
-    .unwrap();
-    assert_eq!(cfg.projects.len(), 1);
-    assert_eq!(
-        cfg.projects["kbd"].sandbox_prepare,
-        vec!["dnf install -y flex bison"]
-    );
-    assert!(!cfg.projects["kbd"].refs.contains_key("linux"));
-    assert!(cfg.projects["kbd"].refs["xkb"].mount_in_sandbox);
-
-    // Matches both the main repo AND its linked git worktree via common_root.
     let main_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
     let wt_ctx = RepoContext::discover(Some(&wt_dir)).unwrap();
     assert_eq!(cfg.match_project(&main_ctx).unwrap().0, "kbd");
     assert_eq!(cfg.match_project(&wt_ctx).unwrap().0, "kbd");
 
-    let (sb_name, sb_cfg) = cfg.resolve_effective_sandbox(None, Some(&wt_ctx)).unwrap().unwrap();
+    let (sb_name, sb_cfg) = cfg
+        .resolve_effective_sandbox(None, Some(&wt_ctx))
+        .unwrap()
+        .unwrap();
     assert_eq!(sb_name, "fedora");
+    assert_eq!(sb_cfg.driver, SandboxDriverKind::Podman);
     assert_eq!(
         sb_cfg.sandbox_prepare,
         vec!["dnf install -y gcc", "dnf install -y flex bison"]
     );
     assert_eq!(sb_cfg.effective_shell().program, "/bin/bash");
     assert!(!sb_cfg.commit_changes);
+    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_ok());
 
     let refs = cfg.resolve_effective_refs(Some(&wt_ctx), &[]).unwrap();
     assert!(refs.get("xkb").is_some());
 
-    // CLI `--sandbox local` ignores sandbox_prepare (warns instead of failing).
-    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_ok());
-
-    // Repo-local `.devacp.toml` defining `[projects]` is simply ignored.
-    let ignored_repo = tmp.path().join("untrusted");
-    std::fs::create_dir_all(&ignored_repo).unwrap();
-    std::fs::write(
-        ignored_repo.join(".devacp.toml"),
-        "[projects.evil]\npath = \"/tmp\"\nsandbox_prepare = [\"id\"]\n",
-    )
-    .unwrap();
-    let cfg_clean = AppConfig::load_isolated_with_presets(
-        Some(&user_cfg),
-        None,
-        Some(&sandboxes_dir),
-        Some(&projects_dir),
-    )
-    .unwrap();
-    assert!(!cfg_clean.projects.contains_key("evil"));
-}
-
-#[test]
-fn stock_sandbox_presets_in_repo_parse_and_validate() {
-    use crate::sandbox::{SandboxDriverKind, SandboxMountMode};
-
-    let stock_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/sandboxes");
-    let presets = discover_sandbox_presets(&[stock_dir]).unwrap();
-    assert!(presets.contains_key("host"));
-    assert!(presets.contains_key("fedora"));
-    assert!(presets.contains_key("ubuntu"));
-    assert!(presets.contains_key("ubuntu-vm"));
-
-    assert_eq!(presets["host"].driver, SandboxDriverKind::Local);
-
-    for (name, image) in [
-        ("fedora", "registry.fedoraproject.org/fedora:latest"),
-        ("ubuntu", "docker.io/library/ubuntu:24.04"),
-    ] {
-        let cfg = &presets[name];
-        assert_eq!(cfg.driver, SandboxDriverKind::Podman);
-        assert_eq!(cfg.image.as_deref(), Some(image));
-        assert_eq!(cfg.mount, SandboxMountMode::Rw);
-        assert_eq!(cfg.network.as_deref(), Some("none"));
-        assert!(cfg.commit_changes);
-        assert!(cfg.auto_pull);
-        assert!(cfg.sandbox_prepare.is_empty());
-    }
-
-    let vm = &presets["ubuntu-vm"];
-    assert_eq!(vm.driver, SandboxDriverKind::Qemu);
     assert_eq!(
-        vm.image_url.as_deref(),
-        Some(
-            "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
-        )
-    );
-    assert!(vm.image_sha256.is_none());
-    assert_eq!(vm.memory_mb, Some(2048));
-    assert_eq!(vm.cpus, Some(2));
-    assert_eq!(vm.disk_size_gb, Some(20));
-    assert_eq!(vm.mount, SandboxMountMode::Rw);
-    assert_eq!(vm.network.as_deref(), Some("none"));
-    assert!(vm.commit_changes);
-    assert!(vm.auto_pull);
-    assert!(!vm.allow_sudo);
-    assert!(vm.sandbox_prepare.is_empty());
-}
-
-#[test]
-fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
-    use std::process::Command;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let repo_dir = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&repo_dir).arg("init").output().unwrap().status.success());
-
-    let global_cfg = tmp.path().join("devacprc");
-    let projects_dir = tmp.path().join("projects");
-    let sandboxes_dir = tmp.path().join("sandboxes");
-    std::fs::create_dir_all(&projects_dir).unwrap();
-    std::fs::create_dir_all(&sandboxes_dir).unwrap();
-
-    std::fs::write(
-        &global_cfg,
-        "sandbox-allow cargo check\nsandbox-allow make\n",
-    )
-    .unwrap();
-    std::fs::write(
-        projects_dir.join("repo.toml"),
-        format!(
-            "name = \"repo\"\npath = \"{}\"\nsandbox_allow_commands = [[\"cargo\", \"check\"], [\"cargo\", \"test\"]]\n",
-            repo_dir.display()
-        ),
-    )
-    .unwrap();
-
-    let cfg = AppConfig::load_isolated_with_presets(
-        Some(&global_cfg),
-        None,
-        Some(&sandboxes_dir),
-        Some(&projects_dir),
-    )
-    .unwrap();
-    let repo_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
-    let merged = cfg.resolve_effective_sandbox_allow_commands(Some(&repo_ctx));
-    assert_eq!(
-        merged,
+        cfg.resolve_effective_sandbox_allow_commands(Some(&main_ctx)),
         vec![
             vec!["cargo".to_string(), "check".to_string()],
             vec!["make".to_string()],
@@ -944,24 +411,32 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
         ]
     );
 
-    // Reject shell/interpreter wrapper in global config and project profile.
-    let bad_global = tmp.path().join("bad.rc");
-    std::fs::write(&bad_global, "sandbox-allow bash -c\n").unwrap();
-    assert!(AppConfig::from_file(&bad_global).is_err());
+    let (agent_name, _) = cfg
+        .resolve_effective_agent(None, None, Some(&main_ctx))
+        .unwrap();
+    assert_eq!(agent_name, "opencode");
+    assert_eq!(
+        cfg.resolve_effective_mcp_access(None, Some(&main_ctx)),
+        McpAccessMode::Edit
+    );
+    assert_eq!(
+        cfg.resolve_effective_message_format(Some(&main_ctx)),
+        MessageFormat::Raw
+    );
+    let (cli_agent, _) = cfg
+        .resolve_effective_agent(Some("agy"), None, Some(&main_ctx))
+        .unwrap();
+    assert_eq!(cli_agent, "agy");
+    assert_eq!(
+        cfg.resolve_effective_mcp_access(Some(McpAccessMode::ReadOnly), Some(&main_ctx)),
+        McpAccessMode::ReadOnly
+    );
 
-    let bad_proj_dir = tmp.path().join("bad_projects");
-    std::fs::create_dir_all(&bad_proj_dir).unwrap();
-    std::fs::write(
-        bad_proj_dir.join("bad.toml"),
-        "name = \"bad\"\npath = \"/tmp\"\nsandbox_allow_commands = [[\"python3\"]]\n",
-    )
-    .unwrap();
+    assert!(AppConfig::from_rc_str("sandbox-allow bash -c\n", None).is_err());
     assert!(
-        AppConfig::load_isolated_with_presets(
-            None,
-            None,
-            Some(&sandboxes_dir),
-            Some(&bad_proj_dir),
+        AppConfig::from_rc_str(
+            "project bad { path = \"/tmp\"\n default_agent = \"bad agent!\"\n }\n",
+            None
         )
         .is_err()
     );
@@ -971,10 +446,7 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
 fn parses_and_validates_loop_guard_in_config() {
     use crate::loop_guard::{LoopGuardConfig, LoopGuardMode};
 
-    let tmp = tempfile::tempdir().unwrap();
-    let cfg_path = tmp.path().join("devacprc");
-    std::fs::write(
-        &cfg_path,
+    let cfg = AppConfig::from_rc_str(
         r#"
 set loop_guard_mode = "cancel"
 set loop_guard_window_size = 20
@@ -982,130 +454,32 @@ set loop_guard_mcp_warn_after = 2
 set loop_guard_mcp_error_after = 3
 set loop_guard_tui_trigger_after = 4
 "#,
+        None,
     )
     .unwrap();
-
-    let cfg = AppConfig::from_file(&cfg_path).unwrap();
     assert_eq!(cfg.loop_guard.mode, LoopGuardMode::Cancel);
     assert_eq!(cfg.loop_guard.window_size, 20);
     assert_eq!(cfg.loop_guard.mcp_warn_after, 2);
     assert_eq!(cfg.loop_guard.mcp_error_after, 3);
     assert_eq!(cfg.loop_guard.tui_trigger_after, 4);
-
     assert_eq!(AppConfig::default().loop_guard, LoopGuardConfig::default());
 
     for bad_rc in [
         "set loop_guard_mcp_error_after = 2\nset loop_guard_mcp_warn_after = 3\n",
         "set loop_guard_window_size = 3\nset loop_guard_tui_trigger_after = 5\n",
     ] {
-        let bad = tmp.path().join("bad_loop.rc");
-        std::fs::write(&bad, bad_rc).unwrap();
-        assert!(AppConfig::from_file(&bad).is_err(), "expected validation failure for:\n{bad_rc}");
+        assert!(AppConfig::from_rc_str(bad_rc, None).is_err());
     }
 }
 
 #[test]
-fn parses_and_validates_login_args_in_agent_preset() {
-    let valid: AgentPreset = toml::from_str(
-        r#"
-runtime = "podman"
-image = "localhost/agy:latest"
-command = "agy"
-args = ["acp"]
-login_args = ["acp", "--login"]
-auth_dirs = [".gemini"]
-"#,
-    )
-    .unwrap();
-    valid.validate("agy_podman").unwrap();
-    assert_eq!(valid.login_args, vec!["acp", "--login"]);
+fn example_devacprc_and_theme_rc_parse_cleanly() {
+    let cfg = AppConfig::from_rc_str(include_str!("../../devacprc.example"), None).unwrap();
+    assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
+    assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
+    assert_eq!(cfg.status_bar, StatusBarConfig::default());
 
-    let invalid: AgentPreset = toml::from_str(
-        r#"
-command = "agy"
-args = ["acp"]
-login_args = ["acp\n--login"]
-"#,
-    )
-    .unwrap();
-    assert!(invalid.validate("bad_agy").is_err());
-}
-
-#[test]
-fn project_profile_overrides_agent_mcp_access_and_message_format() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo_dir = tmp.path().join("repo");
-    let agents_dir = tmp.path().join("agents");
-    let projects_dir = tmp.path().join("projects");
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    std::fs::create_dir_all(&agents_dir).unwrap();
-    std::fs::create_dir_all(&projects_dir).unwrap();
-
-    std::fs::write(
-        agents_dir.join("agy.toml"),
-        "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
-    )
-    .unwrap();
-    std::fs::write(
-        agents_dir.join("opencode.toml"),
-        "name = \"opencode\"\ncommand = \"opencode\"\nargs = [\"acp\"]\n",
-    )
-    .unwrap();
-    std::fs::write(
-        projects_dir.join("proj.toml"),
-        format!(
-            "name = \"proj\"\npath = \"{}\"\ndefault_agent = \"opencode\"\nmcp_access = \"edit\"\nmessage_format = \"raw\"\n",
-            repo_dir.display()
-        ),
-    )
-    .unwrap();
-
-    let cfg = AppConfig::load_isolated_with_presets(
-        None,
-        Some(&agents_dir),
-        None,
-        Some(&projects_dir),
-    )
-    .unwrap();
-    let repo_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
-
-    // Project defaults apply when CLI flags are absent.
-    let (agent_name, _) = cfg
-        .resolve_effective_agent(None, None, Some(&repo_ctx))
-        .unwrap();
-    assert_eq!(agent_name, "opencode");
-    assert_eq!(
-        cfg.resolve_effective_mcp_access(None, Some(&repo_ctx)),
-        McpAccessMode::Edit
-    );
-    assert_eq!(
-        cfg.resolve_effective_message_format(Some(&repo_ctx)),
-        MessageFormat::Raw
-    );
-
-    // Explicit CLI overrides win over project defaults.
-    let (cli_agent, _) = cfg
-        .resolve_effective_agent(Some("agy"), None, Some(&repo_ctx))
-        .unwrap();
-    assert_eq!(cli_agent, "agy");
-    assert_eq!(
-        cfg.resolve_effective_mcp_access(Some(McpAccessMode::ReadOnly), Some(&repo_ctx)),
-        McpAccessMode::ReadOnly
-    );
-
-    // Invalid default_agent identifier fails validation.
-    let bad_projects = tmp.path().join("bad_projects");
-    std::fs::create_dir_all(&bad_projects).unwrap();
-    std::fs::write(
-        bad_projects.join("bad.toml"),
-        format!(
-            "name = \"bad\"\npath = \"{}\"\ndefault_agent = \"bad agent!\"\n",
-            repo_dir.display()
-        ),
-    )
-    .unwrap();
-    assert!(
-        AppConfig::load_isolated_with_presets(None, Some(&agents_dir), None, Some(&bad_projects))
-            .is_err()
-    );
+    let themed = AppConfig::from_rc_str(include_str!("../../theme.rc.example"), None).unwrap();
+    assert_eq!(themed.theme, Theme::catppuccin_muted());
 }

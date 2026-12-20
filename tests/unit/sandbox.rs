@@ -462,39 +462,49 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
 
 #[test]
 fn sandbox_prepare_shell_deserializes_and_validates() {
-    #[derive(Deserialize)]
-    struct ShellHolder {
-        shell: SandboxShell,
-    }
-
-    let s1: ShellHolder = toml::from_str(r#"shell = "/bin/bash""#).unwrap();
-    assert_eq!(s1.shell.program, "/bin/bash");
-    assert_eq!(s1.shell.args, vec!["-c"]);
+    let s1 = SandboxShell::parse_str("/bin/bash").unwrap();
+    assert_eq!(s1.program, "/bin/bash");
+    assert_eq!(s1.args, vec!["-c"]);
     assert_eq!(
-        s1.shell.argv_for_command("echo hi"),
+        s1.argv_for_command("echo hi"),
         vec!["/bin/bash", "-c", "echo hi"]
     );
 
-    let s2: ShellHolder = toml::from_str(r#"shell = "/bin/bash -ec""#).unwrap();
-    assert_eq!(s2.shell.program, "/bin/bash");
-    assert_eq!(s2.shell.args, vec!["-ec"]);
+    let s2 = SandboxShell::parse_str("/bin/bash -ec").unwrap();
+    assert_eq!(s2.program, "/bin/bash");
+    assert_eq!(s2.args, vec!["-ec"]);
 
-    let s3: ShellHolder = toml::from_str(r#"shell = ["/bin/bash", "-euo", "pipefail", "-c"]"#).unwrap();
-    assert_eq!(s3.shell.program, "/bin/bash");
-    assert_eq!(s3.shell.args, vec!["-euo", "pipefail", "-c"]);
+    let s3 = SandboxShell::from_parts(vec![
+        "/bin/bash".into(),
+        "-euo".into(),
+        "pipefail".into(),
+        "-c".into(),
+    ])
+    .unwrap();
+    assert_eq!(s3.program, "/bin/bash");
+    assert_eq!(s3.args, vec!["-euo", "pipefail", "-c"]);
 
-    assert!(toml::from_str::<ShellHolder>(r#"shell = """#).is_err());
-    assert!(toml::from_str::<ShellHolder>(r#"shell = []"#).is_err());
+    assert!(SandboxShell::parse_str("").is_err());
+    assert!(SandboxShell::from_parts(vec![]).is_err());
 
     // Default commit_changes is true; default prepare_timeout_sec is 0 (no timeout).
-    let podman: SandboxConfig = toml::from_str(
+    let cfg = crate::config::AppConfig::from_rc_str(
         r#"
-driver = "podman"
-image = "fedora:latest"
-sandbox_prepare = ["dnf install -y flex"]
+sandbox fedora {
+    driver = "podman"
+    image = "fedora:latest"
+    prepare "dnf install -y flex"
+}
+sandbox no_pull {
+    driver = "podman"
+    image = "fedora:latest"
+    auto_pull = false
+}
 "#,
+        None,
     )
     .unwrap();
+    let podman = cfg.sandboxes["fedora"].clone();
     assert!(podman.commit_changes);
     assert!(podman.auto_pull);
     assert_eq!(podman.prepare_timeout_sec, DEFAULT_PREPARE_TIMEOUT_SEC);
@@ -507,21 +517,14 @@ sandbox_prepare = ["dnf install -y flex"]
         .unwrap();
     assert_eq!(explicit_zero.prepare_step_timeout(), None);
 
-    let no_pull: SandboxConfig = toml::from_str(
-        r#"
-driver = "podman"
-image = "fedora:latest"
-auto_pull = false
-"#,
-    )
-    .unwrap();
+    let no_pull = cfg.sandboxes["no_pull"].clone();
     assert!(!no_pull.auto_pull);
 
     let ssh = SandboxConfig {
         driver: SandboxDriverKind::Ssh,
         host: Some("vm".into()),
         sandbox_prepare: vec!["sudo dnf install -y flex".into()],
-        sandbox_shell: Some(s3.shell.clone()),
+        sandbox_shell: Some(s3.clone()),
         ..Default::default()
     };
     assert!(ssh.validate("vm").is_ok());
@@ -536,7 +539,7 @@ auto_pull = false
 
     let local_shell = SandboxConfig {
         driver: SandboxDriverKind::Local,
-        sandbox_shell: Some(s1.shell),
+        sandbox_shell: Some(s1),
         ..Default::default()
     };
     assert!(local_shell.validate("local").is_ok());
@@ -566,13 +569,17 @@ auto_pull = false
 #[test]
 fn validates_qemu_sandbox_config_fields() {
     // URL without sha256 is permitted (sha256 is an optional verification extra).
-    let url_only: SandboxConfig = toml::from_str(
+    let url_cfg = crate::config::AppConfig::from_rc_str(
         r#"
-driver = "qemu"
-image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
+sandbox ubuntu-vm {
+    driver = "qemu"
+    image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
+}
 "#,
+        None,
     )
     .unwrap();
+    let url_only = url_cfg.sandboxes["ubuntu-vm"].clone();
     assert_eq!(url_only.driver, SandboxDriverKind::Qemu);
     assert!(!url_only.allow_sudo);
     assert!(url_only.validate("ubuntu-vm").is_ok());

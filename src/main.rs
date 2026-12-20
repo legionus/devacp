@@ -10,7 +10,6 @@ mod io_util;
 mod keybindings;
 mod loop_guard;
 mod mcp;
-mod presets;
 mod rc;
 mod refs;
 mod repo;
@@ -75,18 +74,6 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// Extra directory with agent preset TOML files (highest precedence; overrides DEVACP_CONFIG_AGENTS_DIR)
-    #[arg(long, value_name = "PATH")]
-    agents_dir: Option<PathBuf>,
-
-    /// Extra directory with sandbox preset TOML files (highest precedence; overrides DEVACP_CONFIG_SANDBOXES_DIR)
-    #[arg(long, value_name = "PATH")]
-    sandboxes_dir: Option<PathBuf>,
-
-    /// Extra directory with project profile TOML files (highest precedence; overrides DEVACP_CONFIG_PROJECTS_DIR)
-    #[arg(long, value_name = "PATH")]
-    projects_dir: Option<PathBuf>,
-
     /// Disable automatic attachment of the embedded devacp-repo MCP server
     #[arg(long)]
     no_mcp: bool,
@@ -116,34 +103,7 @@ struct CommonAgentArgs {
     sandbox: Option<String>,
 }
 
-fn resolve_override_dir(cli: &Option<PathBuf>, env_var: &str) -> Option<PathBuf> {
-    cli.clone().or_else(|| {
-        std::env::var(env_var)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-    })
-}
-
 impl CommonAgentArgs {
-    /// Resolve the extra agents directory: `--agents-dir` wins over
-    /// `DEVACP_CONFIG_AGENTS_DIR`.
-    fn resolve_agents_dir(&self) -> Option<PathBuf> {
-        resolve_override_dir(&self.agents_dir, "DEVACP_CONFIG_AGENTS_DIR")
-    }
-
-    /// Resolve the extra sandboxes directory: `--sandboxes-dir` wins over
-    /// `DEVACP_CONFIG_SANDBOXES_DIR`.
-    fn resolve_sandboxes_dir(&self) -> Option<PathBuf> {
-        resolve_override_dir(&self.sandboxes_dir, "DEVACP_CONFIG_SANDBOXES_DIR")
-    }
-
-    /// Resolve the extra projects directory: `--projects-dir` wins over
-    /// `DEVACP_CONFIG_PROJECTS_DIR`.
-    fn resolve_projects_dir(&self) -> Option<PathBuf> {
-        resolve_override_dir(&self.projects_dir, "DEVACP_CONFIG_PROJECTS_DIR")
-    }
-
     fn resolve_mcp_options(
         &self,
         cfg: &McpConfig,
@@ -230,15 +190,11 @@ enum Commands {
         #[arg(long, value_name = "NAME")]
         agent: Option<String>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
 
-        /// Extra directory with agent preset TOML files (highest precedence; overrides DEVACP_CONFIG_AGENTS_DIR)
-        #[arg(long, value_name = "PATH")]
-        agents_dir: Option<PathBuf>,
-
-        /// Optional repository path for project-local config discovery
+        /// Optional repository path
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
     },
@@ -478,15 +434,10 @@ async fn main() -> Result<()> {
         Some(Commands::Login {
             agent,
             config,
-            agents_dir,
             ..
         }) => {
             init_logging(None, false)?;
-            run_login(
-                agent.as_deref(),
-                config.as_deref(),
-                resolve_override_dir(&agents_dir, "DEVACP_CONFIG_AGENTS_DIR").as_deref(),
-            )
+            run_login(agent.as_deref(), config.as_deref())
         }
         Some(Commands::Sessions {
             repo,
@@ -522,12 +473,7 @@ async fn main() -> Result<()> {
 
 async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
-    let cfg = AppConfig::load_with_presets(
-        args.common.config.as_deref(),
-        args.common.resolve_agents_dir().as_deref(),
-        args.common.resolve_sandboxes_dir().as_deref(),
-        args.common.resolve_projects_dir().as_deref(),
-    )?;
+    let cfg = AppConfig::load(args.common.config.as_deref())?;
     let cli_refs = parse_cli_refs(&args.common.refs)?;
     let explicit_repo = match args.common.repo.as_deref() {
         Some(p) => Some(RepoContext::discover(Some(p))?),
@@ -651,12 +597,8 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
     Ok(())
 }
 
-fn run_login(
-    agent: Option<&str>,
-    config: Option<&std::path::Path>,
-    agents_dir: Option<&std::path::Path>,
-) -> Result<()> {
-    let cfg = AppConfig::load_with_presets(config, agents_dir, None, None)?;
+fn run_login(agent: Option<&str>, config: Option<&std::path::Path>) -> Result<()> {
+    let cfg = AppConfig::load(config)?;
     let (agent_label, preset) = cfg.resolve_agent(agent, None)?;
     let ok = acp::launcher::run_agent_login_blocking(&agent_label, &preset)?;
     if !ok {
@@ -669,12 +611,7 @@ fn run_login(
 }
 
 async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Result<()> {
-    let cfg = AppConfig::load_with_presets(
-        common.config.as_deref(),
-        common.resolve_agents_dir().as_deref(),
-        common.resolve_sandboxes_dir().as_deref(),
-        common.resolve_projects_dir().as_deref(),
-    )?;
+    let cfg = AppConfig::load(common.config.as_deref())?;
     let cli_refs = parse_cli_refs(&common.refs)?;
     let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
     let ref_registry = cfg.resolve_effective_refs(Some(repo_ctx.as_ref()), &cli_refs)?;

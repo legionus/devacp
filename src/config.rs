@@ -15,7 +15,7 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
 use crate::validate::{
-    expand_tilde_path, resolve_relative_path, validate_env_map, validate_identifier,
+    expand_tilde_path, validate_env_map, validate_identifier,
     validate_no_control_chars, validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
@@ -202,33 +202,9 @@ impl<'de> Deserialize<'de> for AuthDirMount {
     }
 }
 
-/// A single agent preset file discovered from an agents directory. The preset
-/// name comes from the `name` field inside the file; the filename is free-form.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AgentPresetFile {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(flatten)]
-    pub preset: AgentPreset,
-}
-
-/// A single sandbox preset file discovered from a sandboxes directory. The
-/// preset name comes from the `name` field inside the file; the filename is
-/// free-form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SandboxPresetFile {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(flatten)]
-    pub preset: SandboxConfig,
-}
-
-/// Trusted per-repository project profile (`[projects.<name>]` in user
-/// `config.toml` or `~/.config/devacp/projects/*.toml`). Allows binding a
-/// repository (and its linked git worktrees) to a sandbox, reference trees, and
-/// project-specific `sandbox_prepare` setup commands without touching git files.
+/// Trusted per-repository project profile (`project <name> { ... }` in `devacprc`
+/// or sourced `projects/*.rc`). Allows binding a repository (and its linked git
+/// worktrees) to defaults, a sandbox, reference trees, and `prepare` commands.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProjectConfig {
     pub path: PathBuf,
@@ -302,14 +278,6 @@ impl ProjectConfig {
         }
         Ok(())
     }
-}
-
-/// A single project profile file discovered from `~/.config/devacp/projects/`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectPresetFile {
-    pub name: String,
-    #[serde(flatten)]
-    pub project: ProjectConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -663,45 +631,6 @@ fn default_agent_name() -> String {
     "agy".to_string()
 }
 
-/// Discover agent presets from directories in ascending precedence order.
-pub fn discover_agent_presets(dirs: &[PathBuf]) -> Result<HashMap<String, AgentPreset>> {
-    crate::presets::discover_presets(dirs, "agent", |raw, _path| {
-        let mut file: AgentPresetFile = toml::from_str(raw)?;
-        file.preset.validate(&file.name)?;
-        // Carry the file-level description into the preset so the TUI agent
-        // picker can show it.
-        file.preset.description = file.description.take();
-        Ok((file.name, file.preset))
-    })
-}
-
-/// Discover sandbox presets from directories in ascending precedence order.
-pub fn discover_sandbox_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, SandboxConfig>> {
-    let catalog = crate::presets::discover_presets(dirs, "sandbox", |raw, _path| {
-        let mut file: SandboxPresetFile = toml::from_str(raw)?;
-        file.preset.validate(&file.name)?;
-        // Carry the file-level description into the preset so the TUI sandbox
-        // picker can show it.
-        file.preset.description = file.description.take();
-        Ok((file.name, file.preset))
-    })?;
-    Ok(catalog.into_iter().collect())
-}
-
-/// Discover project profiles from directories in ascending precedence order.
-pub fn discover_project_presets(dirs: &[PathBuf]) -> Result<BTreeMap<String, ProjectConfig>> {
-    let catalog = crate::presets::discover_presets(dirs, "project", |raw, path| {
-        let mut file: ProjectPresetFile = toml::from_str(raw)?;
-        let base_dir = path.parent();
-        file.project.path = resolve_relative_path(&file.project.path, base_dir);
-        for ref_cfg in file.project.refs.values_mut() {
-            ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
-        }
-        Ok((file.name, file.project))
-    })?;
-    Ok(catalog.into_iter().collect())
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
         let mut cfg = Self::empty_defaults();
@@ -739,87 +668,26 @@ impl AppConfig {
         }
     }
 
-    /// Load configuration from an explicit path, or from the user XDG `devacprc`
-    /// file (falling back to built-in defaults if absent). Repo-local config
-    /// files and legacy `config.toml` are never loaded.
+    /// Load configuration from an explicit `devacprc` path, or from
+    /// `/usr/share/devacp/devacprc` followed by `$XDG_CONFIG_HOME/devacp/devacprc`
+    /// (falling back to built-in defaults if neither exists).
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::from_file(path);
         }
+        let mut parsed = Self::default();
+        let mut stack = Vec::new();
+        let system_path = Path::new("/usr/share/devacp/devacprc");
+        if system_path.is_file() {
+            eval_rc_file(&mut parsed, system_path, &mut stack)?;
+        }
         if let Some(xdg_path) = Self::xdg_config_path()
             && xdg_path.is_file()
         {
-            return Self::from_file(&xdg_path);
+            eval_rc_file(&mut parsed, &xdg_path, &mut stack)?;
         }
-        Ok(Self::default())
-    }
-
-    /// Load the main config and attach discovered agent, sandbox, and project
-    /// presets. `agents_dir` / `sandboxes_dir` / `projects_dir` (from CLI flags
-    /// or `DEVACP_CONFIG_*` env vars) are appended to the standard search paths
-    /// with the highest precedence.
-    pub fn load_with_presets(
-        explicit_path: Option<&Path>,
-        agents_dir: Option<&Path>,
-        sandboxes_dir: Option<&Path>,
-        projects_dir: Option<&Path>,
-    ) -> Result<Self> {
-        let cfg = Self::load(explicit_path)?;
-
-        let mut agent_dirs = crate::presets::default_preset_dirs("agents");
-        if let Some(dir) = agents_dir {
-            agent_dirs.push(dir.to_path_buf());
-        }
-        let mut sandbox_dirs = crate::presets::default_preset_dirs("sandboxes");
-        if let Some(dir) = sandboxes_dir {
-            sandbox_dirs.push(dir.to_path_buf());
-        }
-        let mut project_dirs = crate::presets::default_preset_dirs("projects");
-        if let Some(dir) = projects_dir {
-            project_dirs.push(dir.to_path_buf());
-        }
-        Self::attach_presets(cfg, &agent_dirs, &sandbox_dirs, &project_dirs)
-    }
-
-    #[cfg(test)]
-    pub fn load_isolated_with_presets(
-        explicit_path: Option<&Path>,
-        agents_dir: Option<&Path>,
-        sandboxes_dir: Option<&Path>,
-        projects_dir: Option<&Path>,
-    ) -> Result<Self> {
-        let cfg = match explicit_path {
-            Some(path) => Self::from_file(path)?,
-            None => Self::default(),
-        };
-        let agent_dirs: Vec<PathBuf> = agents_dir.map(Path::to_path_buf).into_iter().collect();
-        let sandbox_dirs: Vec<PathBuf> = sandboxes_dir.map(Path::to_path_buf).into_iter().collect();
-        let project_dirs: Vec<PathBuf> = projects_dir.map(Path::to_path_buf).into_iter().collect();
-        Self::attach_presets(cfg, &agent_dirs, &sandbox_dirs, &project_dirs)
-    }
-
-    fn attach_presets(
-        mut cfg: Self,
-        agent_dirs: &[PathBuf],
-        sandbox_dirs: &[PathBuf],
-        project_dirs: &[PathBuf],
-    ) -> Result<Self> {
-        cfg.agents = discover_agent_presets(agent_dirs)?;
-        cfg.sandboxes = discover_sandbox_presets(sandbox_dirs)?;
-        let discovered_projects = discover_project_presets(project_dirs)?;
-        cfg.projects.extend(discovered_projects);
-
-        if let Some(default_sandbox) = cfg.default_sandbox.as_deref()
-            && !cfg.sandboxes.contains_key(default_sandbox)
-        {
-            return Err(anyhow!(
-                "default_sandbox '{default_sandbox}' does not match any discovered sandbox preset"
-            ));
-        }
-        for (name, proj) in &cfg.projects {
-            proj.validate(name, &cfg.sandboxes)?;
-        }
-        Ok(cfg)
+        parsed.validate("<default>")?;
+        Ok(parsed)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
@@ -850,6 +718,16 @@ impl AppConfig {
             parse_command_words(shell, "interactive_shell")?;
         }
         validate_sandbox_allow_commands(&self.sandbox_allow_commands, "sandbox_allow_commands")?;
+        if let Some(default_sandbox) = self.default_sandbox.as_deref()
+            && !self.sandboxes.contains_key(default_sandbox)
+        {
+            return Err(anyhow!(
+                "default_sandbox '{default_sandbox}' does not match any defined sandbox preset"
+            ));
+        }
+        for (name, proj) in &self.projects {
+            proj.validate(name, &self.sandboxes)?;
+        }
         Ok(())
     }
 
@@ -895,17 +773,6 @@ impl AppConfig {
             }
         })?;
         Ok((name.to_string(), preset))
-    }
-
-    #[cfg(test)]
-    pub fn resolve_sandbox(&self, cli_sandbox: Option<&str>) -> Result<Option<(String, Arc<SandboxConfig>)>> {
-        resolve_sandbox_for_repo(
-            &self.sandboxes,
-            &self.projects,
-            self.default_sandbox.as_deref(),
-            cli_sandbox,
-            None,
-        )
     }
 
     pub fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {

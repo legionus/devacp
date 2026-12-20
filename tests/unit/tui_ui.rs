@@ -506,20 +506,22 @@ command /zap "%clear"
 #[test]
 fn renders_custom_theme_colors_across_transcript_prompt_and_backgrounds() {
     let (_tmp, mut app) = make_test_app();
-    app.theme = toml::from_str(
+    app.theme = crate::config::AppConfig::from_rc_str(
         r##"
-chat_user_gutter = "#112233"
-chat_agent_gutter = "magenta"
-chat_thinking_gutter = 240
-chat_thinking_text = "gray"
-ui_divider = "blue"
-markdown_code = "#abcdef"
-chat_bg = "#0a0a14"
-chat_input_bg = "#16162a"
-status_bar_bg = "#05050c"
+color chat_user_gutter "#112233"
+color chat_agent_gutter "magenta"
+color chat_thinking_gutter 240
+color chat_thinking_text "gray"
+color ui_divider "blue"
+color markdown_code "#abcdef"
+color chat_bg "#0a0a14"
+color chat_input_bg "#16162a"
+color status_bar_bg "#05050c"
 "##,
+        None,
     )
-    .unwrap();
+    .unwrap()
+    .theme;
     app.items.clear();
     app.items.push(ChatItem::user("hello user".into()));
     app.items.push(ChatItem::thought("thinking step".into()));
@@ -546,12 +548,14 @@ status_bar_bg = "#05050c"
 #[test]
 fn renders_custom_status_bar_format_with_conditionals_and_right_alignment() {
     let (_tmp, mut app) = make_test_app();
-    app.status_bar = toml::from_str(
+    app.status_bar = crate::config::AppConfig::from_rc_str(
         r#"
-chat_format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
+set chat_format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%= #{help}"
 "#,
+        None,
     )
-    .unwrap();
+    .unwrap()
+    .status_bar;
     app.repo.is_git = true;
     app.repo.branch = Some("main".into());
 
@@ -900,12 +904,14 @@ fn renders_empty_index_views_mutt_style_with_divider_and_custom_index_format() {
     app.index.set_mode(IndexMode::Memories);
 
     // Custom index_format with conditionals and %= right alignment
-    app.status_bar = toml::from_str(
+    app.status_bar = crate::config::AppConfig::from_rc_str(
         r#"
-index_format = " #{mode} (#{folder}): #{?messages,#{messages},empty}%=#{help_key}"
+set index_format = " #{mode} (#{folder}): #{?messages,#{messages},empty}%=#{help_key}"
 "#,
+        None,
     )
-    .unwrap();
+    .unwrap()
+    .status_bar;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let custom_status = row_text(terminal.backend().buffer(), 9);
     assert!(custom_status.starts_with(" Memories (All): empty"), "got: {custom_status}");
@@ -1039,7 +1045,12 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
 
     // Custom ui_selected_bg theme override applies to the selection highlight
     // (gutter cell keeps its own color, so check column 1).
-    app.theme = toml::from_str("ui_selected_bg = \"magenta\"").unwrap();
+    app.theme = crate::config::AppConfig::from_rc_str(
+        "color ui_selected_bg \"magenta\"\n",
+        None,
+    )
+    .unwrap()
+    .theme;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf2 = terminal.backend().buffer();
     assert_eq!(buf2[(1, 2)].bg, Color::Magenta);

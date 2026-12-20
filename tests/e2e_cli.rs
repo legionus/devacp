@@ -217,7 +217,7 @@ fn podman_opencode_http_e2e_check() {
     std::fs::write(
         &cfg_path,
         format!(
-            "set default_agent = \"opencode\"\nset default_sandbox = \"build\"\nref add kref \"{}\"\n",
+            "set default_agent = \"opencode\"\nset default_sandbox = \"build\"\nref add kref \"{}\"\nsource \"agents/*.rc\"\nsource \"sandboxes/*.rc\"\n",
             ref_repo.display()
         ),
     )
@@ -226,13 +226,14 @@ fn podman_opencode_http_e2e_check() {
     let agents_dir = tmp.path().join("agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
-        agents_dir.join("opencode.toml"),
+        agents_dir.join("opencode.rc"),
         r#"
-name = "opencode"
-runtime = "podman"
-image = "ghcr.io/anomalyco/opencode:latest"
-command = "opencode"
-args = ["acp"]
+agent opencode {
+    runtime = "podman"
+    image = "ghcr.io/anomalyco/opencode:latest"
+    command = "opencode"
+    args "acp"
+}
 "#,
     )
     .unwrap();
@@ -240,12 +241,13 @@ args = ["acp"]
     let sandboxes_dir = tmp.path().join("sandboxes");
     std::fs::create_dir_all(&sandboxes_dir).unwrap();
     std::fs::write(
-        sandboxes_dir.join("build.toml"),
+        sandboxes_dir.join("build.rc"),
         r#"
-name = "build"
-driver = "podman"
-image = "docker.io/library/alpine:3.20"
-network = "none"
+sandbox build {
+    driver = "podman"
+    image = "docker.io/library/alpine:3.20"
+    network = "none"
+}
 "#,
     )
     .unwrap();
@@ -259,12 +261,8 @@ network = "none"
             "build",
             "--mcp-transport",
             "http",
-            "--agents-dir",
+            "--config",
         ])
-        .arg(&agents_dir)
-        .arg("--sandboxes-dir")
-        .arg(&sandboxes_dir)
-        .arg("--config")
         .arg(&cfg_path)
         .arg("--repo")
         .arg(&repo)

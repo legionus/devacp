@@ -105,21 +105,20 @@ fn default_theme_is_catppuccin_muted_with_backgrounds() {
 }
 
 #[test]
-fn legacy_theme_toml_without_backgrounds_loads() {
-    // A partial config with only a subset of keys must still parse;
-    // omitted background and UI keys fall back to the built-in defaults.
-    let theme: Theme = toml::from_str(
-        r##"
-ui_divider = "dark_gray"
-ui_text = "white"
-ui_selected_fg = "black"
-"##,
+fn partial_theme_rc_preserves_default_backgrounds() {
+    let cfg = crate::config::AppConfig::from_rc_str(
+        r#"
+color ui_divider "dark_gray"
+color ui_text "white"
+color ui_selected_fg "black"
+"#,
+        None,
     )
     .unwrap();
+    let theme = cfg.theme;
     assert_eq!(theme.ui_divider.color(), Color::DarkGray);
     assert_eq!(theme.ui_text.color(), Color::White);
     assert_eq!(theme.ui_selected_fg.color(), Color::Black);
-    // Background fields absent from the partial config keep their defaults.
     assert_eq!(theme.chat_bg.color(), Theme::default().chat_bg.color());
     assert_eq!(theme.modal_bg.color(), Theme::default().modal_bg.color());
 }

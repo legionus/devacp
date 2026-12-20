@@ -46,10 +46,16 @@ fn parses_default_format_and_renders_sections() {
     );
     assert_eq!(right, " F1:help");
 
-    let serialized = toml::to_string(&StatusBarConfig::default()).unwrap();
-    let decoded: StatusBarConfig = toml::from_str(&serialized).unwrap();
-    assert_eq!(decoded.chat_format, fmt);
-    assert_eq!(decoded.index_format, IndexStatusBarFormat::default());
+    let cfg = crate::config::AppConfig::from_rc_str(
+        &format!(
+            "set chat_format = \"{}\"\n",
+            DEFAULT_CHAT_STATUS_BAR_FORMAT.replace('"', "\\\"")
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.status_bar.chat_format, fmt);
+    assert_eq!(cfg.status_bar.index_format, IndexStatusBarFormat::default());
 
     let cockpit_fmt = ChatStatusBarFormat::parse(
         "#{git_status}|#{sandbox_name}:#{sandbox_state}|#{refs_count}|#{access}|#{checkpoints}",
