@@ -48,6 +48,7 @@ fn mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc() {
         .args(["mcp-serve", "--repo"])
         .arg(&primary)
         .args(["--ref", &ref_arg])
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -212,17 +213,11 @@ fn podman_opencode_http_e2e_check() {
     init_git_repo(&repo, "src/lib.rs", "pub fn ok() {}\n");
     init_git_repo(&ref_repo, "include/uapi.h", "#define OK 1\n");
 
-    let cfg_path = tmp.path().join("devacp.toml");
+    let cfg_path = tmp.path().join("devacprc");
     std::fs::write(
         &cfg_path,
         format!(
-            r#"
-default_agent = "opencode"
-default_sandbox = "build"
-
-[refs.kref]
-path = "{}"
-"#,
+            "set default_agent = \"opencode\"\nset default_sandbox = \"build\"\nref add kref \"{}\"\n",
             ref_repo.display()
         ),
     )
@@ -273,6 +268,7 @@ network = "none"
         .arg(&cfg_path)
         .arg("--repo")
         .arg(&repo)
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
         .output()
         .unwrap();
     assert!(

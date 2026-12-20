@@ -11,7 +11,7 @@ fn default_config_resolves_agy() {
         "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
     )
     .unwrap();
-    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -53,7 +53,7 @@ set mcp_max_search_matches = 25
     .unwrap();
 
     let cfg =
-        AppConfig::load_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
+        AppConfig::load_isolated_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
             .unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
@@ -295,7 +295,7 @@ fn parses_global_and_per_agent_message_format_and_rejects_invalid() {
     .unwrap();
 
     let cfg =
-        AppConfig::load_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
+        AppConfig::load_isolated_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
             .unwrap();
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
@@ -368,7 +368,7 @@ env = { LOG_LEVEL = "warn" }
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(
@@ -411,7 +411,7 @@ env = { LOG_LEVEL = "warn" }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, Some(d.path()), None, None).is_err(),
+            AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).is_err(),
             "expected error for:\n{bad_toml}"
         );
     }
@@ -427,7 +427,7 @@ env = { LOG_LEVEL = "warn" }
     for ignored_toml in ignored_cases {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("ignored.toml"), ignored_toml).unwrap();
-        let cfg = AppConfig::load_with_presets(None, Some(d.path()), None, None).unwrap();
+        let cfg = AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).unwrap();
         assert_eq!(cfg.agents["ignored"].runtime, AgentRuntime::Host);
     }
 }
@@ -505,7 +505,7 @@ network = "none"
 
     // The extra directory has the highest precedence and replaces the
     // same-named preset wholesale; presets from lower directories remain.
-    let cfg = AppConfig::load_with_presets(None, None, Some(high.path()), None).unwrap();
+    let cfg = AppConfig::load_isolated_with_presets(None, None, Some(high.path()), None).unwrap();
     assert_eq!(cfg.sandboxes["shared"].driver, SandboxDriverKind::Podman);
 
     let (name, resolved) = cfg.resolve_sandbox(Some("shared")).unwrap().unwrap();
@@ -561,7 +561,7 @@ network = "none"
         "set default_sandbox = \"nonexistent\"\n",
     )
     .unwrap();
-    assert!(AppConfig::load_with_presets(
+    assert!(AppConfig::load_isolated_with_presets(
         Some(&bad_default.path().join("devacprc")),
         None,
         None,
@@ -604,7 +604,7 @@ args = ["acp"]
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_isolated_with_presets(None, Some(dir.path()), None, None).unwrap();
     assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
     assert_eq!(
         cfg.agents["remote_opencode"].host.as_deref(),
@@ -628,7 +628,7 @@ args = ["acp"]
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, Some(d.path()), None, None).is_err(),
+            AppConfig::load_isolated_with_presets(None, Some(d.path()), None, None).is_err(),
             "Expected invalid config to fail:\n{invalid}"
         );
     }
@@ -796,7 +796,7 @@ mount_in_sandbox = true
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(
+    let cfg = AppConfig::load_isolated_with_presets(
         Some(&user_cfg),
         None,
         Some(&sandboxes_dir),
@@ -840,7 +840,7 @@ mount_in_sandbox = true
         "[projects.evil]\npath = \"/tmp\"\nsandbox_prepare = [\"id\"]\n",
     )
     .unwrap();
-    let cfg_clean = AppConfig::load_with_presets(
+    let cfg_clean = AppConfig::load_isolated_with_presets(
         Some(&user_cfg),
         None,
         Some(&sandboxes_dir),
@@ -926,7 +926,7 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(
+    let cfg = AppConfig::load_isolated_with_presets(
         Some(&global_cfg),
         None,
         Some(&sandboxes_dir),
@@ -957,7 +957,7 @@ fn parses_merges_and_validates_trusted_sandbox_allow_commands() {
     )
     .unwrap();
     assert!(
-        AppConfig::load_with_presets(
+        AppConfig::load_isolated_with_presets(
             None,
             None,
             Some(&sandboxes_dir),
@@ -1060,7 +1060,7 @@ fn project_profile_overrides_agent_mcp_access_and_message_format() {
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(
+    let cfg = AppConfig::load_isolated_with_presets(
         None,
         Some(&agents_dir),
         None,
@@ -1105,7 +1105,7 @@ fn project_profile_overrides_agent_mcp_access_and_message_format() {
     )
     .unwrap();
     assert!(
-        AppConfig::load_with_presets(None, Some(&agents_dir), None, Some(&bad_projects))
+        AppConfig::load_isolated_with_presets(None, Some(&agents_dir), None, Some(&bad_projects))
             .is_err()
     );
 }

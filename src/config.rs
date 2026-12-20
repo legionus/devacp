@@ -764,25 +764,49 @@ impl AppConfig {
         sandboxes_dir: Option<&Path>,
         projects_dir: Option<&Path>,
     ) -> Result<Self> {
-        let mut cfg = Self::load(explicit_path)?;
+        let cfg = Self::load(explicit_path)?;
 
         let mut agent_dirs = crate::presets::default_preset_dirs("agents");
         if let Some(dir) = agents_dir {
             agent_dirs.push(dir.to_path_buf());
         }
-        cfg.agents = discover_agent_presets(&agent_dirs)?;
-
         let mut sandbox_dirs = crate::presets::default_preset_dirs("sandboxes");
         if let Some(dir) = sandboxes_dir {
             sandbox_dirs.push(dir.to_path_buf());
         }
-        cfg.sandboxes = discover_sandbox_presets(&sandbox_dirs)?;
-
         let mut project_dirs = crate::presets::default_preset_dirs("projects");
         if let Some(dir) = projects_dir {
             project_dirs.push(dir.to_path_buf());
         }
-        let discovered_projects = discover_project_presets(&project_dirs)?;
+        Self::attach_presets(cfg, &agent_dirs, &sandbox_dirs, &project_dirs)
+    }
+
+    #[cfg(test)]
+    pub fn load_isolated_with_presets(
+        explicit_path: Option<&Path>,
+        agents_dir: Option<&Path>,
+        sandboxes_dir: Option<&Path>,
+        projects_dir: Option<&Path>,
+    ) -> Result<Self> {
+        let cfg = match explicit_path {
+            Some(path) => Self::from_file(path)?,
+            None => Self::default(),
+        };
+        let agent_dirs: Vec<PathBuf> = agents_dir.map(Path::to_path_buf).into_iter().collect();
+        let sandbox_dirs: Vec<PathBuf> = sandboxes_dir.map(Path::to_path_buf).into_iter().collect();
+        let project_dirs: Vec<PathBuf> = projects_dir.map(Path::to_path_buf).into_iter().collect();
+        Self::attach_presets(cfg, &agent_dirs, &sandbox_dirs, &project_dirs)
+    }
+
+    fn attach_presets(
+        mut cfg: Self,
+        agent_dirs: &[PathBuf],
+        sandbox_dirs: &[PathBuf],
+        project_dirs: &[PathBuf],
+    ) -> Result<Self> {
+        cfg.agents = discover_agent_presets(agent_dirs)?;
+        cfg.sandboxes = discover_sandbox_presets(sandbox_dirs)?;
+        let discovered_projects = discover_project_presets(project_dirs)?;
         cfg.projects.extend(discovered_projects);
 
         if let Some(default_sandbox) = cfg.default_sandbox.as_deref()
