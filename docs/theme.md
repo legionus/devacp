@@ -174,20 +174,19 @@ Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` / `repo_apply_p
 
 ## Example Override (Light Terminal)
 
-```toml
-[theme]
-ui_text = "black"
-ui_divider = "gray"
-ui_panel_bg = "reset"
-ui_selected_bg = "light_gray"
-chat_bg = "reset"
-chat_input_bg = "reset"
-chat_user_text = "reset"
-chat_agent_text = "reset"
-chat_thinking_text = "reset"
-status_bar_bg = "reset"
-status_bar_agent = "black"
-status_bar_model = "blue"
-markdown_code = "#875f00"
-syntax_plain = "reset"
+```text
+color ui_text "black"
+color ui_divider "gray"
+color ui_panel_bg "reset"
+color ui_selected_bg "light_gray"
+color chat_bg "reset"
+color chat_input_bg "reset"
+color chat_user_text "reset"
+color chat_agent_text "reset"
+color chat_thinking_text "reset"
+color status_bar_bg "reset"
+color status_bar_agent "black"
+color status_bar_model "blue"
+color markdown_code "#875f00"
+color syntax_plain "reset"
 ```

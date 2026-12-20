@@ -12,14 +12,14 @@ set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?gi
 set index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 ```
 
-Each variable automatically uses its corresponding color from `[theme]`, while
+Each variable automatically uses its corresponding color from `theme.rc`, while
 literal text and `" | "` separators use `theme.status_bar_separator`. Invalid
 format templates (unknown variables, unclosed conditionals, control
 characters) are rejected at config load time.
 
 ## Chat Variables (`chat_format`)
 
-| Variable | Output | `[theme]` Key |
+| Variable | Output | Theme Key |
 |---|---|---|
 | `#{status}` | `●` when idle, `<spinner> <cancel_key>:stop` when generating | `status_ok` / `status_running` |
 | `#{spinner}` | Active spinner frame while generating, empty when idle | `status_running` |
@@ -57,7 +57,7 @@ characters) are rejected at config load time.
 
 ## Index Variables (`index_format`)
 
-| Variable | Output | `[theme]` Key |
+| Variable | Output | Theme Key |
 |---|---|---|
 | `#{mode}` | Active index view: `Sessions` or `Memories` | `status_bar_mode` |
 | `#{folder}` | Active repository filter (`All` or repository name) | `status_bar_repo` |

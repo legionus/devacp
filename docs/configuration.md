@@ -44,6 +44,11 @@ project <name> { ... } | project remove <name>
 source "<path_or_glob>"
 ```
 
+- Inside `agent`, `sandbox`, and `project` blocks, scalar options use the same
+  `set <option> = <value>`, `set <bool_option>`, and `unset <option>` syntax
+  as top-level directives, while list/action entries use command directives
+  (`args`, `login-args`, `auth-dir`, `cache-dir`, `env`, `prepare`,
+  `sandbox-allow`, `ref add`).
 - Relative paths in `source` and `ref add` resolve against the directory of
   the rc file that declared them (`~` is expanded). `source` supports simple
   filename globs (`*`, `?`, `[...]`) sorted lexicographically; zero matches or a
@@ -64,20 +69,20 @@ Stock presets for `agy`, `opencode`, `claude`, and `codex` ship under
 
 ```text
 agent opencode_podman {
-    description = "OpenCode in Podman"
-    runtime = "podman"
-    image = "ghcr.io/anomalyco/opencode:latest"
-    command = "opencode"
+    set description = "OpenCode in Podman"
+    set runtime = "podman"
+    set image = "ghcr.io/anomalyco/opencode:latest"
+    set command = "opencode"
     args "acp"
-    login_args "auth" "login"
+    login-args "auth" "login"
     auth-dir ".local/share/opencode"
     auth-dir ".config/opencode" --ro
 }
 
 agent opencode_ssh {
-    runtime = "ssh"
-    host = "devbox"
-    command = "opencode"
+    set runtime = "ssh"
+    set host = "devbox"
+    set command = "opencode"
     args "acp"
 }
 ```
@@ -88,8 +93,8 @@ Security guards on agent presets:
   during ACP `authenticate` or interactive login reach the agent from the host
   browser; set `network = "bridge"` explicitly in the preset if isolated
   networking is desired.
-- Interactive terminal login: when a preset defines `login_args` (such as
-  `login_args "acp" "--login"` for `agy` or `login_args "auth" "login"` for
+- Interactive terminal login: when a preset defines `login-args` (such as
+  `login-args "acp" "--login"` for `agy` or `login-args "auth" "login"` for
   `opencode`), run `devacp login --agent <name>` or press `t` in the TUI
   authentication modal. For Podman presets, `login_args` runs inside
   `podman run -it --rm --network <net>` with `auth_dirs` mounted `:rw` (even
@@ -116,15 +121,16 @@ Security guards on agent presets:
 Define reproducible build/test environments driven by `local`, `podman`, `qemu`,
 or `ssh` inline in `devacprc` or in files included via `source "sandboxes/*.rc"`.
 Set the default preset with `set default_sandbox = "<name>"`. Stock presets for
-`host`, `fedora`, `ubuntu`, and `ubuntu-vm` ship under `config/sandboxes/*.rc`.
+`host`, `fedora`, `ubuntu`, `ubuntu-vm`, `ubuntu-vm-arm64`, and
+`ubuntu-vm-riscv64` ship under `config/sandboxes/*.rc`.
 
 ```text
 sandbox linux-clang {
-    driver = "podman"
-    image = "localhost/linux-dev:clang-19"
-    mount = "rw"
-    network = "none"
-    build_dir = "/srv/builds/linux-clang"
+    set driver = "podman"
+    set image = "localhost/linux-dev:clang-19"
+    set mount = "rw"
+    set network = "none"
+    set build_dir = "/srv/builds/linux-clang"
     cache-dir "/srv/cache/ccache" "/ccache"
     env LLVM = "1"
     env ARCH = "x86_64"
@@ -134,7 +140,7 @@ sandbox linux-clang {
 - When the repository is a linked `git worktree`, `devacp` automatically isolates
   `build_dir` under `<build_dir>/<worktree_slug>` so parallel patchsets never
   overwrite each other's build outputs.
-- With `[mcp].access = "edit"`, the active sandbox starts eagerly in the
+- With `mcp_access = "edit"`, the active sandbox starts eagerly in the
   background on repo attach or `Ctrl+S` hot-swap (`starting` -> `active` ->
   `idle` in `#{sandbox}`); in `readonly` mode it remains `idle`. Owned
   containers/VMs are stopped cleanly when switching sandboxes or exiting `devacp`.
@@ -179,8 +185,8 @@ sandbox linux-clang {
     firmware from QEMU JSON descriptors and standard distro paths. Use
     `firmware = "/path/to/..."` to override (passed via `-kernel` for RISC-V
     U-Boot ELF/bin, or `-bios` otherwise).
-  - The primary repository, optional `build_dir`, `cache_dirs`, and `[refs.*]`
-    with `mount_in_sandbox = true` are shared into the guest via `virtiofsd`
+  - The primary repository, optional `build_dir`, `cache_dirs`, and `ref add`
+    entries with `--mount-in-sandbox` are shared into the guest via `virtiofsd`
     (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
     mounts). The guest boots using a pure-Rust `NoCloud` ISO 9660 seed
     (`cidata`) and ephemeral loopback SSH credentials (`127.0.0.1:<port>`).
@@ -190,21 +196,22 @@ sandbox linux-clang {
     local images, and `cloud-init` expands `/` with `growpart`/`resize_rootfs`).
     Optional `ssh_user`, `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, `firmware`,
     and `virtiofsd_bin` override defaults.
-- Sandbox presets (and trusted `[projects.*]` profiles) can define
-  `sandbox_prepare = ["..."]`, `sandbox_shell = "/bin/bash"`,
-  `commit_changes = true` (default), `auto_pull = true` (default), and
-  `prepare_timeout_sec = 300` for `podman`, `qemu`, and `ssh` drivers (`local`
-  forbids `sandbox_prepare`/`sandbox_shell` so the live host is never mutated).
+- Sandbox presets (and trusted `project <name> { ... }` profiles) can define
+  `prepare "..."` steps along with `set sandbox_shell = "/bin/bash"`,
+  `set commit_changes = true` (default), `set auto_pull = true` (default), and
+  `set prepare_timeout_sec = 300` for `podman`, `qemu`, and `ssh` drivers (`local`
+  ignores `prepare`/`sandbox_shell` with a warning so the live host is never
+  mutated).
   - With `auto_pull = true`, `devacp` automatically pulls a missing Podman
-    base image before running `sandbox_prepare`; set `auto_pull = false` to
+    base image before running `prepare` steps; set `auto_pull = false` to
     require pre-pulled local images (`--pull=never`).
   - For owned Podman with `commit_changes = true`, `devacp` builds and caches a
     derived image tagged `localhost/devacp-prepared:<hash>` (indexed by base
-    image id, shell, and `sandbox_prepare` commands) so subsequent starts work
-    even under `network = "none"`.
-  - For `qemu` with `commit_changes = true`, `sandbox_prepare` runs in a
-    temporary prepare VM with `allow_sudo = true` and network enabled, strips
-    prepare-time sudoers and runs `cloud-init clean`, and caches a thin `qcow2`
+    image id, shell, and `prepare` commands) so subsequent starts work even
+    under `network = "none"`.
+  - For `qemu` with `commit_changes = true`, `prepare` steps run in a
+    temporary prepare VM with `allow_sudo = true` and network enabled, strip
+    prepare-time sudoers and run `cloud-init clean`, and cache a thin `qcow2`
     backing file under `~/.cache/devacp/qemu/prepared-<hash>.qcow2`. Working
     VMs then boot ephemeral overlays backed by that cached image.
   - With `commit_changes = false`, external containers, or `ssh` VMs, commands
@@ -232,52 +239,48 @@ via `source "projects/*.rc"`:
 
 ```text
 project kbd {
-    path = "~/scm/kbd"
-    default_agent = "opencode"
-    mcp_access = "edit"
-    message_format = "markdown"
-    sandbox = "fedora"
-    commit_changes = true
+    set path = "~/scm/kbd"
+    set default_agent = "opencode"
+    set mcp_access = "edit"
+    set message_format = "markdown"
+    set sandbox = "fedora"
+    set commit_changes = true
     prepare "dnf install -y flex bison autoconf"
     sandbox-allow cargo check
     ref add linux "~/scm/linux" --mount-in-sandbox
 }
 ```
 
-For security, repo-local `.devacp.toml` / `devacp.toml` files are forbidden
-from defining `[projects]`. Switching folders in the TUI automatically applies
-the matching project profile.
+For security, repo-local `.devacp.toml` / `devacp.toml` files are never loaded.
+Switching folders in the TUI automatically applies the matching project profile.
 
-## Read-Only Reference Repositories (`[refs.*]` & `--ref`)
+## Read-Only Reference Repositories (`ref add` & `--ref`)
 
 Attach secondary repositories as strictly read-only lookup trees (for example,
 Linux kernel headers alongside `strace`, or `xkbcommon` alongside `kbd`):
 
-```toml
-[refs.linux]
-path = "/usr/src/linux"
-description = "Mainline kernel tree for UAPI and syscall lookup"
-mount_in_sandbox = false # optional: mount read-only at /refs/linux inside Podman and QEMU sandboxes
+```text
+ref add linux /usr/src/linux --desc "Mainline kernel tree for UAPI and syscall lookup"
+# Add --mount-in-sandbox to mount read-only at /refs/linux inside Podman and QEMU sandboxes
 ```
 
 You can also pass `--ref NAME=PATH` on the CLI (`devacp`, `devacp new`,
 `devacp check`, `devacp mcp-serve`). Write tools, checkpoints, and SQLite
 `repo_memories`/`sessions` stay strictly isolated to the primary `repo.root`.
 
-## Embedded MCP Server (`[mcp]`)
+## Embedded MCP Server (`set mcp_*`)
 
 `devacp` embeds the `devacp-repo` MCP server scoped to the primary repository
-root plus configured read-only `[refs.*]`:
+root plus configured read-only `ref add` trees:
 
-```toml
-[mcp]
-enabled = true
-transport = "auto" # "auto", "http", or "stdio"
-access = "readonly" # "readonly" or "edit"
-bind = "127.0.0.1:0"
-# advertise_url = "http://host.containers.internal:{port}/mcp"
-max_search_matches = 50
-max_tree_entries = 200
+```text
+set mcp_enabled = true
+set mcp_transport = "auto" # "auto", "http", or "stdio"
+set mcp_access = "readonly" # "readonly" or "edit"
+set mcp_bind = "127.0.0.1:0"
+# set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
+set mcp_max_search_matches = 50
+set mcp_max_tree_entries = 200
 ```
 
 - **`transport`:** `auto` (default) uses Streamable HTTP (`Authorization: Bearer <token>`)
@@ -298,19 +301,18 @@ max_tree_entries = 200
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
-## Read-Only Tool Loop Guard (`[loop_guard]`)
+## Read-Only Tool Loop Guard (`set loop_guard_*`)
 
 Two-layer guard protecting against LLM read-only tool-call doom loops
 (`repo_search`, `repo_read_context`, etc. repeated identically without edits or
 `sandbox_exec` runs):
 
-```toml
-[loop_guard]
-mode = "warn"          # "off" | "warn" | "cancel"
-window_size = 16       # sliding window of recent read-only calls (>= tui_trigger_after)
-mcp_warn_after = 2     # soft note in MCP response on 2nd repeat (>= 2)
-mcp_error_after = 3    # return isError=true without payload on 3rd+ repeat (>= mcp_warn_after)
-tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold (>= mcp_error_after)
+```text
+set loop_guard_mode = "warn"          # "off" | "warn" | "cancel"
+set loop_guard_window_size = 16       # sliding window of recent read-only calls (>= tui_trigger_after)
+set loop_guard_mcp_warn_after = 2     # soft note in MCP response on 2nd repeat (>= 2)
+set loop_guard_mcp_error_after = 3    # return isError=true without payload on 3rd+ repeat (>= mcp_warn_after)
+set loop_guard_tui_trigger_after = 5  # TUI divider warning / auto-cancel threshold (>= mcp_error_after)
 ```
 
 - **Stateless `in + raw_out` hashing:** Each tracked read-only call hashes its
@@ -341,10 +343,10 @@ TUI flags (apply to `devacp` and `devacp new`):
 - `--config <PATH>` — Explicit `devacprc` config file path (loads only this file on top of `default.rc`).
 - `--mode <MODE>` — Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`).
 - `--no-mcp` — Disable attaching the embedded `devacp-repo` MCP server.
-- `--mcp-transport <auto|http|stdio>` — Override `[mcp].transport`.
-- `--mcp-access <readonly|edit>` — Override `[mcp].access`.
-- `--mcp-bind <ADDR>` — Override `[mcp].bind`.
-- `--mcp-advertise-url <URL>` — Override `[mcp].advertise_url` (supports `{port}`).
+- `--mcp-transport <auto|http|stdio>` — Override `mcp_transport`.
+- `--mcp-access <readonly|edit>` — Override `mcp_access`.
+- `--mcp-bind <ADDR>` — Override `mcp_bind`.
+- `--mcp-advertise-url <URL>` — Override `mcp_advertise_url` (supports `{port}`).
 - `--resume [ID]` — Resume a saved `devacp` session directly (latest matching session if `ID` omitted).
 - `--log-file <PATH>` — Write diagnostic logs to a file instead of `stderr`.
 

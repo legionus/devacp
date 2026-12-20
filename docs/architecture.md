@@ -71,7 +71,7 @@ Sandbox presets are defined with `sandbox <name> { ... }` blocks (typically
 sourced via `source "sandboxes/*.rc"`) driven
 by `local`, `podman`, `qemu`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
 `edit` mode, the configured sandbox starts eagerly in the background on repo
-attach or hot-swap (`Ctrl+S`), executing any configured `sandbox_prepare`
+attach or hot-swap (`Ctrl+S`), executing any configured `prepare`
 steps (or building/reusing a cached `localhost/devacp-prepared:<hash>` Podman
 image or `~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when
 `commit_changes = true`) while showing `starting` in the status bar;
@@ -113,5 +113,5 @@ the TUI show live sandbox state while a build runs.
 | `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |
 | `src/checkpoint.rs` | Git `write-tree` working-tree checkpoints and conflict-aware rollback |
 | `src/tui/` | Ratatui cockpit: chat view, sessions index, Markdown renderer, runner (agent event loop), modals |
-| `src/status_bar.rs` | tmux-style status bar template engine (`[status_bar]`) |
+| `src/status_bar.rs` | tmux-style status bar template engine (`chat_format` / `index_format`) |
 | `src/sanitize.rs`, `src/io_util.rs`, `src/validate.rs` | Terminal sanitization, bounded I/O helpers, input validation shared across modules |
