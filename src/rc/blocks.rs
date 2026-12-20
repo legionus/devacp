@@ -215,39 +215,64 @@ impl ActiveBlock {
     }
 }
 
-fn parse_assign_value(
+enum SetArgs {
+    BoolFlag(String),
+    Assign(String, String),
+}
+
+fn parse_set_args(args: &[Token], source_name: &str, line_no: usize) -> Result<SetArgs> {
+    match args {
+        [opt] => Ok(SetArgs::BoolFlag(expect_word(
+            opt,
+            source_name,
+            line_no,
+            "option name",
+        )?)),
+        [opt, eq, val] if eq.kind == TokenKind::Equals => Ok(SetArgs::Assign(
+            expect_word(opt, source_name, line_no, "option name")?,
+            expect_word(val, source_name, line_no, "option value")?,
+        )),
+        _ => Err(anyhow!(
+            "usage: set <option> = <value> or set <bool_option>"
+        )),
+    }
+}
+
+fn parse_unset_arg(args: &[Token], source_name: &str, line_no: usize) -> Result<String> {
+    match args {
+        [opt] => expect_word(opt, source_name, line_no, "option name"),
+        _ => Err(anyhow!("usage: unset <option>")),
+    }
+}
+
+fn parse_single_word_arg(
     args: &[Token],
     source_name: &str,
     line_no: usize,
     key: &str,
 ) -> Result<String> {
     match args {
-        [eq, val] if eq.kind == TokenKind::Equals => {
-            expect_word(val, source_name, line_no, &format!("value for '{key}'"))
-        }
         [val] => expect_word(val, source_name, line_no, &format!("value for '{key}'")),
-        _ => Err(anyhow!("usage: {key} = <value>")),
+        _ => Err(anyhow!("usage: {key} <value>")),
     }
 }
 
-fn parse_bool_field(
-    args: &[Token],
-    source_name: &str,
-    line_no: usize,
-    key: &str,
-) -> Result<bool> {
-    if args.is_empty() {
-        return Ok(true);
-    }
-    let raw = parse_assign_value(args, source_name, line_no, key)?;
-    parse_bool(key, &raw)
-}
-
-fn parse_u32_field(args: &[Token], source_name: &str, line_no: usize, key: &str) -> Result<u32> {
-    let raw = parse_assign_value(args, source_name, line_no, key)?;
+fn parse_u32_val(raw: &str, key: &str) -> Result<u32> {
     raw.trim()
         .parse::<u32>()
         .map_err(|_| anyhow!("Invalid integer value '{raw}' for '{key}'"))
+}
+
+fn unknown_block_stmt(kind: &str, ctx: &StmtCtx<'_>) -> anyhow::Error {
+    if ctx.args.first().is_some_and(|t| t.kind == TokenKind::Equals) {
+        anyhow!(
+            "unexpected assignment '{} = ...' inside {kind} block; use 'set {} = <value>'",
+            ctx.head,
+            ctx.head
+        )
+    } else {
+        anyhow!("unknown {kind} directive '{}'", ctx.head)
+    }
 }
 
 fn parse_word_list(args: &[Token], source_name: &str, line_no: usize, key: &str) -> Result<Vec<String>> {
@@ -290,64 +315,55 @@ fn parse_env_entry(
     Ok(())
 }
 
-fn parse_shell_field(args: &[Token], source_name: &str, line_no: usize) -> Result<SandboxShell> {
-    match args {
-        [eq, val] if eq.kind == TokenKind::Equals => {
-            let raw = expect_word(val, source_name, line_no, "sandbox_shell")?;
-            SandboxShell::parse_str(&raw)
-        }
-        [val] => {
-            let raw = expect_word(val, source_name, line_no, "sandbox_shell")?;
-            SandboxShell::parse_str(&raw)
-        }
-        [] => Err(anyhow!("usage: sandbox_shell = \"<cmd>\" | sandbox_shell <prog> [arg ...]")),
-        many => {
-            let mut parts = Vec::with_capacity(many.len());
-            for tok in many {
-                parts.push(expect_word(tok, source_name, line_no, "sandbox_shell")?);
-            }
-            SandboxShell::from_parts(parts)
-        }
-    }
-}
-
 fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
     let (head, args, source_name, line_no) = (ctx.head, ctx.args, ctx.source_name, ctx.line_no);
     match head {
-        "description" => {
-            let val = parse_assign_value(args, source_name, line_no, "description")?;
-            validate_no_control_chars(&val, "agent description")?;
-            preset.description = parse_opt_string("description", &val)?;
-        }
-        "runtime" => {
-            let val = parse_assign_value(args, source_name, line_no, "runtime")?;
-            preset.runtime = match val.trim().to_ascii_lowercase().as_str() {
-                "host" => AgentRuntime::Host,
-                "podman" => AgentRuntime::Podman,
-                "ssh" => AgentRuntime::Ssh,
-                other => {
-                    return Err(anyhow!(
-                        "Invalid runtime '{other}': expected 'host', 'podman', or 'ssh'"
-                    ));
+        "set" => match parse_set_args(args, source_name, line_no)? {
+            SetArgs::BoolFlag(opt) => {
+                return Err(anyhow!(
+                    "Option '{opt}' is not a boolean flag; use 'set {opt} = <value>'"
+                ));
+            }
+            SetArgs::Assign(opt, val) => match opt.as_str() {
+                "description" => {
+                    validate_no_control_chars(&val, "agent description")?;
+                    preset.description = parse_opt_string("description", &val)?;
                 }
-            };
-        }
-        "image" => {
-            let val = parse_assign_value(args, source_name, line_no, "image")?;
-            preset.image = parse_opt_string("image", &val)?;
-        }
-        "host" => {
-            let val = parse_assign_value(args, source_name, line_no, "host")?;
-            preset.host = parse_opt_string("host", &val)?;
-        }
-        "command" => {
-            preset.command = parse_assign_value(args, source_name, line_no, "command")?;
-        }
+                "runtime" => {
+                    preset.runtime = match val.trim().to_ascii_lowercase().as_str() {
+                        "host" => AgentRuntime::Host,
+                        "podman" => AgentRuntime::Podman,
+                        "ssh" => AgentRuntime::Ssh,
+                        other => {
+                            return Err(anyhow!(
+                                "Invalid runtime '{other}': expected 'host', 'podman', or 'ssh'"
+                            ));
+                        }
+                    };
+                }
+                "image" => preset.image = parse_opt_string("image", &val)?,
+                "host" => preset.host = parse_opt_string("host", &val)?,
+                "command" => preset.command = val,
+                "network" => preset.network = parse_opt_string("network", &val)?,
+                "message_format" => {
+                    preset.message_format = Some(MessageFormat::parse(&val)?);
+                }
+                other => return Err(anyhow!("unknown agent option '{other}'")),
+            },
+        },
+        "unset" => match parse_unset_arg(args, source_name, line_no)?.as_str() {
+            "description" => preset.description = None,
+            "image" => preset.image = None,
+            "host" => preset.host = None,
+            "network" => preset.network = None,
+            "message_format" => preset.message_format = None,
+            other => return Err(anyhow!("agent option '{other}' cannot be unset")),
+        },
         "args" => {
             preset.args = parse_word_list(args, source_name, line_no, "args")?;
         }
         "login_args" | "login-args" => {
-            preset.login_args = parse_word_list(args, source_name, line_no, "login_args")?;
+            preset.login_args = parse_word_list(args, source_name, line_no, "login-args")?;
         }
         "auth-dir" | "auth_dir" => {
             if args.is_empty() || args.len() > 2 {
@@ -370,15 +386,7 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
             });
         }
         "env" => parse_env_entry(&mut preset.env, args, source_name, line_no)?,
-        "network" => {
-            let val = parse_assign_value(args, source_name, line_no, "network")?;
-            preset.network = parse_opt_string("network", &val)?;
-        }
-        "message_format" => {
-            let val = parse_assign_value(args, source_name, line_no, "message_format")?;
-            preset.message_format = Some(MessageFormat::parse(&val)?);
-        }
-        other => return Err(anyhow!("unknown agent field '{other}'")),
+        _ => return Err(unknown_block_stmt("agent", ctx)),
     }
     Ok(())
 }
@@ -390,59 +398,112 @@ fn eval_sandbox_stmt(
 ) -> Result<()> {
     let (head, args, source_name, line_no) = (ctx.head, ctx.args, ctx.source_name, ctx.line_no);
     match head {
-        "description" => {
-            let val = parse_assign_value(args, source_name, line_no, "description")?;
-            sb.description = parse_opt_string("description", &val)?;
-        }
-        "driver" => {
-            let val = parse_assign_value(args, source_name, line_no, "driver")?;
-            sb.driver = match val.trim().to_ascii_lowercase().as_str() {
-                "local" => SandboxDriverKind::Local,
-                "podman" => SandboxDriverKind::Podman,
-                "ssh" => SandboxDriverKind::Ssh,
-                "qemu" => SandboxDriverKind::Qemu,
+        "set" => match parse_set_args(args, source_name, line_no)? {
+            SetArgs::BoolFlag(opt) => match opt.as_str() {
+                "commit_changes" => sb.commit_changes = true,
+                "auto_pull" => sb.auto_pull = true,
+                "allow_sudo" => sb.allow_sudo = true,
                 other => {
                     return Err(anyhow!(
-                        "Invalid driver '{other}': expected 'local', 'podman', 'ssh', or 'qemu'"
+                        "Option '{other}' is not a boolean flag; use 'set {other} = <value>'"
                     ));
                 }
-            };
-            *has_driver = true;
-        }
-        "os" => {
-            let val = parse_assign_value(args, source_name, line_no, "os")?;
-            sb.os = parse_opt_string("os", &val)?
-                .map(|s| normalize_sandbox_os(&s))
-                .transpose()?;
-        }
-        "arch" => {
-            let val = parse_assign_value(args, source_name, line_no, "arch")?;
-            sb.arch = parse_opt_string("arch", &val)?
-                .map(|s| normalize_sandbox_arch(&s))
-                .transpose()?;
-        }
-        "image" => {
-            let val = parse_assign_value(args, source_name, line_no, "image")?;
-            sb.image = parse_opt_string("image", &val)?;
-        }
-        "container" => {
-            let val = parse_assign_value(args, source_name, line_no, "container")?;
-            sb.container = parse_opt_string("container", &val)?;
-        }
-        "mount" => {
-            let val = parse_assign_value(args, source_name, line_no, "mount")?;
-            sb.mount = match val.trim().to_ascii_lowercase().as_str() {
-                "rw" => SandboxMountMode::Rw,
-                "ro" => SandboxMountMode::Ro,
-                other => {
-                    return Err(anyhow!("Invalid mount '{other}': expected 'rw' or 'ro'"));
+            },
+            SetArgs::Assign(opt, val) => match opt.as_str() {
+                "description" => sb.description = parse_opt_string("description", &val)?,
+                "driver" => {
+                    sb.driver = match val.trim().to_ascii_lowercase().as_str() {
+                        "local" => SandboxDriverKind::Local,
+                        "podman" => SandboxDriverKind::Podman,
+                        "ssh" => SandboxDriverKind::Ssh,
+                        "qemu" => SandboxDriverKind::Qemu,
+                        other => {
+                            return Err(anyhow!(
+                                "Invalid driver '{other}': expected 'local', 'podman', 'ssh', or 'qemu'"
+                            ));
+                        }
+                    };
+                    *has_driver = true;
                 }
-            };
-        }
-        "build_dir" => {
-            let val = parse_assign_value(args, source_name, line_no, "build_dir")?;
-            sb.build_dir = parse_opt_path("build_dir", &val, None)?;
-        }
+                "os" => {
+                    sb.os = parse_opt_string("os", &val)?
+                        .map(|s| normalize_sandbox_os(&s))
+                        .transpose()?;
+                }
+                "arch" => {
+                    sb.arch = parse_opt_string("arch", &val)?
+                        .map(|s| normalize_sandbox_arch(&s))
+                        .transpose()?;
+                }
+                "image" => sb.image = parse_opt_string("image", &val)?,
+                "container" => sb.container = parse_opt_string("container", &val)?,
+                "mount" => {
+                    sb.mount = match val.trim().to_ascii_lowercase().as_str() {
+                        "rw" => SandboxMountMode::Rw,
+                        "ro" => SandboxMountMode::Ro,
+                        other => {
+                            return Err(anyhow!("Invalid mount '{other}': expected 'rw' or 'ro'"));
+                        }
+                    };
+                }
+                "build_dir" => sb.build_dir = parse_opt_path("build_dir", &val, None)?,
+                "network" => sb.network = parse_opt_string("network", &val)?,
+                "host" => sb.host = parse_opt_string("host", &val)?,
+                "workdir" => sb.workdir = parse_opt_string("workdir", &val)?,
+                "sandbox_shell" => sb.sandbox_shell = Some(SandboxShell::parse_str(&val)?),
+                "commit_changes" => sb.commit_changes = parse_bool("commit_changes", &val)?,
+                "auto_pull" => sb.auto_pull = parse_bool("auto_pull", &val)?,
+                "prepare_timeout_sec" => {
+                    sb.prepare_timeout_sec = parse_u64("prepare_timeout_sec", &val)?;
+                }
+                "image_url" => sb.image_url = parse_opt_string("image_url", &val)?,
+                "image_sha256" => sb.image_sha256 = parse_opt_string("image_sha256", &val)?,
+                "memory_mb" => sb.memory_mb = Some(parse_u32_val(&val, "memory_mb")?),
+                "cpus" => sb.cpus = Some(parse_u32_val(&val, "cpus")?),
+                "disk_size_gb" => sb.disk_size_gb = Some(parse_u32_val(&val, "disk_size_gb")?),
+                "accel" => {
+                    sb.accel = Some(match val.trim().to_ascii_lowercase().as_str() {
+                        "kvm" => QemuAccel::Kvm,
+                        "tcg" => QemuAccel::Tcg,
+                        other => {
+                            return Err(anyhow!("Invalid accel '{other}': expected 'kvm' or 'tcg'"));
+                        }
+                    });
+                }
+                "allow_sudo" => sb.allow_sudo = parse_bool("allow_sudo", &val)?,
+                "virtiofsd_bin" => sb.virtiofsd_bin = parse_opt_path("virtiofsd_bin", &val, None)?,
+                "qemu_bin" => sb.qemu_bin = parse_opt_path("qemu_bin", &val, None)?,
+                "firmware" => sb.firmware = parse_opt_path("firmware", &val, None)?,
+                "ssh_user" => sb.ssh_user = parse_opt_string("ssh_user", &val)?,
+                other => return Err(anyhow!("unknown sandbox option '{other}'")),
+            },
+        },
+        "unset" => match parse_unset_arg(args, source_name, line_no)?.as_str() {
+            "description" => sb.description = None,
+            "os" => sb.os = None,
+            "arch" => sb.arch = None,
+            "image" => sb.image = None,
+            "container" => sb.container = None,
+            "build_dir" => sb.build_dir = None,
+            "network" => sb.network = None,
+            "host" => sb.host = None,
+            "workdir" => sb.workdir = None,
+            "sandbox_shell" => sb.sandbox_shell = None,
+            "commit_changes" => sb.commit_changes = false,
+            "auto_pull" => sb.auto_pull = false,
+            "allow_sudo" => sb.allow_sudo = false,
+            "image_url" => sb.image_url = None,
+            "image_sha256" => sb.image_sha256 = None,
+            "memory_mb" => sb.memory_mb = None,
+            "cpus" => sb.cpus = None,
+            "disk_size_gb" => sb.disk_size_gb = None,
+            "accel" => sb.accel = None,
+            "virtiofsd_bin" => sb.virtiofsd_bin = None,
+            "qemu_bin" => sb.qemu_bin = None,
+            "firmware" => sb.firmware = None,
+            "ssh_user" => sb.ssh_user = None,
+            other => return Err(anyhow!("sandbox option '{other}' cannot be unset")),
+        },
         "cache-dir" | "cache_dir" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(anyhow!("usage: cache-dir <host> <container> [--ro]"));
@@ -467,81 +528,12 @@ fn eval_sandbox_stmt(
                 read_only,
             });
         }
-        "network" => {
-            let val = parse_assign_value(args, source_name, line_no, "network")?;
-            sb.network = parse_opt_string("network", &val)?;
-        }
-        "host" => {
-            let val = parse_assign_value(args, source_name, line_no, "host")?;
-            sb.host = parse_opt_string("host", &val)?;
-        }
-        "workdir" => {
-            let val = parse_assign_value(args, source_name, line_no, "workdir")?;
-            sb.workdir = parse_opt_string("workdir", &val)?;
-        }
         "env" => parse_env_entry(&mut sb.env, args, source_name, line_no)?,
-        "prepare" | "sandbox_prepare" => {
-            let val = parse_assign_value(args, source_name, line_no, "prepare")?;
+        "prepare" => {
+            let val = parse_single_word_arg(args, source_name, line_no, "prepare")?;
             sb.sandbox_prepare.push(val);
         }
-        "sandbox_shell" => {
-            sb.sandbox_shell = Some(parse_shell_field(args, source_name, line_no)?);
-        }
-        "commit_changes" => {
-            sb.commit_changes = parse_bool_field(args, source_name, line_no, "commit_changes")?;
-        }
-        "auto_pull" => {
-            sb.auto_pull = parse_bool_field(args, source_name, line_no, "auto_pull")?;
-        }
-        "prepare_timeout_sec" => {
-            let val = parse_assign_value(args, source_name, line_no, "prepare_timeout_sec")?;
-            sb.prepare_timeout_sec = parse_u64("prepare_timeout_sec", &val)?;
-        }
-        "image_url" => {
-            let val = parse_assign_value(args, source_name, line_no, "image_url")?;
-            sb.image_url = parse_opt_string("image_url", &val)?;
-        }
-        "image_sha256" => {
-            let val = parse_assign_value(args, source_name, line_no, "image_sha256")?;
-            sb.image_sha256 = parse_opt_string("image_sha256", &val)?;
-        }
-        "memory_mb" => {
-            sb.memory_mb = Some(parse_u32_field(args, source_name, line_no, "memory_mb")?);
-        }
-        "cpus" => {
-            sb.cpus = Some(parse_u32_field(args, source_name, line_no, "cpus")?);
-        }
-        "disk_size_gb" => {
-            sb.disk_size_gb = Some(parse_u32_field(args, source_name, line_no, "disk_size_gb")?);
-        }
-        "accel" => {
-            let val = parse_assign_value(args, source_name, line_no, "accel")?;
-            sb.accel = Some(match val.trim().to_ascii_lowercase().as_str() {
-                "kvm" => QemuAccel::Kvm,
-                "tcg" => QemuAccel::Tcg,
-                other => return Err(anyhow!("Invalid accel '{other}': expected 'kvm' or 'tcg'")),
-            });
-        }
-        "allow_sudo" => {
-            sb.allow_sudo = parse_bool_field(args, source_name, line_no, "allow_sudo")?;
-        }
-        "virtiofsd_bin" => {
-            let val = parse_assign_value(args, source_name, line_no, "virtiofsd_bin")?;
-            sb.virtiofsd_bin = parse_opt_path("virtiofsd_bin", &val, None)?;
-        }
-        "qemu_bin" => {
-            let val = parse_assign_value(args, source_name, line_no, "qemu_bin")?;
-            sb.qemu_bin = parse_opt_path("qemu_bin", &val, None)?;
-        }
-        "firmware" => {
-            let val = parse_assign_value(args, source_name, line_no, "firmware")?;
-            sb.firmware = parse_opt_path("firmware", &val, None)?;
-        }
-        "ssh_user" => {
-            let val = parse_assign_value(args, source_name, line_no, "ssh_user")?;
-            sb.ssh_user = parse_opt_string("ssh_user", &val)?;
-        }
-        other => return Err(anyhow!("unknown sandbox field '{other}'")),
+        _ => return Err(unknown_block_stmt("sandbox", ctx)),
     }
     Ok(())
 }
@@ -559,44 +551,50 @@ fn eval_project_stmt(
         ctx.base_dir,
     );
     match head {
-        "path" => {
-            let raw = parse_assign_value(args, source_name, line_no, "path")?;
-            validate_no_control_chars(&raw, "project path")?;
-            if raw.trim().is_empty() {
-                return Err(anyhow!("project path cannot be empty"));
-            }
-            proj.path = resolve_relative_path(Path::new(&raw), base_dir);
-            *has_path = true;
-        }
-        "default_agent" => {
-            let val = parse_assign_value(args, source_name, line_no, "default_agent")?;
-            proj.default_agent = parse_opt_string("default_agent", &val)?;
-        }
-        "mcp_access" => {
-            let val = parse_assign_value(args, source_name, line_no, "mcp_access")?;
-            proj.mcp_access = Some(parse_mcp_access(&val)?);
-        }
-        "message_format" => {
-            let val = parse_assign_value(args, source_name, line_no, "message_format")?;
-            proj.message_format = Some(MessageFormat::parse(&val)?);
-        }
-        "sandbox" => {
-            let val = parse_assign_value(args, source_name, line_no, "sandbox")?;
-            proj.sandbox = parse_opt_string("sandbox", &val)?;
-        }
-        "sandbox_shell" => {
-            proj.sandbox_shell = Some(parse_shell_field(args, source_name, line_no)?);
-        }
-        "commit_changes" => {
-            proj.commit_changes =
-                Some(parse_bool_field(args, source_name, line_no, "commit_changes")?);
-        }
-        "prepare_timeout_sec" => {
-            let val = parse_assign_value(args, source_name, line_no, "prepare_timeout_sec")?;
-            proj.prepare_timeout_sec = Some(parse_u64("prepare_timeout_sec", &val)?);
-        }
-        "prepare" | "sandbox_prepare" => {
-            let val = parse_assign_value(args, source_name, line_no, "prepare")?;
+        "set" => match parse_set_args(args, source_name, line_no)? {
+            SetArgs::BoolFlag(opt) => match opt.as_str() {
+                "commit_changes" => proj.commit_changes = Some(true),
+                other => {
+                    return Err(anyhow!(
+                        "Option '{other}' is not a boolean flag; use 'set {other} = <value>'"
+                    ));
+                }
+            },
+            SetArgs::Assign(opt, val) => match opt.as_str() {
+                "path" => {
+                    validate_no_control_chars(&val, "project path")?;
+                    if val.trim().is_empty() {
+                        return Err(anyhow!("project path cannot be empty"));
+                    }
+                    proj.path = resolve_relative_path(Path::new(&val), base_dir);
+                    *has_path = true;
+                }
+                "default_agent" => proj.default_agent = parse_opt_string("default_agent", &val)?,
+                "mcp_access" => proj.mcp_access = Some(parse_mcp_access(&val)?),
+                "message_format" => proj.message_format = Some(MessageFormat::parse(&val)?),
+                "sandbox" => proj.sandbox = parse_opt_string("sandbox", &val)?,
+                "sandbox_shell" => proj.sandbox_shell = Some(SandboxShell::parse_str(&val)?),
+                "commit_changes" => {
+                    proj.commit_changes = Some(parse_bool("commit_changes", &val)?);
+                }
+                "prepare_timeout_sec" => {
+                    proj.prepare_timeout_sec = Some(parse_u64("prepare_timeout_sec", &val)?);
+                }
+                other => return Err(anyhow!("unknown project option '{other}'")),
+            },
+        },
+        "unset" => match parse_unset_arg(args, source_name, line_no)?.as_str() {
+            "default_agent" => proj.default_agent = None,
+            "mcp_access" => proj.mcp_access = None,
+            "message_format" => proj.message_format = None,
+            "sandbox" => proj.sandbox = None,
+            "sandbox_shell" => proj.sandbox_shell = None,
+            "commit_changes" => proj.commit_changes = None,
+            "prepare_timeout_sec" => proj.prepare_timeout_sec = None,
+            other => return Err(anyhow!("project option '{other}' cannot be unset")),
+        },
+        "prepare" => {
+            let val = parse_single_word_arg(args, source_name, line_no, "prepare")?;
             proj.sandbox_prepare.push(val);
         }
         "sandbox-allow" => {
@@ -619,7 +617,7 @@ fn eval_project_stmt(
             let (rname, rcfg) = parse_ref_add_args(&args[1..], source_name, line_no, base_dir)?;
             proj.refs.insert(rname, rcfg);
         }
-        other => return Err(anyhow!("unknown project field '{other}'")),
+        _ => return Err(unknown_block_stmt("project", ctx)),
     }
     Ok(())
 }

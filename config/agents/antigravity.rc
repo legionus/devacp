@@ -1,7 +1,7 @@
 agent agy {
-    description = "Antigravity CLI"
-    command = "agy"
+    set description = "Antigravity CLI"
+    set command = "agy"
     args "acp"
-    login_args "acp" "--login"
+    login-args "acp" "--login"
     auth-dir ".gemini"
 }

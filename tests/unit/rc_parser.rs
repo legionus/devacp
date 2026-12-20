@@ -101,12 +101,12 @@ fn glob_source_loads_sorted_files_and_ignores_empty_or_missing_dirs() {
 
     std::fs::write(
         agents.join("02-b.rc"),
-        "agent shared {\n  command = \"second\"\n}\n",
+        "agent shared {\n  set command = \"second\"\n}\n",
     )
     .unwrap();
     std::fs::write(
         agents.join("01-a.rc"),
-        "agent shared {\n  command = \"first\"\n}\nagent alpha {\n  command = \"alpha\"\n}\n",
+        "agent shared {\n  set command = \"first\"\n}\nagent alpha {\n  set command = \"alpha\"\n}\n",
     )
     .unwrap();
     std::fs::write(agents.join("ignored.txt"), "not valid rc !!!\n").unwrap();

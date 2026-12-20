@@ -491,14 +491,14 @@ fn sandbox_prepare_shell_deserializes_and_validates() {
     let cfg = crate::config::AppConfig::from_rc_str(
         r#"
 sandbox fedora {
-    driver = "podman"
-    image = "fedora:latest"
+    set driver = "podman"
+    set image = "fedora:latest"
     prepare "dnf install -y flex"
 }
 sandbox no_pull {
-    driver = "podman"
-    image = "fedora:latest"
-    auto_pull = false
+    set driver = "podman"
+    set image = "fedora:latest"
+    set auto_pull = false
 }
 "#,
         None,
@@ -572,8 +572,8 @@ fn validates_qemu_sandbox_config_fields() {
     let url_cfg = crate::config::AppConfig::from_rc_str(
         r#"
 sandbox ubuntu-vm {
-    driver = "qemu"
-    image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
+    set driver = "qemu"
+    set image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-amd64.img"
 }
 "#,
         None,

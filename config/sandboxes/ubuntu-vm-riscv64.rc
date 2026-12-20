@@ -1,14 +1,14 @@
 sandbox ubuntu-vm-riscv64 {
-    description = "Ubuntu 26.04 LTS (Resolute) riscv64 QEMU cloud VM sandbox (network disabled)"
-    driver = "qemu"
-    os = "linux"
-    arch = "riscv64"
-    image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-riscv64.img"
-    memory_mb = 2048
-    cpus = 2
-    disk_size_gb = 20
-    mount = "rw"
-    network = "none"
-    commit_changes = true
-    auto_pull = true
+    set description = "Ubuntu 26.04 LTS (Resolute) riscv64 QEMU cloud VM sandbox (network disabled)"
+    set driver = "qemu"
+    set os = "linux"
+    set arch = "riscv64"
+    set image_url = "https://cloud-images.ubuntu.com/releases/resolute/release/ubuntu-26.04-server-cloudimg-riscv64.img"
+    set memory_mb = 2048
+    set cpus = 2
+    set disk_size_gb = 20
+    set mount = "rw"
+    set network = "none"
+    set commit_changes = true
+    set auto_pull = true
 }

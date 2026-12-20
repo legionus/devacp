@@ -8,7 +8,7 @@ fn default_config_resolves_agy() {
     let cfg = AppConfig::from_rc_str(
         r#"
 agent agy {
-    command = "agy"
+    set command = "agy"
     args "acp"
 }
 "#,
@@ -43,7 +43,7 @@ set mcp_bind = "0.0.0.0:9090"
 set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
 set mcp_max_search_matches = 25
 agent custom {
-    command = "custom-acp"
+    set command = "custom-acp"
     args "--stdio"
 }
 "#,
@@ -180,12 +180,12 @@ set memory_max_memory_bytes = 4096
 set mcp_transport = "http"
 set mcp_access = "edit"
 agent opencode {
-    command = "opencode"
+    set command = "opencode"
     args "acp"
-    message_format = "markdown"
+    set message_format = "markdown"
 }
 agent custom {
-    command = "custom-acp"
+    set command = "custom-acp"
 }
 "#,
         None,
@@ -236,25 +236,25 @@ fn parses_and_validates_podman_and_ssh_agent_blocks() {
     let cfg = AppConfig::from_rc_str(
         r#"
 agent opencode_box {
-    runtime = "podman"
-    image = "localhost/devacp-opencode:latest"
-    command = "opencode"
+    set runtime = "podman"
+    set image = "localhost/devacp-opencode:latest"
+    set command = "opencode"
     args "acp"
-    login_args "auth" "login"
-    network = "bridge"
+    login-args "auth" "login"
+    set network = "bridge"
     auth-dir ".config/opencode"
     auth-dir ".local/share/opencode" --ro
     env LOG_LEVEL = "warn"
 }
 agent remote_opencode {
-    runtime = "ssh"
-    host = "build-box.internal"
-    command = "opencode"
+    set runtime = "ssh"
+    set host = "build-box.internal"
+    set command = "opencode"
     args "acp"
 }
 agent podman_default_entrypoint {
-    runtime = "podman"
-    image = "ghcr.io/anomalyco/opencode:latest"
+    set runtime = "podman"
+    set image = "ghcr.io/anomalyco/opencode:latest"
     args "acp"
 }
 "#,
@@ -283,13 +283,13 @@ agent podman_default_entrypoint {
     assert!(cfg.agents["podman_default_entrypoint"].command.is_empty());
 
     for bad in [
-        "agent bad { runtime = \"podman\"\n command = \"agy\"\n }\n",
-        "agent bad { runtime = \"podman\"\n image = \"-v/etc:/etc\"\n command = \"agy\"\n }\n",
-        "agent bad { runtime = \"podman\"\n image = \"localhost/agy:1\"\n command = \"agy\"\n auth-dir \".ssh\"\n }\n",
-        "agent bad { runtime = \"podman\"\n image = \"localhost/agy:1\"\n command = \"agy\"\n auth-dir \"../foo\"\n }\n",
-        "agent bad { runtime = \"ssh\"\n command = \"opencode\"\n }\n",
-        "agent bad { runtime = \"ssh\"\n host = \"-oProxyCommand=evil\"\n command = \"opencode\"\n }\n",
-        "agent bad { command = \"agy\"\n login_args \"acp\\n--login\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set command = \"agy\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set image = \"-v/etc:/etc\"\n set command = \"agy\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n auth-dir \".ssh\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n auth-dir \"../foo\"\n }\n",
+        "agent bad { set runtime = \"ssh\"\n set command = \"opencode\"\n }\n",
+        "agent bad { set runtime = \"ssh\"\n set host = \"-oProxyCommand=evil\"\n set command = \"opencode\"\n }\n",
+        "agent bad { set command = \"agy\"\n login-args \"acp\\n--login\"\n }\n",
     ] {
         assert!(AppConfig::from_rc_str(bad, None).is_err(), "expected error for:\n{bad}");
     }
@@ -350,26 +350,26 @@ fn resolves_projects_worktrees_allowlists_and_overrides() {
 sandbox-allow cargo check
 sandbox-allow make
 
-agent agy { command = "agy"; args "acp" }
-agent opencode { command = "opencode"; args "acp" }
+agent agy { set command = "agy"; args "acp" }
+agent opencode { set command = "opencode"; args "acp" }
 
 sandbox fedora {
-    driver = "podman"
-    image = "fedora:41"
+    set driver = "podman"
+    set image = "fedora:41"
     prepare "dnf install -y gcc"
 }
 sandbox local {
-    driver = "local"
+    set driver = "local"
 }
 
 project kbd {
-    path = "repos/kbd"
-    default_agent = "opencode"
-    mcp_access = "edit"
-    message_format = "raw"
-    sandbox = "fedora"
-    sandbox_shell = "/bin/bash"
-    commit_changes = false
+    set path = "repos/kbd"
+    set default_agent = "opencode"
+    set mcp_access = "edit"
+    set message_format = "raw"
+    set sandbox = "fedora"
+    set sandbox_shell = "/bin/bash"
+    set commit_changes = false
     prepare "dnf install -y flex bison"
     sandbox-allow cargo check
     sandbox-allow cargo test
@@ -435,7 +435,7 @@ project kbd {
     assert!(AppConfig::from_rc_str("sandbox-allow bash -c\n", None).is_err());
     assert!(
         AppConfig::from_rc_str(
-            "project bad { path = \"/tmp\"\n default_agent = \"bad agent!\"\n }\n",
+            "project bad { set path = \"/tmp\"\n set default_agent = \"bad agent!\"\n }\n",
             None
         )
         .is_err()

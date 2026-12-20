@@ -229,9 +229,9 @@ fn podman_opencode_http_e2e_check() {
         agents_dir.join("opencode.rc"),
         r#"
 agent opencode {
-    runtime = "podman"
-    image = "ghcr.io/anomalyco/opencode:latest"
-    command = "opencode"
+    set runtime = "podman"
+    set image = "ghcr.io/anomalyco/opencode:latest"
+    set command = "opencode"
     args "acp"
 }
 "#,
@@ -244,9 +244,9 @@ agent opencode {
         sandboxes_dir.join("build.rc"),
         r#"
 sandbox build {
-    driver = "podman"
-    image = "docker.io/library/alpine:3.20"
-    network = "none"
+    set driver = "podman"
+    set image = "docker.io/library/alpine:3.20"
+    set network = "none"
 }
 "#,
     )

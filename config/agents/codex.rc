@@ -1,5 +1,5 @@
 agent codex {
-    description = "OpenAI Codex"
-    command = "codex-acp"
+    set description = "OpenAI Codex"
+    set command = "codex-acp"
     auth-dir ".codex"
 }
