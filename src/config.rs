@@ -10,7 +10,6 @@ use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::toml_merge::merge_toml_tables;
 use crate::util::xdg_path;
 use crate::validate::{
     expand_tilde_path, resolve_relative_path, validate_env_map, validate_identifier,
@@ -757,31 +756,32 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Load configuration from explicit path, or layer global XDG config with
-    /// project `.devacp.toml` / `devacp.toml` in CWD. Agent presets are
-    /// discovered separately via [`discover_agent_presets`].
+    /// Load configuration from an explicit path, or from the user XDG config
+    /// file (falling back to built-in defaults if absent). Repo-local config
+    /// files are never loaded.
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
-        Self::load_for_repo(explicit_path, None)
+        if let Some(path) = explicit_path {
+            return Self::from_file(path);
+        }
+        if let Some(xdg_path) = Self::xdg_config_path()
+            && xdg_path.is_file()
+        {
+            return Self::from_file(&xdg_path);
+        }
+        Ok(Self::default())
     }
 
-    /// Load configuration from explicit path, or layer global XDG config with
-    /// project `.devacp.toml` and `devacp.toml` in `repo_dir` (or CWD if `None`).
-    pub fn load_for_repo(explicit_path: Option<&Path>, repo_dir: Option<&Path>) -> Result<Self> {
-        Self::load_config_layers(explicit_path, repo_dir)
-    }
-
-    /// Load the main config layers and attach discovered agent, sandbox, and
-    /// project presets. `agents_dir` / `sandboxes_dir` / `projects_dir` (from CLI
-    /// flags or `DEVACP_CONFIG_*` env vars) are appended to the standard search
-    /// paths with the highest precedence.
+    /// Load the main config and attach discovered agent, sandbox, and project
+    /// presets. `agents_dir` / `sandboxes_dir` / `projects_dir` (from CLI flags
+    /// or `DEVACP_CONFIG_*` env vars) are appended to the standard search paths
+    /// with the highest precedence.
     pub fn load_with_presets(
         explicit_path: Option<&Path>,
-        repo_dir: Option<&Path>,
         agents_dir: Option<&Path>,
         sandboxes_dir: Option<&Path>,
         projects_dir: Option<&Path>,
     ) -> Result<Self> {
-        let mut cfg = Self::load_config_layers(explicit_path, repo_dir)?;
+        let mut cfg = Self::load(explicit_path)?;
 
         let mut agent_dirs = crate::presets::default_preset_dirs("agents");
         if let Some(dir) = agents_dir {
@@ -815,89 +815,14 @@ impl AppConfig {
         Ok(cfg)
     }
 
-    fn load_config_layers(explicit_path: Option<&Path>, repo_dir: Option<&Path>) -> Result<Self> {
-        if let Some(path) = explicit_path {
-            return Self::from_file(path);
-        }
-
-        let mut layers: Vec<(PathBuf, bool)> = Vec::new();
-        if let Some(xdg_path) = Self::xdg_config_path()
-            && xdg_path.is_file()
-        {
-            layers.push((xdg_path, false));
-        }
-
-        let project_dir = match repo_dir {
-            Some(p) if p.is_file() => p.parent().unwrap_or(p),
-            Some(p) => p,
-            None => Path::new("."),
-        };
-        for name in [".devacp.toml", "devacp.toml"] {
-            let candidate = project_dir.join(name);
-            if candidate.is_file() {
-                layers.push((candidate, true));
-            }
-        }
-
-        let layer_refs: Vec<(&Path, bool)> = layers
-            .iter()
-            .map(|(p, repo_local)| (p.as_path(), *repo_local))
-            .collect();
-        Self::load_with_layers_tagged(&layer_refs)
-    }
-
     pub fn from_file(path: &Path) -> Result<Self> {
-        Self::load_with_layers(&[path])
-    }
-
-    /// Load and merge configuration files in ascending precedence order.
-    pub fn load_with_layers(paths: &[&Path]) -> Result<Self> {
-        let tagged: Vec<(&Path, bool)> = paths.iter().map(|p| (*p, false)).collect();
-        Self::load_with_layers_tagged(&tagged)
-    }
-
-    fn load_with_layers_tagged(paths: &[(&Path, bool)]) -> Result<Self> {
-        if paths.is_empty() {
-            return Ok(Self::default());
-        }
-
-        let mut merged = toml::Table::new();
-        for (path, is_repo_local) in paths {
-            let mut table = {
-                let raw = std::fs::read_to_string(path)
-                    .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-                toml::from_str::<toml::Table>(&raw)
-                    .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?
-            };
-            if *is_repo_local && table.contains_key("projects") {
-                return Err(anyhow!(
-                    "Repo-local config '{}' cannot define [projects]; move project bindings and sandbox_prepare to ~/.config/devacp/config.toml or ~/.config/devacp/projects/*.toml",
-                    path.display()
-                ));
-            }
-            if *is_repo_local && table.contains_key("sandbox_allow_commands") {
-                return Err(anyhow!(
-                    "Repo-local config '{}' cannot define sandbox_allow_commands; move allowlists to ~/.config/devacp/config.toml or ~/.config/devacp/projects/*.toml",
-                    path.display()
-                ));
-            }
-            resolve_layer_paths(&mut table, path.parent());
-            merge_toml_tables(&mut merged, table);
-        }
-
-        let mut parsed: AppConfig = toml::Value::Table(merged)
-            .try_into()
-            .with_context(|| {
-                let last = paths
-                    .last()
-                    .map(|(p, _)| p.display().to_string())
-                    .unwrap_or_default();
-                format!("Failed to decode merged TOML config ({last})")
-            })?;
-        let display_path = paths
-            .last()
-            .map(|(p, _)| p.display().to_string())
-            .unwrap_or_default();
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+        let mut parsed: AppConfig = toml::from_str(&raw)
+            .with_context(|| format!("Failed to parse TOML config: {}", path.display()))?;
+        let base_dir = path.parent();
+        resolve_config_paths(&mut parsed, base_dir);
+        let display_path = path.display().to_string();
         parsed
             .keybindings
             .validate()
@@ -914,19 +839,15 @@ impl AppConfig {
             parse_command_words(shell, "interactive_shell")?;
         }
         validate_sandbox_allow_commands(&parsed.sandbox_allow_commands, "sandbox_allow_commands")?;
-        let plain_paths: Vec<&Path> = paths.iter().map(|(p, _)| *p).collect();
-        Self::apply_theme_file(&mut parsed, &plain_paths)?;
+        Self::apply_theme_file(&mut parsed, base_dir)?;
         Ok(parsed)
     }
 
     /// Resolve and apply the theme file: explicit `theme_file` first, then
-    /// auto-discovery next to the config layers (highest precedence first) or
-    /// in the XDG config directory.
-    fn apply_theme_file(parsed: &mut AppConfig, config_paths: &[&Path]) -> Result<()> {
-        let last_base_dir = config_paths.last().and_then(|p| p.parent());
-
+    /// auto-discovery next to the config file or in the XDG config directory.
+    fn apply_theme_file(parsed: &mut AppConfig, base_dir: Option<&Path>) -> Result<()> {
         if let Some(theme_file) = parsed.theme_file.as_ref() {
-            let resolved = resolve_relative_path(theme_file, last_base_dir);
+            let resolved = resolve_relative_path(theme_file, base_dir);
             let raw = std::fs::read_to_string(&resolved).with_context(|| {
                 format!("Failed to read theme file: {}", resolved.display())
             })?;
@@ -936,12 +857,11 @@ impl AppConfig {
             return Ok(());
         }
 
-        // Auto-discovery: theme.toml next to config layers (highest precedence first), then XDG.
-        let mut candidates: Vec<PathBuf> = config_paths
-            .iter()
-            .rev()
-            .filter_map(|p| p.parent().map(|dir| dir.join("theme.toml")))
-            .collect();
+        // Auto-discovery: theme.toml next to config file, then XDG.
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = base_dir {
+            candidates.push(dir.join("theme.toml"));
+        }
         if let Some(xdg) = Self::xdg_theme_path() {
             candidates.push(xdg);
         }
@@ -1197,40 +1117,18 @@ pub fn resolve_refs_for_repo(
     RefRepoRegistry::build(&merged, cli_refs)
 }
 
-fn resolve_table_path_field(table: &mut toml::Table, field: &str, base_dir: Option<&Path>) {
-    if let Some(toml::Value::String(raw)) = table.get_mut(field)
-        && !raw.trim().is_empty()
-    {
-        let resolved = resolve_relative_path(Path::new(raw.as_str()), base_dir);
-        *raw = resolved.to_string_lossy().into_owned();
+/// Resolve relative paths inside a loaded config against its parent directory.
+fn resolve_config_paths(cfg: &mut AppConfig, base_dir: Option<&Path>) {
+    if let Some(theme_file) = cfg.theme_file.take() {
+        cfg.theme_file = Some(resolve_relative_path(&theme_file, base_dir));
     }
-}
-
-/// Resolve layer-local relative paths in a parsed TOML config table before merging
-/// it with other layers.
-fn resolve_layer_paths(table: &mut toml::Table, base_dir: Option<&Path>) {
-    resolve_table_path_field(table, "theme_file", base_dir);
-
-    if let Some(toml::Value::Table(refs_tbl)) = table.get_mut("refs") {
-        for (_, entry) in refs_tbl.iter_mut() {
-            if let toml::Value::Table(ref_tbl) = entry {
-                resolve_table_path_field(ref_tbl, "path", base_dir);
-            }
-        }
+    for ref_cfg in cfg.refs.values_mut() {
+        ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
     }
-
-    if let Some(toml::Value::Table(projs_tbl)) = table.get_mut("projects") {
-        for (_, entry) in projs_tbl.iter_mut() {
-            if let toml::Value::Table(proj_tbl) = entry {
-                resolve_table_path_field(proj_tbl, "path", base_dir);
-                if let Some(toml::Value::Table(prefs_tbl)) = proj_tbl.get_mut("refs") {
-                    for (_, rentry) in prefs_tbl.iter_mut() {
-                        if let toml::Value::Table(rtbl) = rentry {
-                            resolve_table_path_field(rtbl, "path", base_dir);
-                        }
-                    }
-                }
-            }
+    for proj in cfg.projects.values_mut() {
+        proj.path = resolve_relative_path(&proj.path, base_dir);
+        for ref_cfg in proj.refs.values_mut() {
+            ref_cfg.path = resolve_relative_path(&ref_cfg.path, base_dir);
         }
     }
 }

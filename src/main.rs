@@ -17,7 +17,6 @@ mod sanitize;
 mod sessions;
 mod status_bar;
 mod theme;
-mod toml_merge;
 mod tool_display;
 mod tui;
 mod util;
@@ -453,7 +452,7 @@ async fn main() -> Result<()> {
             mcp_access,
         }) => {
             init_logging(log_file.as_deref(), true)?;
-            let cfg = AppConfig::load_for_repo(config.as_deref(), repo.as_deref())?;
+            let cfg = AppConfig::load(config.as_deref())?;
             let cli_refs = parse_cli_refs(&refs)?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
@@ -479,14 +478,13 @@ async fn main() -> Result<()> {
             agent,
             config,
             agents_dir,
-            repo,
+            ..
         }) => {
             init_logging(None, false)?;
             run_login(
                 agent.as_deref(),
                 config.as_deref(),
                 resolve_override_dir(&agents_dir, "DEVACP_CONFIG_AGENTS_DIR").as_deref(),
-                repo.as_deref(),
             )
         }
         Some(Commands::Sessions {
@@ -525,7 +523,6 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     init_logging(args.log_file.as_deref(), false)?;
     let cfg = AppConfig::load_with_presets(
         args.common.config.as_deref(),
-        args.common.repo.as_deref(),
         args.common.resolve_agents_dir().as_deref(),
         args.common.resolve_sandboxes_dir().as_deref(),
         args.common.resolve_projects_dir().as_deref(),
@@ -655,9 +652,8 @@ fn run_login(
     agent: Option<&str>,
     config: Option<&std::path::Path>,
     agents_dir: Option<&std::path::Path>,
-    repo: Option<&std::path::Path>,
 ) -> Result<()> {
-    let cfg = AppConfig::load_with_presets(config, repo, agents_dir, None, None)?;
+    let cfg = AppConfig::load_with_presets(config, agents_dir, None, None)?;
     let (agent_label, preset) = cfg.resolve_agent(agent, None)?;
     let ok = acp::launcher::run_agent_login_blocking(&agent_label, &preset)?;
     if !ok {
@@ -672,7 +668,6 @@ fn run_login(
 async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Result<()> {
     let cfg = AppConfig::load_with_presets(
         common.config.as_deref(),
-        common.repo.as_deref(),
         common.resolve_agents_dir().as_deref(),
         common.resolve_sandboxes_dir().as_deref(),
         common.resolve_projects_dir().as_deref(),

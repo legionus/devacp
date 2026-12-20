@@ -11,7 +11,7 @@ fn default_config_resolves_agy() {
         "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
     )
     .unwrap();
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
     assert_eq!(name, "agy");
     assert_eq!(preset.command, "agy");
@@ -55,7 +55,7 @@ max_search_matches = 25
     .unwrap();
 
     let cfg =
-        AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None, None)
+        AppConfig::load_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
             .unwrap();
     assert_eq!(cfg.default_agent, "custom");
     assert!(!cfg.mcp.enabled);
@@ -408,7 +408,7 @@ message_format = "raw"
     .unwrap();
 
     let cfg =
-        AppConfig::load_with_presets(Some(tmp.path()), None, Some(agents_dir.path()), None, None)
+        AppConfig::load_with_presets(Some(tmp.path()), Some(agents_dir.path()), None, None)
             .unwrap();
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
@@ -479,83 +479,6 @@ fn parses_clipboard_command_as_string_or_array_and_rejects_invalid() {
 }
 
 #[test]
-fn layers_global_and_project_configs_with_relative_theme_files() {
-    let global_dir = tempfile::tempdir().unwrap();
-    let project_dir = tempfile::tempdir().unwrap();
-
-    let global_theme = global_dir.path().join("global-theme.toml");
-    std::fs::write(&global_theme, "chat_user_gutter = \"#112233\"\n").unwrap();
-
-    let global_cfg = global_dir.path().join("config.toml");
-    std::fs::write(
-        &global_cfg,
-        r#"
-default_agent = "agy"
-theme_file = "global-theme.toml"
-
-[mcp]
-max_search_matches = 25
-max_tree_entries = 150
-
-[keybindings]
-help = "F2"
-"#,
-    )
-    .unwrap();
-
-    let dot_devacp = project_dir.path().join(".devacp.toml");
-    std::fs::write(
-        &dot_devacp,
-        r#"
-default_agent = "opencode"
-
-[mcp]
-max_search_matches = 40
-"#,
-    )
-    .unwrap();
-
-    let devacp_toml = project_dir.path().join("devacp.toml");
-    std::fs::write(
-        &devacp_toml,
-        r#"
-[mcp]
-max_search_matches = 12
-"#,
-    )
-    .unwrap();
-
-    // Global theme_file remains resolved against global_dir even when project layers merge on top.
-    let merged = AppConfig::load_with_layers(&[&global_cfg, &dot_devacp, &devacp_toml]).unwrap();
-    assert_eq!(merged.default_agent, "opencode");
-    assert_eq!(merged.mcp.max_search_matches, 12);
-    assert_eq!(merged.mcp.max_tree_entries, 150);
-    assert_eq!(merged.keybindings.help.display_joined(), "F2");
-    assert_eq!(
-        merged.theme.chat_user_gutter,
-        crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x11, 0x22, 0x33))
-    );
-
-    // Project theme_file overrides global theme_file and resolves relative to project_dir.
-    let project_theme = project_dir.path().join("proj-theme.toml");
-    std::fs::write(&project_theme, "chat_user_gutter = \"#445566\"\n").unwrap();
-    std::fs::write(
-        &devacp_toml,
-        r#"
-theme_file = "proj-theme.toml"
-"#,
-    )
-    .unwrap();
-
-    let merged_proj_theme =
-        AppConfig::load_with_layers(&[&global_cfg, &dot_devacp, &devacp_toml]).unwrap();
-    assert_eq!(
-        merged_proj_theme.theme.chat_user_gutter,
-        crate::theme::ThemeColor(ratatui::style::Color::Rgb(0x44, 0x55, 0x66))
-    );
-}
-
-#[test]
 fn parses_and_validates_podman_agent_presets() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -576,7 +499,7 @@ env = { LOG_LEVEL = "warn" }
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
     let preset = &cfg.agents["opencode_box"];
     assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(
@@ -619,7 +542,7 @@ env = { LOG_LEVEL = "warn" }
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), bad_toml).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, None, Some(d.path()), None, None).is_err(),
+            AppConfig::load_with_presets(None, Some(d.path()), None, None).is_err(),
             "expected error for:\n{bad_toml}"
         );
     }
@@ -635,15 +558,14 @@ env = { LOG_LEVEL = "warn" }
     for ignored_toml in ignored_cases {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("ignored.toml"), ignored_toml).unwrap();
-        let cfg = AppConfig::load_with_presets(None, None, Some(d.path()), None, None).unwrap();
+        let cfg = AppConfig::load_with_presets(None, Some(d.path()), None, None).unwrap();
         assert_eq!(cfg.agents["ignored"].runtime, AgentRuntime::Host);
     }
 }
 
 #[test]
-fn parses_and_resolves_layered_reference_repos() {
+fn parses_and_resolves_reference_repos() {
     let global_dir = tempfile::tempdir().unwrap();
-    let project_dir = tempfile::tempdir().unwrap();
 
     let global_cfg = global_dir.path().join("config.toml");
     std::fs::write(
@@ -653,14 +575,7 @@ fn parses_and_resolves_layered_reference_repos() {
 path = "trees/linux"
 description = "Linux kernel source"
 mount_in_sandbox = true
-"#,
-    )
-    .unwrap();
 
-    let project_cfg = project_dir.path().join(".devacp.toml");
-    std::fs::write(
-        &project_cfg,
-        r#"
 [refs.xkbcommon]
 path = "../xkbcommon"
 description = "libxkbcommon"
@@ -668,7 +583,7 @@ description = "libxkbcommon"
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_layers(&[&global_cfg, &project_cfg]).unwrap();
+    let cfg = AppConfig::from_file(&global_cfg).unwrap();
     assert_eq!(
         cfg.refs["linux"].path,
         global_dir.path().join("trees/linux")
@@ -676,7 +591,7 @@ description = "libxkbcommon"
     assert!(cfg.refs["linux"].mount_in_sandbox);
     assert_eq!(
         cfg.refs["xkbcommon"].path,
-        project_dir.path().join("../xkbcommon")
+        global_dir.path().join("../xkbcommon")
     );
     assert!(!cfg.refs["xkbcommon"].mount_in_sandbox);
 
@@ -731,7 +646,7 @@ network = "none"
 
     // The extra directory has the highest precedence and replaces the
     // same-named preset wholesale; presets from lower directories remain.
-    let cfg = AppConfig::load_with_presets(None, None, None, Some(high.path()), None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, None, Some(high.path()), None).unwrap();
     assert_eq!(cfg.sandboxes["shared"].driver, SandboxDriverKind::Podman);
 
     let (name, resolved) = cfg.resolve_sandbox(Some("shared")).unwrap().unwrap();
@@ -791,7 +706,6 @@ network = "none"
         Some(&bad_default.path().join("config.toml")),
         None,
         None,
-        None,
         None
     )
     .is_err());
@@ -831,7 +745,7 @@ args = ["acp"]
     )
     .unwrap();
 
-    let cfg = AppConfig::load_with_presets(None, None, Some(dir.path()), None, None).unwrap();
+    let cfg = AppConfig::load_with_presets(None, Some(dir.path()), None, None).unwrap();
     assert_eq!(cfg.agents["remote_opencode"].runtime, AgentRuntime::Ssh);
     assert_eq!(
         cfg.agents["remote_opencode"].host.as_deref(),
@@ -855,7 +769,7 @@ args = ["acp"]
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("bad.toml"), invalid).unwrap();
         assert!(
-            AppConfig::load_with_presets(None, None, Some(d.path()), None, None).is_err(),
+            AppConfig::load_with_presets(None, Some(d.path()), None, None).is_err(),
             "Expected invalid config to fail:\n{invalid}"
         );
     }
@@ -1041,7 +955,6 @@ mount_in_sandbox = true
     let cfg = AppConfig::load_with_presets(
         Some(&user_cfg),
         None,
-        None,
         Some(&sandboxes_dir),
         Some(&projects_dir),
     )
@@ -1075,23 +988,22 @@ mount_in_sandbox = true
     // CLI `--sandbox local` ignores sandbox_prepare (warns instead of failing).
     assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_ok());
 
-    // Repo-local `.devacp.toml` defining `[projects]` must be rejected as untrusted.
-    let bad_repo = tmp.path().join("untrusted");
-    std::fs::create_dir_all(&bad_repo).unwrap();
+    // Repo-local `.devacp.toml` defining `[projects]` is simply ignored.
+    let ignored_repo = tmp.path().join("untrusted");
+    std::fs::create_dir_all(&ignored_repo).unwrap();
     std::fs::write(
-        bad_repo.join(".devacp.toml"),
+        ignored_repo.join(".devacp.toml"),
         "[projects.evil]\npath = \"/tmp\"\nsandbox_prepare = [\"id\"]\n",
     )
     .unwrap();
-    let err = AppConfig::load_with_presets(
-        None,
-        Some(&bad_repo),
+    let cfg_clean = AppConfig::load_with_presets(
+        Some(&user_cfg),
         None,
         Some(&sandboxes_dir),
         Some(&projects_dir),
     )
-    .unwrap_err();
-    assert!(format!("{err:#}").contains("cannot define [projects]"));
+    .unwrap();
+    assert!(!cfg_clean.projects.contains_key("evil"));
 }
 
 #[test]
@@ -1174,7 +1086,6 @@ sandbox_allow_commands = [["cargo", "check"], ["make"]]
 
     let cfg = AppConfig::load_with_presets(
         Some(&global_cfg),
-        Some(&repo_dir),
         None,
         Some(&sandboxes_dir),
         Some(&projects_dir),
@@ -1206,68 +1117,39 @@ sandbox_allow_commands = [["cargo", "check"], ["make"]]
     assert!(
         AppConfig::load_with_presets(
             None,
-            Some(&repo_dir),
             None,
             Some(&sandboxes_dir),
             Some(&bad_proj_dir),
         )
         .is_err()
     );
-
-    // Reject sandbox_allow_commands inside repo-local .devacp.toml.
-    let untrusted_repo = tmp.path().join("untrusted");
-    std::fs::create_dir_all(&untrusted_repo).unwrap();
-    std::fs::write(
-        untrusted_repo.join(".devacp.toml"),
-        "sandbox_allow_commands = [[\"cargo\", \"test\"]]\n",
-    )
-    .unwrap();
-    let err = AppConfig::load_with_presets(
-        None,
-        Some(&untrusted_repo),
-        None,
-        Some(&sandboxes_dir),
-        Some(&projects_dir),
-    )
-    .unwrap_err();
-    assert!(format!("{err:#}").contains("cannot define sandbox_allow_commands"));
 }
 
 #[test]
-fn parses_layers_and_validates_loop_guard_in_config() {
+fn parses_and_validates_loop_guard_in_config() {
     use crate::loop_guard::{LoopGuardConfig, LoopGuardMode};
 
     let tmp = tempfile::tempdir().unwrap();
-    let global = tmp.path().join("global.toml");
+    let cfg_path = tmp.path().join("config.toml");
     std::fs::write(
-        &global,
+        &cfg_path,
         r#"
 [loop_guard]
 mode = "cancel"
 window_size = 20
 mcp_warn_after = 2
 mcp_error_after = 3
-tui_trigger_after = 6
-"#,
-    )
-    .unwrap();
-
-    let project = tmp.path().join("project.toml");
-    std::fs::write(
-        &project,
-        r#"
-[loop_guard]
 tui_trigger_after = 4
 "#,
     )
     .unwrap();
 
-    let merged = AppConfig::load_with_layers(&[&global, &project]).unwrap();
-    assert_eq!(merged.loop_guard.mode, LoopGuardMode::Cancel);
-    assert_eq!(merged.loop_guard.window_size, 20);
-    assert_eq!(merged.loop_guard.mcp_warn_after, 2);
-    assert_eq!(merged.loop_guard.mcp_error_after, 3);
-    assert_eq!(merged.loop_guard.tui_trigger_after, 4);
+    let cfg = AppConfig::from_file(&cfg_path).unwrap();
+    assert_eq!(cfg.loop_guard.mode, LoopGuardMode::Cancel);
+    assert_eq!(cfg.loop_guard.window_size, 20);
+    assert_eq!(cfg.loop_guard.mcp_warn_after, 2);
+    assert_eq!(cfg.loop_guard.mcp_error_after, 3);
+    assert_eq!(cfg.loop_guard.tui_trigger_after, 4);
 
     assert_eq!(AppConfig::default().loop_guard, LoopGuardConfig::default());
 
@@ -1339,7 +1221,6 @@ fn project_profile_overrides_agent_mcp_access_and_message_format() {
 
     let cfg = AppConfig::load_with_presets(
         None,
-        None,
         Some(&agents_dir),
         None,
         Some(&projects_dir),
@@ -1383,7 +1264,7 @@ fn project_profile_overrides_agent_mcp_access_and_message_format() {
     )
     .unwrap();
     assert!(
-        AppConfig::load_with_presets(None, None, Some(&agents_dir), None, Some(&bad_projects))
+        AppConfig::load_with_presets(None, Some(&agents_dir), None, Some(&bad_projects))
             .is_err()
     );
 }
