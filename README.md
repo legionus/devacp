@@ -49,12 +49,12 @@ cargo build --release --locked
 | Guide | Contents |
 |---|---|
 | [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
-| [Configuration & CLI](docs/configuration.md) | Layered config merging, agent/sandbox preset files, `[refs.*]`, `[mcp]`, Podman/SSH/HTTP MCP, CLI & MCP tools |
-| [Keybindings & Commands](docs/keybindings.md) | `[keybindings]`, `$PAGER` diff / checkpoint rollback / Task Brief editor, slash commands |
-| [Theme & Colors](docs/theme.md) | `[theme]`, ANSI/`#RRGGBB`/`256`-color formats, all customizable color keys |
-| [Status Bar Format](docs/status-bar.md) | `[status_bar]` cockpit variables (`git_status`, `env`, `refs`, `access`, `checkpoints`), conditionals, `%=` alignment |
+| [Configuration & CLI](docs/configuration.md) | `devacprc` directives, agent/sandbox/project TOML presets, `ref add`, Podman/SSH/HTTP MCP, CLI & MCP tools |
+| [Keybindings & Commands](docs/keybindings.md) | Context-aware `bind`, `command /<name>`, `%`-commands, runtime reconfiguration, dynamic `F1` help |
+| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 61 color keys |
+| [Status Bar Format](docs/status-bar.md) | `chat_format` / `index_format` cockpit variables, conditionals, `%=` alignment |
 | [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
-| [devacp.toml.example](devacp.toml.example) | Full annotated example configuration file |
+| [devacprc.example](devacprc.example) | Full annotated example configuration file |
 
 ## License
 

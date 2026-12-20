@@ -1,30 +1,47 @@
 # Configuration & CLI
 
-`devacp` merges configuration in layers so personal defaults live globally while
-per-repository environments, reference trees, and agent overrides live next to
-the project.
+`devacp` uses a hybrid configuration model:
 
-See [`devacp.toml.example`](../devacp.toml.example) for a complete reference
-file, and the dedicated guides for TUI customization:
+- **Main configuration (`devacprc`):** a mutt-style rc file at
+  `$XDG_CONFIG_HOME/devacp/devacprc` (or `~/.config/devacp/devacprc`), loaded
+  on top of built-in defaults (`src/rc/default.rc`). Pass `--config <PATH>` to
+  load an explicit file instead (fails immediately if missing or invalid).
+  Repo-local `.devacp.toml` / `devacp.toml` and legacy `config.toml` are never
+  loaded.
+- **Presets (TOML):** standalone declarative files discovered from
+  `agents/*.toml`, `sandboxes/*.toml`, and `projects/*.toml`.
 
-- [Keybindings](keybindings.md) (`[keybindings]`)
-- [Theme & Colors](theme.md) (`[theme]` / `theme_file`, see also [`theme.toml.example`](../theme.toml.example))
-- [Status Bar Format](status-bar.md) (`[status_bar]`)
+See [`devacprc.example`](../devacprc.example) for a complete reference file,
+and the dedicated guides for TUI customization:
 
-## Layered Config Discovery
+- [Keybindings & Commands](keybindings.md) (`bind`, `command`, `%`-commands)
+- [Theme & Colors](theme.md) (`color`, `source "theme.rc"`, see also [`theme.rc.example`](../theme.rc.example))
+- [Status Bar Format](status-bar.md) (`set chat_format` / `set index_format`)
 
-When `--config <PATH>` is passed, only that file is loaded (failing immediately
-if missing or invalid). Otherwise, `devacp` recursively merges existing TOML
-files in ascending precedence order:
+## `devacprc` Directives
 
-1. Built-in defaults
-2. Global config: `$XDG_CONFIG_HOME/devacp/config.toml` (or `~/.config/devacp/config.toml`)
-3. Project config in the target `--repo` (or CWD): `.devacp.toml`, then `devacp.toml`
+```text
+set <option> = <value>
+set <bool_option>
+unset <option>
+reset <option>
+bind <contexts> <key_or_chord> <commands> [description]
+unbind <contexts> <key_or_chord|*>
+command /<name> <commands> [description]
+uncommand /<name>
+color <key> "<color_value>"
+ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]
+ref remove <name>
+sandbox-allow <program> [arg ...]
+sandbox-allow-clear
+source "<path>"
+```
 
-`sandbox` and `[refs.*]` tables are merged cleanly across layers; relative paths
-inside `theme_file` and `refs.*.path` resolve relative to the TOML file that
-declared them. Sandbox presets are standalone files (see below) and use absolute
-host paths, so no path resolution applies to them.
+- Relative paths in `source` and `ref add` resolve against the directory of
+  the rc file that declared them (`~` is expanded). `source` enforces a maximum
+  depth of 16 and detects cycles.
+- Comments start with `#` outside quotes (quote hex colors like `"#45475a"`).
+- Long lines can be continued with a trailing `\`.
 
 ## Agent Presets (standalone files)
 
@@ -216,12 +233,12 @@ workdir = "/src/linux"
   - With `commit_changes = false`, external containers, or `ssh` VMs, commands
     run sequentially on startup in `starting` state via `SandboxShell`.
 
-The top-level `interactive_shell` option selects the shell started by the TUI
-`/shell` command and `devacp sandbox shell`:
+The `interactive_shell` option selects the shell started by the TUI `/shell`
+command and `devacp sandbox shell`:
 
-```toml
-# ~/.config/devacp/config.toml
-interactive_shell = "/bin/bash"   # optional; may include arguments, e.g. "/usr/bin/zsh -f"
+```text
+# ~/.config/devacp/devacprc
+set interactive_shell = "/bin/bash"   # optional; may include arguments, e.g. "/usr/bin/zsh -f"
 ```
 
 When unset (the default), the guest's `$SHELL` is used, falling back to
@@ -229,17 +246,20 @@ When unset (the default), the guest's `$SHELL` is used, falling back to
 empty strings are rejected) and is passed to the sandbox as a single quoted
 command word, so it can never inject additional shell syntax.
 
-## Per-Repository Project Profiles (`[projects.*]` & `projects/*.toml`)
+## Per-Repository Project Profiles (`projects/*.toml`)
 
 Bind a repository (and its linked `git worktree` checkouts via `common_root`)
-to a default `sandbox`, project-specific `sandbox_prepare` commands, and
-reference `[refs.*]` in `~/.config/devacp/config.toml` or standalone files in
-`~/.config/devacp/projects/*.toml`:
+to per-repo overrides (`default_agent`, `mcp_access`, `message_format`,
+`sandbox`, `sandbox_prepare`, `sandbox_allow_commands`, and `[refs.*]`) using
+standalone files in `~/.config/devacp/projects/*.toml`:
 
 ```toml
-# ~/.config/devacp/projects/kbd.toml (or [projects.kbd] in config.toml)
+# ~/.config/devacp/projects/kbd.toml
 name = "kbd"
 path = "~/scm/kbd"
+default_agent = "opencode"
+mcp_access = "edit"
+message_format = "markdown"
 sandbox = "fedora-c"
 commit_changes = true
 sandbox_prepare = ["dnf install -y flex bison autoconf"]

@@ -1,9 +1,10 @@
 # Theme & Colors
 
-All TUI colors are configured under the `[theme]` table in `./devacp.toml` or
-`~/.config/devacp/config.toml`, or in a separate `theme.toml` file (see below).
-The built-in default theme is the **Catppuccin Muted** palette. Partial
-overrides preserve default colors for all omitted keys.
+All TUI colors are configured with `color <key> "<value>"` directives in
+`~/.config/devacp/devacprc` or in a separate `theme.rc` file included via
+`source "theme.rc"` (see below). The built-in default theme is the
+**Catppuccin Muted** palette. Partial overrides preserve default colors for all
+omitted keys.
 
 ## Theme Architecture & Naming Conventions
 
@@ -24,32 +25,28 @@ never bleed into rendered code, diffs, or prose, and vice versa:
 - **No hardcoded colors in code:** every color rendered by the TUI originates
   from `Theme`; `"reset"` leaves the terminal's own foreground or background.
 
-## Separate Theme File (`theme_file`)
+## Separate Theme File (`source "theme.rc"`)
 
-The recommended way to customize colors is a dedicated theme file:
+The recommended way to customize colors is a dedicated rc file sourced from
+`devacprc`:
 
-```toml
-# devacp.toml / config.toml
-theme_file = "theme.toml" # relative paths resolve against the config directory
+```text
+# ~/.config/devacp/devacprc
+source "theme.rc" # relative paths resolve against the current rc file's directory
 ```
 
-Resolution order (first match wins):
+See [`theme.rc.example`](../theme.rc.example) for a complete annotated example
+with all 61 color keys:
 
-1. Explicit `theme_file` path in the config (hard error if unreadable/invalid).
-2. `theme.toml` next to the loaded config file.
-3. `$XDG_CONFIG_HOME/devacp/theme.toml` (or `~/.config/devacp/theme.toml`).
-4. Inline `[theme]` table, then built-in defaults for missing keys.
-
-The theme file uses the same flat key format as `[theme]` (no table header);
-see [`theme.toml.example`](../theme.toml.example) for a complete annotated
-example:
-
-```toml
-# theme.toml
-chat_user_gutter = "#a6e3a1"
-chat_agent_text = "#c1c6d6"
-chat_bg = "#1e1e2e"
+```text
+# theme.rc (quote hex values so '#' does not start a comment)
+color chat_user_gutter "#a6e3a1"
+color chat_agent_text "#c1c6d6"
+color chat_bg "#1e1e2e"
 ```
+
+You can also change colors live inside the TUI using `/color <key> "<value>"`
+or `/source "theme.rc"`.
 
 ## Supported Color Formats
 

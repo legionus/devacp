@@ -1,0 +1,101 @@
+# devacp configuration example (mutt-style rc)
+# Copy to $XDG_CONFIG_HOME/devacp/devacprc (or ~/.config/devacp/devacprc).
+# Repo-local .devacp.toml / devacp.toml and legacy config.toml are NOT loaded.
+#
+# Per-repository profiles, agent presets, and sandbox presets remain TOML files
+# under ~/.config/devacp/projects/*.toml, ~/.config/devacp/agents/*.toml, and
+# ~/.config/devacp/sandboxes/*.toml.
+#
+# Directives:
+#   set <option> = <value>
+#   set <bool_option>
+#   unset <option>
+#   reset <option>
+#   bind <contexts> <key_or_chord> <commands> [description]
+#   unbind <contexts> <key_or_chord|*>
+#   command /<name> <commands> [description]
+#   uncommand /<name>
+#   color <key> "<color_value>"
+#   ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]
+#   ref remove <name>
+#   sandbox-allow <program> [arg ...]
+#   sandbox-allow-clear
+#   source "<path>"
+
+# ----------------------------------------------------------------------------
+# General / TUI options
+# ----------------------------------------------------------------------------
+set default_agent = "agy"
+# set default_sandbox = "linux-clang"
+# set interactive_shell = "/bin/bash"
+set message_format = "markdown"      # "markdown" or "raw"
+set edit_preview_lines = 8           # 0 = show all diff lines
+set search_preview_lines = 6         # 0 = show all search match lines
+# set clipboard_command = "wl-copy"
+set chord_timeout_ms = 1000
+set show_thoughts = true
+
+# ----------------------------------------------------------------------------
+# Status bar formats (tmux-style templates)
+# ----------------------------------------------------------------------------
+set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
+set index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
+
+# ----------------------------------------------------------------------------
+# Embedded MCP server
+# ----------------------------------------------------------------------------
+set mcp_enabled = true
+set mcp_transport = "auto"           # "auto", "http", or "stdio"
+set mcp_access = "readonly"          # "readonly" or "edit"
+set mcp_bind = "127.0.0.1:0"
+# set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
+set mcp_max_search_matches = 50
+set mcp_max_tree_entries = 200
+
+# ----------------------------------------------------------------------------
+# Read-only tool-call loop guard
+# ----------------------------------------------------------------------------
+set loop_guard_mode = "warn"         # "off", "warn", or "cancel"
+set loop_guard_window_size = 16
+set loop_guard_mcp_warn_after = 2
+set loop_guard_mcp_error_after = 3
+set loop_guard_tui_trigger_after = 5
+
+# ----------------------------------------------------------------------------
+# Sessions & SQLite history
+# ----------------------------------------------------------------------------
+set sessions_enabled = true
+# set sessions_db_path = "/path/to/sessions.db"
+set sessions_delete_agent_session_on_exit = true
+set sessions_max_replay_bytes = 16384
+
+# ----------------------------------------------------------------------------
+# Repo-scoped persistent memory
+# ----------------------------------------------------------------------------
+set memory_enabled = true
+set memory_allow_agent_write = true
+set memory_max_memories_per_repo = 500
+set memory_max_memory_bytes = 16384
+
+# ----------------------------------------------------------------------------
+# Read-only reference repositories & sandbox auto-allow prefixes
+# ----------------------------------------------------------------------------
+# ref add linux /usr/src/linux --mount-in-sandbox --desc "Mainline kernel tree"
+# sandbox-allow cargo check
+# sandbox-allow cargo test
+# sandbox-allow make
+
+# ----------------------------------------------------------------------------
+# Custom keybindings & slash commands (layered on top of built-in default.rc)
+# Contexts: chat, transcript, index, memories, global, all
+# If description is omitted, "without description" is shown in F1 help.
+# ----------------------------------------------------------------------------
+# bind index "X" "%mark-delete; %expunge" "Delete and expunge selected"
+# bind chat "Ctrl+Y" "%copy code" "Copy last code block"
+# command /forget "%permissions reset" "Revoke all session MCP permissions"
+# command /raw "%set message_format = raw" "Switch transcript to raw mode"
+
+# ----------------------------------------------------------------------------
+# Color theme (source a separate rc file with `color` directives)
+# ----------------------------------------------------------------------------
+# source "theme.rc"

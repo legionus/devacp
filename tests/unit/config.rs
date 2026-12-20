@@ -635,6 +635,18 @@ args = ["acp"]
 }
 
 #[test]
+fn example_devacprc_and_theme_rc_parse_cleanly() {
+    let cfg = AppConfig::from_rc_str(include_str!("../../devacprc.example"), None).unwrap();
+    assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
+    assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
+    assert_eq!(cfg.status_bar, StatusBarConfig::default());
+
+    let themed = AppConfig::from_rc_str(include_str!("../../theme.rc.example"), None).unwrap();
+    assert_eq!(themed.theme, Theme::catppuccin_muted());
+}
+
+#[test]
 fn preview_lines_zero_disables_truncation() {
     let f = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(

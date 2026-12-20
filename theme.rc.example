@@ -1,0 +1,97 @@
+# devacp theme example (Catppuccin Muted defaults)
+# Load from ~/.config/devacp/devacprc with:
+#   source "theme.rc"
+#
+# Supported color values: ANSI names ("cyan", "dark_gray", "reset"), hex strings
+# ("#RRGGBB" / "#RGB", quoted so '#' does not start a comment), or 256-color
+# palette indices (208 or "208"). Use "reset" on *_bg keys to keep your
+# terminal's own background color.
+
+# ============================================================================
+# UI Theme
+# ============================================================================
+
+# General UI chrome & selection
+color ui_divider "#45475a"
+color ui_text "#cdd6f4"
+color ui_muted "#6c7086"
+color ui_accent "#a6e3a1"
+color ui_panel_bg "#313244"
+color ui_selected_fg "#1e1e2e"
+color ui_selected_bg "#45475a"
+color ui_selected_gutter "#f9e2af"
+
+# Semantic UI statuses (tools, agent idle/busy, sandbox states, warnings, errors)
+color status_ok "#a6e3a1"
+color status_running "#f9e2af"
+color status_pending "#89b4fa"
+color status_warning "#fab387"
+color status_error "#f38ba8"
+
+# Chat transcript & input zone
+color chat_bg "#1e1e2e"
+color chat_input_bg "#28283a"
+color chat_user_gutter "#a6e3a1"
+color chat_user_text "#cdd6f4"
+color chat_agent_gutter "#89b4fa"
+color chat_agent_text "#c1c6d6"
+color chat_thinking_gutter "#6c7086"
+color chat_thinking_text "#9399b2"
+color chat_plan_gutter "#89b4fa"
+color chat_plan_text "#89b4fa"
+color chat_system_gutter "#6c7086"
+color chat_system_text "#6c7086"
+
+# Tool call content (status gutter and labels come from `status_*`)
+color tool_title "#f9e2af"
+color tool_input "#6c7086"
+color tool_output "#9399b2"
+
+# Status bar chrome & sections
+color status_bar_bg "#181825"
+color status_bar_separator "#45475a"
+color status_bar_agent "#cdd6f4"
+color status_bar_model "#f9e2af"
+color status_bar_mode "#a6e3a1"
+color status_bar_repo "#89b4fa"
+color status_bar_mcp "#f5c2e7"
+color status_bar_ctx "#9399b2"
+color status_bar_help "#89d4fa"
+
+# Modals & floating popups
+color modal_bg "#313244"
+color modal_permission "#f9e2af"
+color modal_permission_allow "#a6e3a1"
+color modal_permission_reject "#f38ba8"
+color modal_mode "#a6e3a1"
+color modal_model "#89b4fa"
+color modal_help "#89d4fa"
+
+# ============================================================================
+# Content Highlighting
+# ============================================================================
+
+# Markdown
+color markdown_heading "#89b4fa"
+color markdown_code "#f9e2af"
+color markdown_fence "#6c7086"
+color markdown_link "#89b4fa"
+color markdown_muted "#6c7086"
+color markdown_check "#a6e3a1"
+
+# Syntax highlighting inside fenced code blocks
+color syntax_plain "#c1c6d6"
+color syntax_comment "#6c7086"
+color syntax_keyword "#f5c2e7"
+color syntax_type "#94e2d5"
+color syntax_function "#89b4fa"
+color syntax_string "#a6e3a1"
+color syntax_number "#f9e2af"
+color syntax_constant "#f9e2af"
+
+# Diff highlighting (fenced diffs and repo_edit / repo_apply_patch previews)
+color diff_added "#a6e3a1"
+color diff_removed "#f38ba8"
+color diff_hunk "#89b4fa"
+color diff_header "#f9e2af"
+color diff_context "#9399b2"

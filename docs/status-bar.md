@@ -1,16 +1,15 @@
 # Status Bar Format
 
-The bottom status bar templates for Chat and Index views are configured under
-`[status_bar]` in `./devacp.toml` or `~/.config/devacp/config.toml` using
-tmux-style `chat_format` and `index_format` strings (see also
+The bottom status bar templates for Chat and Index views are configured in
+`~/.config/devacp/devacprc` using `set chat_format = "..."` and
+`set index_format = "..."` tmux-style strings (see also
 [Configuration](configuration.md) and [Theme & Colors](theme.md)).
 
 Default configuration:
 
-```toml
-[status_bar]
-chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
-index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
+```text
+set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
+set index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 ```
 
 Each variable automatically uses its corresponding color from `[theme]`, while
@@ -90,21 +89,18 @@ can toggle text depending on whether any sessions or memories are currently list
 
 Minimal chat bar showing raw git branch and thoughts indicator:
 
-```toml
-[status_bar]
-chat_format = " #{?busy,#{spinner} STOP(#{cancel_key}),●} #{agent} [#{mode}]#{?git_branch, (#{git_branch}),}#{?mcp_calls, mcp:#{mcp_calls},}%= #{help}"
+```text
+set chat_format = " #{?busy,#{spinner} STOP(#{cancel_key}),●} #{agent} [#{mode}]#{?git_branch, (#{git_branch}),}#{?mcp_calls, mcp:#{mcp_calls},}%= #{help}"
 ```
 
 Compact chat bar with idle/busy badge and centered session title:
 
-```toml
-[status_bar]
-chat_format = " #{status} #{model}%=#{session}%=#{?ctx,#{ctx_pct} | ,}#{help} "
+```text
+set chat_format = " #{status} #{model}%=#{session}%=#{?ctx,#{ctx_pct} | ,}#{help} "
 ```
 
 Compact index bar highlighting empty vs non-empty views:
 
-```toml
-[status_bar]
-index_format = " #{mode} (#{folder}): #{?messages,#{messages} items,empty}#{?limit, [#{limit}],}%= #{help}"
+```text
+set index_format = " #{mode} (#{folder}): #{?messages,#{messages} items,empty}#{?limit, [#{limit}],}%= #{help}"
 ```

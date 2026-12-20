@@ -101,7 +101,9 @@ the TUI show live sandbox state while a build runs.
 | Path | Responsibility |
 |---|---|
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/config.rs` | Layered TOML config discovery/merge, agent/sandbox preset file discovery, `[refs.*]`, `[mcp]` validation |
+| `src/config.rs` | `devacprc` loading, TOML preset discovery (`agents/`, `sandboxes/`, `projects/`), `ref`, `mcp` validation |
+| `src/rc/` | Mutt-style lexer, parser, typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
+| `src/keybindings.rs` | Context-aware `KeyMap` (`chat`, `transcript`, `index`, `memories`, `global`) and `ChordMatcher` |
 | `src/presets.rs` | Shared standalone-preset discovery machinery (directory precedence, wholesale replacement by `name`) |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`[refs.*]`, `--ref`) |
