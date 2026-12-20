@@ -343,14 +343,24 @@ fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
     assert!(full.contains("visible reply"));
 
     app.modal = Some(ActiveModal::Help);
+    app.help_scroll.offset = 0;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let help_full: String = (0..24)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(help_full.contains("Keybindings:"));
-    assert!(help_full.contains("Local Slash Commands:"));
     assert!(help_full.contains("F1"));
+
+    // The help content overflows a 24-row viewport, so later sections are
+    // only visible after scrolling.
+    app.help_scroll.offset = usize::MAX;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let help_bottom: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(help_bottom.contains("/quit"), "got:\n{help_bottom}");
 }
 
 #[test]

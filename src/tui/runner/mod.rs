@@ -627,6 +627,17 @@ async fn event_loop(
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
+                        if matches!(app.modal, Some(ActiveModal::Help)) {
+                            match mouse.kind {
+                                MouseEventKind::ScrollUp => {
+                                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(3);
+                                }
+                                MouseEventKind::ScrollDown => {
+                                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(3);
+                                }
+                                _ => {}
+                            }
+                        }
                         let over_input = app.view == AppView::Chat
                             && app.modal.is_none()
                             && app.input_viewport.max_scroll > 0

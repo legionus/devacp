@@ -1356,7 +1356,8 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                         (kb.quit_or_cancel.display_joined(), "Cancel generation, or quit when idle".to_string()),
                         (history_label, "Navigate prompt input history".to_string()),
                         (scroll_label, "Scroll transcript".to_string()),
-                        (format!("{} / {}", kb.mode_picker.display_joined(), kb.model_picker.display_joined()), "Open mode / model selector (/ filters inside)".to_string()),
+                        (kb.mode_picker.display_joined(), "Open mode selector (/ filters inside)".to_string()),
+                        (kb.model_picker.display_joined(), "Open model selector (/ filters inside)".to_string()),
                         (kb.agent_picker.display_joined(), "Open ACP agent selector".to_string()),
                         (kb.refs_picker.display_joined(), "Show reference repositories popup".to_string()),
                         (kb.toggle_thoughts.display_joined(), "Toggle thinking/reasoning blocks".to_string()),
@@ -1376,8 +1377,12 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "Open the ACP agent picker".to_string(),
                 ),
                 (
-                    "/mode /model".to_string(),
-                    "Open the mode or model picker".to_string(),
+                    "/mode".to_string(),
+                    "Open the mode picker".to_string(),
+                ),
+                (
+                    "/model".to_string(),
+                    "Open the model picker".to_string(),
                 ),
                 (
                     "/config".to_string(),
@@ -1400,8 +1405,16 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "List attached reference repositories".to_string(),
                 ),
                 (
-                    "/diff | /brief | /shell".to_string(),
-                    "View git diff, edit task-brief, or open sandbox shell".to_string(),
+                    "/diff".to_string(),
+                    "View working tree git diff in $PAGER".to_string(),
+                ),
+                (
+                    "/brief".to_string(),
+                    "Edit Task Brief note in $EDITOR".to_string(),
+                ),
+                (
+                    "/shell".to_string(),
+                    "Open sandbox shell".to_string(),
                 ),
                 (
                     "/rollback [force]".to_string(),
@@ -1428,16 +1441,24 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                     "Branch current session into a child thread".to_string(),
                 ),
                 (
-                    "/sessions /memory".to_string(),
-                    "Switch to Sessions or Memories Index".to_string(),
+                    "/sessions".to_string(),
+                    "Switch to Sessions Index".to_string(),
+                ),
+                (
+                    "/memory".to_string(),
+                    "Switch to Memories Index".to_string(),
                 ),
                 (
                     "/copy [code]".to_string(),
                     "Copy last reply (or its last code block)".to_string(),
                 ),
                 (
-                    "/clear | /quit".to_string(),
-                    "Clear chat transcript or exit devacp".to_string(),
+                    "/clear".to_string(),
+                    "Clear chat transcript".to_string(),
+                ),
+                (
+                    "/quit".to_string(),
+                    "Exit devacp".to_string(),
                 ),
             ],
         ));
@@ -1530,6 +1551,14 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         let scroll_y = app.help_scroll.offset.min(max_scroll);
         let view_end = scroll_y.saturating_add(inner.height as usize);
 
+        // Reserve the rightmost column for the scrollbar when content overflows.
+        let has_scrollbar = max_scroll > 0 && inner.width > 3;
+        let content_width = if has_scrollbar {
+            inner.width.saturating_sub(1)
+        } else {
+            inner.width
+        };
+
         // Render each section sequentially in document coordinates (`doc_y`),
         // clipping against `[scroll_y, view_end)` so scrolling moves across
         // sections as one continuous document.
@@ -1543,7 +1572,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 let title_rect = Rect {
                     x: inner.x,
                     y: inner.y + (doc_y - scroll_y) as u16,
-                    width: inner.width,
+                    width: content_width,
                     height: 1,
                 };
                 frame.render_widget(
@@ -1597,7 +1626,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 let table_rect = Rect {
                     x: inner.x,
                     y: start_y,
-                    width: inner.width,
+                    width: content_width,
                     height: table_height,
                 };
                 let table = Table::new(
@@ -1610,6 +1639,12 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 .column_spacing(0);
                 frame.render_widget(table, table_rect);
             }
+        }
+
+        if has_scrollbar {
+            let mut sb_state = ScrollbarState::new(max_scroll).position(scroll_y);
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+            frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
         }
     }
 }
