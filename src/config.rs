@@ -231,6 +231,12 @@ pub struct SandboxPresetFile {
 pub struct ProjectConfig {
     pub path: PathBuf,
     #[serde(default)]
+    pub default_agent: Option<String>,
+    #[serde(default)]
+    pub mcp_access: Option<McpAccessMode>,
+    #[serde(default)]
+    pub message_format: Option<MessageFormat>,
+    #[serde(default)]
     pub sandbox: Option<String>,
     #[serde(default)]
     pub sandbox_shell: Option<SandboxShell>,
@@ -257,6 +263,10 @@ impl ProjectConfig {
             return Err(anyhow!("Path of project '{name}' cannot be empty"));
         }
         validate_no_control_chars(raw_path, &format!("path of project '{name}'"))?;
+
+        if let Some(agent) = self.default_agent.as_deref() {
+            validate_identifier(agent, &format!("default_agent of project '{name}'"))?;
+        }
 
         if let Some(sh) = self.sandbox_shell.as_ref() {
             sh.validate(&format!("sandbox_shell of project '{name}'"))?;
@@ -1033,6 +1043,37 @@ impl AppConfig {
         cli_refs: &[(String, PathBuf)],
     ) -> Result<RefRepoRegistry> {
         resolve_refs_for_repo(&self.refs, &self.projects, cli_refs, repo)
+    }
+
+    pub fn resolve_effective_agent(
+        &self,
+        cli_agent: Option<&str>,
+        cli_agent_cmd: Option<&str>,
+        repo: Option<&RepoContext>,
+    ) -> Result<(String, AgentPreset)> {
+        let project_agent = repo
+            .and_then(|r| self.match_project(r))
+            .and_then(|(_, p)| p.default_agent.as_deref());
+        self.resolve_agent(cli_agent.or(project_agent), cli_agent_cmd)
+    }
+
+    pub fn resolve_effective_mcp_access(
+        &self,
+        cli_access: Option<McpAccessMode>,
+        repo: Option<&RepoContext>,
+    ) -> McpAccessMode {
+        cli_access
+            .or_else(|| {
+                repo.and_then(|r| self.match_project(r))
+                    .and_then(|(_, p)| p.mcp_access)
+            })
+            .unwrap_or(self.mcp.access)
+    }
+
+    pub fn resolve_effective_message_format(&self, repo: Option<&RepoContext>) -> MessageFormat {
+        repo.and_then(|r| self.match_project(r))
+            .and_then(|(_, p)| p.message_format)
+            .unwrap_or(self.message_format)
     }
 
     pub fn resolve_effective_sandbox_allow_commands(

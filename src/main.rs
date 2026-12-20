@@ -462,7 +462,7 @@ async fn main() -> Result<()> {
             let tool_ctx = McpToolContext {
                 store: store_ctx,
                 refs: ref_registry,
-                access_mode: mcp_access.unwrap_or(cfg.mcp.access),
+                access_mode: cfg.resolve_effective_mcp_access(mcp_access, Some(repo_ctx.as_ref())),
                 loop_guard: cfg.loop_guard.clone(),
                 ..Default::default()
             };
@@ -563,12 +563,15 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let effective_cli_sandbox = cli_sandbox_override.or(saved_sandbox);
     let resolved_sandbox =
         cfg.resolve_effective_sandbox(effective_cli_sandbox.as_deref(), initial_repo)?;
-    let (agent_label, preset) = cfg.resolve_agent(
+    let (agent_label, preset) = cfg.resolve_effective_agent(
         args.common.agent.as_deref().or(saved_agent.as_deref()),
         args.common.agent_cmd.as_deref(),
+        initial_repo,
     )?;
-    let mcp_opts = args.common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
+    let mut mcp_opts = args.common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
+    mcp_opts.access = cfg.resolve_effective_mcp_access(args.common.mcp_access, initial_repo);
 
+    let default_message_format = cfg.resolve_effective_message_format(initial_repo);
     let agents = tui::runner::build_agent_catalog(cfg.agents, &agent_label, &preset);
     let project_defaults = ProjectRuntimeDefaults {
         projects: cfg.projects,
@@ -583,7 +586,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         keybindings: cfg.keybindings,
         theme: cfg.theme,
         status_bar: cfg.status_bar,
-        default_message_format: cfg.message_format,
+        default_message_format,
         edit_preview_lines: cfg.edit_preview_lines,
         search_preview_lines: cfg.search_preview_lines,
         clipboard_command: cfg.clipboard_command,
@@ -680,9 +683,13 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let resolved_sandbox =
         cfg.resolve_effective_sandbox(common.sandbox.as_deref(), Some(repo_ctx.as_ref()))?;
     let matched_project = cfg.match_project(&repo_ctx).map(|(n, _)| n.to_string());
-    let (agent_label, preset) =
-        cfg.resolve_agent(common.agent.as_deref(), common.agent_cmd.as_deref())?;
-    let mcp_opts = common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
+    let (agent_label, preset) = cfg.resolve_effective_agent(
+        common.agent.as_deref(),
+        common.agent_cmd.as_deref(),
+        Some(repo_ctx.as_ref()),
+    )?;
+    let mut mcp_opts = common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
+    mcp_opts.access = cfg.resolve_effective_mcp_access(common.mcp_access, Some(repo_ctx.as_ref()));
 
     println!("Repository root : {}", repo_ctx.root.display());
     println!(

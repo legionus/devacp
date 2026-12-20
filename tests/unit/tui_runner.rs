@@ -628,6 +628,9 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
         "proj_a".to_string(),
         ProjectConfig {
             path: repo_a_dir,
+            default_agent: None,
+            mcp_access: None,
+            message_format: None,
             sandbox: Some("fedora".into()),
             sandbox_shell: None,
             commit_changes: Some(false),
@@ -1045,6 +1048,9 @@ async fn apply_project_for_repo_reports_config_error_via_notice_not_sandbox_moda
         "broken".to_string(),
         ProjectConfig {
             path: repo_dir,
+            default_agent: None,
+            mcp_access: None,
+            message_format: None,
             sandbox: Some("missing-sandbox".into()),
             sandbox_shell: None,
             commit_changes: None,

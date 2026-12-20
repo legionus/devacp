@@ -1307,3 +1307,83 @@ login_args = ["acp\n--login"]
     .unwrap();
     assert!(invalid.validate("bad_agy").is_err());
 }
+
+#[test]
+fn project_profile_overrides_agent_mcp_access_and_message_format() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let agents_dir = tmp.path().join("agents");
+    let projects_dir = tmp.path().join("projects");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::create_dir_all(&projects_dir).unwrap();
+
+    std::fs::write(
+        agents_dir.join("agy.toml"),
+        "name = \"agy\"\ncommand = \"agy\"\nargs = [\"acp\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents_dir.join("opencode.toml"),
+        "name = \"opencode\"\ncommand = \"opencode\"\nargs = [\"acp\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        projects_dir.join("proj.toml"),
+        format!(
+            "name = \"proj\"\npath = \"{}\"\ndefault_agent = \"opencode\"\nmcp_access = \"edit\"\nmessage_format = \"raw\"\n",
+            repo_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let cfg = AppConfig::load_with_presets(
+        None,
+        None,
+        Some(&agents_dir),
+        None,
+        Some(&projects_dir),
+    )
+    .unwrap();
+    let repo_ctx = RepoContext::discover(Some(&repo_dir)).unwrap();
+
+    // Project defaults apply when CLI flags are absent.
+    let (agent_name, _) = cfg
+        .resolve_effective_agent(None, None, Some(&repo_ctx))
+        .unwrap();
+    assert_eq!(agent_name, "opencode");
+    assert_eq!(
+        cfg.resolve_effective_mcp_access(None, Some(&repo_ctx)),
+        McpAccessMode::Edit
+    );
+    assert_eq!(
+        cfg.resolve_effective_message_format(Some(&repo_ctx)),
+        MessageFormat::Raw
+    );
+
+    // Explicit CLI overrides win over project defaults.
+    let (cli_agent, _) = cfg
+        .resolve_effective_agent(Some("agy"), None, Some(&repo_ctx))
+        .unwrap();
+    assert_eq!(cli_agent, "agy");
+    assert_eq!(
+        cfg.resolve_effective_mcp_access(Some(McpAccessMode::ReadOnly), Some(&repo_ctx)),
+        McpAccessMode::ReadOnly
+    );
+
+    // Invalid default_agent identifier fails validation.
+    let bad_projects = tmp.path().join("bad_projects");
+    std::fs::create_dir_all(&bad_projects).unwrap();
+    std::fs::write(
+        bad_projects.join("bad.toml"),
+        format!(
+            "name = \"bad\"\npath = \"{}\"\ndefault_agent = \"bad agent!\"\n",
+            repo_dir.display()
+        ),
+    )
+    .unwrap();
+    assert!(
+        AppConfig::load_with_presets(None, None, Some(&agents_dir), None, Some(&bad_projects))
+            .is_err()
+    );
+}
