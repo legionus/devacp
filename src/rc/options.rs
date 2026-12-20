@@ -11,7 +11,7 @@ use crate::validate::{resolve_relative_path, validate_no_control_chars};
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 
-fn parse_bool(name: &str, raw: &str) -> Result<bool> {
+pub(crate) fn parse_bool(name: &str, raw: &str) -> Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Ok(true),
         "false" | "no" | "off" | "0" => Ok(false),
@@ -27,13 +27,13 @@ fn parse_usize(name: &str, raw: &str) -> Result<usize> {
         .map_err(|_| anyhow!("Invalid integer value '{raw}' for option '{name}'"))
 }
 
-fn parse_u64(name: &str, raw: &str) -> Result<u64> {
+pub(crate) fn parse_u64(name: &str, raw: &str) -> Result<u64> {
     raw.trim()
         .parse::<u64>()
         .map_err(|_| anyhow!("Invalid integer value '{raw}' for option '{name}'"))
 }
 
-fn parse_opt_string(name: &str, raw: &str) -> Result<Option<String>> {
+pub(crate) fn parse_opt_string(name: &str, raw: &str) -> Result<Option<String>> {
     validate_no_control_chars(raw, name)?;
     if raw.trim().is_empty() {
         Ok(None)
@@ -42,13 +42,23 @@ fn parse_opt_string(name: &str, raw: &str) -> Result<Option<String>> {
     }
 }
 
-fn parse_opt_path(name: &str, raw: &str, base_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+pub(crate) fn parse_opt_path(name: &str, raw: &str, base_dir: Option<&Path>) -> Result<Option<PathBuf>> {
     validate_no_control_chars(raw, name)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         Ok(None)
     } else {
         Ok(Some(resolve_relative_path(Path::new(trimmed), base_dir)))
+    }
+}
+
+pub(crate) fn parse_mcp_access(raw: &str) -> Result<McpAccessMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "readonly" | "ro" => Ok(McpAccessMode::ReadOnly),
+        "edit" => Ok(McpAccessMode::Edit),
+        other => Err(anyhow!(
+            "Invalid value '{other}' for option 'mcp_access': expected 'readonly' or 'edit'"
+        )),
     }
 }
 
@@ -130,15 +140,7 @@ pub fn set_option(
             };
         }
         "mcp_access" => {
-            cfg.mcp.access = match value.trim().to_ascii_lowercase().as_str() {
-                "readonly" | "ro" => McpAccessMode::ReadOnly,
-                "edit" => McpAccessMode::Edit,
-                other => {
-                    return Err(anyhow!(
-                        "Invalid value '{other}' for option 'mcp_access': expected 'readonly' or 'edit'"
-                    ));
-                }
-            };
+            cfg.mcp.access = parse_mcp_access(value)?;
         }
         "mcp_bind" => {
             validate_no_control_chars(value, "mcp_bind")?;

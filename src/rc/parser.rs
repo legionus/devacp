@@ -5,6 +5,7 @@
 use crate::config::AppConfig;
 use crate::keybindings::{KeyChord, parse_context_list};
 use crate::mcp::gate::validate_sandbox_allow_commands;
+use crate::rc::blocks::ActiveBlock;
 use crate::rc::commands::{DEFAULT_DESCRIPTION, parse_command_seq};
 use crate::rc::lexer::{Token, TokenKind, join_continuation_lines, tokenize_line};
 use crate::rc::options::{reset_option, set_bool_shorthand, set_option, unset_option};
@@ -51,7 +52,7 @@ pub fn eval_rc_file(
     res
 }
 
-/// Evaluate `devacprc` directives from a string.
+/// Evaluate `devacprc` directives and named blocks (`agent`/`sandbox`/`project`) from a string.
 pub fn eval_rc_str(
     cfg: &mut AppConfig,
     raw: &str,
@@ -59,6 +60,8 @@ pub fn eval_rc_str(
     base_dir: Option<&Path>,
     include_stack: &mut Vec<PathBuf>,
 ) -> Result<()> {
+    let mut active_block: Option<ActiveBlock> = None;
+
     for (line_no, logical_line) in join_continuation_lines(raw) {
         let tokens = tokenize_line(&logical_line, source_name, line_no, true)?;
         if tokens.is_empty() {
@@ -66,23 +69,110 @@ pub fn eval_rc_str(
         }
         let mut statement: Vec<Token> = Vec::new();
         for tok in tokens {
-            if tok.kind == TokenKind::Semicolon {
-                if !statement.is_empty() {
-                    eval_statement(cfg, &statement, source_name, line_no, base_dir, include_stack)?;
+            match tok.kind {
+                TokenKind::Semicolon => {
+                    if !statement.is_empty() {
+                        dispatch_stmt(
+                            cfg,
+                            &mut active_block,
+                            &statement,
+                            source_name,
+                            line_no,
+                            base_dir,
+                            include_stack,
+                        )?;
+                        statement.clear();
+                    }
+                }
+                TokenKind::LBrace => {
+                    if active_block.is_some() {
+                        return Err(anyhow!(
+                            "{source_name}:{line_no}:{}: nested '{{' blocks are not allowed",
+                            tok.span.col
+                        ));
+                    }
+                    if statement.len() != 2 {
+                        return Err(anyhow!(
+                            "{source_name}:{line_no}:{}: usage: agent|sandbox|project <name> {{ ... }}",
+                            tok.span.col
+                        ));
+                    }
+                    let kind = expect_word(&statement[0], source_name, line_no, "block kind")?;
+                    let name = expect_word(&statement[1], source_name, line_no, "block name")?;
+                    let block = ActiveBlock::open(
+                        &kind,
+                        name,
+                        source_name,
+                        line_no,
+                        statement[0].span.col,
+                    )?;
+                    active_block = Some(block);
                     statement.clear();
                 }
-            } else {
-                statement.push(tok);
+                TokenKind::RBrace => {
+                    if !statement.is_empty() {
+                        let Some(block) = active_block.as_mut() else {
+                            return Err(anyhow!(
+                                "{source_name}:{line_no}:{}: unexpected '}}' outside block",
+                                tok.span.col
+                            ));
+                        };
+                        block.eval_statement(&statement, source_name, line_no, base_dir)?;
+                        statement.clear();
+                    }
+                    let Some(block) = active_block.take() else {
+                        return Err(anyhow!(
+                            "{source_name}:{line_no}:{}: unexpected '}}' outside block",
+                            tok.span.col
+                        ));
+                    };
+                    block.finish(cfg)?;
+                }
+                _ => statement.push(tok),
             }
         }
         if !statement.is_empty() {
-            eval_statement(cfg, &statement, source_name, line_no, base_dir, include_stack)?;
+            dispatch_stmt(
+                cfg,
+                &mut active_block,
+                &statement,
+                source_name,
+                line_no,
+                base_dir,
+                include_stack,
+            )?;
         }
+    }
+
+    if let Some(block) = active_block {
+        let (src, line, col) = block.open_loc();
+        return Err(anyhow!("{src}:{line}:{col}: unclosed '{{' block"));
     }
     Ok(())
 }
 
-fn expect_word(tok: &Token, source_name: &str, line_no: usize, expected: &str) -> Result<String> {
+fn dispatch_stmt(
+    cfg: &mut AppConfig,
+    active_block: &mut Option<ActiveBlock>,
+    statement: &[Token],
+    source_name: &str,
+    line_no: usize,
+    base_dir: Option<&Path>,
+    include_stack: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if let Some(block) = active_block.as_mut() {
+        block.eval_statement(statement, source_name, line_no, base_dir)
+    } else {
+        eval_statement(cfg, statement, source_name, line_no, base_dir, include_stack)
+    }
+}
+
+pub(crate) fn expect_word(
+    tok: &Token,
+    source_name: &str,
+    line_no: usize,
+    expected: &str,
+) -> Result<String> {
     tok.kind
         .as_str()
         .map(str::to_string)
@@ -142,6 +232,7 @@ fn eval_statement(
                 .map_err(|e| anyhow!("{}: {e}", loc()))
         }
         "ref" => eval_ref(cfg, args, source_name, line_no, base_dir),
+        "agent" | "sandbox" | "project" => eval_block_remove(&head, cfg, args, source_name, line_no),
         "sandbox-allow" => {
             if args.is_empty() {
                 return Err(anyhow!(
@@ -174,11 +265,144 @@ fn eval_statement(
             let raw_path = expect_word(&args[0], source_name, line_no, "file path")?;
             validate_no_control_chars(&raw_path, "source path")
                 .map_err(|e| anyhow!("{}: {e}", loc()))?;
-            let resolved = resolve_relative_path(Path::new(&raw_path), base_dir);
-            eval_rc_file(cfg, &resolved, include_stack)
+            eval_source(cfg, &raw_path, base_dir, include_stack)
         }
         other => Err(anyhow!("{}: unknown directive '{other}'", loc())),
     }
+}
+
+fn eval_block_remove(
+    kind: &str,
+    cfg: &mut AppConfig,
+    args: &[Token],
+    source_name: &str,
+    line_no: usize,
+) -> Result<()> {
+    if args.len() != 2 {
+        return Err(anyhow!(
+            "{source_name}:{line_no}: usage: {kind} <name> {{ ... }} or {kind} remove <name>"
+        ));
+    }
+    let sub = expect_word(&args[0], source_name, line_no, "subcommand")?;
+    if sub != "remove" {
+        return Err(anyhow!(
+            "{source_name}:{line_no}:{}: expected '{{' block or 'remove <name>' for '{kind}'",
+            args[0].span.col
+        ));
+    }
+    let name = expect_word(&args[1], source_name, line_no, &format!("{kind} name"))?;
+    match kind {
+        "agent" => {
+            cfg.agents.remove(&name);
+        }
+        "sandbox" => {
+            cfg.sandboxes.remove(&name);
+        }
+        "project" => {
+            cfg.projects.remove(&name);
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn eval_source(
+    cfg: &mut AppConfig,
+    raw_path: &str,
+    base_dir: Option<&Path>,
+    include_stack: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let resolved = resolve_relative_path(Path::new(raw_path), base_dir);
+    let resolved_str = resolved.to_string_lossy();
+    let has_glob = resolved_str.contains(['*', '?', '[']);
+    if !has_glob {
+        return eval_rc_file(cfg, &resolved, include_stack);
+    }
+
+    let Some(file_pat) = resolved.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let parent = resolved.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Ok(());
+    }
+    let mut matches: Vec<PathBuf> = std::fs::read_dir(parent)
+        .with_context(|| format!("Failed to read source directory: {}", parent.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| wildcard_match(file_pat, name))
+        })
+        .collect();
+    matches.sort();
+    for path in matches {
+        eval_rc_file(cfg, &path, include_stack)?;
+    }
+    Ok(())
+}
+
+/// Match a filename against a simple glob pattern supporting `*`, `?`, and `[...]`.
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let txt: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+
+    while ti < txt.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == txt[ti]) && pat[pi] != '*' && pat[pi] != '[' {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if pi < pat.len()
+            && pat[pi] == '['
+            && let Some((matched, next_pi)) = match_char_class(&pat[pi + 1..], txt[ti])
+            && matched
+        {
+            pi = pi + 1 + next_pi;
+            ti += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn match_char_class(pat: &[char], ch: char) -> Option<(bool, usize)> {
+    let (negate, start) = match pat.first()? {
+        '!' | '^' => (true, 1),
+        _ => (false, 0),
+    };
+    let mut i = start;
+    let mut matched = false;
+    while i < pat.len() {
+        if pat[i] == ']' && i > start {
+            return Some((if negate { !matched } else { matched }, i + 1));
+        }
+        if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
+            if ch >= pat[i] && ch <= pat[i + 2] {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if pat[i] == ch {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+    None
 }
 
 fn eval_set(
@@ -296,6 +520,65 @@ fn eval_command(
         .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))
 }
 
+/// Parse `<name> <path> [--mount-in-sandbox] [--desc <text>]` for `ref add`.
+pub(crate) fn parse_ref_add_args(
+    args: &[Token],
+    source_name: &str,
+    line_no: usize,
+    base_dir: Option<&Path>,
+) -> Result<(String, RefRepoConfig)> {
+    if args.len() < 2 {
+        return Err(anyhow!(
+            "{source_name}:{line_no}: usage: ref add <name> <path> [--mount-in-sandbox] [--desc <text>]"
+        ));
+    }
+    let name = expect_word(&args[0], source_name, line_no, "ref name")?;
+    let path_raw = expect_word(&args[1], source_name, line_no, "ref path")?;
+    validate_ref_name(&name)
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))?;
+    validate_no_control_chars(&path_raw, "ref path")
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[1].span.col))?;
+    let mut mount_in_sandbox = false;
+    let mut description = None;
+    let mut i = 2;
+    while i < args.len() {
+        let flag = expect_word(&args[i], source_name, line_no, "flag")?;
+        match flag.as_str() {
+            "--mount-in-sandbox" => {
+                mount_in_sandbox = true;
+                i += 1;
+            }
+            "--desc" => {
+                let Some(val_tok) = args.get(i + 1) else {
+                    return Err(anyhow!(
+                        "{source_name}:{line_no}:{}: --desc requires a text argument",
+                        args[i].span.col
+                    ));
+                };
+                let desc = expect_word(val_tok, source_name, line_no, "description")?;
+                validate_no_control_chars(&desc, &format!("description of ref '{name}'"))
+                    .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", val_tok.span.col))?;
+                description = Some(desc);
+                i += 2;
+            }
+            other => {
+                return Err(anyhow!(
+                    "{source_name}:{line_no}:{}: unknown flag '{other}' for 'ref add'",
+                    args[i].span.col
+                ));
+            }
+        }
+    }
+    Ok((
+        name,
+        RefRepoConfig {
+            path: resolve_relative_path(Path::new(&path_raw), base_dir),
+            description,
+            mount_in_sandbox,
+        },
+    ))
+}
+
 fn eval_ref(
     cfg: &mut AppConfig,
     args: &[Token],
@@ -311,58 +594,8 @@ fn eval_ref(
     let sub = expect_word(sub_tok, source_name, line_no, "ref subcommand")?;
     match sub.as_str() {
         "add" => {
-            if args.len() < 3 {
-                return Err(anyhow!(
-                    "{source_name}:{line_no}: usage: ref add <name> <path> [--mount-in-sandbox] [--desc <text>]"
-                ));
-            }
-            let name = expect_word(&args[1], source_name, line_no, "ref name")?;
-            let path_raw = expect_word(&args[2], source_name, line_no, "ref path")?;
-            validate_ref_name(&name)
-                .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[1].span.col))?;
-            validate_no_control_chars(&path_raw, "ref path")
-                .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[2].span.col))?;
-            let mut mount_in_sandbox = false;
-            let mut description = None;
-            let mut i = 3;
-            while i < args.len() {
-                let flag = expect_word(&args[i], source_name, line_no, "flag")?;
-                match flag.as_str() {
-                    "--mount-in-sandbox" => {
-                        mount_in_sandbox = true;
-                        i += 1;
-                    }
-                    "--desc" => {
-                        let Some(val_tok) = args.get(i + 1) else {
-                            return Err(anyhow!(
-                                "{source_name}:{line_no}:{}: --desc requires a text argument",
-                                args[i].span.col
-                            ));
-                        };
-                        let desc = expect_word(val_tok, source_name, line_no, "description")?;
-                        validate_no_control_chars(&desc, &format!("description of ref '{name}'"))
-                            .map_err(|e| {
-                                anyhow!("{source_name}:{line_no}:{}: {e}", val_tok.span.col)
-                            })?;
-                        description = Some(desc);
-                        i += 2;
-                    }
-                    other => {
-                        return Err(anyhow!(
-                            "{source_name}:{line_no}:{}: unknown flag '{other}' for 'ref add'",
-                            args[i].span.col
-                        ));
-                    }
-                }
-            }
-            cfg.refs.insert(
-                name,
-                RefRepoConfig {
-                    path: resolve_relative_path(Path::new(&path_raw), base_dir),
-                    description,
-                    mount_in_sandbox,
-                },
-            );
+            let (name, rcfg) = parse_ref_add_args(&args[1..], source_name, line_no, base_dir)?;
+            cfg.refs.insert(name, rcfg);
             Ok(())
         }
         "remove" => {

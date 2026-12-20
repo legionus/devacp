@@ -35,6 +35,14 @@ fn tokenizes_rc_operators_and_comments_and_joins_continuations() {
     assert_eq!(chain.len(), 3);
     assert_eq!(chain[1].kind, TokenKind::Semicolon);
 
+    let blk = tokenize_line(r#"agent opencode { command = "opencode" }"#, "devacprc", 1, true).unwrap();
+    assert_eq!(blk[2].kind, TokenKind::LBrace);
+    assert_eq!(blk[6].kind, TokenKind::RBrace);
+
+    // Braces inside quotes stay literal (status bar #{var} and advertise_url {port}).
+    let quoted = tokenize_line(r##"set chat_format = "#{agent}""##, "devacprc", 1, true).unwrap();
+    assert_eq!(quoted[3].kind, TokenKind::Quoted("#{agent}".into()));
+
     let joined = join_continuation_lines("set a = \\\n  1\nset b = 2\n");
     assert_eq!(joined[0], (1, "set a =   1".to_string()));
     assert_eq!(joined[1], (3, "set b = 2".to_string()));

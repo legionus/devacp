@@ -2,6 +2,7 @@
 
 //! Mutt-style configuration lexer, parser, option registry, and command system.
 
+pub mod blocks;
 pub mod commands;
 pub mod lexer;
 pub mod options;

@@ -16,13 +16,15 @@ pub enum TokenKind {
     Quoted(String),
     Equals,
     Semicolon,
+    LBrace,
+    RBrace,
 }
 
 impl TokenKind {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Word(s) | Self::Quoted(s) => Some(s.as_str()),
-            Self::Equals | Self::Semicolon => None,
+            Self::Equals | Self::Semicolon | Self::LBrace | Self::RBrace => None,
         }
     }
 
@@ -30,7 +32,7 @@ impl TokenKind {
         match self {
             Self::Word(s) | Self::Quoted(s) => Some(s),
             Self::Equals => Some("=".to_string()),
-            Self::Semicolon => None,
+            Self::Semicolon | Self::LBrace | Self::RBrace => None,
         }
     }
 }
@@ -100,7 +102,7 @@ fn scan_word_token(
         let ch_col = *col;
 
         if !escape && !in_single && !in_double {
-            if split_operators && matches!(ch, '=' | ';') {
+            if split_operators && matches!(ch, '=' | ';' | '{' | '}') {
                 if has_token {
                     break;
                 }
@@ -249,6 +251,24 @@ pub fn tokenize_line(
                 ';' => {
                     tokens.push(Token {
                         kind: TokenKind::Semicolon,
+                        span: Span { line: line_no, col },
+                    });
+                    idx += 1;
+                    col += 1;
+                    continue;
+                }
+                '{' => {
+                    tokens.push(Token {
+                        kind: TokenKind::LBrace,
+                        span: Span { line: line_no, col },
+                    });
+                    idx += 1;
+                    col += 1;
+                    continue;
+                }
+                '}' => {
+                    tokens.push(Token {
+                        kind: TokenKind::RBrace,
                         span: Span { line: line_no, col },
                     });
                     idx += 1;

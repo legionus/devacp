@@ -92,3 +92,52 @@ fn detects_circular_source_and_enforces_depth_limit() {
     let err2 = eval_rc_file(&mut cfg2, &prev, &mut stack2).unwrap_err();
     assert!(format!("{err2:#}").contains("Maximum source depth"), "got: {err2:#}");
 }
+
+#[test]
+fn glob_source_loads_sorted_files_and_ignores_empty_or_missing_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+
+    std::fs::write(
+        agents.join("02-b.rc"),
+        "agent shared {\n  command = \"second\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents.join("01-a.rc"),
+        "agent shared {\n  command = \"first\"\n}\nagent alpha {\n  command = \"alpha\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(agents.join("ignored.txt"), "not valid rc !!!\n").unwrap();
+
+    let mut cfg = AppConfig::default();
+    let mut stack = Vec::new();
+    eval_rc_str(
+        &mut cfg,
+        "source \"agents/*.rc\"\nsource \"missing-dir/*.rc\"\nsource \"agents/none-*.rc\"\n",
+        "devacprc",
+        Some(dir.path()),
+        &mut stack,
+    )
+    .unwrap();
+
+    assert!(cfg.agents.contains_key("alpha"));
+    assert_eq!(cfg.agents["shared"].command, "second");
+
+    // Non-glob missing path remains a hard error.
+    let err = eval_rc_str(
+        &mut cfg,
+        "source \"agents/missing.rc\"\n",
+        "devacprc",
+        Some(dir.path()),
+        &mut stack,
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("missing.rc"), "got: {err:#}");
+
+    // Character class and '?' matching work.
+    assert!(wildcard_match("0?-a.rc", "01-a.rc"));
+    assert!(wildcard_match("0[12]-*.rc", "02-b.rc"));
+    assert!(!wildcard_match("0[34]-*.rc", "02-b.rc"));
+}
