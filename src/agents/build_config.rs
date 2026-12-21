@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_CONTAINER_BASE_IMAGE: &str = "docker.io/library/ubuntu:latest";
 pub const DEFAULT_CONTAINER_IMAGE_PREFIX: &str = "localhost/devacp-agent";
 pub const DEFAULT_CONTAINER_INSTALL_CMD: &str = "apt-get -y -qqq update && apt-get -y -qqq --no-install-recommends install {packages} && apt-get -y -qqq clean && rm -rf /var/lib/apt/lists/*";
-pub const DEFAULT_CONTAINER_PACKAGES: &str = "ca-certificates curl bash";
+pub const DEFAULT_CONTAINER_PACKAGES: &str = "ca-certificates curl bash tar";
 pub const DEFAULT_CONTAINER_PACKAGES_NPM: &str = "nodejs npm";
 pub const DEFAULT_CONTAINER_PACKAGES_PIP: &str = "python3 python3-venv";
 pub const DEFAULT_CONTAINER_PACKAGES_SCR: &str = "bash curl";

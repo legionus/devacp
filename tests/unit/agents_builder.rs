@@ -16,9 +16,23 @@ fn renders_scr_npm_and_pip_containerfiles_with_deduped_packages() {
     assert!(r_scr.content.contains("FROM docker.io/library/ubuntu:latest"));
     assert!(r_scr.content.contains("curl -fsSL 'https://opencode.ai/install' | bash"));
     assert!(!r_scr.content.contains("|  bash"));
-    assert!(r_scr.content.contains("/usr/local/bin/opencode"));
-    assert!(r_scr.content.contains("/usr/local/bin/agent"));
-    assert!(r_scr.content.contains("ENTRYPOINT [\"/usr/local/bin/agent\"]"));
+    assert!(r_scr.content.contains("SHELL [\"/bin/bash\", \"-eio\", \"pipefail\", \"-c\"]"));
+    assert!(
+        r_scr
+            .content
+            .contains("[ -e '/usr/local/bin/opencode' ] || ln -vs -- \"$bin\" '/usr/local/bin/opencode'")
+    );
+    assert!(
+        r_scr
+            .content
+            .contains("[ -e \"/usr/local/bin/agent\" ] || ln -vs -- \"$bin\" \"/usr/local/bin/agent\"")
+    );
+    assert!(
+        r_scr
+            .content
+            .ends_with("SHELL [\"/bin/bash\", \"-eo\", \"pipefail\", \"-c\"]\n\nENTRYPOINT [\"/usr/local/bin/agent\"]\n")
+    );
+    assert!(r_scr.content.contains("tar"));
     // Core packages stay separated from agent packages; `curl` is not duplicated in layer 2.
     let run_lines: Vec<&str> = r_scr
         .content

@@ -140,7 +140,7 @@ Built-in ACP recipes (`opencode`, `agy`, `claude`, `codex`, `gemini`, `goose`,
 - `container_base_image` — Base image passed to `FROM` (default: `docker.io/library/ubuntu:latest`).
 - `container_image_prefix` — Tag prefix for built images (default: `localhost/devacp-agent`).
 - `container_install_cmd` — Package install command template supporting `{packages}`.
-- `container_packages` — Base packages installed in a shared cached layer (default: `ca-certificates curl bash`).
+- `container_packages` — Base packages installed in a shared cached layer (default: `ca-certificates curl bash tar`).
 - `container_packages_npm`, `container_packages_pip`, `container_packages_scr` — Method-specific packages.
 - `container_extra_packages` — Extra packages added to all generated agent images.
 - `container_pip_venv` — Virtualenv path for `pip`-installed agents (default: `/opt/devacp/agent`).

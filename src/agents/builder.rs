@@ -185,9 +185,13 @@ pub fn resolve_containerfile(
         out.push_str(&render_install_step(&cfg.install_cmd, &agent_pkgs)?);
     }
     out.push_str(&format!("\nRUN {install_run}\n\n"));
+    // Use an interactive bash shell so `/root/.bashrc` is sourced and
+    // installer-added PATH entries (e.g. `$HOME/.opencode/bin`) are visible.
+    out.push_str("SHELL [\"/bin/bash\", \"-eio\", \"pipefail\", \"-c\"]\n");
     out.push_str(&format!(
-        "RUN bin=\"$(command -v {quoted_bin})\" && [ -x \"$bin\" ] && \\\n    {{ [ \"$bin\" = {quoted_target_bin} ] || ln -sf -- \"$bin\" {quoted_target_bin}; }} && \\\n    {{ [ \"$bin\" = \"/usr/local/bin/agent\" ] || ln -sf -- \"$bin\" \"/usr/local/bin/agent\"; }} && \\\n    {{ [ ! -d {quoted_venv} ] || chmod -R a+rX {quoted_venv}; }}\n\n"
+        "RUN bin=\"$(command -v {quoted_bin})\" && [ -x \"$bin\" ] && \\\n    {{ [ \"$bin\" = {quoted_target_bin} ] || [ -e {quoted_target_bin} ] || ln -vs -- \"$bin\" {quoted_target_bin}; }} && \\\n    {{ [ \"$bin\" = \"/usr/local/bin/agent\" ] || [ -e \"/usr/local/bin/agent\" ] || ln -vs -- \"$bin\" \"/usr/local/bin/agent\"; }} && \\\n    {{ [ ! -d {quoted_venv} ] || chmod -R a+rX {quoted_venv}; }}\n"
     ));
+    out.push_str("SHELL [\"/bin/bash\", \"-eo\", \"pipefail\", \"-c\"]\n\n");
     out.push_str("ENTRYPOINT [\"/usr/local/bin/agent\"]\n");
 
     let hash = sha256_hex(out.as_bytes());
