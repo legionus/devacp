@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::agents::build_config::AgentBuildConfig;
 use crate::sandbox::{
     SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
 };
@@ -621,6 +622,12 @@ pub struct AppConfig {
     pub sandboxes: BTreeMap<String, SandboxConfig>,
     pub refs: BTreeMap<String, RefRepoConfig>,
     pub projects: BTreeMap<String, ProjectConfig>,
+    /// Customizable Podman build settings (`set container_*` / `set containerfiles_dir`).
+    pub container_build: AgentBuildConfig,
+    /// Path of the user-loaded `devacprc` file (if any).
+    pub loaded_config_path: Option<PathBuf>,
+    /// Glob `source` directives `(parent_dir, filename_pattern)` encountered during rc parsing.
+    pub sourced_globs: Vec<(PathBuf, String)>,
 }
 
 pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
@@ -660,6 +667,9 @@ impl AppConfig {
             sandboxes: BTreeMap::new(),
             refs: BTreeMap::new(),
             projects: BTreeMap::new(),
+            container_build: AgentBuildConfig::default(),
+            loaded_config_path: None,
+            sourced_globs: Vec::new(),
         }
     }
 
@@ -680,6 +690,7 @@ impl AppConfig {
             && xdg_path.is_file()
         {
             eval_rc_file(&mut parsed, &xdg_path, &mut stack)?;
+            parsed.loaded_config_path = Some(xdg_path);
         }
         parsed.validate("<default>")?;
         Ok(parsed)
@@ -689,6 +700,7 @@ impl AppConfig {
         let mut parsed = Self::default();
         let mut stack = Vec::new();
         eval_rc_file(&mut parsed, path, &mut stack)?;
+        parsed.loaded_config_path = Some(path.to_path_buf());
         parsed.validate(&path.display().to_string())?;
         Ok(parsed)
     }
@@ -720,6 +732,9 @@ impl AppConfig {
                 "default_sandbox '{default_sandbox}' does not match any defined sandbox preset"
             ));
         }
+        self.container_build
+            .validate()
+            .with_context(|| format!("Invalid container build config: {display_path}"))?;
         for (name, proj) in &self.projects {
             proj.validate(name, &self.sandboxes)?;
         }
@@ -1017,6 +1032,21 @@ pub fn resolve_refs_for_repo(
         }
     }
     RefRepoRegistry::build(&merged, cli_refs)
+}
+
+/// Check whether `target_path` is matched by any recorded glob `source` directive.
+pub fn globs_match_path(sourced_globs: &[(PathBuf, String)], target_path: &Path) -> bool {
+    let Some(file_name) = target_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let target_parent = target_path
+        .parent()
+        .map(normalize_match_path)
+        .unwrap_or_else(|| PathBuf::from("."));
+    sourced_globs.iter().any(|(parent, pattern)| {
+        normalize_match_path(parent) == target_parent
+            && crate::rc::parser::wildcard_match(pattern, file_name)
+    })
 }
 
 /// Simple shell-like word splitting supporting single/double quotes and backslash escapes.

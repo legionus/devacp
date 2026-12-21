@@ -210,6 +210,60 @@ pub fn set_option(
             cfg.memory.max_memory_bytes = parse_usize("memory_max_memory_bytes", value)?;
         }
 
+        // Containerized agent image builds
+        "container_base_image" => {
+            validate_no_control_chars(value, "container_base_image")?;
+            cfg.container_build.base_image = value.trim().to_string();
+        }
+        "container_image_prefix" => {
+            validate_no_control_chars(value, "container_image_prefix")?;
+            cfg.container_build.image_prefix = value.trim().to_string();
+        }
+        "container_install_cmd" => {
+            validate_no_control_chars(value, "container_install_cmd")?;
+            cfg.container_build.install_cmd = value.trim().to_string();
+        }
+        "container_packages" => {
+            validate_no_control_chars(value, "container_packages")?;
+            cfg.container_build.packages = value.trim().to_string();
+        }
+        "container_packages_npm" => {
+            validate_no_control_chars(value, "container_packages_npm")?;
+            cfg.container_build.packages_npm = value.trim().to_string();
+        }
+        "container_packages_pip" => {
+            validate_no_control_chars(value, "container_packages_pip")?;
+            cfg.container_build.packages_pip = value.trim().to_string();
+        }
+        "container_packages_scr" => {
+            validate_no_control_chars(value, "container_packages_scr")?;
+            cfg.container_build.packages_scr = value.trim().to_string();
+        }
+        "container_extra_packages" => {
+            validate_no_control_chars(value, "container_extra_packages")?;
+            cfg.container_build.extra_packages = value.trim().to_string();
+        }
+        "container_pip_venv" => {
+            validate_no_control_chars(value, "container_pip_venv")?;
+            cfg.container_build.pip_venv = value.trim().to_string();
+        }
+        "container_run_npm" => {
+            validate_no_control_chars(value, "container_run_npm")?;
+            cfg.container_build.run_npm = value.trim().to_string();
+        }
+        "container_run_pip" => {
+            validate_no_control_chars(value, "container_run_pip")?;
+            cfg.container_build.run_pip = value.trim().to_string();
+        }
+        "container_run_scr" => {
+            validate_no_control_chars(value, "container_run_scr")?;
+            cfg.container_build.run_scr = value.trim().to_string();
+        }
+        "containerfiles_dir" => {
+            cfg.container_build.containerfiles_dir =
+                parse_opt_path("containerfiles_dir", value, base_dir)?;
+        }
+
         other => return Err(anyhow!("Unknown option '{other}'")),
     }
     Ok(())
@@ -252,6 +306,8 @@ pub fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "clipboard_command" => cfg.clipboard_command = None,
         "mcp_advertise_url" => cfg.mcp.advertise_url = None,
         "sessions_db_path" => cfg.sessions.db_path = None,
+        "container_extra_packages" => cfg.container_build.extra_packages.clear(),
+        "containerfiles_dir" => cfg.container_build.containerfiles_dir = None,
         other => {
             return Err(anyhow!(
                 "Option '{other}' cannot be unset; use 'reset {other}' or 'set {other} = <value>'"
@@ -312,6 +368,33 @@ pub fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
             cfg.memory.max_memories_per_repo = def.memory.max_memories_per_repo;
         }
         "memory_max_memory_bytes" => cfg.memory.max_memory_bytes = def.memory.max_memory_bytes,
+        "container_base_image" => cfg.container_build.base_image = def.container_build.base_image,
+        "container_image_prefix" => {
+            cfg.container_build.image_prefix = def.container_build.image_prefix;
+        }
+        "container_install_cmd" => {
+            cfg.container_build.install_cmd = def.container_build.install_cmd;
+        }
+        "container_packages" => cfg.container_build.packages = def.container_build.packages,
+        "container_packages_npm" => {
+            cfg.container_build.packages_npm = def.container_build.packages_npm;
+        }
+        "container_packages_pip" => {
+            cfg.container_build.packages_pip = def.container_build.packages_pip;
+        }
+        "container_packages_scr" => {
+            cfg.container_build.packages_scr = def.container_build.packages_scr;
+        }
+        "container_extra_packages" => {
+            cfg.container_build.extra_packages = def.container_build.extra_packages;
+        }
+        "container_pip_venv" => cfg.container_build.pip_venv = def.container_build.pip_venv,
+        "container_run_npm" => cfg.container_build.run_npm = def.container_build.run_npm,
+        "container_run_pip" => cfg.container_build.run_pip = def.container_build.run_pip,
+        "container_run_scr" => cfg.container_build.run_scr = def.container_build.run_scr,
+        "containerfiles_dir" => {
+            cfg.container_build.containerfiles_dir = def.container_build.containerfiles_dir;
+        }
         other => return Err(anyhow!("Unknown option '{other}'")),
     }
     Ok(())

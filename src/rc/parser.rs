@@ -323,6 +323,10 @@ fn eval_source(
         return Ok(());
     };
     let parent = resolved.parent().unwrap_or_else(|| Path::new("."));
+    // Record the glob pattern even if `parent` does not exist yet so dynamic
+    // preset persistence knows `source "agents/*.rc"` is already configured.
+    cfg.sourced_globs
+        .push((parent.to_path_buf(), file_pat.to_string()));
     if !parent.is_dir() {
         return Ok(());
     }

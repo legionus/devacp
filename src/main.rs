@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod acp;
+mod agents;
 mod checkpoint;
 mod config;
 mod sandbox;
@@ -235,6 +236,51 @@ enum Commands {
         #[command(subcommand)]
         action: SandboxCommands,
     },
+    /// Inspect built-in ACP agent recipes and build/upgrade Podman agent images
+    Agent {
+        #[command(subcommand)]
+        action: AgentCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCommands {
+    /// List configured agent presets and built-in ACP recipes with availability
+    List {
+        /// Explicit path to devacprc configuration file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Show details and manual host install command for a built-in ACP recipe
+    Show {
+        /// Recipe identifier (e.g. opencode, agy, claude, codex, gemini)
+        name: String,
+
+        /// Explicit path to devacprc configuration file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Build or upgrade a Podman container image for a built-in ACP recipe
+    Build {
+        /// Recipe identifier (e.g. opencode, agy, claude, codex, gemini)
+        name: String,
+
+        /// Rebuild without layer cache and pull the latest base image
+        #[arg(long)]
+        upgrade: bool,
+
+        /// Do not write/update the generated <name>-podman.rc preset file
+        #[arg(long)]
+        no_save: bool,
+
+        /// Print the resolved Containerfile to stdout and exit without building
+        #[arg(long)]
+        print_containerfile: bool,
+
+        /// Explicit path to devacprc configuration file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -466,6 +512,10 @@ async fn main() -> Result<()> {
         Some(Commands::Sandbox { action }) => {
             init_logging(None, false)?;
             run_sandbox_cli(action).await
+        }
+        Some(Commands::Agent { action }) => {
+            init_logging(None, false)?;
+            run_agent_cli(action).await
         }
         None => launch_tui(cli.tui, false).await,
     }
@@ -1506,5 +1556,175 @@ async fn wait_shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
+    }
+}
+
+async fn run_agent_cli(action: AgentCommands) -> Result<()> {
+    match action {
+        AgentCommands::List { config } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let configured: std::collections::BTreeMap<String, config::AgentPreset> =
+                cfg.agents.into_iter().collect();
+            let snap = agents::probe::probe_podman_images().await;
+            let catalog = agents::probe::build_unified_agent_catalog(
+                &configured,
+                &cfg.container_build,
+                Some(&snap),
+            );
+            println!(
+                "{:<20} {:<8} {:<10} {:<10} COMMAND / IMAGE",
+                "NAME", "RUNTIME", "STATUS", "SOURCE"
+            );
+            for entry in catalog {
+                let source = if entry.configured {
+                    "config"
+                } else {
+                    "recipe"
+                };
+                println!(
+                    "{:<20} {:<8} {:<10} {:<10} {}",
+                    entry.name,
+                    entry.runtime.as_str(),
+                    entry.status.as_str(),
+                    source,
+                    entry.command_summary
+                );
+            }
+            Ok(())
+        }
+        AgentCommands::Show { name, config } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let recipe = agents::recipes::AgentRecipe::find(&name).ok_or_else(|| {
+                let ids: Vec<&str> = agents::recipes::AgentRecipe::all()
+                    .iter()
+                    .map(|r| r.id)
+                    .collect();
+                anyhow!(
+                    "Unknown agent recipe '{name}'. Available: {}",
+                    ids.join(", ")
+                )
+            })?;
+            let config_dir = cfg.loaded_config_path.as_deref().and_then(|p| p.parent());
+            let rendered = agents::builder::resolve_containerfile(
+                recipe,
+                &cfg.container_build,
+                config_dir,
+            )?;
+            println!("Recipe:        {}", recipe.id);
+            println!("Description:   {}", recipe.description);
+            println!("Install:       {}", recipe.install.as_str());
+            println!("Command:       {}", recipe.bin);
+            println!("ACP args:      {}", recipe.acp_args.join(" "));
+            if !recipe.login_args.is_empty() {
+                println!("Login args:    {}", recipe.login_args.join(" "));
+            }
+            if !recipe.dirs.is_empty() {
+                let dirs: Vec<String> = recipe
+                    .dirs
+                    .iter()
+                    .map(|d| {
+                        if d.read_only {
+                            format!("{} (ro)", d.path)
+                        } else {
+                            d.path.to_string()
+                        }
+                    })
+                    .collect();
+                println!("Dirs:          {}", dirs.join(", "));
+            }
+            println!("Podman image:  {}", recipe.image_name(&cfg.container_build));
+            println!("Containerfile: {}", rendered.source.display_label());
+            println!("Host install:  {}", recipe.host_install_hint());
+            Ok(())
+        }
+        AgentCommands::Build {
+            name,
+            upgrade,
+            no_save,
+            print_containerfile,
+            config,
+        } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let recipe = agents::recipes::AgentRecipe::find(&name).ok_or_else(|| {
+                let ids: Vec<&str> = agents::recipes::AgentRecipe::all()
+                    .iter()
+                    .map(|r| r.id)
+                    .collect();
+                anyhow!(
+                    "Unknown agent recipe '{name}'. Available: {}",
+                    ids.join(", ")
+                )
+            })?;
+            let effective_cfg_path = config
+                .as_deref()
+                .or(cfg.loaded_config_path.as_deref());
+            let config_dir = effective_cfg_path
+                .and_then(|p| p.parent())
+                .map(PathBuf::from);
+            if print_containerfile {
+                let rendered = agents::builder::resolve_containerfile(
+                    recipe,
+                    &cfg.container_build,
+                    config_dir.as_deref(),
+                )?;
+                print!("{}", rendered.content);
+                return Ok(());
+            }
+
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let printer = tokio::spawn(async move {
+                while let Some(line) = rx.recv().await {
+                    println!("{line}");
+                }
+            });
+            let outcome = agents::builder::build_agent_image(
+                recipe,
+                &cfg.container_build,
+                agents::builder::BuildOptions {
+                    upgrade,
+                    config_dir,
+                },
+                tx,
+                None,
+            )
+            .await?;
+            let _ = printer.await;
+            println!(
+                "Built {} ({}). Log: {}",
+                outcome.image,
+                outcome.source.display_label(),
+                outcome.log_path.display()
+            );
+
+            let preset = recipe.to_preset(config::AgentRuntime::Podman, &cfg.container_build);
+            acp::launcher::ensure_agent_dirs_exist(&preset)?;
+
+            if !no_save {
+                let (preset_name, _, persisted) = agents::persist::load_or_persist_recipe_preset(
+                    recipe,
+                    config::AgentRuntime::Podman,
+                    &cfg.container_build,
+                    agents::persist::PersistTarget {
+                        config_path: config.as_deref(),
+                        sourced_globs: &cfg.sourced_globs,
+                    },
+                )?;
+                match persisted {
+                    agents::persist::PersistOutcome::LoadedExisting(p) => {
+                        println!(
+                            "Preset '{preset_name}' already exists at {} (left unmodified).",
+                            p.display()
+                        );
+                    }
+                    agents::persist::PersistOutcome::CreatedFile(p) => {
+                        println!("Saved preset '{preset_name}' to {}.", p.display());
+                    }
+                    agents::persist::PersistOutcome::AppendedToConfig(p) => {
+                        println!("Appended preset '{preset_name}' to {}.", p.display());
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
