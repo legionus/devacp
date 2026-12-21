@@ -28,10 +28,11 @@ struct TextViewerSpec<'a> {
 fn render_text_viewer_modal(
     frame: &mut Frame,
     area: Rect,
-    theme: &Theme,
+    app: &AppState,
     spec: TextViewerSpec<'_>,
 ) {
-    let popup = centered_rect(spec.size_pct.0, spec.size_pct.1, area);
+    let theme = &app.theme;
+    let popup = picker_popup_rect(app, spec.size_pct, area);
     let panel_title = format!(
         " {} ({}) ",
         sanitize_single_line(spec.title),
@@ -77,7 +78,7 @@ struct AuthDialogView<'a> {
 
 fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthDialogView<'_>) {
     let theme = &app.theme;
-    let popup = centered_rect(80, 68, area);
+    let popup = picker_popup_rect(app, (80, 68), area);
     let accent = theme.modal_permission.color();
     let inner = render_panel(frame, popup, theme, " ACP Authentication ", accent);
     if inner.width == 0 || inner.height == 0 {
@@ -957,7 +958,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::AgentBuild(state) => {
-            render_agent_build_modal(frame, area, state, app.tick, theme);
+            render_agent_build_modal(frame, area, app, state);
         }
         ActiveModal::SandboxPicker { filter } => {
             let tags: Vec<String> = app
@@ -1189,7 +1190,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_text_viewer_modal(
                 frame,
                 area,
-                theme,
+                app,
                 TextViewerSpec {
                     size_pct: (82, 75),
                     title,
@@ -1206,7 +1207,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_text_viewer_modal(
                 frame,
                 area,
-                theme,
+                app,
                 TextViewerSpec {
                     size_pct: (82, 75),
                     title: &format!("Sandbox '{name}' failed to start"),
@@ -1228,7 +1229,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_text_viewer_modal(
                 frame,
                 area,
-                theme,
+                app,
                 TextViewerSpec {
                     size_pct: (82, 78),
                     title,
@@ -2027,13 +2028,13 @@ fn render_tagged_picker_table(
 fn render_agent_build_modal(
     frame: &mut Frame,
     area: Rect,
+    app: &AppState,
     state: &crate::tui::app::AgentBuildModalState,
-    tick: usize,
-    theme: &Theme,
 ) {
     use crate::tui::app::AgentBuildPhase;
 
-    let popup = centered_rect(82, 74, area);
+    let theme = &app.theme;
+    let popup = picker_popup_rect(app, (82, 74), area);
     let action_label = if state.upgrade { "Upgrade" } else { "Build" };
     let (title, accent) = match &state.phase {
         AgentBuildPhase::Confirm => (
@@ -2105,8 +2106,7 @@ fn render_agent_build_modal(
             )));
         }
         AgentBuildPhase::Building => {
-            const SPINNER: &[&str] = &["|", "/", "-", "\\"];
-            let spin = SPINNER[tick % SPINNER.len()];
+            let spin = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
             lines.push(Line::from(Span::styled(
                 format!("{spin} Running podman build..."),
                 fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),

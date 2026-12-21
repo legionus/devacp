@@ -1338,6 +1338,51 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
     assert!(build_full.contains("Build Agent Container: opencode-podman"), "got:\n{build_full}");
     assert!(build_full.contains("localhost/devacp-agent-opencode:latest"), "got:\n{build_full}");
     assert!(build_full.contains("generated from recipe"), "got:\n{build_full}");
+    // In Chat view, AgentBuild and DetailViewer anchor full-width above the input divider.
+    app.view = AppView::Chat;
+    app.modal = None;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let input_top = app.input_viewport.y;
+    assert!(input_top > 0);
+    app.modal = Some(ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
+        recipe_id: "opencode",
+        preset_name: "opencode-podman".into(),
+        image: "localhost/devacp-agent-opencode:latest".into(),
+        containerfile_source: "generated from recipe".into(),
+        upgrade: false,
+        phase: crate::tui::app::AgentBuildPhase::Confirm,
+        log_path: std::path::PathBuf::from("/tmp/opencode.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let build_title_row = (0..24)
+        .find(|&y| row_text(buf, y).contains("Build Agent Container: opencode-podman"))
+        .unwrap();
+    assert_eq!(
+        buf.cell((0, build_title_row)).unwrap().bg,
+        app.theme.modal_mode.color()
+    );
+    assert!(build_title_row < input_top, "modal must sit above input divider");
+
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Host Installation Required".into(),
+        subtitle: "Missing executable in $PATH".into(),
+        body: "curl -fsSL 'https://opencode.ai/install' | bash".into(),
+        scroll: 0,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let detail_title_row = (0..24)
+        .find(|&y| row_text(buf, y).contains("Host Installation Required"))
+        .unwrap();
+    assert_eq!(
+        buf.cell((0, detail_title_row)).unwrap().bg,
+        app.theme.modal_model.color()
+    );
+    assert!(detail_title_row < input_top);
+    app.view = AppView::Index;
 
     app.modal = Some(ActiveModal::Help);
     terminal.draw(|f| render(f, &mut app)).unwrap();
