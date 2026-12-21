@@ -1,0 +1,12 @@
+project devacp {
+	set path = "~/scm/rust/devacp"
+	set sandbox = "ubuntu-latest"
+	set commit_changes = true
+	prepare "apt-get update"
+	prepare "apt-get install --no-install-recommends -y ca-certificates git vim ripgrep time gcc rustup python3 python3-yaml libc-dev libsqlite3-dev"
+	prepare "apt-get clean -y"
+	prepare "rm -rf /var/lib/apt/lists/*"
+	prepare "rustup default stable"
+	# ref add devkit "~/scm/devkit" --mount-in-sandbox
+	# ref add opencode "~/scm/opencode" --mount-in-sandbox
+}

@@ -628,7 +628,7 @@ pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
 pub const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
 
 fn default_agent_name() -> String {
-    "agy".to_string()
+    "opencode".to_string()
 }
 
 impl Default for AppConfig {

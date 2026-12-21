@@ -68,7 +68,7 @@ fn sets_unsets_and_resets_all_option_groups() {
 
     reset_option(&mut cfg, "default_agent").unwrap();
     reset_option(&mut cfg, "show_thoughts").unwrap();
-    assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.default_agent, "opencode");
     assert!(cfg.show_thoughts);
 
     assert!(set_option(&mut cfg, "unknown_opt", "1", None).is_err());

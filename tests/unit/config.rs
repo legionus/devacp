@@ -4,11 +4,11 @@ use super::*;
 use crate::sandbox::SandboxDriverKind;
 
 #[test]
-fn default_config_resolves_agy() {
+fn default_config_resolves_agent() {
     let cfg = AppConfig::from_rc_str(
         r#"
-agent agy {
-    set command = "agy"
+agent opencode {
+    set command = "opencode"
     args "acp"
 }
 "#,
@@ -16,8 +16,8 @@ agent agy {
     )
     .unwrap();
     let (name, preset) = cfg.resolve_agent(None, None).unwrap();
-    assert_eq!(name, "agy");
-    assert_eq!(preset.command, "agy");
+    assert_eq!(name, "opencode");
+    assert_eq!(preset.command, "opencode");
     assert_eq!(preset.args, vec!["acp"]);
 }
 
@@ -478,7 +478,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     let cfg = AppConfig::from_file(&path).unwrap();
-    assert_eq!(cfg.default_agent, "agy");
+    assert_eq!(cfg.default_agent, "opencode");
     assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
     assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
     assert_eq!(cfg.status_bar, StatusBarConfig::default());
@@ -490,7 +490,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     for name in [
         "host",
         "fedora",
-        "ubuntu",
+        "ubuntu-latest",
         "ubuntu-vm",
         "ubuntu-vm-arm64",
         "ubuntu-vm-riscv64",
@@ -511,7 +511,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     );
     assert_eq!(cfg.sandboxes["fedora"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["fedora"].mount, SandboxMountMode::Rw);
-    assert_eq!(cfg.sandboxes["ubuntu"].driver, SandboxDriverKind::Podman);
+    assert_eq!(cfg.sandboxes["ubuntu-latest"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["ubuntu-vm"].driver, SandboxDriverKind::Qemu);
     assert_eq!(cfg.sandboxes["ubuntu-vm"].os.as_deref(), Some("linux"));
     assert_eq!(cfg.sandboxes["ubuntu-vm"].arch.as_deref(), Some("amd64"));

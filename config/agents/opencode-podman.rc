@@ -1,0 +1,9 @@
+agent opencode-podman {
+    set description = "OpenCode CLI (podman)"
+    set command = "opencode"
+    set runtime = "podman"
+    set image = "ghcr.io/anomalyco/opencode:latest"
+    args "acp"
+    auth-dir ".local/share/opencode"
+    auth-dir ".config/opencode" --ro
+}

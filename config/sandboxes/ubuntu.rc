@@ -1,9 +1,0 @@
-sandbox ubuntu {
-    set description = "Clean Ubuntu 24.04 LTS Podman build sandbox (network disabled)"
-    set driver = "podman"
-    set image = "docker.io/library/ubuntu:24.04"
-    set mount = "rw"
-    set network = "none"
-    set commit_changes = true
-    set auto_pull = true
-}

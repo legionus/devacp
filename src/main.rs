@@ -62,7 +62,7 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "PATH")]
     repo: Option<PathBuf>,
 
-    /// ACP agent preset name from config (default: agy)
+    /// ACP agent preset name from config (default: opencode)
     #[arg(long, value_name = "NAME")]
     agent: Option<String>,
 

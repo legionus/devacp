@@ -28,9 +28,9 @@
 # ----------------------------------------------------------------------------
 # General / TUI options
 # ----------------------------------------------------------------------------
-set default_agent = "agy"
+set default_agent = "opencode"
 # set default_sandbox = "linux-clang"
-# set interactive_shell = "/bin/bash"
+set interactive_shell = "/bin/bash"
 set message_format = "markdown"      # "markdown" or "raw"
 set edit_preview_lines = 8           # 0 = show all diff lines
 set search_preview_lines = 6         # 0 = show all search match lines

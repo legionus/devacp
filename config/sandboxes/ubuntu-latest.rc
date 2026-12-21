@@ -1,0 +1,9 @@
+sandbox ubuntu-latest {
+    set description = "Ubuntu (latest) podman sandbox"
+    set driver = "podman"
+    set image = "docker.io/library/ubuntu:latest"
+    set mount = "rw"
+    set network = "host"
+    set commit_changes = true
+    set auto_pull = true
+}
