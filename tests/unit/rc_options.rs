@@ -33,7 +33,7 @@ fn sets_unsets_and_resets_all_option_groups() {
     set_option(&mut cfg, "memory_max_memories_per_repo", "100", None).unwrap();
     set_option(&mut cfg, "memory_max_memory_bytes", "2048", None).unwrap();
 
-    assert_eq!(cfg.default_agent, "opencode");
+    assert_eq!(cfg.default_agent.as_deref(), Some("opencode"));
     assert_eq!(cfg.message_format, MessageFormat::Raw);
     assert_eq!(cfg.edit_preview_lines, 0);
     assert_eq!(cfg.search_preview_lines, 12);
@@ -66,12 +66,14 @@ fn sets_unsets_and_resets_all_option_groups() {
     unset_option(&mut cfg, "clipboard_command").unwrap();
     assert!(cfg.clipboard_command.is_none());
 
+    unset_option(&mut cfg, "default_agent").unwrap();
+    assert!(cfg.default_agent.is_none());
+    set_option(&mut cfg, "default_agent", "custom", None).unwrap();
     reset_option(&mut cfg, "default_agent").unwrap();
     reset_option(&mut cfg, "show_thoughts").unwrap();
-    assert_eq!(cfg.default_agent, "opencode");
+    assert!(cfg.default_agent.is_none());
     assert!(cfg.show_thoughts);
 
     assert!(set_option(&mut cfg, "unknown_opt", "1", None).is_err());
     assert!(set_bool_shorthand(&mut cfg, "default_agent").is_err());
-    assert!(unset_option(&mut cfg, "default_agent").is_err());
 }

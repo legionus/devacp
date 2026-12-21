@@ -344,7 +344,7 @@ fn eval_source(
 }
 
 /// Match a filename against a simple glob pattern supporting `*`, `?`, and `[...]`.
-fn wildcard_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);

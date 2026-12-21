@@ -29,7 +29,7 @@ sandbox-allow cargo test
     let mut stack = Vec::new();
     eval_rc_str(&mut cfg, rc, "devacprc", Some(dir.path()), &mut stack).unwrap();
 
-    assert_eq!(cfg.default_agent, "opencode");
+    assert_eq!(cfg.default_agent.as_deref(), Some("opencode"));
     assert!(cfg.sessions.enabled);
     assert!(!cfg.show_thoughts);
     assert_eq!(cfg.theme.ui_divider.color(), Color::Rgb(0x11, 0x22, 0x33));

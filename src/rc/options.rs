@@ -72,12 +72,7 @@ pub fn set_option(
     match name.trim() {
         // General / TUI
         "default_agent" => {
-            validate_no_control_chars(value, "default_agent")?;
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return Err(anyhow!("Option 'default_agent' cannot be empty"));
-            }
-            cfg.default_agent = trimmed.to_string();
+            cfg.default_agent = parse_opt_string("default_agent", value)?;
         }
         "default_sandbox" => {
             cfg.default_sandbox = parse_opt_string("default_sandbox", value)?;
@@ -251,6 +246,7 @@ pub fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         }
         "memory_enabled" => cfg.memory.enabled = false,
         "memory_allow_agent_write" => cfg.memory.allow_agent_write = false,
+        "default_agent" => cfg.default_agent = None,
         "default_sandbox" => cfg.default_sandbox = None,
         "interactive_shell" => cfg.interactive_shell = None,
         "clipboard_command" => cfg.clipboard_command = None,

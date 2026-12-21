@@ -50,7 +50,7 @@ agent custom {
         None,
     )
     .unwrap();
-    assert_eq!(cfg.default_agent, "custom");
+    assert_eq!(cfg.default_agent.as_deref(), Some("custom"));
     assert!(!cfg.mcp.enabled);
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
     assert_eq!(cfg.mcp.bind, "0.0.0.0:9090");
@@ -322,6 +322,44 @@ ref add xkbcommon ../xkbcommon --desc "libxkbcommon"
 }
 
 #[test]
+fn try_resolve_effective_agent_follows_precedence_and_handles_missing_default() {
+    let cfg = AppConfig::from_rc_str(
+        r#"
+set default_agent = "deleted_preset"
+agent alpha { set command = "alpha" }
+agent beta { set command = "beta" }
+"#,
+        None,
+    )
+    .unwrap();
+    // Stale default_agent with multiple presets returns None for TUI picker.
+    assert!(cfg.try_resolve_effective_agent(None, None, None, None).unwrap().is_none());
+    // Saved session agent wins when it still exists.
+    let (name, _) = cfg
+        .try_resolve_effective_agent(None, None, Some("beta"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "beta");
+    // Explicit --agent must exist.
+    assert!(cfg.try_resolve_effective_agent(Some("missing"), None, None, None).is_err());
+
+    // Single configured preset acts as automatic fallback even if default_agent is unset.
+    let single = AppConfig::from_rc_str("agent only { set command = \"only\" }\n", None).unwrap();
+    let (name, _) = single
+        .try_resolve_effective_agent(None, None, None, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "only");
+    assert_eq!(single.resolve_agent(None, None).unwrap().0, "only");
+
+    // Empty config returns None from try_resolve and a helpful error from resolve_agent.
+    let empty = AppConfig::default();
+    assert!(empty.try_resolve_effective_agent(None, None, None, None).unwrap().is_none());
+    let err = empty.resolve_agent(None, None).unwrap_err();
+    assert!(err.to_string().contains("devacp agent build"), "got: {err}");
+}
+
+#[test]
 fn resolves_projects_worktrees_allowlists_and_overrides() {
     use std::process::Command;
 
@@ -480,7 +518,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     let cfg = AppConfig::from_file(&path).unwrap();
-    assert_eq!(cfg.default_agent, "opencode");
+    assert_eq!(cfg.default_agent.as_deref(), Some("opencode"));
     assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
     assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
     assert_eq!(cfg.status_bar, StatusBarConfig::default());

@@ -592,7 +592,7 @@ impl<'de> Deserialize<'de> for ClipboardCommand {
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-    pub default_agent: String,
+    pub default_agent: Option<String>,
     pub message_format: MessageFormat,
     /// Maximum inline diff/content lines rendered for `repo_edit`,
     /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
@@ -626,10 +626,6 @@ pub struct AppConfig {
 pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
 pub const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
 
-fn default_agent_name() -> String {
-    "opencode".to_string()
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
         let mut cfg = Self::empty_defaults();
@@ -643,7 +639,7 @@ impl Default for AppConfig {
 impl AppConfig {
     fn empty_defaults() -> Self {
         Self {
-            default_agent: default_agent_name(),
+            default_agent: None,
             message_format: MessageFormat::default(),
             edit_preview_lines: DEFAULT_EDIT_PREVIEW_LINES,
             search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
@@ -730,7 +726,7 @@ impl AppConfig {
         Ok(())
     }
 
-    fn xdg_config_path() -> Option<PathBuf> {
+    pub fn xdg_config_path() -> Option<PathBuf> {
         xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "devacprc"])
     }
 
@@ -739,39 +735,110 @@ impl AppConfig {
         preset.message_format.unwrap_or(self.message_format)
     }
 
+    fn missing_agent_error(&self, requested: Option<&str>) -> anyhow::Error {
+        let mut available: Vec<&str> = self.agents.keys().map(|s| s.as_str()).collect();
+        available.sort_unstable();
+        match (requested, available.is_empty()) {
+            (Some(name), true) => anyhow!(
+                "Unknown agent preset '{name}'. No agent presets configured; run 'devacp', 'devacp agent build <name>', or pass '--agent-cmd <cmd>'"
+            ),
+            (Some(name), false) => anyhow!(
+                "Unknown agent preset '{name}'. Available: {}",
+                available.join(", ")
+            ),
+            (None, true) => anyhow!(
+                "No agent presets configured. Run 'devacp' to select/build an agent, 'devacp agent build <name>', or pass '--agent-cmd <cmd>'"
+            ),
+            (None, false) => anyhow!(
+                "No default_agent configured. Pass '--agent <name>' (available: {})",
+                available.join(", ")
+            ),
+        }
+    }
+
+    fn parse_ad_hoc_agent(cmd_str: &str) -> Result<(String, AgentPreset)> {
+        let parts = split_shell_words(cmd_str)?;
+        let (command, args) = parts
+            .split_first()
+            .ok_or_else(|| anyhow!("--agent-cmd cannot be empty"))?;
+        Ok((
+            command.clone(),
+            AgentPreset::host(command.clone(), args.to_vec()),
+        ))
+    }
+
     pub fn resolve_agent(
         &self,
         agent_name: Option<&str>,
         agent_cmd: Option<&str>,
     ) -> Result<(String, AgentPreset)> {
         if let Some(cmd_str) = agent_cmd {
-            let parts = split_shell_words(cmd_str)?;
-            let (command, args) = parts
-                .split_first()
-                .ok_or_else(|| anyhow!("--agent-cmd cannot be empty"))?;
-            return Ok((
-                command.clone(),
-                AgentPreset::host(command.clone(), args.to_vec()),
-            ));
+            return Self::parse_ad_hoc_agent(cmd_str);
         }
 
-        let name = agent_name.unwrap_or(&self.default_agent);
-        let preset = self.agents.get(name).cloned().ok_or_else(|| {
-            let mut available: Vec<&str> = self.agents.keys().map(|s| s.as_str()).collect();
-            available.sort_unstable();
-            if available.is_empty() {
-                anyhow!(
-                    "Unknown agent preset '{name}'. No agent presets found in the agents directories"
-                )
-            } else {
-                anyhow!(
-                    "Unknown agent preset '{}'. Available: {}",
-                    name,
-                    available.join(", ")
-                )
+        if let Some(name) = agent_name {
+            let preset = self
+                .agents
+                .get(name)
+                .cloned()
+                .ok_or_else(|| self.missing_agent_error(Some(name)))?;
+            return Ok((name.to_string(), preset));
+        }
+
+        if let Some(default_name) = self.default_agent.as_deref()
+            && let Some(preset) = self.agents.get(default_name).cloned()
+        {
+            return Ok((default_name.to_string(), preset));
+        }
+
+        if self.agents.len() == 1
+            && let Some((name, preset)) = self.agents.iter().next()
+        {
+            return Ok((name.clone(), preset.clone()));
+        }
+
+        Err(self.missing_agent_error(self.default_agent.as_deref()))
+    }
+
+    pub fn try_resolve_effective_agent(
+        &self,
+        cli_agent: Option<&str>,
+        cli_agent_cmd: Option<&str>,
+        saved_agent: Option<&str>,
+        repo: Option<&RepoContext>,
+    ) -> Result<Option<(String, AgentPreset)>> {
+        if let Some(cmd_str) = cli_agent_cmd {
+            return Self::parse_ad_hoc_agent(cmd_str).map(Some);
+        }
+        if let Some(name) = cli_agent {
+            let preset = self
+                .agents
+                .get(name)
+                .cloned()
+                .ok_or_else(|| self.missing_agent_error(Some(name)))?;
+            return Ok(Some((name.to_string(), preset)));
+        }
+
+        let project_agent = repo
+            .and_then(|r| self.match_project(r))
+            .and_then(|(_, p)| p.default_agent.as_deref());
+
+        for candidate in [saved_agent, project_agent, self.default_agent.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(preset) = self.agents.get(candidate).cloned() {
+                return Ok(Some((candidate.to_string(), preset)));
             }
-        })?;
-        Ok((name.to_string(), preset))
+        }
+
+        if self.agents.len() == 1
+            && let Some((name, preset)) = self.agents.iter().next()
+        {
+            return Ok(Some((name.clone(), preset.clone())));
+        }
+
+        Ok(None)
     }
 
     pub fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {
@@ -806,10 +873,10 @@ impl AppConfig {
         cli_agent_cmd: Option<&str>,
         repo: Option<&RepoContext>,
     ) -> Result<(String, AgentPreset)> {
-        let project_agent = repo
-            .and_then(|r| self.match_project(r))
-            .and_then(|(_, p)| p.default_agent.as_deref());
-        self.resolve_agent(cli_agent.or(project_agent), cli_agent_cmd)
+        match self.try_resolve_effective_agent(cli_agent, cli_agent_cmd, None, repo)? {
+            Some(found) => Ok(found),
+            None => Err(self.missing_agent_error(self.default_agent.as_deref())),
+        }
     }
 
     pub fn resolve_effective_mcp_access(

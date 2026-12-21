@@ -1085,7 +1085,7 @@ fn apply_runtime_config(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     cfg: crate::config::AppConfig,
-    prev_default_agent: &str,
+    prev_default_agent: &Option<String>,
     prev_default_sandbox: &Option<String>,
 ) -> bool {
     let prev_slash = app.slash_commands.clone();
@@ -1114,7 +1114,7 @@ fn apply_runtime_config(
     }
 
     let defaults = crate::config::AppConfig::default();
-    cfg.default_agent != prev_default_agent
+    &cfg.default_agent != prev_default_agent
         || &cfg.default_sandbox != prev_default_sandbox
         || cfg.mcp != defaults.mcp
         || cfg.sessions != defaults.sessions
