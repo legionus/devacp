@@ -864,6 +864,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // `session/set_mode`), not display text, and agents commonly
                     // send `name == id`, which would duplicate the name column.
                     tag: "",
+                    status: None,
                     detail: m.description.as_deref().unwrap_or(""),
                 })
                 .collect();
@@ -918,18 +919,33 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let items: Vec<TaggedPickerRow<'_>> = app
                 .available_agents
                 .iter()
-                .map(|a| TaggedPickerRow {
-                    name: &a.name,
-                    active: a.name == app.agent_label,
-                    tag: a.runtime.as_str(),
-                    detail: a.description.as_deref().unwrap_or(&a.command_summary),
+                .map(|a| {
+                    let status_color = match a.status {
+                        crate::agents::probe::AgentAvailability::Available => {
+                            theme.status_ok.color()
+                        }
+                        crate::agents::probe::AgentAvailability::Missing => {
+                            theme.status_warning.color()
+                        }
+                        crate::agents::probe::AgentAvailability::Remote => {
+                            theme.status_pending.color()
+                        }
+                        crate::agents::probe::AgentAvailability::Checking => theme.ui_muted.color(),
+                    };
+                    TaggedPickerRow {
+                        name: &a.name,
+                        active: !app.agent_label.is_empty() && a.name == app.agent_label,
+                        tag: a.runtime.as_str(),
+                        status: Some((a.status.as_str(), status_color)),
+                        detail: a.description.as_deref().unwrap_or(&a.command_summary),
+                    }
                 })
                 .collect();
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (60, 50), area),
-                    title: " Select Agent (/=filter, Enter=switch, Esc=close) ",
+                    popup_rect: picker_popup_rect(app, (76, 60), area),
+                    title: " Select Agent (/=filter, Enter=select, u=upgrade, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
@@ -939,6 +955,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 &items,
                 theme,
             );
+        }
+        ActiveModal::AgentBuild(state) => {
+            render_agent_build_modal(frame, area, state, app.tick, theme);
         }
         ActiveModal::SandboxPicker { filter } => {
             let tags: Vec<String> = app
@@ -958,6 +977,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     name: s.name.as_deref().unwrap_or("(none)"),
                     active: s.name.as_deref() == app.sandbox_name.as_deref(),
                     tag: tag.as_str(),
+                    status: None,
                     detail: s.description.as_deref().unwrap_or(""),
                 })
                 .collect();
@@ -1899,12 +1919,13 @@ struct TaggedPickerRow<'a> {
     name: &'a str,
     active: bool,
     tag: &'a str,
+    status: Option<(&'a str, Color)>,
     detail: &'a str,
 }
 
 /// Render a table-backed picker whose rows carry a right-aligned name, an
-/// optional middle tag column (agent runtime or sandbox driver), and a
-/// left-aligned description column.
+/// optional middle tag column (agent runtime or sandbox driver), an optional
+/// status column (agent availability), and a left-aligned description column.
 fn render_tagged_picker_table(
     frame: &mut Frame,
     spec: PickerSpec<'_>,
@@ -1921,7 +1942,13 @@ fn render_tagged_picker_table(
         .map(|item| item.tag.chars().count())
         .max()
         .unwrap_or(0);
-    let reserved = if tag_col > 0 { tag_col + 14 } else { 12 };
+    let status_col = items
+        .iter()
+        .filter_map(|item| item.status.map(|(s, _)| s.chars().count()))
+        .max()
+        .unwrap_or(0);
+    let reserved = if tag_col > 0 { tag_col + 14 } else { 12 }
+        + if status_col > 0 { status_col + 1 } else { 0 };
     let name_col = items
         .iter()
         .map(|item| item.name.chars().count())
@@ -1958,21 +1985,25 @@ fn render_tagged_picker_table(
             };
             let mark = if item.active { "*" } else { " " };
             // The name cell is right-aligned, so its text never sits flush
-            // against the cell edge; the left-aligned tag/detail cells carry a
-            // leading space that acts as the one-space column separator.
-            let name_cell =
+            // against the cell edge; the left-aligned tag/status/detail cells
+            // carry a leading space that acts as the one-space column separator.
+            let mut cells = vec![
                 Cell::from(Line::from(format!("{mark} {}", item.name)).alignment(Alignment::Right))
-                    .style(name_style);
-            let detail_cell = Cell::from(format!(" {}", item.detail)).style(desc_style);
-            let cells = if tag_col > 0 {
-                vec![
-                    name_cell,
-                    Cell::from(format!(" {}", item.tag)).style(tag_style),
-                    detail_cell,
-                ]
-            } else {
-                vec![name_cell, detail_cell]
-            };
+                    .style(name_style),
+            ];
+            if tag_col > 0 {
+                cells.push(Cell::from(format!(" {}", item.tag)).style(tag_style));
+            }
+            if status_col > 0 {
+                let (label, color) = item.status.unwrap_or(("", theme.ui_muted.color()));
+                let st_style = if is_sel {
+                    fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+                } else {
+                    fg_style(color)
+                };
+                cells.push(Cell::from(format!(" {label}")).style(st_style));
+            }
+            cells.push(Cell::from(format!(" {}", item.detail)).style(desc_style));
             let row = Row::new(cells);
             Some(if is_sel {
                 row.style(fg_style(theme.ui_selected_fg.color()).bg(spec.accent))
@@ -1982,27 +2013,139 @@ fn render_tagged_picker_table(
         })
         .collect();
 
+    let mut widths = vec![Constraint::Length(name_col as u16 + 2)];
     if tag_col > 0 {
-        render_picker_table(
-            frame,
-            spec,
-            rows,
-            &[
-                Constraint::Length(name_col as u16 + 2),
-                Constraint::Length(tag_col as u16 + 1),
-                Constraint::Min(0),
-            ],
-            theme,
-        );
-    } else {
-        render_picker_table(
-            frame,
-            spec,
-            rows,
-            &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
-            theme,
-        );
+        widths.push(Constraint::Length(tag_col as u16 + 1));
     }
+    if status_col > 0 {
+        widths.push(Constraint::Length(status_col as u16 + 1));
+    }
+    widths.push(Constraint::Min(0));
+    render_picker_table(frame, spec, rows, &widths, theme);
+}
+
+fn render_agent_build_modal(
+    frame: &mut Frame,
+    area: Rect,
+    state: &crate::tui::app::AgentBuildModalState,
+    tick: usize,
+    theme: &Theme,
+) {
+    use crate::tui::app::AgentBuildPhase;
+
+    let popup = centered_rect(82, 74, area);
+    let action_label = if state.upgrade { "Upgrade" } else { "Build" };
+    let (title, accent) = match &state.phase {
+        AgentBuildPhase::Confirm => (
+            format!(
+                " {action_label} Agent Container: {} (Enter=start, Esc=cancel) ",
+                state.preset_name
+            ),
+            theme.modal_mode.color(),
+        ),
+        AgentBuildPhase::Building => (
+            format!(
+                " {action_label}ing {}... (Esc/Ctrl+C=cancel, j/k=scroll) ",
+                state.preset_name
+            ),
+            theme.status_running.color(),
+        ),
+        AgentBuildPhase::Failed(_) => (
+            format!(
+                " Build Failed: {} (r=retry, Esc/q=back) ",
+                state.preset_name
+            ),
+            theme.status_error.color(),
+        ),
+    };
+    let inner = render_panel(frame, popup, theme, &title, accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let mut lines: Vec<Line<'_>> = vec![
+        Line::from(vec![
+            Span::styled("Image:         ", fg_style(theme.ui_muted.color())),
+            Span::styled(
+                state.image.clone(),
+                fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("Containerfile: ", fg_style(theme.ui_muted.color())),
+            Span::styled(
+                state.containerfile_source.clone(),
+                fg_style(theme.ui_text.color()),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("Build log:     ", fg_style(theme.ui_muted.color())),
+            Span::styled(
+                state.log_path.display().to_string(),
+                fg_style(theme.ui_muted.color()),
+            ),
+        ]),
+        Line::from(""),
+    ];
+
+    match &state.phase {
+        AgentBuildPhase::Confirm => {
+            lines.push(Line::from(Span::styled(
+                if state.upgrade {
+                    "This will run `podman build --pull=always --no-cache`, save the preset, and launch the agent."
+                } else {
+                    "This will run `podman build`, create agent dirs under $HOME, save the preset, and launch the agent."
+                },
+                fg_style(theme.ui_text.color()),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Press Enter to begin, or Esc to return to Agent Picker.",
+                fg_style(accent).add_modifier(Modifier::BOLD),
+            )));
+        }
+        AgentBuildPhase::Building => {
+            const SPINNER: &[&str] = &["|", "/", "-", "\\"];
+            let spin = SPINNER[tick % SPINNER.len()];
+            lines.push(Line::from(Span::styled(
+                format!("{spin} Running podman build..."),
+                fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(""));
+            for out in &state.output_lines {
+                lines.push(Line::from(Span::styled(
+                    out.clone(),
+                    fg_style(theme.ui_muted.color()),
+                )));
+            }
+        }
+        AgentBuildPhase::Failed(err) => {
+            lines.push(Line::from(Span::styled(
+                format!("Error: {err}"),
+                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(""));
+            for out in &state.output_lines {
+                lines.push(Line::from(Span::styled(
+                    out.clone(),
+                    fg_style(theme.ui_muted.color()),
+                )));
+            }
+        }
+    }
+
+    let total = lines.len();
+    let visible_h = inner.height as usize;
+    let max_scroll = total.saturating_sub(visible_h);
+    let scroll = if matches!(state.phase, AgentBuildPhase::Building) && state.scroll == 0 {
+        max_scroll
+    } else {
+        state.scroll.min(max_scroll)
+    };
+    let widget = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll as u16, 0));
+    frame.render_widget(widget, inner);
 }
 
 /// Render a picker modal backed by a real [`Table`] with the given column

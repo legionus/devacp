@@ -30,9 +30,15 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::keybindings::{BindContext, ChordFeedResult};
 use crate::rc::commands::CommandId;
-use crate::tui::app::{ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField};
+use crate::agents::build_config::AgentBuildConfig;
+use crate::agents::builder::{BuildOptions, build_agent_image};
+use crate::agents::probe::{ProbeSnapshot, probe_podman_images};
+use crate::agents::recipes::AgentRecipe;
+use crate::tui::app::{
+    ActiveModal, AgentBuildPhase, AppState, ChatFocus, ChatItem, MemoryEditorField,
+};
 use crate::tui::index::{AppView, IndexMode};
-use crate::tui::runner::actions::{agent_options_from_presets, sandbox_options_from_presets};
+use crate::tui::runner::actions::{agent_options_from_catalog, sandbox_options_from_presets};
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 
 pub(crate) use actions::build_agent_catalog;
@@ -83,6 +89,8 @@ pub struct TuiUiConfig {
     pub clipboard_command: Option<crate::config::ClipboardCommand>,
     pub interactive_shell: Option<String>,
     pub agents: BTreeMap<String, AgentPreset>,
+    pub container_build: AgentBuildConfig,
+    pub sourced_globs: Vec<(PathBuf, String)>,
     pub sandboxes: BTreeMap<String, SandboxConfig>,
     pub loop_guard: crate::loop_guard::LoopGuardConfig,
 }
@@ -214,8 +222,7 @@ fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
 }
 
 pub async fn run_tui(
-    mut agent_label: String,
-    mut preset: AgentPreset,
+    initial_agent: Option<(String, AgentPreset)>,
     mcp_opts: TuiMcpOptions,
     ui_cfg: TuiUiConfig,
     sess_opts: TuiSessionOptions,
@@ -224,6 +231,10 @@ pub async fn run_tui(
     let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
     let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
     let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::unbounded_channel::<SandboxStartError>();
+    let (mut agent_label, mut preset) = match initial_agent {
+        Some((label, p)) => (label, Some(p)),
+        None => (String::new(), None),
+    };
 
     let resolved_start = match &sess_opts.start {
         TuiStartMode::Index { initial_repo } => ResolvedStartKind::Index {
@@ -287,8 +298,11 @@ pub async fn run_tui(
                 ui_cfg.status_bar.clone(),
             );
             app.view = AppView::Chat;
-            app.items
-                .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+            app.items.push(ChatItem::SystemNotice(if preset.is_some() {
+                "Connecting to ACP agent...".to_string()
+            } else {
+                "Select an ACP agent to start...".to_string()
+            }));
             app
         }
         ResolvedStartKind::Resume {
@@ -317,12 +331,14 @@ pub async fn run_tui(
     initial_app.set_slash_commands(ui_cfg.slash_commands);
     initial_app.show_thoughts = ui_cfg.show_thoughts;
     initial_app.message_format = preset
-        .message_format
+        .as_ref()
+        .and_then(|p| p.message_format)
         .unwrap_or(ui_cfg.default_message_format);
     initial_app.edit_preview_lines = ui_cfg.edit_preview_lines;
     initial_app.search_preview_lines = ui_cfg.search_preview_lines;
     initial_app.set_loop_guard(ui_cfg.loop_guard.clone());
-    initial_app.available_agents = agent_options_from_presets(&ui_cfg.agents);
+    initial_app.available_agents =
+        agent_options_from_catalog(&ui_cfg.agents, &ui_cfg.container_build, None);
     initial_app.available_sandboxes = sandbox_options_from_presets(&ui_cfg.sandboxes);
     initial_app.index.refresh(&store)?;
 
@@ -340,6 +356,8 @@ pub async fn run_tui(
         agent_label,
         preset,
         presets: ui_cfg.agents,
+        container_build: ui_cfg.container_build,
+        sourced_globs: ui_cfg.sourced_globs,
         default_message_format: ui_cfg.default_message_format,
         clipboard_command: ui_cfg.clipboard_command,
         mcp_opts,
@@ -355,6 +373,7 @@ pub async fn run_tui(
     runtime_mgr.sync_cockpit_status(&mut initial_app).await;
     let mut logger: Option<SessionLogger> = None;
 
+    let open_picker_on_start = runtime_mgr.active_preset().is_none();
     match &resolved_start {
         ResolvedStartKind::Index {
             initial_repo: Some(repo),
@@ -400,6 +419,10 @@ pub async fn run_tui(
             }
         }
     }
+    if open_picker_on_start {
+        initial_app.agent_status = "select agent".to_string();
+        initial_app.open_agent_picker();
+    }
 
     let orig_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -443,6 +466,62 @@ pub async fn run_tui(
     res
 }
 
+enum AgentBuildMsg {
+    Line(String),
+    Done(std::result::Result<String, String>),
+}
+
+const MAX_AGENT_BUILD_OUTPUT_LINES: usize = 200;
+
+fn refresh_agent_picker_catalog(app: &mut AppState, runtime_mgr: &RuntimeManager) {
+    let selected_name = match &app.modal {
+        Some(ActiveModal::AgentPicker { filter }) => filter
+            .selected_original()
+            .and_then(|idx| app.available_agents.get(idx))
+            .map(|a| a.name.clone()),
+        _ => None,
+    };
+    app.available_agents = agent_options_from_catalog(
+        &runtime_mgr.presets,
+        &runtime_mgr.container_build,
+        runtime_mgr.probe_snapshot.as_ref(),
+    );
+    if let Some(ActiveModal::AgentPicker { filter }) = &mut app.modal {
+        let count = app.available_agents.len();
+        if !filter.query.is_empty() {
+            let query = filter.query.clone();
+            filter.matches = (0..count)
+                .filter(|&idx| {
+                    app.available_agents.get(idx).is_some_and(|a| {
+                        let hay = format!(
+                            "{} {} {} {}",
+                            a.name,
+                            a.runtime.as_str(),
+                            a.status.as_str(),
+                            a.description.as_deref().unwrap_or("")
+                        )
+                        .to_ascii_lowercase();
+                        hay.contains(&query.to_ascii_lowercase())
+                    })
+                })
+                .collect();
+        } else {
+            filter.matches = (0..count).collect();
+        }
+        if let Some(name) = selected_name
+            && let Some(vis_idx) = filter.matches.iter().position(|&orig| {
+                app.available_agents
+                    .get(orig)
+                    .is_some_and(|a| a.name == name)
+            })
+        {
+            filter.selected = vis_idx;
+        } else if filter.selected >= filter.matches.len() {
+            filter.selected = filter.matches.len().saturating_sub(1);
+        }
+    }
+}
+
 async fn event_loop(
     terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
@@ -460,8 +539,71 @@ async fn event_loop(
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
     let mut sigterm = crate::util::SigtermWatcher::new();
     let (perm_expired_tx, mut perm_expired_rx) = mpsc::unbounded_channel::<()>();
+    let (agent_probe_tx, mut agent_probe_rx) = mpsc::unbounded_channel::<ProbeSnapshot>();
+    let (agent_build_tx, mut agent_build_rx) = mpsc::unbounded_channel::<AgentBuildMsg>();
+    let mut agent_build_cancel_tx: Option<oneshot::Sender<()>> = None;
+    let mut agent_build_recipe: Option<&'static AgentRecipe> = None;
 
     loop {
+        if app.agent_probe_requested {
+            app.agent_probe_requested = false;
+            let tx = agent_probe_tx.clone();
+            tokio::spawn(async move {
+                let snap = probe_podman_images().await;
+                let _ = tx.send(snap);
+            });
+        }
+        if app.cancel_agent_build {
+            app.cancel_agent_build = false;
+            if let Some(cancel) = agent_build_cancel_tx.take() {
+                let _ = cancel.send(());
+            }
+        }
+        if let Some((recipe_id, upgrade)) = app.pending_agent_build_start.take()
+            && let Some(recipe) = AgentRecipe::find(recipe_id)
+        {
+            if let Some(prev_cancel) = agent_build_cancel_tx.take() {
+                let _ = prev_cancel.send(());
+            }
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            agent_build_cancel_tx = Some(cancel_tx);
+            agent_build_recipe = Some(recipe);
+            let build_cfg = runtime_mgr.container_build.clone();
+            let config_dir = runtime_mgr
+                .config_path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(PathBuf::from);
+            let btx = agent_build_tx.clone();
+            let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+            let fwd_tx = agent_build_tx.clone();
+            tokio::spawn(async move {
+                while let Some(line) = line_rx.recv().await {
+                    if fwd_tx.send(AgentBuildMsg::Line(line)).is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let res = build_agent_image(
+                    recipe,
+                    &build_cfg,
+                    BuildOptions {
+                        upgrade,
+                        config_dir,
+                    },
+                    line_tx,
+                    Some(cancel_rx),
+                )
+                .await;
+                let msg = match res {
+                    Ok(outcome) => Ok(outcome.image),
+                    Err(err) => Err(sanitize_single_line(&format!("{err:#}"))),
+                };
+                let _ = btx.send(AgentBuildMsg::Done(msg));
+            });
+        }
+
         terminal.draw(|frame| {
             crate::tui::ui::render(frame, app);
             app.cursor_pos.map(|(x, y)| ratatui::layout::Position::new(x, y))
@@ -484,7 +626,10 @@ async fn event_loop(
                         Some(ActiveModal::AuthDialog {
                             in_progress: Some(_),
                             ..
-                        })
+                        }) | Some(ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
+                            phase: AgentBuildPhase::Building,
+                            ..
+                        }))
                     )
                 {
                     app.tick = app.tick.wrapping_add(1);
@@ -493,6 +638,71 @@ async fn event_loop(
             }
             Some(()) = perm_expired_rx.recv() => {
                 dismiss_expired_permission_modal(app);
+            }
+            maybe_probe = agent_probe_rx.recv() => {
+                if let Some(snap) = maybe_probe {
+                    runtime_mgr.probe_snapshot = Some(snap);
+                    refresh_agent_picker_catalog(app, runtime_mgr);
+                }
+            }
+            maybe_build = agent_build_rx.recv() => {
+                if let Some(msg) = maybe_build {
+                    match msg {
+                        AgentBuildMsg::Line(line) => {
+                            if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
+                                if state.output_lines.len() >= MAX_AGENT_BUILD_OUTPUT_LINES {
+                                    let drop_n = state.output_lines.len() - MAX_AGENT_BUILD_OUTPUT_LINES + 1;
+                                    state.output_lines.drain(..drop_n);
+                                }
+                                state.output_lines.push(line);
+                            }
+                        }
+                        AgentBuildMsg::Done(Ok(image)) => {
+                            agent_build_cancel_tx = None;
+                            let recipe = agent_build_recipe.take();
+                            if let Some(snap) = runtime_mgr.probe_snapshot.as_mut() {
+                                snap.podman_installed = true;
+                                snap.podman_images.insert(image);
+                            }
+                            if let Some(recipe) = recipe {
+                                let preset = recipe.to_preset(
+                                    crate::config::AgentRuntime::Podman,
+                                    &runtime_mgr.container_build,
+                                );
+                                let _ = crate::acp::launcher::ensure_agent_dirs_exist(&preset);
+                                let target_name = keys_modal::ensure_recipe_preset_registered(
+                                    recipe,
+                                    crate::config::AgentRuntime::Podman,
+                                    app,
+                                    runtime_mgr,
+                                );
+                                app.modal = None;
+                                events::switch_agent_preset(
+                                    &target_name,
+                                    app,
+                                    runtime_mgr,
+                                    logger,
+                                    env,
+                                )
+                                .await;
+                            } else {
+                                app.modal = None;
+                            }
+                        }
+                        AgentBuildMsg::Done(Err(err)) => {
+                            agent_build_cancel_tx = None;
+                            agent_build_recipe = None;
+                            if err.contains("cancelled by user") {
+                                app.push_notice("Agent container build cancelled.".to_string());
+                                app.open_agent_picker();
+                            } else if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
+                                state.phase = AgentBuildPhase::Failed(err);
+                            } else {
+                                app.push_notice(format!("Agent container build failed: {err}"));
+                            }
+                        }
+                    }
+                }
             }
             maybe_boot = boot_rx.recv() => {
                 if let Some(msg) = maybe_boot {
@@ -1159,7 +1369,7 @@ fn prepare_resumed_app(
     store: &SessionStore,
     resume: ResumeSpec<'_>,
     agent_label: &mut String,
-    preset: &mut AgentPreset,
+    preset: &mut Option<AgentPreset>,
     mcp_label: String,
     ui_cfg: &TuiUiConfig,
 ) -> Result<(AppState, LoadedSession, Option<RepoContext>)> {
@@ -1176,12 +1386,18 @@ fn prepare_resumed_app(
         ) {
             runtime::SavedAgentResolution::SwitchTo(saved_name, new_preset) => {
                 *agent_label = saved_name;
-                *preset = *new_preset;
+                *preset = Some(*new_preset);
             }
             runtime::SavedAgentResolution::MissingPreset(missing) => {
-                missing_agent_notice = Some(format!(
-                    "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
-                ));
+                if preset.is_some() {
+                    missing_agent_notice = Some(format!(
+                        "Saved session used agent '{missing}', which is not configured; continuing with '{agent_label}'."
+                    ));
+                } else {
+                    missing_agent_notice = Some(format!(
+                        "Saved session used agent '{missing}', which is not configured; select an agent to continue."
+                    ));
+                }
             }
             runtime::SavedAgentResolution::KeepCurrent => {}
         }
@@ -1210,9 +1426,12 @@ fn prepare_resumed_app(
             "Repository directory '{}' does not exist; opened session read-only.",
             loaded.repo_root
         )));
-    } else {
+    } else if preset.is_some() {
         app.items
             .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+    } else {
+        app.items
+            .push(ChatItem::SystemNotice("Select an ACP agent to start...".to_string()));
     }
     Ok((app, loaded, target_repo_ctx))
 }

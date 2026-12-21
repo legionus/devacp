@@ -557,16 +557,18 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     let effective_cli_sandbox = cli_sandbox_override.or(saved_sandbox);
     let resolved_sandbox =
         cfg.resolve_effective_sandbox(effective_cli_sandbox.as_deref(), initial_repo)?;
-    let (agent_label, preset) = cfg.resolve_effective_agent(
-        args.common.agent.as_deref().or(saved_agent.as_deref()),
+    let initial_agent = cfg.try_resolve_effective_agent(
+        args.common.agent.as_deref(),
         args.common.agent_cmd.as_deref(),
+        saved_agent.as_deref(),
         initial_repo,
     )?;
     let mut mcp_opts = args.common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
     mcp_opts.access = cfg.resolve_effective_mcp_access(args.common.mcp_access, initial_repo);
 
     let default_message_format = cfg.resolve_effective_message_format(initial_repo);
-    let agents = tui::runner::build_agent_catalog(cfg.agents, &agent_label, &preset);
+    let active_ref = initial_agent.as_ref().map(|(l, p)| (l.as_str(), p));
+    let agents = tui::runner::build_agent_catalog(cfg.agents, active_ref);
     let project_defaults = ProjectRuntimeDefaults {
         projects: cfg.projects,
         sandboxes: cfg.sandboxes.clone(),
@@ -588,6 +590,8 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         clipboard_command: cfg.clipboard_command,
         interactive_shell: cfg.interactive_shell,
         agents,
+        container_build: cfg.container_build,
+        sourced_globs: cfg.sourced_globs,
         sandboxes: cfg.sandboxes,
         loop_guard: cfg.loop_guard,
     };
@@ -611,10 +615,10 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         initial_mode: args.mode.or(session_defaults.mode),
         initial_model: session_defaults.model,
         cwd_repo,
-        config_path: args.common.config,
+        config_path: args.common.config.or(cfg.loaded_config_path),
     };
 
-    tui::runner::run_tui(agent_label, preset, mcp_opts, ui_cfg, sess_opts).await
+    tui::runner::run_tui(initial_agent, mcp_opts, ui_cfg, sess_opts).await
 }
 
 fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()> {

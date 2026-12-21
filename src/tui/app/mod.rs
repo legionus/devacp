@@ -20,6 +20,7 @@ use crate::acp::types::{
     SessionInitState, SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome,
     UsageCost, find_select_config_option, select_config_option_id,
 };
+use crate::agents::probe::AgentAvailability;
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
 use crate::keybindings::{ChordMatcher, KeyMap};
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
@@ -313,6 +314,7 @@ pub enum ActiveModal {
     AgentPicker {
         filter: PickerFilter,
     },
+    AgentBuild(AgentBuildModalState),
     SandboxPicker {
         filter: PickerFilter,
     },
@@ -445,9 +447,32 @@ impl MemoryEditorState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentBuildPhase {
+    Confirm,
+    Building,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentBuildModalState {
+    pub recipe_id: &'static str,
+    pub preset_name: String,
+    pub image: String,
+    pub containerfile_source: String,
+    pub upgrade: bool,
+    pub phase: AgentBuildPhase,
+    pub log_path: PathBuf,
+    pub output_lines: Vec<String>,
+    pub scroll: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentOption {
     pub name: String,
     pub runtime: AgentRuntime,
+    pub status: AgentAvailability,
+    pub configured: bool,
+    pub recipe_id: Option<&'static str>,
     pub description: Option<String>,
     pub command_summary: String,
 }
@@ -505,6 +530,9 @@ pub struct AppState {
     pub agent_name: String,
     pub agent_version: String,
     pub available_agents: Vec<AgentOption>,
+    pub agent_probe_requested: bool,
+    pub pending_agent_build_start: Option<(&'static str, bool)>,
+    pub cancel_agent_build: bool,
     pub available_sandboxes: Vec<SandboxOption>,
     /// Snapshot of the reference-repository registry for the `/refs` popup.
     pub ref_options: Vec<RefOption>,
@@ -813,6 +841,9 @@ impl AppState {
             agent_name: clean_agent,
             agent_version: String::new(),
             available_agents: Vec::new(),
+            agent_probe_requested: false,
+            pending_agent_build_start: None,
+            cancel_agent_build: false,
             available_sandboxes: Vec::new(),
             ref_options: Vec::new(),
             session_id: String::new(),
@@ -1958,14 +1989,15 @@ impl AppState {
     }
 
     pub fn open_agent_picker(&mut self) {
+        self.agent_probe_requested = true;
         if self.available_agents.is_empty() {
-            self.push_notice("No agent presets configured.".to_string());
+            self.push_notice("No agent presets or recipes available.".to_string());
             return;
         }
         let selected = self
             .available_agents
             .iter()
-            .position(|a| a.name == self.agent_label)
+            .position(|a| !self.agent_label.is_empty() && a.name == self.agent_label)
             .unwrap_or(0);
         let mut filter = PickerFilter::new(self.available_agents.len());
         filter.selected = selected;

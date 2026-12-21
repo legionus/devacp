@@ -54,7 +54,7 @@ fn test_runtime_and_app(
 
     let raw_presets = test_presets();
     let active_preset = raw_presets["opencode"].clone();
-    let catalog = build_agent_catalog(raw_presets, "opencode", &active_preset);
+    let catalog = build_agent_catalog(raw_presets, Some(("opencode", &active_preset)));
 
     let mut app = AppState::new_standalone(
         None,
@@ -79,8 +79,10 @@ fn test_runtime_and_app(
     ));
     let runtime_mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label: "opencode".into(),
-        preset: active_preset,
+        preset: Some(active_preset),
         presets: catalog,
+        container_build: crate::agents::build_config::AgentBuildConfig::default(),
+        sourced_globs: Vec::new(),
         default_message_format: default_format,
         clipboard_command: None,
         mcp_opts: TuiMcpOptions {
@@ -111,7 +113,7 @@ fn test_runtime_and_app(
 fn builds_sorted_catalog_including_adhoc_agent() {
     let mut adhoc = AgentPreset::host("/usr/local/bin/custom-acp", vec!["--stdio".into()]);
     adhoc.message_format = Some(MessageFormat::Raw);
-    let catalog = build_agent_catalog(test_presets(), "custom-acp", &adhoc);
+    let catalog = build_agent_catalog(test_presets(), Some(("custom-acp", &adhoc)));
     let names: Vec<&str> = catalog.keys().map(String::as_str).collect();
     assert_eq!(names, vec!["agy", "custom-acp", "opencode"]);
     assert_eq!(catalog["custom-acp"].command, "/usr/local/bin/custom-acp");
@@ -180,7 +182,7 @@ fn agent_options_from_presets_sorts_by_runtime_then_name() {
 #[test]
 fn resolves_saved_session_agent_cases() {
     let adhoc = test_presets()["opencode"].clone();
-    let catalog = build_agent_catalog(test_presets(), "opencode", &adhoc);
+    let catalog = build_agent_catalog(test_presets(), Some(("opencode", &adhoc)));
 
     assert_eq!(
         resolve_saved_session_agent(None, "opencode", &catalog),
@@ -235,6 +237,46 @@ fn apply_agent_selection_updates_app_runtime_and_message_format() {
     apply_agent_selection("opencode", oc_preset, &mut app, &mut runtime_mgr);
     assert_eq!(app.agent_label, "opencode");
     assert_eq!(app.message_format, MessageFormat::Markdown);
+}
+
+#[tokio::test]
+async fn runtime_manager_stays_idle_without_initial_agent_until_selected() {
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let (boot_tx, _rx) = mpsc::unbounded_channel();
+    let (pipe_tx, _prx) = mpsc::unbounded_channel();
+    let (sandbox_err_tx, _srx) = mpsc::unbounded_channel();
+    runtime_mgr = RuntimeManager::new(RuntimeManagerConfig {
+        agent_label: String::new(),
+        preset: None,
+        presets: std::collections::BTreeMap::new(),
+        container_build: crate::agents::build_config::AgentBuildConfig::default(),
+        sourced_globs: Vec::new(),
+        default_message_format: MessageFormat::Markdown,
+        clipboard_command: None,
+        mcp_opts: runtime_mgr.mcp_opts.clone(),
+        store_ctx: None,
+        refs: Arc::new(RefRepoRegistry::default()),
+        sandbox_cfg: None,
+        project_defaults: ProjectRuntimeDefaults::default(),
+        config_path: None,
+        boot_tx,
+        pipe_tx,
+        sandbox_err_tx,
+    });
+    let repo = RepoContext::discover(Some(_tmp.path())).unwrap();
+    runtime_mgr
+        .ensure_repo_connected(repo.clone(), &mut app, &mut logger, false)
+        .await;
+    assert!(matches!(runtime_mgr.state, super::RuntimeState::Idle));
+    assert_eq!(
+        runtime_mgr.pending_start_repo.as_ref().map(|r| &r.root),
+        Some(&repo.root)
+    );
+    assert_eq!(app.agent_status, "select agent");
+    assert!(runtime_mgr.active_preset().is_none());
+    assert!(!runtime_mgr.has_terminal_login());
+    let _ = store;
 }
 
 #[tokio::test]
@@ -517,8 +559,10 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
     let (sandbox_err_tx2, _err_rx2) = mpsc::unbounded_channel();
     let mut edit_mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label: "opencode".into(),
-        preset: runtime_mgr.presets["opencode"].clone(),
+        preset: Some(runtime_mgr.presets["opencode"].clone()),
         presets: runtime_mgr.presets.clone(),
+        container_build: crate::agents::build_config::AgentBuildConfig::default(),
+        sourced_globs: Vec::new(),
         default_message_format: MessageFormat::Markdown,
         clipboard_command: None,
         mcp_opts: TuiMcpOptions {

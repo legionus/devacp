@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::types::{ConfigOptionValue, PermissionOptionKind};
-use crate::config::MemoryConfig;
+use crate::agents::builder::{build_log_path, resolve_containerfile};
+use crate::agents::persist::{PersistOutcome, PersistTarget, load_or_persist_recipe_preset};
+use crate::agents::probe::{AgentAvailability, find_in_path};
+use crate::agents::recipes::AgentRecipe;
+use crate::config::{AgentRuntime, MemoryConfig};
 use crate::keybindings::BindContext;
 use crate::rc::commands::CommandId;
 use crate::sessions::{
@@ -9,7 +13,8 @@ use crate::sessions::{
     parse_tag_list, unix_now, validate_memory_key,
 };
 use crate::tui::app::{
-    ActiveModal, AppState, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
+    ActiveModal, AgentBuildModalState, AgentBuildPhase, AppState, ChatItem, MemoryEditorField,
+    MemoryEditorState, TextBuffer,
 };
 use crate::tui::index::IndexMode;
 use crate::tui::picker_filter::PickerFilter;
@@ -356,19 +361,29 @@ async fn handle_modal_key_inner(
             }
             let count = app.available_agents.len();
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
-                app.available_agents
-                    .get(idx)
-                    .map(|a| format!("{} {}", a.name, a.runtime.as_str()))
+                app.available_agents.get(idx).map(|a| {
+                    format!(
+                        "{} {} {} {}",
+                        a.name,
+                        a.runtime.as_str(),
+                        a.status.as_str(),
+                        a.description.as_deref().unwrap_or("")
+                    )
+                })
             }) {
                 app.modal = Some(modal);
                 return None;
             }
             let orig_idx = filter.selected_original().unwrap_or(0);
+            let plain_u = key.code == KeyCode::Char('u')
+                && !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
             match key.code {
                 KeyCode::Enter => {
                     if let Some(agent) = app.available_agents.get(orig_idx).cloned() {
-                        crate::tui::runner::events::switch_agent_preset(
-                            &agent.name,
+                        activate_agent_picker_entry(
+                            &agent,
+                            false,
                             app,
                             runtime_mgr,
                             logger,
@@ -377,8 +392,79 @@ async fn handle_modal_key_inner(
                         .await;
                     }
                 }
+                _ if plain_u => {
+                    if let Some(agent) = app.available_agents.get(orig_idx).cloned() {
+                        if agent.runtime == AgentRuntime::Podman && agent.recipe_id.is_some() {
+                            activate_agent_picker_entry(
+                                &agent,
+                                true,
+                                app,
+                                runtime_mgr,
+                                logger,
+                                env,
+                            )
+                            .await;
+                        } else {
+                            app.modal = Some(modal);
+                        }
+                    } else {
+                        app.modal = Some(modal);
+                    }
+                }
                 _ => {
                     app.modal = Some(modal);
+                }
+            }
+        }
+        ActiveModal::AgentBuild(state) => {
+            match &state.phase {
+                AgentBuildPhase::Confirm => {
+                    let plain_q = key.code == KeyCode::Char('q')
+                        && !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT);
+                    if is_cancel || plain_q {
+                        app.open_agent_picker();
+                    } else if key.code == KeyCode::Enter {
+                        state.phase = AgentBuildPhase::Building;
+                        state.output_lines.clear();
+                        state.scroll = 0;
+                        app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
+                        app.modal = Some(modal);
+                    } else {
+                        app.modal = Some(modal);
+                    }
+                }
+                AgentBuildPhase::Building => {
+                    let ctrl_c = key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL);
+                    if is_cancel || ctrl_c {
+                        app.cancel_agent_build = true;
+                        state.output_lines.push("Cancelling podman build...".to_string());
+                        app.modal = Some(modal);
+                    } else {
+                        apply_text_viewer_scroll_key(&mut state.scroll, key);
+                        app.modal = Some(modal);
+                    }
+                }
+                AgentBuildPhase::Failed(_) => {
+                    let plain_q = key.code == KeyCode::Char('q')
+                        && !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT);
+                    let plain_r = key.code == KeyCode::Char('r')
+                        && !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT);
+                    if is_cancel || plain_q {
+                        app.open_agent_picker();
+                    } else if plain_r {
+                        state.phase = AgentBuildPhase::Building;
+                        state.output_lines.clear();
+                        state.scroll = 0;
+                        app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
+                        app.modal = Some(modal);
+                    } else {
+                        apply_text_viewer_scroll_key(&mut state.scroll, key);
+                        app.modal = Some(modal);
+                    }
                 }
             }
         }
@@ -706,12 +792,17 @@ async fn handle_modal_key_inner(
             if *has_terminal_login
                 && (plain_char('t') || (methods.is_empty() && key.code == KeyCode::Enter))
             {
-                let action = TerminalExternalAction::AgentLogin {
-                    agent_label: runtime_mgr.agent_label.clone(),
-                    preset: runtime_mgr.active_preset().clone(),
-                };
+                if let Some(preset) = runtime_mgr.active_preset() {
+                    let action = TerminalExternalAction::AgentLogin {
+                        agent_label: runtime_mgr.agent_label.clone(),
+                        preset: preset.clone(),
+                    };
+                    app.modal = Some(modal);
+                    return Some(action);
+                }
+                *error = Some("No active agent selected.".to_string());
                 app.modal = Some(modal);
-                return Some(action);
+                return None;
             }
 
             if handle_list_nav(key.code, selected, methods.len()) {
@@ -748,10 +839,12 @@ async fn handle_modal_key_inner(
                 && let Some(method) = methods.get(idx)
             {
                 if method.kind.is_terminal() {
-                    if *has_terminal_login {
+                    if *has_terminal_login
+                        && let Some(preset) = runtime_mgr.active_preset()
+                    {
                         let action = TerminalExternalAction::AgentLogin {
                             agent_label: runtime_mgr.agent_label.clone(),
-                            preset: runtime_mgr.active_preset().clone(),
+                            preset: preset.clone(),
                         };
                         app.modal = Some(modal);
                         return Some(action);
@@ -953,4 +1046,187 @@ fn handle_picker_filter_key(
 
     // Otherwise fall back to plain list navigation.
     handle_list_nav(key.code, &mut filter.selected, count)
+}
+
+/// Ensure a recipe-backed preset is persisted (or loaded from an existing
+/// user-owned `agents/<id>-<runtime>.rc` override) and registered in
+/// `runtime_mgr`. Also updates `config_path` / `sourced_globs` if a starter
+/// `devacprc` was just created so subsequent saves in the same session reuse it.
+pub(crate) fn ensure_recipe_preset_registered(
+    recipe: &'static AgentRecipe,
+    runtime: AgentRuntime,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+) -> String {
+    let fallback_name = recipe.preset_name(runtime);
+    if runtime_mgr.presets.contains_key(&fallback_name) {
+        return fallback_name;
+    }
+    match load_or_persist_recipe_preset(
+        recipe,
+        runtime,
+        &runtime_mgr.container_build,
+        PersistTarget {
+            config_path: runtime_mgr.config_path.as_deref(),
+            sourced_globs: &runtime_mgr.sourced_globs,
+        },
+    ) {
+        Ok((preset_name, preset, outcome)) => {
+            if let PersistOutcome::CreatedFile(ref p) = outcome
+                && let Some(cfg_dir) = p.parent().and_then(|d| d.parent())
+            {
+                let starter = cfg_dir.join("devacprc");
+                if runtime_mgr.config_path.is_none() && starter.is_file() {
+                    runtime_mgr.config_path = Some(starter);
+                    runtime_mgr
+                        .sourced_globs
+                        .push((cfg_dir.join("agents"), "*.rc".to_string()));
+                }
+            }
+            let notice = match outcome {
+                PersistOutcome::LoadedExisting(p) => {
+                    format!("Loaded existing preset '{preset_name}' from {}.", p.display())
+                }
+                PersistOutcome::CreatedFile(p) => {
+                    format!("Saved preset '{preset_name}' to {}.", p.display())
+                }
+                PersistOutcome::AppendedToConfig(p) => {
+                    format!("Appended preset '{preset_name}' to {}.", p.display())
+                }
+            };
+            runtime_mgr.presets.insert(preset_name.clone(), preset);
+            app.available_agents = crate::tui::runner::actions::agent_options_from_catalog(
+                &runtime_mgr.presets,
+                &runtime_mgr.container_build,
+                runtime_mgr.probe_snapshot.as_ref(),
+            );
+            app.push_notice(notice);
+            preset_name
+        }
+        Err(err) => {
+            let preset = recipe.to_preset(runtime, &runtime_mgr.container_build);
+            runtime_mgr.presets.insert(fallback_name.clone(), preset);
+            app.available_agents = crate::tui::runner::actions::agent_options_from_catalog(
+                &runtime_mgr.presets,
+                &runtime_mgr.container_build,
+                runtime_mgr.probe_snapshot.as_ref(),
+            );
+            app.push_notice(format!(
+                "Using '{fallback_name}' for this session (could not persist config: {err})."
+            ));
+            fallback_name
+        }
+    }
+}
+
+async fn activate_agent_picker_entry(
+    agent: &crate::tui::app::AgentOption,
+    force_upgrade: bool,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    let podman_installed = runtime_mgr
+        .probe_snapshot
+        .as_ref()
+        .map(|s| s.podman_installed)
+        .unwrap_or_else(|| find_in_path("podman").is_some());
+
+    if agent.runtime == AgentRuntime::Podman
+        && (force_upgrade || agent.status == AgentAvailability::Missing)
+    {
+        if let Some(rid) = agent.recipe_id
+            && let Some(recipe) = AgentRecipe::find(rid)
+        {
+            if !podman_installed {
+                app.modal = Some(ActiveModal::DetailViewer {
+                    title: format!(" Podman Not Found ({}) ", agent.name),
+                    subtitle: "Install podman or run this agent on the host".to_string(),
+                    body: format!(
+                        "`podman` was not found in $PATH, so '{}' cannot be built automatically.\n\n\
+                         Install podman with your system package manager, or install '{}' manually on the host:\n\n  {}",
+                        recipe.image_name(&runtime_mgr.container_build),
+                        recipe.id,
+                        recipe.host_install_hint()
+                    ),
+                    scroll: 0,
+                });
+                return;
+            }
+            let config_dir = runtime_mgr
+                .config_path
+                .as_deref()
+                .and_then(|p| p.parent());
+            let source_label = resolve_containerfile(
+                recipe,
+                &runtime_mgr.container_build,
+                config_dir,
+            )
+            .map(|r| r.source.display_label())
+            .unwrap_or_else(|e| format!("invalid config: {e}"));
+            app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+                recipe_id: recipe.id,
+                preset_name: agent.name.clone(),
+                image: recipe.image_name(&runtime_mgr.container_build),
+                containerfile_source: source_label,
+                upgrade: force_upgrade,
+                phase: AgentBuildPhase::Confirm,
+                log_path: build_log_path(recipe.id),
+                output_lines: Vec::new(),
+                scroll: 0,
+            }));
+            return;
+        }
+        app.modal = Some(ActiveModal::DetailViewer {
+            title: format!(" Missing Container Image ({}) ", agent.name),
+            subtitle: "Custom Podman preset".to_string(),
+            body: format!(
+                "The Podman image for '{}' ({}) is not present locally and has no built-in recipe.",
+                agent.name, agent.command_summary
+            ),
+            scroll: 0,
+        });
+        return;
+    }
+
+    if agent.runtime == AgentRuntime::Host && agent.status == AgentAvailability::Missing {
+        let body = if let Some(rid) = agent.recipe_id
+            && let Some(recipe) = AgentRecipe::find(rid)
+        {
+            format!(
+                "Agent '{}' (`{}`) was not found in $PATH.\n\n\
+                 To install it manually on the host, run:\n\n  {}\n\n\
+                 Alternatively, select '{}-podman' in the Agent Picker to build and run it inside an isolated Podman container automatically.",
+                agent.name,
+                recipe.bin,
+                recipe.host_install_hint(),
+                recipe.id
+            )
+        } else {
+            format!(
+                "Host command '{}' for preset '{}' was not found in $PATH.",
+                agent.command_summary, agent.name
+            )
+        };
+        app.modal = Some(ActiveModal::DetailViewer {
+            title: format!(" Host Installation Required ({}) ", agent.name),
+            subtitle: "Missing executable in $PATH".to_string(),
+            body,
+            scroll: 0,
+        });
+        return;
+    }
+
+    let target_name = if !agent.configured
+        && let Some(rid) = agent.recipe_id
+        && let Some(recipe) = AgentRecipe::find(rid)
+    {
+        ensure_recipe_preset_registered(recipe, agent.runtime, app, runtime_mgr)
+    } else {
+        agent.name.clone()
+    };
+
+    crate::tui::runner::events::switch_agent_preset(&target_name, app, runtime_mgr, logger, env)
+        .await;
 }

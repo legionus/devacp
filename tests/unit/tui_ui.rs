@@ -1283,12 +1283,18 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         AgentOption {
             name: "agy".into(),
             runtime: AgentRuntime::Host,
+            status: crate::agents::probe::AgentAvailability::Missing,
+            configured: true,
+            recipe_id: Some("agy"),
             description: Some("Antigravity CLI over ACP".into()),
             command_summary: "agy acp".into(),
         },
         AgentOption {
             name: "opencode".into(),
             runtime: AgentRuntime::Podman,
+            status: crate::agents::probe::AgentAvailability::Available,
+            configured: true,
+            recipe_id: Some("opencode"),
             description: Some("OpenCode CLI over ACP".into()),
             command_summary: "opencode acp".into(),
         },
@@ -1303,15 +1309,35 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(picker_full.contains("Select Agent"), "got:\n{picker_full}");
-    // Three-column table: name right-aligned, runtime left-aligned, description left-aligned.
+    // Four-column table: name right-aligned, runtime, status, description.
     assert!(
-        picker_full.contains("* opencode podman OpenCode CLI over ACP"),
+        picker_full.contains("* opencode podman available OpenCode CLI over ACP"),
         "got:\n{picker_full}"
     );
     assert!(
-        picker_full.contains("      agy host   Antigravity CLI over ACP"),
+        picker_full.contains("      agy host   missing   Antigravity CLI over ACP"),
         "got:\n{picker_full}"
     );
+
+    app.modal = Some(ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
+        recipe_id: "opencode",
+        preset_name: "opencode-podman".into(),
+        image: "localhost/devacp-agent-opencode:latest".into(),
+        containerfile_source: "generated from recipe".into(),
+        upgrade: false,
+        phase: crate::tui::app::AgentBuildPhase::Confirm,
+        log_path: std::path::PathBuf::from("/tmp/opencode.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let build_full: String = (0..24)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(build_full.contains("Build Agent Container: opencode-podman"), "got:\n{build_full}");
+    assert!(build_full.contains("localhost/devacp-agent-opencode:latest"), "got:\n{build_full}");
+    assert!(build_full.contains("generated from recipe"), "got:\n{build_full}");
 
     app.modal = Some(ActiveModal::Help);
     terminal.draw(|f| render(f, &mut app)).unwrap();

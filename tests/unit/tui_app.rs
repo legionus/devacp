@@ -292,21 +292,28 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
     );
     app.open_agent_picker();
     assert!(app.modal.is_none());
+    assert!(app.agent_probe_requested);
     assert_eq!(
         app.index.status_flash.as_deref(),
-        Some("No agent presets configured.")
+        Some("No agent presets or recipes available.")
     );
 
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
             runtime: AgentRuntime::Host,
+            status: crate::agents::probe::AgentAvailability::Available,
+            configured: true,
+            recipe_id: Some("agy"),
             description: None,
             command_summary: "agy acp".into(),
         },
         AgentOption {
             name: "opencode".into(),
             runtime: AgentRuntime::Host,
+            status: crate::agents::probe::AgentAvailability::Available,
+            configured: true,
+            recipe_id: Some("opencode"),
             description: None,
             command_summary: "opencode acp".into(),
         },

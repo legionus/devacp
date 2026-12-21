@@ -364,7 +364,8 @@ pub(crate) async fn switch_agent_preset(
     if app.view == AppView::Index {
         let active_repo = runtime_mgr
             .current_runtime_repo_root()
-            .and_then(|root| RepoContext::discover(Some(&root)).ok());
+            .and_then(|root| RepoContext::discover(Some(&root)).ok())
+            .or_else(|| runtime_mgr.pending_start_repo.take());
         runtime_mgr
             .close_active_session_and_shutdown(
                 app,
@@ -414,20 +415,36 @@ pub(crate) async fn switch_agent_preset(
         .as_ref()
         .map(|l| l.pending_tags().to_vec())
         .unwrap_or_default();
-    let repo = app.repo.clone();
+    let repo = runtime_mgr
+        .pending_start_repo
+        .take()
+        .unwrap_or_else(|| app.repo.clone());
     let prev_agent = runtime_mgr.agent_label.clone();
 
     crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
-    app.items.push(ChatItem::SystemNotice(format!(
-        "Switching ACP agent from '{prev_agent}' to '{target}' (preserving MCP/env)..."
-    )));
+    if prev_agent.is_empty() {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Starting ACP agent '{target}'..."
+        )));
+        if runtime_mgr.pending_action.is_none() {
+            runtime_mgr.pending_action = Some(PendingChatAction::NewSession {
+                parent_session_id: None,
+                replay_context: None,
+                title: String::new(),
+            });
+        }
+    } else {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Switching ACP agent from '{prev_agent}' to '{target}' (preserving MCP/env)..."
+        )));
+        runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
+            was_persisted,
+            deferred_tags,
+            handoff_from_agent: Some(prev_agent),
+        });
+    }
     app.flushed_item_count = app.items.len();
 
-    runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
-        was_persisted,
-        deferred_tags,
-        handoff_from_agent: Some(prev_agent),
-    });
     runtime_mgr
         .switch_agent_preserving_infra(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
         .await;

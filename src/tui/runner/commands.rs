@@ -1077,6 +1077,7 @@ fn snapshot_runtime_config(app: &AppState, runtime_mgr: &RuntimeManager) -> crat
         status_bar: app.status_bar.clone(),
         loop_guard: app.loop_guard.clone(),
         clipboard_command: runtime_mgr.clipboard_command.clone(),
+        container_build: runtime_mgr.container_build.clone(),
         ..Default::default()
     }
 }
@@ -1109,6 +1110,14 @@ fn apply_runtime_config(
     app.set_loop_guard(cfg.loop_guard.clone());
     runtime_mgr.mcp_opts.loop_guard = cfg.loop_guard;
     runtime_mgr.clipboard_command = cfg.clipboard_command;
+    if runtime_mgr.container_build != cfg.container_build {
+        runtime_mgr.container_build = cfg.container_build;
+        app.available_agents = crate::tui::runner::actions::agent_options_from_catalog(
+            &runtime_mgr.presets,
+            &runtime_mgr.container_build,
+            runtime_mgr.probe_snapshot.as_ref(),
+        );
+    }
     if cfg.slash_commands != prev_slash {
         app.set_slash_commands(cfg.slash_commands);
     }

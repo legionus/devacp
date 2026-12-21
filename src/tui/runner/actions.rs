@@ -7,6 +7,8 @@ use crate::acp::types::{
     SetSessionConfigOptionResult, filter_prompt_blocks_for_capabilities, is_auth_required_error,
     is_method_not_found_error, is_resource_not_found_error,
 };
+use crate::agents::build_config::AgentBuildConfig;
+use crate::agents::probe::{ProbeSnapshot, build_unified_agent_catalog};
 use crate::config::{AgentPreset, AgentRuntime, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
@@ -33,14 +35,35 @@ use std::sync::Arc;
 /// Build the sorted agent catalog including any ad-hoc CLI agent.
 pub fn build_agent_catalog(
     agents: std::collections::HashMap<String, AgentPreset>,
-    active_label: &str,
-    active_preset: &AgentPreset,
+    active: Option<(&str, &AgentPreset)>,
 ) -> BTreeMap<String, AgentPreset> {
     let mut catalog: BTreeMap<String, AgentPreset> = agents.into_iter().collect();
-    catalog.insert(active_label.to_string(), active_preset.clone());
+    if let Some((active_label, active_preset)) = active {
+        catalog.insert(active_label.to_string(), active_preset.clone());
+    }
     catalog
 }
 
+pub(crate) fn agent_options_from_catalog(
+    presets: &BTreeMap<String, AgentPreset>,
+    build_cfg: &AgentBuildConfig,
+    snap: Option<&ProbeSnapshot>,
+) -> Vec<AgentOption> {
+    build_unified_agent_catalog(presets, build_cfg, snap)
+        .into_iter()
+        .map(|entry| AgentOption {
+            name: entry.name,
+            runtime: entry.runtime,
+            status: entry.status,
+            configured: entry.configured,
+            recipe_id: entry.recipe_id,
+            description: entry.description,
+            command_summary: entry.command_summary,
+        })
+        .collect()
+}
+
+#[cfg(test)]
 pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>) -> Vec<AgentOption> {
     let mut out: Vec<AgentOption> = presets
         .iter()
@@ -53,6 +76,9 @@ pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>
             AgentOption {
                 name: name.clone(),
                 runtime: preset.runtime,
+                status: crate::agents::probe::AgentAvailability::Available,
+                configured: true,
+                recipe_id: None,
                 description: preset.description.clone(),
                 command_summary: sanitize_single_line(&cmd),
             }

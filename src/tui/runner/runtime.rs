@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp};
+use crate::agents::build_config::AgentBuildConfig;
+use crate::agents::probe::ProbeSnapshot;
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{InitializeResult, McpServerSpec};
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
@@ -141,8 +143,12 @@ pub(crate) struct RuntimeManager {
     pub(crate) state: RuntimeState,
     generation: u64,
     pub(crate) agent_label: String,
-    preset: AgentPreset,
+    preset: Option<AgentPreset>,
     pub(crate) presets: BTreeMap<String, AgentPreset>,
+    pub(crate) container_build: AgentBuildConfig,
+    pub(crate) sourced_globs: Vec<(PathBuf, String)>,
+    pub(crate) probe_snapshot: Option<ProbeSnapshot>,
+    pub(crate) pending_start_repo: Option<RepoContext>,
     default_message_format: MessageFormat,
     pub(crate) clipboard_command: Option<ClipboardCommand>,
     pub(crate) mcp_opts: TuiMcpOptions,
@@ -161,8 +167,10 @@ pub(crate) struct RuntimeManager {
 /// Configuration required to initialize [`RuntimeManager`].
 pub(crate) struct RuntimeManagerConfig {
     pub(crate) agent_label: String,
-    pub(crate) preset: AgentPreset,
+    pub(crate) preset: Option<AgentPreset>,
     pub(crate) presets: BTreeMap<String, AgentPreset>,
+    pub(crate) container_build: AgentBuildConfig,
+    pub(crate) sourced_globs: Vec<(PathBuf, String)>,
     pub(crate) default_message_format: MessageFormat,
     pub(crate) clipboard_command: Option<ClipboardCommand>,
     pub(crate) mcp_opts: TuiMcpOptions,
@@ -185,6 +193,10 @@ impl RuntimeManager {
             agent_label: cfg.agent_label,
             preset: cfg.preset,
             presets: cfg.presets,
+            container_build: cfg.container_build,
+            sourced_globs: cfg.sourced_globs,
+            probe_snapshot: None,
+            pending_start_repo: None,
             default_message_format: cfg.default_message_format,
             clipboard_command: cfg.clipboard_command,
             mcp_opts: cfg.mcp_opts,
@@ -205,17 +217,19 @@ impl RuntimeManager {
         preset.message_format.unwrap_or(self.default_message_format)
     }
 
-    pub(crate) fn active_preset(&self) -> &AgentPreset {
-        &self.preset
+    pub(crate) fn active_preset(&self) -> Option<&AgentPreset> {
+        self.preset.as_ref()
     }
 
     pub(crate) fn has_terminal_login(&self) -> bool {
-        !self.preset.login_args.is_empty()
+        self.preset
+            .as_ref()
+            .is_some_and(|p| !p.login_args.is_empty())
     }
 
     pub(crate) fn set_active_agent(&mut self, label: String, preset: AgentPreset) {
         self.agent_label = label.clone();
-        self.preset = preset;
+        self.preset = Some(preset);
         if let Some(ctx) = self.store_ctx.as_ref() {
             ctx.set_agent_label(&label);
         }
@@ -584,6 +598,11 @@ impl RuntimeManager {
         logger: &mut Option<SessionLogger>,
         delete_agent_session_on_exit: bool,
     ) {
+        if self.preset.is_none() {
+            self.pending_start_repo = Some(repo);
+            app.agent_status = "select agent".to_string();
+            return;
+        }
         if self.ready_for(&repo.root) || self.connecting_for(&repo.root) {
             return;
         }
@@ -601,6 +620,11 @@ impl RuntimeManager {
         app: &mut AppState,
         preserved: Option<PreservedRepoInfra>,
     ) {
+        let Some(preset) = self.preset.clone() else {
+            self.pending_start_repo = Some(repo);
+            app.agent_status = "select agent".to_string();
+            return;
+        };
         self.generation += 1;
         let generation = self.generation;
         let repo_root = repo.root.clone();
@@ -612,7 +636,6 @@ impl RuntimeManager {
         };
         app.agent_status = "connecting...".to_string();
 
-        let preset = self.preset.clone();
         let mcp_opts = self.mcp_opts.clone();
         let tool_ctx = McpToolContext {
             store: self.store_ctx.clone(),
