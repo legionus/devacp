@@ -4,7 +4,7 @@
 //! `project <name> { ... }` declarations in `devacprc`.
 
 use crate::config::{
-    AgentPreset, AgentRuntime, AppConfig, AuthDirMount, MessageFormat, ProjectConfig,
+    AgentDirMount, AgentPreset, AgentRuntime, AppConfig, MessageFormat, ProjectConfig,
 };
 use crate::mcp::gate::validate_sandbox_allow_commands;
 use crate::rc::lexer::{Token, TokenKind};
@@ -365,22 +365,22 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
         "login_args" | "login-args" => {
             preset.login_args = parse_word_list(args, source_name, line_no, "login-args")?;
         }
-        "auth-dir" | "auth_dir" => {
+        "dir" => {
             if args.is_empty() || args.len() > 2 {
-                return Err(anyhow!("usage: auth-dir <path> [--ro]"));
+                return Err(anyhow!("usage: dir <path> [--ro]"));
             }
-            let raw_path = expect_word(&args[0], source_name, line_no, "auth-dir path")?;
+            let raw_path = expect_word(&args[0], source_name, line_no, "dir path")?;
             let read_only = match args.get(1) {
                 None => false,
                 Some(tok) => {
                     let flag = expect_word(tok, source_name, line_no, "flag")?;
                     if flag != "--ro" {
-                        return Err(anyhow!("unknown flag '{flag}' for auth-dir (expected '--ro')"));
+                        return Err(anyhow!("unknown flag '{flag}' for dir (expected '--ro')"));
                     }
                     true
                 }
             };
-            preset.auth_dirs.push(AuthDirMount {
+            preset.dirs.push(AgentDirMount {
                 path: PathBuf::from(raw_path),
                 read_only,
             });

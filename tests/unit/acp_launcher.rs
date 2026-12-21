@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::config::{AgentRuntime, AuthDirMount};
+use crate::config::{AgentDirMount, AgentRuntime};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -32,12 +32,12 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
         args: vec!["acp".into()],
         login_args: Vec::new(),
         env: HashMap::from([("OPENAI_API_KEY".into(), "sk-test".into())]),
-        auth_dirs: vec![
-            AuthDirMount {
+        dirs: vec![
+            AgentDirMount {
                 path: PathBuf::from(".local/share/opencode"),
                 read_only: false,
             },
-            AuthDirMount {
+            AgentDirMount {
                 path: PathBuf::from(".config/opencode"),
                 read_only: true,
             },
@@ -107,7 +107,7 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         args: vec!["acp".into()],
         login_args: Vec::new(),
         env: HashMap::new(),
-        auth_dirs: Vec::new(),
+        dirs: Vec::new(),
         network: None,
         message_format: None,
     };
@@ -132,7 +132,7 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
         args: vec!["acp".into(), "--flag".into(), "it's ok".into()],
         login_args: Vec::new(),
         env: HashMap::from([("TOKEN".into(), "a b'c".into())]),
-        auth_dirs: Vec::new(),
+        dirs: Vec::new(),
         network: None,
         message_format: None,
     };
@@ -174,12 +174,12 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         args: vec!["acp".into()],
         login_args: vec!["acp".into(), "--login".into()],
         env: HashMap::from([("FOO".into(), "bar".into())]),
-        auth_dirs: vec![
-            AuthDirMount {
+        dirs: vec![
+            AgentDirMount {
                 path: PathBuf::from(".gemini"),
                 read_only: true,
             },
-            AuthDirMount {
+            AgentDirMount {
                 path: PathBuf::from(".config/agy"),
                 read_only: false,
             },
@@ -197,7 +197,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
     assert!(podman_spec.args.windows(2).any(|w| w == ["--network", "host"]));
     assert!(!podman_spec.args.contains(&"--tmpfs".to_string()));
     assert!(podman_spec.args.windows(2).any(|w| w == ["-e", "HOME=/home/alice"]));
-    // All auth_dirs (including read_only: true) are mounted :rw during login.
+    // All dirs (including read_only: true) are mounted :rw during login.
     assert!(
         podman_spec
             .args
@@ -223,7 +223,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         args: vec!["acp".into()],
         login_args: vec!["acp".into(), "--login".into()],
         env: HashMap::new(),
-        auth_dirs: Vec::new(),
+        dirs: Vec::new(),
         network: None,
         message_format: None,
     };
@@ -232,4 +232,38 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
     assert!(ssh_spec.args.contains(&"-t".to_string()));
     assert!(!ssh_spec.args.contains(&"-R".to_string()));
     assert!(ssh_spec.args.last().unwrap().contains("exec 'agy' 'acp' '--login'"));
+}
+
+#[test]
+fn ensure_agent_dirs_creates_missing_dirs_for_host_and_podman_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+
+    let mut host_preset = AgentPreset::host("opencode", vec!["acp".into()]);
+    host_preset.dirs = vec![AgentDirMount {
+        path: PathBuf::from(".local/share/opencode"),
+        read_only: false,
+    }];
+    ensure_agent_dirs_exist_in(&host_preset, Some(home)).unwrap();
+    assert!(home.join(".local/share/opencode").is_dir());
+
+    let mut podman_preset = host_preset.clone();
+    podman_preset.runtime = AgentRuntime::Podman;
+    podman_preset.image = Some("localhost/devacp-agent-opencode:latest".into());
+    podman_preset.dirs = vec![AgentDirMount {
+        path: PathBuf::from(".config/opencode"),
+        read_only: true,
+    }];
+    ensure_agent_dirs_exist_in(&podman_preset, Some(home)).unwrap();
+    assert!(home.join(".config/opencode").is_dir());
+
+    let mut ssh_preset = host_preset;
+    ssh_preset.runtime = AgentRuntime::Ssh;
+    ssh_preset.host = Some("devbox".into());
+    ssh_preset.dirs = vec![AgentDirMount {
+        path: PathBuf::from(".should-not-create"),
+        read_only: false,
+    }];
+    ensure_agent_dirs_exist_in(&ssh_preset, Some(home)).unwrap();
+    assert!(!home.join(".should-not-create").exists());
 }

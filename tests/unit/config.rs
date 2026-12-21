@@ -242,8 +242,8 @@ agent opencode_box {
     args "acp"
     login-args "auth" "login"
     set network = "bridge"
-    auth-dir ".config/opencode"
-    auth-dir ".local/share/opencode" --ro
+    dir ".config/opencode"
+    dir ".local/share/opencode" --ro
     env LOG_LEVEL = "warn"
 }
 agent remote_opencode {
@@ -267,13 +267,13 @@ agent podman_default_entrypoint {
     assert_eq!(preset.network.as_deref(), Some("bridge"));
     assert_eq!(preset.login_args, vec!["auth", "login"]);
     assert_eq!(
-        preset.auth_dirs,
+        preset.dirs,
         vec![
-            AuthDirMount {
+            AgentDirMount {
                 path: PathBuf::from(".config/opencode"),
                 read_only: false,
             },
-            AuthDirMount {
+            AgentDirMount {
                 path: PathBuf::from(".local/share/opencode"),
                 read_only: true,
             },
@@ -285,8 +285,10 @@ agent podman_default_entrypoint {
     for bad in [
         "agent bad { set runtime = \"podman\"\n set command = \"agy\"\n }\n",
         "agent bad { set runtime = \"podman\"\n set image = \"-v/etc:/etc\"\n set command = \"agy\"\n }\n",
-        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n auth-dir \".ssh\"\n }\n",
-        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n auth-dir \"../foo\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n dir \".ssh\"\n }\n",
+        "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n dir \"../foo\"\n }\n",
+        "agent bad { set runtime = \"host\"\n set command = \"agy\"\n dir \".ssh\"\n }\n",
+        "agent bad { set runtime = \"host\"\n set command = \"agy\"\n dir \"../foo\"\n }\n",
         "agent bad { set runtime = \"ssh\"\n set command = \"opencode\"\n }\n",
         "agent bad { set runtime = \"ssh\"\n set host = \"-oProxyCommand=evil\"\n set command = \"opencode\"\n }\n",
         "agent bad { set command = \"agy\"\n login-args \"acp\\n--login\"\n }\n",

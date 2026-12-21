@@ -62,23 +62,32 @@ pub fn build_agent_launch_spec(
     }
 }
 
-/// Ensure all configured `auth_dirs` host paths exist before running interactive
-/// Podman login (so `podman -v ...:rw` does not fail on first login).
-pub fn ensure_podman_auth_dirs_exist(preset: &AgentPreset) -> Result<()> {
-    if preset.runtime != AgentRuntime::Podman || preset.auth_dirs.is_empty() {
+/// Ensure all configured `dirs` host paths exist before launching or logging
+/// into a host or Podman agent (so `podman -v ...` does not fail on first run
+/// and host agents have their directories ready).
+pub fn ensure_agent_dirs_exist(preset: &AgentPreset) -> Result<()> {
+    let home = home_dir_from_env();
+    ensure_agent_dirs_exist_in(preset, home.as_deref())
+}
+
+pub(crate) fn ensure_agent_dirs_exist_in(
+    preset: &AgentPreset,
+    home_dir: Option<&Path>,
+) -> Result<()> {
+    if preset.runtime == AgentRuntime::Ssh || preset.dirs.is_empty() {
         return Ok(());
     }
-    let home = home_dir_from_env().ok_or_else(|| {
-        anyhow!("HOME environment variable is required to mount agent auth_dirs")
+    let home = home_dir.ok_or_else(|| {
+        anyhow!("HOME environment variable is required to prepare agent dirs")
     })?;
-    validate_host_bind_path(&home, "HOME directory")?;
-    for mount in &preset.auth_dirs {
+    validate_host_bind_path(home, "HOME directory")?;
+    for mount in &preset.dirs {
         let host_dir = home.join(&mount.path);
-        validate_host_bind_path(&host_dir, "agent auth_dirs host path")?;
+        validate_host_bind_path(&host_dir, "agent dir host path")?;
         if !host_dir.exists() {
             std::fs::create_dir_all(&host_dir).with_context(|| {
                 format!(
-                    "Failed to create agent auth directory '{}'",
+                    "Failed to create agent directory '{}'",
                     host_dir.display()
                 )
             })?;
@@ -113,7 +122,7 @@ pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result
 /// Execute `preset.login_args` interactively inheriting stdio, returning whether
 /// the login command exited with status `0`.
 pub fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) -> Result<bool> {
-    ensure_podman_auth_dirs_exist(preset)?;
+    ensure_agent_dirs_exist(preset)?;
     let spec = build_agent_login_spec(agent_label, preset)?;
     let status = std::process::Command::new(&spec.program)
         .args(&spec.args)
@@ -124,25 +133,25 @@ pub fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) -> Resu
     Ok(status.success())
 }
 
-fn append_podman_auth_dirs(
+fn append_podman_agent_dirs(
     args: &mut Vec<String>,
     preset: &AgentPreset,
     home_dir: Option<&Path>,
     force_rw: bool,
 ) -> Result<()> {
-    if preset.auth_dirs.is_empty() {
+    if preset.dirs.is_empty() {
         return Ok(());
     }
     let home = home_dir.ok_or_else(|| {
-        anyhow!("HOME environment variable is required to mount agent auth_dirs")
+        anyhow!("HOME environment variable is required to mount agent dirs")
     })?;
     validate_host_bind_path(home, "HOME directory")?;
     args.push("-e".to_string());
     args.push(format!("HOME={}", home.display()));
 
-    for mount in &preset.auth_dirs {
+    for mount in &preset.dirs {
         let host_dir = home.join(&mount.path);
-        validate_host_bind_path(&host_dir, "agent auth_dirs host path")?;
+        validate_host_bind_path(&host_dir, "agent dir host path")?;
         let mode = if !force_rw && mount.read_only { "ro" } else { "rw" };
         args.push("-v".to_string());
         args.push(format!(
@@ -210,7 +219,7 @@ pub(crate) fn build_podman_launch_spec(
         effective_podman_network(preset.network.as_deref()).to_string(),
     ];
 
-    append_podman_auth_dirs(&mut args, preset, home_dir, false)?;
+    append_podman_agent_dirs(&mut args, preset, home_dir, false)?;
     append_podman_env_and_image_args(&mut args, preset, image, &preset.args);
 
     Ok(AgentLaunchSpec {
@@ -244,9 +253,9 @@ pub(crate) fn build_podman_login_spec(
         effective_podman_network(preset.network.as_deref()).to_string(),
     ];
 
-    // Mount all auth_dirs `:rw` during interactive login so credentials persist
+    // Mount all dirs `:rw` during interactive login so credentials persist
     // even if normal ACP runs mount some paths `:ro`.
-    append_podman_auth_dirs(&mut args, preset, home_dir, true)?;
+    append_podman_agent_dirs(&mut args, preset, home_dir, true)?;
     append_podman_env_and_image_args(&mut args, preset, image, &preset.login_args);
 
     Ok(AgentLaunchSpec {

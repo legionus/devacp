@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::client::AcpClient;
-use crate::acp::launcher::{AgentLaunchSpec, build_agent_launch_spec, effective_podman_network};
+use crate::acp::launcher::{
+    AgentLaunchSpec, build_agent_launch_spec, effective_podman_network, ensure_agent_dirs_exist,
+};
 use crate::acp::types::{AcpEvent, InitializeResult, McpHttpHeader, McpServerSpec};
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -143,6 +145,10 @@ pub async fn boot_agent_reusing_mcp(
     mcp: McpAttachOptions<'_>,
     existing_server: Option<EmbeddedHttpMcp>,
 ) -> Result<BootedAgent> {
+    if let Err(err) = ensure_agent_dirs_exist(preset) {
+        shutdown_opt_server(existing_server).await;
+        return Err(err);
+    }
     if mcp.enabled {
         match preset.runtime {
             AgentRuntime::Podman => {

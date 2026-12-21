@@ -2,6 +2,6 @@ agent opencode {
     set description = "OpenCode CLI"
     set command = "opencode"
     args "acp"
-    auth-dir ".local/share/opencode"
-    auth-dir ".config/opencode" --ro
+    dir ".local/share/opencode"
+    dir ".config/opencode" --ro
 }

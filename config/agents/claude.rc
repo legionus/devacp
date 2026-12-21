@@ -1,5 +1,5 @@
 agent claude {
     set description = "Claude Code"
     set command = "claude-acp"
-    auth-dir ".claude"
+    dir ".claude"
 }

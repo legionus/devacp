@@ -3,5 +3,5 @@ agent agy {
     set command = "agy"
     args "acp"
     login-args "acp" "--login"
-    auth-dir ".gemini"
+    dir ".gemini"
 }

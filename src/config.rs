@@ -74,14 +74,14 @@ impl AgentRuntime {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthDirMount {
+pub struct AgentDirMount {
     pub path: PathBuf,
     pub read_only: bool,
 }
 
-impl AuthDirMount {
+impl AgentDirMount {
     fn validate(&self, agent_name: &str) -> Result<()> {
-        let label = format!("auth_dirs entry in agent '{agent_name}'");
+        let label = format!("dir entry in agent '{agent_name}'");
         let raw = self
             .path
             .to_str()
@@ -140,7 +140,7 @@ impl AuthDirMount {
     }
 }
 
-impl Serialize for AuthDirMount {
+impl Serialize for AgentDirMount {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         if !self.read_only {
             serializer.serialize_str(&self.path.to_string_lossy())
@@ -153,19 +153,19 @@ impl Serialize for AuthDirMount {
     }
 }
 
-impl<'de> Deserialize<'de> for AuthDirMount {
+impl<'de> Deserialize<'de> for AgentDirMount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct AuthDirMountVisitor;
+        struct AgentDirMountVisitor;
 
-        impl<'de> Visitor<'de> for AuthDirMountVisitor {
-            type Value = AuthDirMount;
+        impl<'de> Visitor<'de> for AgentDirMountVisitor {
+            type Value = AgentDirMount;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a relative path string or { path, read_only } table")
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
-                Ok(AuthDirMount {
+                Ok(AgentDirMount {
                     path: PathBuf::from(v),
                     read_only: false,
                 })
@@ -194,11 +194,11 @@ impl<'de> Deserialize<'de> for AuthDirMount {
                     }
                 }
                 let path = path.ok_or_else(|| de::Error::missing_field("path"))?;
-                Ok(AuthDirMount { path, read_only })
+                Ok(AgentDirMount { path, read_only })
             }
         }
 
-        deserializer.deserialize_any(AuthDirMountVisitor)
+        deserializer.deserialize_any(AgentDirMountVisitor)
     }
 }
 
@@ -299,7 +299,7 @@ pub struct AgentPreset {
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
-    pub auth_dirs: Vec<AuthDirMount>,
+    pub dirs: Vec<AgentDirMount>,
     #[serde(default)]
     pub network: Option<String>,
     #[serde(default)]
@@ -317,7 +317,7 @@ impl AgentPreset {
             args,
             login_args: Vec::new(),
             env: HashMap::new(),
-            auth_dirs: Vec::new(),
+            dirs: Vec::new(),
             network: None,
             message_format: None,
         }
@@ -347,7 +347,7 @@ impl AgentPreset {
                 if let Some(net) = self.network.as_deref() {
                     validate_safe_token(net, &format!("network of agent '{name}'"))?;
                 }
-                for dir in &self.auth_dirs {
+                for dir in &self.dirs {
                     dir.validate(name)?;
                 }
             }
@@ -355,9 +355,9 @@ impl AgentPreset {
                 if self.command.trim().is_empty() {
                     return Err(anyhow!("Agent '{name}' command cannot be empty"));
                 }
-                if self.image.is_some() || !self.auth_dirs.is_empty() || self.network.is_some() {
+                if self.image.is_some() || !self.dirs.is_empty() || self.network.is_some() {
                     tracing::warn!(
-                        "Agent '{name}' with runtime = \"ssh\" ignores podman fields (image, auth_dirs, network)"
+                        "Agent '{name}' with runtime = \"ssh\" ignores podman fields (image, dirs, network)"
                     );
                 }
                 let host = self.host.as_deref().ok_or_else(|| {
@@ -369,13 +369,12 @@ impl AgentPreset {
                 if self.command.trim().is_empty() {
                     return Err(anyhow!("Agent '{name}' command cannot be empty"));
                 }
-                if self.image.is_some()
-                    || !self.auth_dirs.is_empty()
-                    || self.network.is_some()
-                    || self.host.is_some()
-                {
+                for dir in &self.dirs {
+                    dir.validate(name)?;
+                }
+                if self.image.is_some() || self.network.is_some() || self.host.is_some() {
                     tracing::warn!(
-                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, auth_dirs, network, host)"
+                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, network, host)"
                     );
                 }
             }

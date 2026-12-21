@@ -23,8 +23,8 @@ agent opencode_box {
     set command = "opencode"
     args "acp"
     login-args "auth" "login"
-    auth-dir ".local/share/opencode"
-    auth-dir ".config/opencode" --ro
+    dir ".local/share/opencode"
+    dir ".config/opencode" --ro
     env LOG_LEVEL = "warn"
     set network = "bridge"
     set message_format = "raw"
@@ -74,9 +74,9 @@ project kbd {
     assert_eq!(agent.description.as_deref(), Some("OpenCode Podman"));
     assert_eq!(agent.args, vec!["acp"]);
     assert_eq!(agent.login_args, vec!["auth", "login"]);
-    assert_eq!(agent.auth_dirs.len(), 2);
-    assert!(!agent.auth_dirs[0].read_only);
-    assert!(agent.auth_dirs[1].read_only);
+    assert_eq!(agent.dirs.len(), 2);
+    assert!(!agent.dirs[0].read_only);
+    assert!(agent.dirs[1].read_only);
     assert_eq!(agent.env.get("LOG_LEVEL").map(String::as_str), Some("warn"));
     assert_eq!(agent.message_format, Some(MessageFormat::Raw));
 
@@ -157,6 +157,7 @@ fn rejects_invalid_or_unclosed_blocks() {
         "sandbox bad_local { set driver = \"local\"\n set arch = \"amd64\"\n}\n",
         "sandbox bad_arch { set driver = \"podman\"\n set image = \"alpine\"\n set arch = \"bad arch\"\n}\n",
         "sandbox bad_os { set driver = \"podman\"\n set image = \"alpine\"\n set os = \"-linux\"\n}\n",
+        "agent bad_alias { set command = \"agy\"\n auth-dir \".gemini\"\n}\n",
     ] {
         assert!(eval(bad, None).is_err(), "expected error for:\n{bad}");
     }
