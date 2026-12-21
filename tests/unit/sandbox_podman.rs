@@ -185,3 +185,181 @@ fn platform_arg_inspect_parsing_and_start_args() {
     .unwrap();
     assert!(!override_args.contains(&"--platform".to_string()));
 }
+
+#[ignore = "requires podman and alpine container image"]
+#[tokio::test]
+async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
+    use crate::refs::RefRepoConfig;
+    use crate::sandbox::{ExecRequest, SandboxLiveState, SandboxMountMode, SandboxSession};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let alpine_image = std::env::var("DEVACP_E2E_ALPINE_IMAGE")
+        .unwrap_or_else(|_| "docker.io/library/alpine:3.20".to_string());
+
+    let repo_tmp = tempfile::tempdir().unwrap();
+    let src_dir = repo_tmp.path().join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(src_dir.join("hello.txt"), "hello-work\n").unwrap();
+
+    let ref_tmp = tempfile::tempdir().unwrap();
+    let inc_dir = ref_tmp.path().join("include");
+    std::fs::create_dir_all(&inc_dir).unwrap();
+    std::fs::write(inc_dir.join("ref.h"), "#define REF_OK 1\n").unwrap();
+
+    let repo = Arc::new(RepoContext::discover(Some(repo_tmp.path())).unwrap());
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "kref".to_string(),
+        RefRepoConfig {
+            path: ref_tmp.path().to_path_buf(),
+            description: None,
+            mount_in_sandbox: true,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some(alpine_image.clone()),
+        mount: SandboxMountMode::Rw,
+        network: Some("none".into()),
+        commit_changes: true,
+        auto_pull: true,
+        sandbox_prepare: vec!["printf 'prepared-ok' > /etc/devacp-ci-prepared".to_string()],
+        ..Default::default()
+    };
+
+    let sandbox_name = format!("ci-podman-e2e-{}", uuid::Uuid::new_v4());
+    let mut session = SandboxSession::new(sandbox_name.clone(), Arc::new(cfg.clone()), repo, refs);
+
+    // 1. Prepared layer and mounted work repo.
+    let args1: Vec<String> = [
+        "sh",
+        "-c",
+        "cat /etc/devacp-ci-prepared && echo && cat /work/src/hello.txt",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let out1 = session
+        .exec(ExecRequest {
+            argv: &args1,
+            rel_cwd: None,
+            timeout: Duration::from_secs(120),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert!(!out1.timed_out);
+    assert_eq!(out1.exit_code, Some(0), "stderr: {}", out1.stderr);
+    assert!(out1.stdout.contains("prepared-ok"), "stdout: {}", out1.stdout);
+    assert!(out1.stdout.contains("hello-work"), "stdout: {}", out1.stdout);
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Active);
+    assert_eq!(
+        session.platform_handle().load().os.as_deref(),
+        Some("linux")
+    );
+
+    // 2. Reference repo is mounted read-only.
+    let argv2: Vec<String> = ["cat", "/refs/kref/include/ref.h"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let out2 = session
+        .exec(ExecRequest {
+            argv: &argv2,
+            rel_cwd: None,
+            timeout: Duration::from_secs(30),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert_eq!(out2.exit_code, Some(0), "stderr: {}", out2.stderr);
+    assert!(out2.stdout.contains("REF_OK"), "stdout: {}", out2.stdout);
+
+    let argv2_ro: Vec<String> = ["touch", "/refs/kref/should-fail"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let out2_ro = session
+        .exec(ExecRequest {
+            argv: &argv2_ro,
+            rel_cwd: None,
+            timeout: Duration::from_secs(30),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert_ne!(out2_ro.exit_code, Some(0), "expected /refs/kref to be read-only");
+
+    // 3. Relative cwd resolves inside /work.
+    let argv3 = vec!["pwd".to_string()];
+    let out3 = session
+        .exec(ExecRequest {
+            argv: &argv3,
+            rel_cwd: Some(Path::new("src")),
+            timeout: Duration::from_secs(30),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert_eq!(out3.exit_code, Some(0));
+    assert_eq!(out3.stdout.trim(), "/work/src");
+
+    // 4. Non-zero exit code and stderr propagation.
+    let argv4: Vec<String> = ["sh", "-c", "echo boom >&2; exit 7"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let out4 = session
+        .exec(ExecRequest {
+            argv: &argv4,
+            rel_cwd: None,
+            timeout: Duration::from_secs(30),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert_eq!(out4.exit_code, Some(7));
+    assert!(out4.stderr.contains("boom"), "stderr: {}", out4.stderr);
+
+    // 5. Transparent recovery after container death.
+    let first_cname = session.podman_container_name().unwrap().to_string();
+    stop_container(&first_cname).await;
+    assert!(!container_running(&first_cname).await);
+
+    let argv5: Vec<String> = ["echo", "recovered"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let out5 = session
+        .exec(ExecRequest {
+            argv: &argv5,
+            rel_cwd: None,
+            timeout: Duration::from_secs(60),
+            max_output_bytes: 64 * 1024,
+        })
+        .await
+        .unwrap();
+    assert_eq!(out5.exit_code, Some(0), "stderr: {}", out5.stderr);
+    assert_eq!(out5.stdout.trim(), "recovered");
+    let second_cname = session.podman_container_name().unwrap().to_string();
+    assert_ne!(second_cname, first_cname);
+
+    // 6. Clean teardown.
+    session.shutdown().await;
+    assert!(!container_running(&second_cname).await);
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Idle);
+
+    // Best-effort cleanup of the prepared image and sandbox state directory.
+    if let Ok(base_id) = inspect_image_id(&alpine_image).await {
+        let tag = prepared_image_tag(&base_id, &cfg.effective_shell(), &cfg.sandbox_prepare);
+        let mut rmi = Command::new("podman");
+        rmi.args(["rmi", "-f", "--", &tag]);
+        let _ = run_command_bounded(&mut rmi, Duration::from_secs(30), 16 * 1024).await;
+    }
+    if let Ok(state_dir) = crate::sandbox::inspect::sandbox_state_dir(&sandbox_name) {
+        let _ = std::fs::remove_dir_all(state_dir);
+    }
+}

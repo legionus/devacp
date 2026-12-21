@@ -207,6 +207,11 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
 #[test]
 #[ignore = "requires podman, opencode container image, and network access"]
 fn podman_opencode_http_e2e_check() {
+    let opencode_image = std::env::var("DEVACP_E2E_OPENCODE_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/anomalyco/opencode:latest".to_string());
+    let alpine_image = std::env::var("DEVACP_E2E_ALPINE_IMAGE")
+        .unwrap_or_else(|_| "docker.io/library/alpine:3.20".to_string());
+
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     let ref_repo = tmp.path().join("kref");
@@ -227,14 +232,16 @@ fn podman_opencode_http_e2e_check() {
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
         agents_dir.join("opencode.rc"),
-        r#"
-agent opencode {
+        format!(
+            r#"
+agent opencode {{
     set runtime = "podman"
-    set image = "ghcr.io/anomalyco/opencode:latest"
+    set image = "{opencode_image}"
     set command = "opencode"
     args "acp"
-}
-"#,
+}}
+"#
+        ),
     )
     .unwrap();
 
@@ -242,13 +249,15 @@ agent opencode {
     std::fs::create_dir_all(&sandboxes_dir).unwrap();
     std::fs::write(
         sandboxes_dir.join("build.rc"),
-        r#"
-sandbox build {
+        format!(
+            r#"
+sandbox build {{
     set driver = "podman"
-    set image = "docker.io/library/alpine:3.20"
+    set image = "{alpine_image}"
     set network = "none"
-}
-"#,
+}}
+"#
+        ),
     )
     .unwrap();
 
@@ -269,17 +278,24 @@ sandbox build {
         .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "devacp check failed: {}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        "devacp check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("Embedded MCP    : http"),
-        "expected HTTP MCP output:\n{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+    for expected in [
+        "ACP initialized : OpenCode",
+        "Embedded MCP    : http (http://127.0.0.1:",
+        "Reference repo  : kref ->",
+        "Sandbox         : build (podman, linux/",
+        "Session created :",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "expected {expected:?} in output:\n{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -296,4 +312,200 @@ fn sandbox_list_cli_runs_cleanly() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("No sandbox state directories"));
+}
+
+#[test]
+fn mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_git_repo(&repo, "src/main.rs", "fn main() {}\n");
+
+    let mut child = Command::new(devacp_bin())
+        .args(["mcp-serve", "--repo"])
+        .arg(&repo)
+        .args(["--mcp-access", "edit"])
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "repo_read_context", "arguments": {"path": ".git/config"}}}),
+    ];
+
+    for req in &requests {
+        writeln!(stdin, "{}", serde_json::to_string(req).unwrap()).unwrap();
+    }
+    stdin.flush().unwrap();
+    drop(stdin);
+
+    let mut responses: Vec<Value> = Vec::new();
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap() > 0 {
+        let trimmed = line.trim();
+        assert!(!trimmed.is_empty());
+        let parsed: Value = serde_json::from_str(trimmed)
+            .unwrap_or_else(|e| panic!("non-JSON line on mcp-serve stdout ({trimmed:?}): {e}"));
+        assert_eq!(parsed["jsonrpc"], "2.0");
+        responses.push(parsed);
+        line.clear();
+    }
+
+    let status = child.wait().unwrap();
+    assert!(status.success(), "mcp-serve exited with {status}");
+    assert_eq!(responses.len(), 3);
+
+    let tools: Vec<&str> = responses[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(tools.contains(&"repo_edit"), "missing repo_edit: {tools:?}");
+    assert!(
+        tools.contains(&"repo_apply_patch"),
+        "missing repo_apply_patch: {tools:?}"
+    );
+    assert!(
+        tools.contains(&"repo_git_commit"),
+        "missing repo_git_commit: {tools:?}"
+    );
+    assert_eq!(responses[2]["result"]["isError"], true);
+}
+
+#[cfg(unix)]
+#[test]
+fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let ref_repo = tmp.path().join("kref");
+    init_git_repo(&repo, "src/lib.rs", "pub fn ok() {}\n");
+    init_git_repo(&ref_repo, "include/ver.h", "#define VER 1\n");
+
+    let capture_path = tmp.path().join("session-new.json");
+    let script_path = tmp.path().join("mock-acp.sh");
+    std::fs::write(
+        &script_path,
+        concat!(
+            "#!/bin/sh\n",
+            "IFS= read -r _init || exit 1\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"mock-acp\",\"version\":\"1.0\"},\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":true}}}}'\n",
+            "IFS= read -r sess_req || exit 1\n",
+            "printf '%s\\n' \"$sess_req\" > \"$MOCK_ACP_CAPTURE\"\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"mock-sess-1\"}}'\n",
+            "while IFS= read -r _rest; do :; done\n",
+        ),
+    )
+    .unwrap();
+
+    let cfg_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
+    let ref_arg = format!("kref={}", ref_repo.display());
+    let agent_cmd = format!("/bin/sh '{}'", script_path.display());
+
+    let out = Command::new(devacp_bin())
+        .args(["check", "--config"])
+        .arg(&cfg_path)
+        .args(["--repo"])
+        .arg(&repo)
+        .args([
+            "--ref",
+            &ref_arg,
+            "--sandbox",
+            "host",
+            "--mcp-transport",
+            "http",
+            "--mcp-bind",
+            "127.0.0.1:0",
+            "--agent-cmd",
+            &agent_cmd,
+        ])
+        .env("MOCK_ACP_CAPTURE", &capture_path)
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "devacp check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("ACP initialized : mock-acp 1.0 (protocol v1)"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Embedded MCP    : http (http://127.0.0.1:"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Reference repo  : kref ->"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Sandbox         : host (local,"),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Session created : mock-sess-1"),
+        "stdout:\n{stdout}"
+    );
+
+    let captured_raw = std::fs::read_to_string(&capture_path).unwrap();
+    let captured: Value = serde_json::from_str(captured_raw.trim()).unwrap();
+    let servers = captured["params"]["mcpServers"].as_array().unwrap();
+    let mcp = servers
+        .iter()
+        .find(|s| s["name"] == "devacp-repo")
+        .expect("missing devacp-repo server in session/new");
+    assert_eq!(mcp["type"], "http");
+    assert!(
+        mcp["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    let has_bearer = mcp["headers"].as_array().unwrap().iter().any(|h| {
+        h["name"] == "Authorization"
+            && h["value"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("Bearer "))
+    });
+    assert!(has_bearer, "missing Bearer Authorization header: {mcp}");
+}
+
+#[test]
+fn sessions_cli_lists_empty_store_with_isolated_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("sessions.db");
+    let cfg_path = tmp.path().join("devacprc");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "set sessions_db_path = \"{}\"\n",
+            db_path.to_string_lossy().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(devacp_bin())
+        .args(["sessions", "--all", "--config"])
+        .arg(&cfg_path)
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "devacp sessions failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

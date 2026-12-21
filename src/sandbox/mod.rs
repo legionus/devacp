@@ -1082,6 +1082,14 @@ impl SandboxSession {
         !matches!(self.state, SandboxState::Idle)
     }
 
+    #[cfg(test)]
+    pub(crate) fn podman_container_name(&self) -> Option<&str> {
+        match &self.state {
+            SandboxState::PodmanRunning { container_name, .. } => Some(container_name.as_str()),
+            _ => None,
+        }
+    }
+
     /// Execute a command inside the configured environment, lazily starting it if needed.
     pub async fn exec(&mut self, req: ExecRequest<'_>) -> Result<ExecOutput> {
         if req.argv.is_empty() || req.argv[0].trim().is_empty() {

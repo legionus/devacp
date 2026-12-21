@@ -131,4 +131,4 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 - **Hardcoded `ratatui::style::Color::*` literals in TUI and rendering code outside [`src/theme.rs`](src/theme.rs) are forbidden** (only `Color::Reset` sentinel comparisons are permitted).
 - Every color displayed in the TUI must come from [`Theme`](src/theme.rs) under the appropriate category prefix (`ui_*`, `status_*`, `chat_*`, `tool_*`, `status_bar_*`, `modal_*`, `markdown_*`, `syntax_*`, `diff_*`), with zone backgrounds using `*_bg` inside their owning category.
 - Keep UI chrome/status styles strictly separated from content highlighting (`markdown_*`, `syntax_*`, `diff_*`).
-- Whenever a color key is added or renamed in `Theme`, update [`theme.toml.example`](theme.toml.example) and [`docs/theme.md`](docs/theme.md) in the same change.
+- Whenever a color key is added or renamed in `Theme`, update [`config/theme.rc`](config/theme.rc) and [`docs/theme.md`](docs/theme.md) in the same change.

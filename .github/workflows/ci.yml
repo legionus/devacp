@@ -14,18 +14,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
-  check:
-    name: Rust checks & repository rules
+  rules:
+    name: Repository rules & docs
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
+          fetch-depth: 0
 
       - name: Check repository rules
         shell: bash
@@ -47,49 +48,147 @@ jobs:
             exit 1
           fi
 
-          # 3. Ensure all relative markdown links in README.md and docs/*.md resolve.
+          # 3-7. Orphan unit tests, forbidden lint allows, hardcoded colors,
+          # Theme key sync, and relative markdown links.
           python3 - <<'PY'
           import pathlib, re, sys
 
           root = pathlib.Path('.').resolve()
-          files = [root / 'README.md'] + sorted((root / 'docs').glob('*.md'))
+          errors = []
+
+          # 3. Every tests/unit/*.rs must be linked from src/.
+          src_rs = sorted((root / 'src').rglob('*.rs'))
+          src_text = '\n'.join(p.read_text(encoding='utf-8') for p in src_rs)
+          for p in sorted((root / 'tests/unit').glob('*.rs')):
+              if f'tests/unit/{p.name}' not in src_text:
+                  errors.append(f'Orphan unit test file: tests/unit/{p.name}')
+
+          # 4. Forbidden lint suppressions (AGENTS.md rules 2, 8, 9).
+          allow_re = re.compile(
+              r'#!?\[allow\([^]]*\b(dead_code|clippy::too_many_arguments|unsafe_code)\b'
+          )
+          for p in sorted(list(src_rs) + list((root / 'tests').rglob('*.rs'))):
+              for lineno, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith('//'):
+                      continue
+                  if allow_re.search(line):
+                      errors.append(f'Forbidden allow attribute at {p.relative_to(root)}:{lineno}: {stripped}')
+
+          # 5. No hardcoded Color::* literals in src/ outside src/theme.rs (except Color::Reset).
+          color_re = re.compile(r'\bColor::(?!Reset\b)[A-Za-z_][A-Za-z0-9_]*')
+          for p in src_rs:
+              if p.relative_to(root).as_posix() == 'src/theme.rs':
+                  continue
+              for lineno, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith('//'):
+                      continue
+                  if color_re.search(line):
+                      errors.append(f'Hardcoded Color:: literal at {p.relative_to(root)}:{lineno}: {stripped}')
+
+          # 6. Theme keys must match across src/theme.rs, config/theme.rc, and docs/theme.md.
+          theme_rs = (root / 'src/theme.rs').read_text(encoding='utf-8')
+          set_color_block = theme_rs.split('pub fn set_color', 1)[1]
+          rs_keys = set(re.findall(r'"([a-z0-9_]+)"\s*=>\s*&mut self\.', set_color_block))
+          rc_keys = set(re.findall(r'^color\s+([a-z0-9_]+)\s+', (root / 'config/theme.rc').read_text(encoding='utf-8'), re.M))
+          md_keys = set(re.findall(r'^\|\s*`([a-z0-9_]+)`\s*\|', (root / 'docs/theme.md').read_text(encoding='utf-8'), re.M))
+          if rs_keys != rc_keys:
+              errors.append(f'Theme key mismatch src/theme.rs vs config/theme.rc: only_rs={sorted(rs_keys - rc_keys)}, only_rc={sorted(rc_keys - rs_keys)}')
+          if rs_keys != md_keys:
+              errors.append(f'Theme key mismatch src/theme.rs vs docs/theme.md: only_rs={sorted(rs_keys - md_keys)}, only_md={sorted(md_keys - rs_keys)}')
+
+          # 7. Ensure all relative markdown links in README.md, AGENTS.md, and docs/*.md resolve.
+          md_files = [root / 'README.md', root / 'AGENTS.md'] + sorted((root / 'docs').glob('*.md'))
           link_re = re.compile(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)')
-          missing = []
-          for f in files:
+          for f in md_files:
               text = f.read_text(encoding='utf-8')
               for target in link_re.findall(text):
                   if target.startswith(('http://', 'https://')):
                       continue
                   resolved = (f.parent / target).resolve()
                   if not resolved.exists():
-                      missing.append((str(f.relative_to(root)), target))
-          if missing:
-              print('Broken markdown links:', missing, file=sys.stderr)
+                      errors.append(f'Broken markdown link in {f.relative_to(root)}: {target}')
+
+          if errors:
+              for err in errors:
+                  print(err, file=sys.stderr)
               sys.exit(1)
+          print(f'All repository rule checks passed ({len(rs_keys)} theme keys synced).')
           PY
 
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Check DCO sign-off on PR commits
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          failed=0
+          while IFS= read -r commit; do
+            if ! git log -1 --format='%B' "$commit" | grep -Eq '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "Commit $commit is missing a valid Signed-off-by trailer (DCO 1.1)" >&2
+              failed=1
+            fi
+          done < <(git rev-list --no-merges "${base}..${head}")
+          exit "$failed"
 
-      - name: Unit tests
-        run: cargo test
+  rust:
+    name: Rust (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            features: ""
+            install_sqlite: false
+            build_release: true
+          - name: system-sqlite
+            features: "--no-default-features"
+            install_sqlite: true
+            build_release: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system libsqlite3-dev
+        if: matrix.install_sqlite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked ${{ matrix.features }} -- -D warnings
+
+      - name: Test
+        run: cargo test --locked ${{ matrix.features }}
 
       - name: Release build
-        run: cargo build --release
+        if: matrix.build_release
+        run: cargo build --release --locked
 
-  podman-acp:
-    name: Podman ACP & HTTP MCP check
+  podman-e2e:
+    name: Podman E2E (ACP, HTTP MCP & Sandbox)
     runs-on: ubuntu-latest
-    needs: check
+    needs: [rules, rust]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: Build devacp
-        run: cargo build
+        with:
+          key: default
 
       - name: Ensure Podman is installed
         run: |
@@ -98,21 +197,46 @@ jobs:
             sudo apt-get install -y podman
           fi
           podman --version
+          podman info --format '{{.Store.GraphDriverName}}'
 
-      - name: Pull OpenCode image
+      - name: Pull container images
         run: |
-          podman pull ghcr.io/anomalyco/opencode:2.0.0
-          podman run --rm ghcr.io/anomalyco/opencode:2.0.0 --version
+          podman pull docker.io/library/alpine:3.20
+          podman pull ghcr.io/anomalyco/opencode:latest
+          podman run --rm ghcr.io/anomalyco/opencode:latest --version
 
-      - name: Verify ACP & HTTP MCP in Podman
+      - name: Build contrib OpenCode agent image
+        run: |
+          podman build -f contrib/agents/Containerfile.opencode -t localhost/devacp-opencode:ci contrib/agents
+          podman run --rm localhost/devacp-opencode:ci --version
+
+      - name: Run Podman sandbox E2E test
+        run: |
+          cargo test --locked --bin devacp podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
+
+      - name: Run Podman ACP + HTTP MCP + Sandbox E2E test
+        run: |
+          cargo test --locked --test e2e_cli podman_opencode_http_e2e_check -- --ignored --nocapture
+
+      - name: Verify contrib Containerfile.opencode with stock config/devacprc
         run: |
           set -euo pipefail
-          timeout 60 ./target/debug/devacp check \
-            --config devacp.toml.example \
+          cargo build --locked
+          mkdir -p /tmp/devacp-ci-xdg
+          cat > /tmp/devacp-ci.rc <<EOF
+          source "$PWD/config/devacprc"
+          agent opencode-ci {
+              set runtime = "podman"
+              set image = "localhost/devacp-opencode:ci"
+              args "acp"
+          }
+          EOF
+          timeout 60 env XDG_CONFIG_HOME=/tmp/devacp-ci-xdg ./target/debug/devacp check \
+            --config /tmp/devacp-ci.rc \
             --repo "$PWD" \
+            --agent opencode-ci \
             --mcp-transport http \
             --mcp-bind 127.0.0.1:0 \
-            --agent-cmd "podman run -i --rm --network=host --tmpfs '$PWD:rw,noexec,nosuid,size=16m,mode=1777' ghcr.io/anomalyco/opencode:2.0.0 acp" \
             | tee /tmp/devacp-podman-check.out
 
           grep -q "ACP initialized : OpenCode" /tmp/devacp-podman-check.out
