@@ -518,7 +518,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     let cfg = AppConfig::from_file(&path).unwrap();
-    assert_eq!(cfg.default_agent.as_deref(), Some("opencode"));
+    assert!(cfg.default_agent.is_none());
     assert_eq!(cfg.edit_preview_lines, DEFAULT_EDIT_PREVIEW_LINES);
     assert_eq!(cfg.search_preview_lines, DEFAULT_SEARCH_PREVIEW_LINES);
     assert_eq!(cfg.status_bar, StatusBarConfig::default());

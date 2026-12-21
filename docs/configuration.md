@@ -47,7 +47,7 @@ source "<path_or_glob>"
 - Inside `agent`, `sandbox`, and `project` blocks, scalar options use the same
   `set <option> = <value>`, `set <bool_option>`, and `unset <option>` syntax
   as top-level directives, while list/action entries use command directives
-  (`args`, `login-args`, `auth-dir`, `cache-dir`, `env`, `prepare`,
+  (`args`, `login-args`, `dir`, `cache-dir`, `env`, `prepare`,
   `sandbox-allow`, `ref add`).
 - Relative paths in `source` and `ref add` resolve against the directory of
   the rc file that declared them (`~` is expanded). `source` supports simple
@@ -75,8 +75,8 @@ agent opencode_podman {
     set command = "opencode"
     args "acp"
     login-args "auth" "login"
-    auth-dir ".local/share/opencode"
-    auth-dir ".config/opencode" --ro
+    dir ".local/share/opencode"
+    dir ".config/opencode" --ro
 }
 
 agent opencode_ssh {
@@ -97,24 +97,58 @@ Security guards on agent presets:
   `login-args "acp" "--login"` for `agy` or `login-args "auth" "login"` for
   `opencode`), run `devacp login --agent <name>` or press `t` in the TUI
   authentication modal. For Podman presets, `login_args` runs inside
-  `podman run -it --rm --network <net>` with `auth_dirs` mounted `:rw` (even
+  `podman run -it --rm --network <net>` with `dirs` mounted `:rw` (even
   entries marked `--ro`) and without mounting the repository, so
-  saved OAuth/API tokens persist in `auth_dirs` across container restarts.
+  saved OAuth/API tokens persist in `dirs` across container restarts.
 - Containerized (`podman`) and remote (`ssh`) agents isolate `repo.root` behind
   an empty `--tmpfs` (for Podman) and serve the repository strictly through the
   embedded Streamable HTTP MCP server (`Authorization: Bearer <token>` and
   `Host` validation), without bind-mounting `repo.root` into the agent runtime.
-- `auth_dirs` entries must be relative paths inside `$HOME` without `..`;
+- `dir` entries must be relative paths inside `$HOME` without `..`;
   sensitive directories (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.git`,
-  `.config/containers`) are unconditionally rejected.
-- Podman/ssh fields (`image`, `auth_dirs`, `network`, `host`) may be present in
+  `.config/containers`) are unconditionally rejected. Missing `dir` paths are
+  created automatically on launch and login for both `host` and `podman`
+  runtimes.
+- Podman/ssh fields (`image`, `network`, `host`) may be present in
   any preset regardless of `runtime`; fields not applicable to the selected
   runtime are ignored with a warning rather than rejected, so presets can be
   shared across runtimes without duplication.
+- `default_agent` is optional (unset by default). When no agent preset is
+  configured — or a configured `default_agent` / last-session agent is missing —
+  the TUI opens directly in `Idle` state with the `AgentPicker` (`Ctrl+G` /
+  `/agent`) showing configured presets alongside built-in ACP recipes and an
+  availability column (`available`, `remote`, `checking`, `missing`).
+  - Selecting a `missing` `podman` recipe (or pressing `u` to upgrade) builds
+    a container image from the recipe (with live logs and cancel/retry),
+    persists `agents/<name>-podman.rc` (or appends to `devacprc` if
+    `source "agents/*.rc"` is not present), creates its `dir` entries, and
+    launches the agent automatically.
+  - Selecting a `missing` `host` agent displays the manual installation command
+    without executing remote scripts on the host.
 - Switching agents at runtime via `Ctrl+G` or `/agent` on the same
   repository restarts **only** the agent process/container, preserving any
   running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).
+
+### Containerized Agent Builds (`set container_*`)
+
+Built-in ACP recipes (`opencode`, `agy`, `claude`, `codex`, `gemini`, `goose`,
+`qwen`, `kimi`, `copilot`, `vibe`) render their `Containerfile` from flat
+`set container_*` options (defaulting to an Ubuntu base image and local tags
+`localhost/devacp-agent-<name>:latest`):
+
+- `container_base_image` — Base image passed to `FROM` (default: `docker.io/library/ubuntu:latest`).
+- `container_image_prefix` — Tag prefix for built images (default: `localhost/devacp-agent`).
+- `container_install_cmd` — Package install command template supporting `{packages}`.
+- `container_packages` — Base packages installed in a shared cached layer (default: `ca-certificates curl bash`).
+- `container_packages_npm`, `container_packages_pip`, `container_packages_scr` — Method-specific packages.
+- `container_extra_packages` — Extra packages added to all generated agent images.
+- `container_pip_venv` — Virtualenv path for `pip`-installed agents (default: `/opt/devacp/agent`).
+- `container_run_npm`, `container_run_pip`, `container_run_scr` — Install command templates supporting `{link}`, `{venv}`, and `{env}`.
+- `containerfiles_dir` — Directory containing optional per-agent `Containerfile.<name>` overrides. Relative paths resolve from the directory of the `devacprc` file (matching `source`); defaults to `containers` beside `devacprc`.
+
+Existing `agents/<name>-<runtime>.rc` files are never overwritten by dynamic
+provisioning, allowing custom images or overrides to be edited in place.
 
 ## Build & Test Sandboxes (`sandbox <name> { ... }`)
 
@@ -355,6 +389,9 @@ Subcommands:
 - `devacp new [TUI_ARGS]` — Start a new interactive chat session directly in the repository cockpit.
 - `devacp mcp-serve --repo <PATH> [--ref NAME=PATH...] [--mcp-access readonly|edit] [--config <PATH>] [--log-file <PATH>]` — Run standalone `stdio` JSON-RPC 2.0 MCP (`stdout` reserved strictly for JSON-RPC frames).
 - `devacp check ...` — Non-interactive ACP handshake, MCP attachment, `refs`, and sandbox validation check.
+- `devacp agent list [--config <PATH>]` — List configured presets and built-in ACP recipes with `available`/`remote`/`missing` status.
+- `devacp agent show <NAME> [--config <PATH>]` — Inspect a built-in ACP recipe, its `dir` entries, target image, `Containerfile` source, and manual host install command.
+- `devacp agent build <NAME> [--upgrade] [--no-save] [--print-containerfile] [--config <PATH>]` — Build or upgrade a recipe's Podman container image and persist `agents/<name>-podman.rc` (unless `--no-save`).
 - `devacp ws list [--repo <PATH>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
 - `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — List threaded sessions or export JSONL to `stdout`.
 - `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.

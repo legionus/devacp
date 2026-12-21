@@ -28,7 +28,7 @@
 # ----------------------------------------------------------------------------
 # General / TUI options
 # ----------------------------------------------------------------------------
-set default_agent = "opencode"
+# set default_agent = "opencode"     # optional; Agent Picker opens if unset or missing
 # set default_sandbox = "linux-clang"
 set interactive_shell = "/bin/bash"
 set message_format = "markdown"      # "markdown" or "raw"
@@ -97,6 +97,23 @@ set memory_max_memory_bytes = 16384
 # bind chat "Ctrl+Y" "%copy code" "Copy last code block"
 # command /forget "%permissions reset" "Revoke all session MCP permissions"
 # command /raw "%set message_format = raw" "Switch transcript to raw mode"
+
+# ----------------------------------------------------------------------------
+# Containerized agent image builds (used by `devacp agent build` and Agent Picker)
+# ----------------------------------------------------------------------------
+# set container_base_image = "docker.io/library/ubuntu:latest"
+# set container_image_prefix = "localhost/devacp-agent"
+# set container_install_cmd = "apt-get -y -qqq update && apt-get -y -qqq --no-install-recommends install {packages} && apt-get -y -qqq clean && rm -rf /var/lib/apt/lists/*"
+# set container_packages = "ca-certificates curl bash"
+# set container_packages_npm = "nodejs npm"
+# set container_packages_pip = "python3 python3-venv"
+# set container_packages_scr = "bash curl"
+# set container_extra_packages = ""
+# set container_pip_venv = "/opt/devacp/agent"
+# set container_run_npm = "npm install -g {link} --omit=dev && rm -rf /root/.npm /root/.cache"
+# set container_run_pip = "python3 -m venv {venv} && {venv}/bin/python -m pip install -q --no-cache-dir {link} && {venv}/bin/python -m pip check"
+# set container_run_scr = "curl -fsSL {link} | {env} bash"
+# set containerfiles_dir = "containers"   # relative to this devacprc (like `source`)
 
 # ----------------------------------------------------------------------------
 # Agents, sandboxes, projects & color theme (relative paths resolve from this file)
