@@ -4,11 +4,13 @@
 
 mod chat;
 mod index;
+mod input_box;
 mod modals;
 
 pub(crate) use chat::gutter_line;
 use chat::render_chat;
 use index::render_index;
+use input_box::{InputBoxLayout, InputBoxSpec, measure_input_box, render_command_popup, render_input_box, render_popup_anchor};
 use modals::{render_editor_field_row, render_modal};
 
 pub(super) use crate::config::MessageFormat;
@@ -22,8 +24,8 @@ pub(super) use crate::tool_display::{
     format_generic_json_summary, str_field,
 };
 pub(super) use crate::tui::app::{
-    ActiveModal, AppState, ChatFocus, ChatItem, MemoryEditorField, MemoryEditorState, TextBuffer,
-    compact_json_preview, display_tool_title,
+    ActiveModal, AppState, ChatFocus, ChatItem, InputViewport, MemoryEditorField,
+    MemoryEditorState, TextBuffer, compact_json_preview, display_tool_title,
 };
 pub(super) use crate::tui::index::{AppView, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;

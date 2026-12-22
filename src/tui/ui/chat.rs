@@ -7,20 +7,8 @@ use crate::keybindings::BindContext;
 use crate::rc::commands::CommandId;
 use super::*;
 
-const MAX_INPUT_HEIGHT: usize = 7;
-
 pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let max_input_height = MAX_INPUT_HEIGHT.min(area.height.saturating_sub(5).max(1) as usize);
-    let full_text_width = area.width.saturating_sub(2).max(1) as usize;
-    let initial_layout = wrap_editor_text(&app.input, full_text_width);
-    let has_scrollbar = initial_layout.lines.len() > max_input_height && area.width > 3;
-    let layout = if has_scrollbar {
-        let sb_text_width = area.width.saturating_sub(3).max(1) as usize;
-        wrap_editor_text(&app.input, sb_text_width)
-    } else {
-        initial_layout
-    };
-    let input_height = layout.lines.len().clamp(1, max_input_height) as u16;
+    let layout = measure_input_box(area.width, area.height, &app.input, "");
 
     // Borderless layout: transcript fills the top, then a divider row, then
     // the input zone with its own background, then the status bar. Areas are
@@ -30,14 +18,14 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         .constraints([
             Constraint::Min(3),
             Constraint::Length(1),
-            Constraint::Length(input_height),
+            Constraint::Length(layout.height),
             Constraint::Length(1),
         ])
         .split(area);
 
     render_transcript(frame, chunks[0], app);
     render_divider(frame, chunks[1], app);
-    if let Some(pos) = render_input(frame, chunks[2], app, &layout, has_scrollbar) {
+    if let Some(pos) = render_input(frame, chunks[2], app, &layout) {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
     }
@@ -67,8 +55,10 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     }
 
     // Slash-command and @path autocomplete popups float above the input zone.
-    if app.slash_popup.is_some() && app.modal.is_none() {
-        render_slash_popup(frame, area, chunks[1].y, app);
+    if let Some(state) = &app.slash_popup
+        && app.modal.is_none()
+    {
+        render_command_popup(frame, area, chunks[1].y, &app.theme, state, &app.slash_matcher);
     } else if app.file_popup.is_some() && app.modal.is_none() {
         render_file_popup(frame, area, chunks[1].y, app);
     }
@@ -179,148 +169,6 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         Paragraph::new(Line::from(spans)).style(Style::default().bg(app.theme.ui_divider.color())),
         area,
     );
-}
-
-fn render_popup_anchor(
-    frame: &mut Frame,
-    area: Rect,
-    anchor_y: u16,
-    content_rows: usize,
-    theme: &Theme,
-) -> Option<Rect> {
-    let max_popup_h = anchor_y.saturating_sub(area.y);
-    let popup_height = (content_rows as u16).min(max_popup_h);
-    if popup_height == 0 {
-        return None;
-    }
-    let popup_width = area.width.saturating_sub(4).max(20);
-    let popup_y = anchor_y.saturating_sub(popup_height);
-    let popup = Rect {
-        x: area.x.saturating_add(2),
-        y: popup_y,
-        width: popup_width.min(area.width.saturating_sub(3)),
-        height: popup_height,
-    };
-    frame.render_widget(Clear, popup);
-    let margin = Rect {
-        x: popup.x.saturating_sub(1),
-        y: popup.y,
-        width: 1,
-        height: popup.height,
-    };
-    frame.render_widget(
-        Block::default().style(Style::default().bg(theme.modal_bg.color())),
-        margin,
-    );
-    Some(popup)
-}
-
-/// Render the slash-command autocomplete popup as a floating box anchored
-/// above the chat input (like opencode's command palette).
-fn render_slash_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppState) {
-    let Some(state) = &app.slash_popup else { return };
-    if state.matches.is_empty() {
-        return;
-    }
-
-    // Row content: name + argument in one left-aligned column, description in
-    // a second column that starts right after the longest visible entry, so
-    // descriptions line up vertically (like opencode's command palette).
-    // A command's argument hint, if any, is rendered as `[hint]` after the name.
-    let label_of = |cmd: &crate::tui::slash_complete::SlashCommand| -> String {
-        if cmd.args_hint.is_empty() {
-            cmd.name.clone()
-        } else {
-            format!("{} [{}]", cmd.name, cmd.args_hint)
-        }
-    };
-
-    let content_rows = state.visible_count();
-    let Some(popup) = render_popup_anchor(frame, area, anchor_y, content_rows, &app.theme) else {
-        return;
-    };
-
-    // Scroll the list so the selected row stays visible, pinned to the bottom
-    // edge of the window. `selected - height` would cover rows
-    // `[sel-h, sel-1]`, hiding the selected row itself (the highlight vanished
-    // at the frame edge before scrolling kicked in).
-    let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
-
-    // Build rows for *all* matches: the scroll window above is computed from
-    // `state.selected` over the full list, so truncating here would make
-    // `skip(scroll)` drop every row once the selection passes the cap and
-    // render an empty frame. Only the popup height is capped.
-    let rows: Vec<Row> = state
-        .matches
-        .iter()
-        .enumerate()
-        .map(|(i, &idx)| {
-            let Some(cmd) = app.slash_matcher.command(idx) else {
-                return Row::new(vec![Cell::from(""), Cell::from("")]);
-            };
-            // Cell styles are applied over the row style during rendering, so
-            // the selected row must use the selection foreground for its cells
-            // to stay readable on the accent background.
-            let selected = i == state.selected;
-            let name_style = if selected {
-                fg_style(app.theme.ui_selected_fg.color())
-                    .bg(app.theme.ui_accent.color())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                fg_style(app.theme.ui_text.color()).add_modifier(Modifier::BOLD)
-            };
-            let desc_style = if selected {
-                fg_style(app.theme.ui_selected_fg.color()).bg(app.theme.ui_accent.color())
-            } else {
-                fg_style(app.theme.ui_muted.color())
-            };
-            let desc_text = if cmd.is_agent {
-                if cmd.description.is_empty() {
-                    "[agent]".to_string()
-                } else {
-                    format!("{} [agent]", cmd.description)
-                }
-            } else {
-                cmd.description.clone()
-            };
-            // Every cell text carries a leading space: with `column_spacing(0)`
-            // that space is the single-space separator between columns and also
-            // pads the text away from the cell edge.
-            Row::new(vec![
-                Cell::from(format!(" {}", label_of(cmd))).style(name_style),
-                Cell::from(format!(" {}", desc_text)).style(desc_style),
-            ])
-        })
-        .collect();
-
-    // Column width = longest label among the rows actually rendered (the rest
-    // scroll out of view and must not push descriptions off-screen). Both
-    // columns are left-aligned; the table clips each cell to its own column,
-    // so a long command name no longer eats into the description. The first
-    // column is exactly one wider than the longest label: the cell text
-    // carries a leading space (the one-space column separator), so the padded
-    // label fills the column without extra slack.
-    let visible: Vec<&crate::tui::slash_complete::SlashCommand> = state
-        .matches
-        .iter()
-        .skip(scroll)
-        .take(popup.height as usize)
-        .filter_map(|&idx| app.slash_matcher.command(idx))
-        .collect();
-    let inner_width = popup.width.saturating_sub(2) as usize;
-    let label_col = visible
-        .iter()
-        .map(|cmd| label_of(cmd).chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(12));
-    let table = Table::new(
-        rows.into_iter().skip(scroll).take(popup.height as usize).collect::<Vec<_>>(),
-        [Constraint::Length(label_col as u16 + 1), Constraint::Min(0)],
-    )
-    .column_spacing(0)
-    .style(Style::default().bg(app.theme.modal_bg.color()));
-    frame.render_widget(table, popup);
 }
 
 /// Render the `@path` fuzzy file autocomplete popup above the chat input.
@@ -1617,104 +1465,38 @@ fn render_input(
     frame: &mut Frame,
     area: Rect,
     app: &mut AppState,
-    layout: &WrappedTextLayout,
-    has_scrollbar: bool,
+    layout: &InputBoxLayout,
 ) -> Option<(u16, u16)> {
-    app.input_viewport.x = area.x;
-    app.input_viewport.y = area.y;
-    app.input_viewport.width = area.width;
-    app.input_viewport.height = area.height;
-    app.input_viewport.text_width = layout.width;
-
-    // The whole input zone sits on its own background color across every row,
-    // separating it from the transcript without a border.
-    frame.render_widget(
-        Block::default().style(Style::default().bg(app.theme.chat_input_bg.color())),
-        area,
-    );
-
-    let cols = if has_scrollbar {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(1),
-                Constraint::Length(1),
-            ])
-            .split(area)
-    } else {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(1),
-            ])
-            .split(area)
-    };
-
-    // The prompt gutter keeps its own color in both focus modes; the mode
-    // hint lives on the divider row above instead.
-    let input_gutter_color = app.theme.chat_user_gutter.color();
-    let gutter_lines: Vec<Line<'static>> = (0..area.height)
-        .map(|_| Line::from(Span::styled(" ", Style::default().bg(input_gutter_color))))
-        .collect();
-    frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
-
-    let text_area = cols[2];
-    let (cx, cy) = layout.cursor_pos(app.cursor_chars);
-    let visible_height = text_area.height.max(1) as usize;
-    let max_scroll = layout.lines.len().saturating_sub(visible_height);
-    app.input_viewport.max_scroll = max_scroll;
-    if app.input_viewport.follow_cursor {
-        if cy < app.input_viewport.scroll {
-            app.input_viewport.scroll = cy;
-        } else if cy >= app.input_viewport.scroll + visible_height {
-            app.input_viewport.scroll = cy - visible_height + 1;
-        }
-    }
-    app.input_viewport.scroll = app.input_viewport.scroll.min(max_scroll);
-
-    if app.input.is_empty() && app.read_only {
-        let hint = Paragraph::new("(read-only archive: repository directory missing on disk)")
-            .style(fg_style(app.theme.ui_muted.color()));
-        frame.render_widget(hint, text_area);
+    let status_hint;
+    let placeholder = if app.input.is_empty() && app.read_only {
+        Some((
+            "(read-only archive: repository directory missing on disk)",
+            app.theme.ui_muted.color(),
+        ))
     } else if app.input.is_empty() && app.session_id.is_empty() {
-        let hint = Paragraph::new(format!("(agent: {})", app.agent_status))
-            .style(fg_style(app.theme.ui_muted.color()));
-        frame.render_widget(hint, text_area);
-    } else {
-        let visible_lines: Vec<Line<'_>> = layout
-            .lines
-            .iter()
-            .skip(app.input_viewport.scroll)
-            .take(visible_height)
-            .map(|l| Line::from(Span::raw(render_editor_line_text(&l.text))))
-            .collect();
-        frame.render_widget(Paragraph::new(visible_lines), text_area);
-    }
-
-    if has_scrollbar {
-        let mut sb_state = ScrollbarState::new(max_scroll).position(app.input_viewport.scroll);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .style(Style::default().bg(app.theme.chat_input_bg.color()));
-        frame.render_stateful_widget(scrollbar, area, &mut sb_state);
-    }
-
-    if app.modal.is_none()
-        && app.chat_focus == ChatFocus::Input
-        && text_area.width > 0
-        && text_area.height > 0
-        && cy >= app.input_viewport.scroll
-        && cy < app.input_viewport.scroll + visible_height
-    {
-        let cursor_x = text_area.x + (cx as u16).min(text_area.width.saturating_sub(1));
-        let cursor_y = text_area.y + (cy - app.input_viewport.scroll) as u16;
-        Some((cursor_x, cursor_y))
+        status_hint = format!("(agent: {})", app.agent_status);
+        Some((status_hint.as_str(), app.theme.ui_muted.color()))
     } else {
         None
-    }
+    };
+    let spec = InputBoxSpec {
+        text: &app.input,
+        cursor_chars: app.cursor_chars,
+        prefix: "",
+        gutter_color: app.theme.chat_user_gutter.color(),
+        prefix_color: app.theme.chat_user_gutter.color(),
+        text_color: app.theme.ui_text.color(),
+        placeholder,
+        show_cursor: app.modal.is_none() && app.chat_focus == ChatFocus::Input,
+    };
+    render_input_box(
+        frame,
+        area,
+        &app.theme,
+        &spec,
+        layout,
+        &mut app.input_viewport,
+    )
 }
 
 

@@ -2,6 +2,26 @@
 
 //! Editable UTF-8 text buffer state and cursor manipulation helpers.
 
+use super::InputViewport;
+use crate::tui::text_width::wrap_editor_text;
+
+/// Move `cursor_chars` up or down by one wrapped visual row within `viewport`.
+/// Returns `false` when already on the boundary row so callers can fall back to history.
+pub fn move_wrapped_vertical(
+    text: &str,
+    cursor_chars: &mut usize,
+    viewport: &mut InputViewport,
+    delta: isize,
+) -> bool {
+    let width = viewport.text_width.max(1);
+    let Some(next) = wrap_editor_text(text, width).move_vertical(*cursor_chars, delta) else {
+        return false;
+    };
+    *cursor_chars = next;
+    viewport.follow_cursor = true;
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBuffer {
     pub text: String,

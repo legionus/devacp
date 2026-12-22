@@ -6,7 +6,10 @@ mod text_buffer;
 mod tool_calls;
 
 pub use text_buffer::TextBuffer;
-use text_buffer::{buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte};
+use text_buffer::{
+    buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte,
+    move_wrapped_vertical,
+};
 pub use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{
     ToolCallIncoming, compact_json_preview_bounded, display_tool_title,
@@ -43,7 +46,6 @@ use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
-use crate::tui::text_width::wrap_editor_text;
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
@@ -1506,13 +1508,10 @@ impl AppState {
     /// Move the input cursor up by one wrapped visual row. Returns `false` when
     /// already on the top visual row so callers can fall back to history.
     pub fn move_input_up(&mut self) -> bool {
-        let width = self.input_viewport.text_width.max(1);
-        let Some(next) = wrap_editor_text(&self.input, width).move_vertical(self.cursor_chars, -1)
-        else {
+        if !move_wrapped_vertical(&self.input, &mut self.cursor_chars, &mut self.input_viewport, -1)
+        {
             return false;
-        };
-        self.cursor_chars = next;
-        self.input_viewport.follow_cursor = true;
+        }
         self.refresh_slash_popup();
         true
     }
@@ -1520,13 +1519,10 @@ impl AppState {
     /// Move the input cursor down by one wrapped visual row. Returns `false`
     /// when already on the bottom visual row so callers can fall back to history.
     pub fn move_input_down(&mut self) -> bool {
-        let width = self.input_viewport.text_width.max(1);
-        let Some(next) = wrap_editor_text(&self.input, width).move_vertical(self.cursor_chars, 1)
-        else {
+        if !move_wrapped_vertical(&self.input, &mut self.cursor_chars, &mut self.input_viewport, 1)
+        {
             return false;
-        };
-        self.cursor_chars = next;
-        self.input_viewport.follow_cursor = true;
+        }
         self.refresh_slash_popup();
         true
     }
