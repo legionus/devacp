@@ -20,6 +20,7 @@ color ui_panel_bg "#313244"
 color ui_selected_fg "#1e1e2e"
 color ui_selected_bg "#45475a"
 color ui_selected_gutter "#f9e2af"
+color ui_command_gutter "#f5c2e7"
 
 # Semantic UI statuses (tools, agent idle/busy, sandbox states, warnings, errors)
 color status_ok "#a6e3a1"

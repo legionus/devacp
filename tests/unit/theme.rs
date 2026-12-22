@@ -77,6 +77,9 @@ fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
     theme
         .set_color("chat_thinking_gutter", ThemeColor::parse("240").unwrap())
         .unwrap();
+    theme
+        .set_color("ui_command_gutter", ThemeColor::parse("#abcdef").unwrap())
+        .unwrap();
 
     assert_eq!(
         theme.chat_user_gutter.color(),
@@ -84,6 +87,10 @@ fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
     );
     assert_eq!(theme.chat_agent_gutter.color(), Color::Magenta);
     assert_eq!(theme.chat_thinking_gutter.color(), Color::Indexed(240));
+    assert_eq!(
+        theme.ui_command_gutter.color(),
+        Color::Rgb(0xab, 0xcd, 0xef)
+    );
     assert_eq!(theme.ui_divider.color(), Color::Rgb(0x45, 0x47, 0x5a));
     assert!(
         theme
@@ -102,6 +109,7 @@ fn default_theme_is_catppuccin_muted_with_backgrounds() {
     assert_eq!(theme.status_bar_bg.color(), Color::Rgb(0x18, 0x18, 0x25));
     assert_eq!(theme.ui_selected_bg.color(), Color::Rgb(0x45, 0x47, 0x5a));
     assert_eq!(theme.modal_bg.color(), Color::Rgb(0x31, 0x32, 0x44));
+    assert_eq!(theme.ui_command_gutter.color(), Color::Rgb(0xf5, 0xc2, 0xe7));
 }
 
 #[test]

@@ -192,6 +192,7 @@ pub struct Theme {
     pub ui_selected_fg: ThemeColor,
     pub ui_selected_bg: ThemeColor,
     pub ui_selected_gutter: ThemeColor,
+    pub ui_command_gutter: ThemeColor,
 
     // Semantic UI statuses
     pub status_ok: ThemeColor,
@@ -283,6 +284,7 @@ impl Theme {
             ui_selected_fg: rgb(0x1e, 0x1e, 0x2e),
             ui_selected_bg: rgb(0x45, 0x47, 0x5a),
             ui_selected_gutter: rgb(0xf9, 0xe2, 0xaf),
+            ui_command_gutter: rgb(0xf5, 0xc2, 0xe7),
 
             status_ok: rgb(0xa6, 0xe3, 0xa1),
             status_running: rgb(0xf9, 0xe2, 0xaf),
@@ -360,6 +362,7 @@ impl Theme {
             "ui_selected_fg" => &mut self.ui_selected_fg,
             "ui_selected_bg" => &mut self.ui_selected_bg,
             "ui_selected_gutter" => &mut self.ui_selected_gutter,
+            "ui_command_gutter" => &mut self.ui_command_gutter,
             "status_ok" => &mut self.status_ok,
             "status_running" => &mut self.status_running,
             "status_pending" => &mut self.status_pending,
