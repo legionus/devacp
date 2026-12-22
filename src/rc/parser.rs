@@ -212,10 +212,10 @@ fn eval_statement(
         "command" => eval_command(cfg, args, source_name, line_no),
         "uncommand" => {
             if args.len() != 1 {
-                return Err(anyhow!("{}: usage: uncommand /<name>", loc()));
+                return Err(anyhow!("{}: usage: uncommand <name>", loc()));
             }
-            let name = expect_word(&args[0], source_name, line_no, "slash command name")?;
-            cfg.slash_commands
+            let name = expect_word(&args[0], source_name, line_no, "command name")?;
+            cfg.commands
                 .unregister(&name)
                 .map_err(|e| anyhow!("{}: {e}", loc()))?;
             Ok(())
@@ -506,10 +506,10 @@ fn eval_command(
 ) -> Result<()> {
     if args.len() < 2 || args.len() > 3 {
         return Err(anyhow!(
-            "{source_name}:{line_no}: usage: command /<name> <commands> [description]"
+            "{source_name}:{line_no}: usage: command <name> <commands> [description]"
         ));
     }
-    let name = expect_word(&args[0], source_name, line_no, "slash command name")?;
+    let name = expect_word(&args[0], source_name, line_no, "command name")?;
     let cmd_raw = expect_word(&args[1], source_name, line_no, "command sequence")?;
     let description = if let Some(desc_tok) = args.get(2) {
         let d = expect_word(desc_tok, source_name, line_no, "description")?;
@@ -519,7 +519,7 @@ fn eval_command(
         DEFAULT_DESCRIPTION.to_string()
     };
     let commands = parse_command_seq(&cmd_raw, source_name, line_no)?;
-    cfg.slash_commands
+    cfg.commands
         .register(&name, commands, description)
         .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))
 }

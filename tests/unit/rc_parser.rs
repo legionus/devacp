@@ -18,8 +18,8 @@ set sessions_enabled
 unset show_thoughts
 bind index "X" "%mark-delete; %expunge"
 bind chat "Ctrl+Y" "%copy code" "Copy last code block"
-command /forget "%permissions reset" "Revoke MCP rules"
-command /raw "%message-format raw"
+command forget "%permissions reset" "Revoke MCP rules"
+command raw "%message-format raw"
 source "theme.rc"
 ref add linux trees/linux --mount-in-sandbox --desc "Mainline tree"
 sandbox-allow cargo test
@@ -58,11 +58,11 @@ sandbox-allow cargo test
     assert_eq!(y_binding.commands.0[0].args, vec!["code"]);
 
     assert_eq!(
-        cfg.slash_commands.get_bare("forget").unwrap().description,
+        cfg.commands.get("forget").unwrap().description,
         "Revoke MCP rules"
     );
     assert_eq!(
-        cfg.slash_commands.get_bare("raw").unwrap().description,
+        cfg.commands.get("raw").unwrap().description,
         DEFAULT_DESCRIPTION
     );
 }

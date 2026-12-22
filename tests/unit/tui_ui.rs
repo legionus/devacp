@@ -121,8 +121,23 @@ fn renders_borderless_prompt_with_green_gutter_and_full_bottom_status_line() {
 
 #[test]
 fn renders_slash_popup_above_input_with_selected_row_highlight() {
+    use crate::acp::types::AvailableCommand;
+
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
+    app.available_commands = vec![
+        AvailableCommand {
+            name: "mode".into(),
+            description: "Switch agent mode".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "model".into(),
+            description: "Switch model".into(),
+            input: None,
+        },
+    ];
+    app.rebuild_slash_matcher();
 
     // Open the popup by typing `/mo` (matches /mode and /model entries).
     for ch in "/mo".chars() {
@@ -158,59 +173,101 @@ fn renders_slash_popup_above_input_with_selected_row_highlight() {
 
 #[test]
 fn slash_popup_narrows_from_m_to_mo_with_navigation() {
+    use crate::acp::types::AvailableCommand;
+
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
+    app.available_commands = vec![
+        AvailableCommand {
+            name: "memory".into(),
+            description: "Agent memory".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "metrics".into(),
+            description: "Agent metrics".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "mode".into(),
+            description: "Switch agent mode".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "model".into(),
+            description: "Switch model".into(),
+            input: None,
+        },
+    ];
+    app.rebuild_slash_matcher();
 
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
-    
+
     // Type "/m" and navigate down a few times.
     for ch in "/m".chars() {
         app.insert_char(ch);
     }
     app.slash_popup_next();
     app.slash_popup_next();
-    
+
     // Now type "o" to narrow to "/mo".
     app.insert_char('o');
     assert!(app.slash_popup.is_some());
     let state = app.slash_popup.as_ref().unwrap();
-    eprintln!("After '/mo' with navigation: query={:?}, {} matches, selected={}", 
-        state.query, state.matches.len(), state.selected);
-    
     assert!(!state.matches.is_empty(), "Expected matches for '/mo'");
-    
+
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
     let full: String = (0..20)
         .map(|y| row_text(buf, y))
         .collect::<Vec<_>>()
         .join("\n");
-    
+
     assert!(full.contains("/mode"), "Popup missing /mode:\n{full}");
     assert!(full.contains("/model"), "Popup missing /model:\n{full}");
 }
 
 #[test]
-fn slash_popup_narrows_from_m_to_mo_with_local_commands() {
+fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
+    use crate::acp::types::AvailableCommand;
+
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
+    app.available_commands = vec![
+        AvailableCommand {
+            name: "memory".into(),
+            description: "Agent memory".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "metrics".into(),
+            description: "Agent metrics".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "mode".into(),
+            description: "Switch agent mode".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "model".into(),
+            description: "Switch model".into(),
+            input: None,
+        },
+    ];
+    app.rebuild_slash_matcher();
 
     let backend = TestBackend::new(100, 20);
     let mut terminal = Terminal::new(backend).unwrap();
-    
-    // Type "/m" — should show /memory, /message_format, /mode, /model, etc.
+
     for ch in "/m".chars() {
         app.insert_char(ch);
     }
     assert!(app.slash_popup.is_some());
     let m_matches = app.slash_popup.as_ref().unwrap().matches.len();
-    eprintln!("After '/m': {} matches", m_matches);
-    for &idx in app.slash_popup.as_ref().unwrap().matches.iter().take(10) {
-        eprintln!("  {}", app.slash_matcher.command(idx).unwrap().name);
-    }
     assert!(m_matches >= 4, "Expected at least 4 matches for 'm', got {m_matches}");
-    
+
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
     let full_m: String = (0..20)
@@ -219,27 +276,18 @@ fn slash_popup_narrows_from_m_to_mo_with_local_commands() {
         .join("\n");
     assert!(full_m.contains("/mode"), "Popup for '/m' missing /mode:\n{full_m}");
     assert!(full_m.contains("/model"), "Popup for '/m' missing /model:\n{full_m}");
-    
-    // Type "o" to narrow to "/mo" — should show /mode, /model (prefix tier).
+
     app.insert_char('o');
     assert!(app.slash_popup.is_some());
-    let state = app.slash_popup.as_ref().unwrap();
-    eprintln!("After '/mo': query={:?}, {} matches, selected={}", 
-        state.query, state.matches.len(), state.selected);
-    for &idx in state.matches.iter().take(10) {
-        eprintln!("  {}", app.slash_matcher.command(idx).unwrap().name);
-    }
-    let mo_matches = state.matches.len();
-    assert!(mo_matches > 0, "Expected matches for '/mo', got empty list");
-    
+    assert!(!app.slash_popup.as_ref().unwrap().matches.is_empty());
+
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
     let full_mo: String = (0..20)
         .map(|y| row_text(buf, y))
         .collect::<Vec<_>>()
         .join("\n");
-    
-    // Verify /mode and /model are still visible in the popup.
+
     assert!(full_mo.contains("/mode"), "Popup for '/mo' missing /mode:\n{full_mo}");
     assert!(full_mo.contains("/model"), "Popup for '/mo' missing /model:\n{full_mo}");
 }
@@ -300,12 +348,18 @@ fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
 
 #[test]
 fn slash_popup_single_match_renders_content_inside_border() {
+    use crate::acp::types::AvailableCommand;
+
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
+    app.available_commands = vec![AvailableCommand {
+        name: "review".into(),
+        description: "Review changes".into(),
+        input: None,
+    }];
+    app.rebuild_slash_matcher();
 
-    // `/q` matches exactly one command: the popup must have a non-empty
-    // content area (border adds 2 rows on top of the single content row).
-    for ch in "/q".chars() {
+    for ch in "/r".chars() {
         app.insert_char(ch);
     }
     assert_eq!(app.slash_popup.as_ref().unwrap().matches.len(), 1);
@@ -319,9 +373,8 @@ fn slash_popup_single_match_renders_content_inside_border() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // The command name and description are visible, not just an empty frame.
-    assert!(full.contains("/quit"), "single-row popup missing /quit:\n{full}");
-    assert!(full.contains("Exit devacp"), "popup missing description:\n{full}");
+    assert!(full.contains("/review"), "single-row popup missing /review:\n{full}");
+    assert!(full.contains("Review changes"), "popup missing description:\n{full}");
 }
 
 #[test]
@@ -360,7 +413,7 @@ fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_bottom.contains("/quit"), "got:\n{help_bottom}");
+    assert!(help_bottom.contains(":quit"), "got:\n{help_bottom}");
 }
 
 #[test]
@@ -471,7 +524,7 @@ bind chat "Ctrl+P" "%mode" "Mode"
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_bot.contains("/rollback"), "got:\n{help_bot}");
+    assert!(help_bot.contains(":rollback"), "got:\n{help_bot}");
     assert!(help_bot.contains("[force]"), "got:\n{help_bot}");
 }
 
@@ -481,13 +534,13 @@ fn dynamic_help_shows_custom_bind_command_and_default_description() {
     let cfg = crate::config::AppConfig::from_rc_str(
         r#"
 bind chat "Ctrl+Y" "%copy code"
-command /zap "%clear"
+command zap "%clear"
 "#,
         None,
     )
     .unwrap();
     app.keymap = cfg.keymap;
-    app.set_slash_commands(cfg.slash_commands);
+    app.set_commands(cfg.commands);
     app.view = AppView::Chat;
     app.modal = Some(ActiveModal::Help);
 
@@ -499,7 +552,7 @@ command /zap "%clear"
         .collect::<Vec<_>>()
         .join("\n");
     assert!(help_full.contains("Ctrl+Y"), "got:\n{help_full}");
-    assert!(help_full.contains("/zap"), "got:\n{help_full}");
+    assert!(help_full.contains(":zap"), "got:\n{help_full}");
     assert!(help_full.contains("without description"), "got:\n{help_full}");
 }
 
@@ -1500,7 +1553,7 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         "got:\n{help_top}"
     );
 
-    // Index help is now dynamically generated from KeyMap + SlashCommandTable
+    // Index help is now dynamically generated from KeyMap + CommandTable
     // and is tall enough to scroll in a 24-row viewport.
     app.help_scroll.offset = 15;
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -1951,7 +2004,7 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         !mid.contains("Keybindings (chat):"),
         "top header should scroll away:\n{mid}"
     );
-    assert!(mid.contains("Local Slash Commands:"), "got:\n{mid}");
+    assert!(mid.contains("Commands (:):"), "got:\n{mid}");
 
     // Bottom view (`scroll = usize::MAX`): clamps cleanly and shows the final rows.
     app.help_scroll.offset = usize::MAX;
@@ -1960,7 +2013,7 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(bot.contains("/unset"), "got:\n{bot}");
+    assert!(bot.contains(":unset"), "got:\n{bot}");
 }
 
 #[test]

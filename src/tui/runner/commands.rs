@@ -3,7 +3,7 @@
 //! Unified executor for compiled internal `%`-command sequences in the TUI.
 
 use crate::config::MessageFormat;
-use crate::rc::commands::{CommandCall, CommandId, CommandSeq};
+use crate::rc::commands::{CommandCall, CommandId, CommandSeq, quote_rc_arg};
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{SessionLogger, parse_tag_list};
 use crate::tui::app::{
@@ -72,16 +72,14 @@ async fn execute_command_call(
         CommandId::Cancel => {
             if app.view == AppView::Chat && app.chat_focus == ChatFocus::Transcript {
                 app.exit_transcript_focus();
-            } else if app.view == AppView::Chat && app.is_generating {
-                if let Some(client) = runtime_mgr.ready_client()
-                    && !app.session_id.is_empty()
-                {
-                    let _ = client.cancel(app.session_id.clone());
-                    app.items
-                        .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
-                }
-            } else if app.view == AppView::Chat {
-                switch_to_index(app, store, logger, IndexMode::Sessions);
+            } else if app.view == AppView::Chat
+                && app.is_generating
+                && let Some(client) = runtime_mgr.ready_client()
+                && !app.session_id.is_empty()
+            {
+                let _ = client.cancel(app.session_id.clone());
+                app.items
+                    .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
             }
         }
         CommandId::Help => {
@@ -1049,22 +1047,6 @@ async fn handle_expunge(
     }
 }
 
-fn quote_rc_arg(arg: &str) -> String {
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    for ch in arg.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 fn snapshot_runtime_config(app: &AppState, runtime_mgr: &RuntimeManager) -> crate::config::AppConfig {
     crate::config::AppConfig {
         message_format: app.message_format,
@@ -1072,7 +1054,7 @@ fn snapshot_runtime_config(app: &AppState, runtime_mgr: &RuntimeManager) -> crat
         search_preview_lines: app.search_preview_lines,
         show_thoughts: app.show_thoughts,
         keymap: app.keymap.clone(),
-        slash_commands: app.slash_commands.clone(),
+        commands: app.commands.clone(),
         theme: app.theme.clone(),
         status_bar: app.status_bar.clone(),
         loop_guard: app.loop_guard.clone(),
@@ -1089,7 +1071,7 @@ fn apply_runtime_config(
     prev_default_agent: &Option<String>,
     prev_default_sandbox: &Option<String>,
 ) -> bool {
-    let prev_slash = app.slash_commands.clone();
+    let prev_commands = app.commands.clone();
     let prev_timeout = app.keymap.chord_timeout_ms;
 
     app.message_format = cfg.message_format;
@@ -1118,8 +1100,8 @@ fn apply_runtime_config(
             runtime_mgr.probe_snapshot.as_ref(),
         );
     }
-    if cfg.slash_commands != prev_slash {
-        app.set_slash_commands(cfg.slash_commands);
+    if cfg.commands != prev_commands {
+        app.set_commands(cfg.commands);
     }
 
     let defaults = crate::config::AppConfig::default();

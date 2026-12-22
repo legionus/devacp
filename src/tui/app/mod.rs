@@ -24,7 +24,7 @@ use crate::agents::probe::AgentAvailability;
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
 use crate::keybindings::{ChordMatcher, KeyMap};
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
-use crate::rc::commands::{CommandSeq, SlashCommandTable};
+use crate::rc::commands::CommandTable;
 use crate::repo::RepoContext;
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sandbox::{
@@ -511,12 +511,6 @@ pub struct PendingAttachment {
     pub block: PromptBlock,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlashResolution {
-    RunCommands(CommandSeq),
-    ForwardToAgent(String),
-}
-
 pub struct AppState {
     pub view: AppView,
     pub index: IndexState,
@@ -568,7 +562,7 @@ pub struct AppState {
     pub refs_count: usize,
     pub checkpoint_count: usize,
     pub keymap: KeyMap,
-    pub slash_commands: SlashCommandTable,
+    pub commands: CommandTable,
     pub chord_matcher: ChordMatcher,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
@@ -805,8 +799,8 @@ impl AppState {
         theme: Theme,
         status_bar: StatusBarConfig,
     ) -> Self {
-        let slash_commands = AppConfig::default().slash_commands;
-        let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&slash_commands, &[]));
+        let commands = AppConfig::default().commands;
+        let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&[]));
         let initial_filter = initial_repo.as_ref().map(|r| r.root.clone());
         let agent_status = if initial_repo.is_some() {
             "connecting...".to_string()
@@ -879,7 +873,7 @@ impl AppState {
                 keymap.chord_timeout_ms,
             )),
             keymap,
-            slash_commands,
+            commands,
             theme,
             status_bar,
             is_generating: false,
@@ -1276,15 +1270,13 @@ impl AppState {
         self.tool_call_hashes.clear();
     }
 
-    pub fn set_slash_commands(&mut self, table: SlashCommandTable) {
-        self.slash_commands = table;
-        self.rebuild_slash_matcher();
+    pub fn set_commands(&mut self, table: CommandTable) {
+        self.commands = table;
     }
 
-    /// Rebuild the slash-command matcher after registered or agent-advertised
-    /// commands change.
+    /// Rebuild the slash-command matcher after agent-advertised commands change.
     pub fn rebuild_slash_matcher(&mut self) {
-        let cmds = slash_complete::all_commands(&self.slash_commands, &self.available_commands);
+        let cmds = slash_complete::all_commands(&self.available_commands);
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
         if self.slash_popup.is_some() {
@@ -1900,48 +1892,6 @@ impl AppState {
                 _ => None,
             })
             .collect()
-    }
-
-    /// Resolve chat input against registered `/slash` commands.
-    /// `//...` unescapes to `/...` and forwards directly to the agent.
-    /// Known `/name [args]` appends trailing args directly to the last
-    /// compiled command call without re-splitting on `;`.
-    pub fn resolve_slash_or_prompt(&self, raw: &str) -> SlashResolution {
-        let trimmed = raw.trim();
-        if let Some(after_double) = trimmed.strip_prefix("//")
-            && after_double
-                .chars()
-                .next()
-                .is_some_and(|c| !c.is_whitespace() && c != '/')
-        {
-            return SlashResolution::ForwardToAgent(format!("/{after_double}"));
-        }
-        if !trimmed.starts_with('/') {
-            return SlashResolution::ForwardToAgent(raw.to_string());
-        }
-
-        let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let cmd = parts.next().unwrap_or("");
-        let rest = parts.next().unwrap_or("").trim();
-        let bare = &cmd[1..];
-
-        let Some(entry) = self.slash_commands.get_bare(bare) else {
-            return SlashResolution::ForwardToAgent(raw.to_string());
-        };
-
-        let mut seq = entry.commands.clone();
-        if !rest.is_empty()
-            && let Some(last) = seq.0.last_mut()
-        {
-            if last.id.takes_raw_rest_arg() {
-                last.args.push(rest.to_string());
-            } else if let Ok(words) = crate::rc::lexer::split_words(rest) {
-                last.args.extend(words);
-            } else {
-                last.args.extend(rest.split_whitespace().map(str::to_string));
-            }
-        }
-        SlashResolution::RunCommands(seq)
     }
 
     pub fn open_mode_picker(&mut self) {

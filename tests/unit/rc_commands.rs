@@ -26,18 +26,144 @@ fn parses_single_and_chained_command_sequences() {
 }
 
 #[test]
-fn slash_command_table_registers_overrides_and_unregisters() {
-    let mut table = SlashCommandTable::default();
+fn command_table_registers_bare_names_and_rejects_prefixes() {
+    let mut table = CommandTable::default();
     let seq = parse_command_seq("%permissions reset", "devacprc", 1).unwrap();
     table
-        .register("/forget", seq.clone(), "Revoke rules".into())
+        .register("forget", seq.clone(), "Revoke rules".into())
         .unwrap();
-    assert!(table.contains_bare("forget"));
-    assert!(table.contains_bare("FORGET"));
-    assert_eq!(table.get_bare("forget").unwrap().commands, seq);
-    assert!(table.unregister("/forget").unwrap());
-    assert!(!table.contains_bare("forget"));
+    assert!(table.contains("forget"));
+    assert!(table.contains("FORGET"));
+    assert_eq!(table.get("forget").unwrap().commands, seq);
+    assert!(table.unregister("forget").unwrap());
+    assert!(!table.contains("forget"));
 
-    assert!(table.register("noslash", seq.clone(), "bad".into()).is_err());
-    assert!(table.register("//double", seq, "bad".into()).is_err());
+    assert!(table.register("/slash", seq.clone(), "bad".into()).is_err());
+    assert!(table.register(":colon", seq.clone(), "bad".into()).is_err());
+    assert!(table.register("%pct", seq.clone(), "bad".into()).is_err());
+    assert!(table.register("has space", seq.clone(), "bad".into()).is_err());
+    assert!(table.unregister("/forget").is_err());
+}
+
+#[test]
+fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers() {
+    let mut table = CommandTable::default();
+    table
+        .register(
+            "agent",
+            parse_command_seq("%agent", "t", 1).unwrap(),
+            "Open agent picker".into(),
+        )
+        .unwrap();
+    table
+        .register(
+            "sandbox",
+            parse_command_seq("%sandbox", "t", 1).unwrap(),
+            "Open sandbox picker".into(),
+        )
+        .unwrap();
+    table
+        .register(
+            "title",
+            parse_command_seq("%title", "t", 1).unwrap(),
+            "Set title".into(),
+        )
+        .unwrap();
+    table
+        .register(
+            "forget",
+            parse_command_seq("%permissions reset", "t", 1).unwrap(),
+            "Revoke rules".into(),
+        )
+        .unwrap();
+    table
+        .register(
+            "copy",
+            parse_command_seq("%copy", "t", 1).unwrap(),
+            "Copy".into(),
+        )
+        .unwrap();
+
+    assert_eq!(parse_command_line("   ", &table).unwrap(), CommandLineAction::Empty);
+
+    // Percent command chain
+    match parse_command_line("%mark-delete; %expunge", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.0.len(), 2);
+            assert_eq!(seq.0[0].id, CommandId::MarkDelete);
+            assert_eq!(seq.0[1].id, CommandId::Expunge);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
+
+    // Direct devacprc directives
+    assert_eq!(
+        parse_command_line("set message_format raw", &table).unwrap(),
+        CommandLineAction::EvalRc(r#"set "message_format" = "raw""#.to_string())
+    );
+    assert_eq!(
+        parse_command_line("set message_format = raw", &table).unwrap(),
+        CommandLineAction::EvalRc("set message_format = raw".to_string())
+    );
+    assert_eq!(
+        parse_command_line("set show_thoughts", &table).unwrap(),
+        CommandLineAction::EvalRc("set show_thoughts".to_string())
+    );
+    assert_eq!(
+        parse_command_line("color ui_accent cyan", &table).unwrap(),
+        CommandLineAction::EvalRc("color ui_accent cyan".to_string())
+    );
+    assert_eq!(
+        parse_command_line("agent remove old", &table).unwrap(),
+        CommandLineAction::EvalRc("agent remove old".to_string())
+    );
+
+    // Bare :agent and :sandbox open pickers instead of routing to EvalRc
+    match parse_command_line("agent", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => assert_eq!(seq.single_id(), Some(CommandId::Agent)),
+        other => panic!("expected Agent picker, got {other:?}"),
+    }
+    match parse_command_line("sandbox", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.single_id(), Some(CommandId::Sandbox))
+        }
+        other => panic!("expected Sandbox picker, got {other:?}"),
+    }
+
+    // Alias with raw rest arg (keeps semicolon)
+    match parse_command_line("title Fix a; b", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.0[0].id, CommandId::Title);
+            assert_eq!(seq.0[0].args, vec!["Fix a; b"]);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
+
+    // Alias with word args
+    match parse_command_line("copy code", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.0[0].id, CommandId::Copy);
+            assert_eq!(seq.0[0].args, vec!["code"]);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
+
+    // Alias with preset args
+    match parse_command_line("forget", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.0[0].id, CommandId::Permissions);
+            assert_eq!(seq.0[0].args, vec!["reset"]);
+        }
+        other => panic!("expected RunCommands, got {other:?}"),
+    }
+
+    // Bare internal CommandId without explicit table alias
+    match parse_command_line("toggle-index-mode", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.single_id(), Some(CommandId::ToggleIndexMode))
+        }
+        other => panic!("expected ToggleIndexMode, got {other:?}"),
+    }
+
+    assert!(parse_command_line("no-such-cmd", &table).is_err());
 }

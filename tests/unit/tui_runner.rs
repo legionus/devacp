@@ -1411,15 +1411,8 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
         vec!["architect"]
     );
     // Modes are picked through the picker modal, so per-mode entries are not
-    // listed in the slash autocomplete; only the bare /mode command remains.
-    let mode_cmds: Vec<String> = app
-        .slash_matcher
-        .match_indices("mode")
-        .into_iter()
-        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
-        .collect();
-    assert!(mode_cmds.contains(&"/mode".to_string()));
-    assert!(!mode_cmds.iter().any(|n| n.starts_with("/mode ")));
+    // listed in the agent slash autocomplete.
+    assert_eq!(app.slash_matcher.len(), 0);
 
     client.shutdown().await;
 
@@ -2109,7 +2102,7 @@ fn runtime_rc_commands_mutate_live_tui_state() {
         "%set message_format = raw",
         "%toggle show_thoughts",
         r#"%bind chat "Ctrl+Y" "%copy code" "Copy code""#,
-        r#"%command /zap "%clear" "Quick clear""#,
+        r#"%command zap "%clear" "Quick clear""#,
         r##"%color ui_divider "#112233""##,
         &format!(r#"%source "{}""#, theme_file.display()),
     ] {
@@ -2125,7 +2118,7 @@ fn runtime_rc_commands_mutate_live_tui_state() {
             .iter()
             .any(|b| b.chord.to_string() == "Ctrl+Y")
     );
-    assert!(app.slash_commands.contains_bare("zap"));
+    assert!(app.commands.contains("zap"));
     assert_eq!(
         app.theme.ui_divider.color(),
         ratatui::style::Color::Rgb(0x11, 0x22, 0x33)
@@ -2134,4 +2127,62 @@ fn runtime_rc_commands_mutate_live_tui_state() {
         app.theme.ui_accent.color(),
         ratatui::style::Color::Rgb(0x22, 0x44, 0x66)
     );
+}
+
+#[tokio::test]
+async fn esc_stays_in_chat_when_idle_and_returns_from_index() {
+    use super::{RunnerEnv, handle_key_event};
+    use crate::tui::index::IndexMode;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        initial_model: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    app.view = AppView::Chat;
+    app.items.push(ChatItem::assistant("hello".into()));
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.view, AppView::Chat);
+
+    app.view = AppView::Index;
+    app.index.mode = IndexMode::Sessions;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.view, AppView::Chat);
+
+    app.view = AppView::Index;
+    app.index.mode = IndexMode::Memories;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.view, AppView::Chat);
 }

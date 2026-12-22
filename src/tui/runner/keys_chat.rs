@@ -8,15 +8,12 @@ use crate::rc::commands::CommandId;
 use crate::sessions::{
     SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt,
 };
-use crate::tui::app::{
-    AppState, ChatItem, PermissionsCommand, SlashResolution, TextBuffer,
-};
+use crate::tui::app::{AppState, ChatItem, PermissionsCommand, TextBuffer};
 use crate::tui::index::IndexMode;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
     build_prompt_blocks_for_submit, rebuild_acp_session_for_context,
 };
-use crate::tui::runner::commands::execute_command_seq;
 use crate::tui::runner::events::flush_unlogged_items;
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
 use crate::tui::runner::terminal::TerminalExternalAction;
@@ -192,8 +189,7 @@ pub(crate) fn apply_permissions_command(
     }
 }
 
-/// Submit the current chat input buffer, dispatching registered slash commands
-/// or forwarding the prompt to the active ACP agent.
+/// Submit the current chat input buffer directly to the active ACP agent.
 pub(crate) async fn submit_chat_input(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -204,15 +200,8 @@ pub(crate) async fn submit_chat_input(
     if raw.trim().is_empty() {
         return None;
     }
-    match app.resolve_slash_or_prompt(&raw) {
-        SlashResolution::RunCommands(seq) => {
-            Box::pin(execute_command_seq(app, runtime_mgr, &seq, logger, env)).await
-        }
-        SlashResolution::ForwardToAgent(prompt_text) => {
-            forward_prompt_to_agent(app, runtime_mgr, logger, env, prompt_text).await;
-            None
-        }
-    }
+    forward_prompt_to_agent(app, runtime_mgr, logger, env, raw).await;
+    None
 }
 
 /// Forward a user prompt directly to the active ACP agent session.

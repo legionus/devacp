@@ -191,6 +191,92 @@ impl CommandId {
         }
     }
 
+    /// Return metadata `(id, name, description)` for every internal `%`-command,
+    /// used to populate `:` command-line autocomplete.
+    pub const fn all_metadata() -> &'static [(Self, &'static str, &'static str)] {
+        &[
+            (Self::Quit, "%quit", "Exit devacp"),
+            (Self::QuitOrCancel, "%quit-or-cancel", "Cancel active turn or quit"),
+            (Self::Cancel, "%cancel", "Cancel active turn or exit transcript"),
+            (Self::Help, "%help", "Toggle keybindings & help overlay"),
+            (Self::Sessions, "%sessions", "Open sessions index"),
+            (Self::Memories, "%memories", "Open memories index"),
+            (Self::ToggleIndexMode, "%toggle-index-mode", "Toggle sessions / memories view"),
+            (Self::ReturnToChat, "%return-to-chat", "Return to active chat session"),
+            (Self::Agent, "%agent", "Open ACP agent selector"),
+            (Self::Model, "%model", "Open ACP model selector"),
+            (Self::Mode, "%mode", "Open ACP mode selector"),
+            (Self::Sandbox, "%sandbox", "Open sandbox preset selector"),
+            (Self::Refs, "%refs", "Show reference repositories popup"),
+            (Self::Config, "%config", "Inspect or change session config options"),
+            (Self::Folder, "%folder", "Open repository folder picker"),
+            (Self::Login, "%login", "Authenticate with active ACP agent"),
+            (Self::Set, "%set", "Set a configuration option"),
+            (Self::Unset, "%unset", "Unset a configuration option"),
+            (Self::Reset, "%reset", "Reset a configuration option to default"),
+            (Self::Toggle, "%toggle", "Toggle a boolean configuration option"),
+            (Self::Bind, "%bind", "Bind a key or chord"),
+            (Self::Unbind, "%unbind", "Unbind a key, chord, or '*'"),
+            (Self::Command, "%command", "Register a command alias"),
+            (Self::Uncommand, "%uncommand", "Remove a registered command alias"),
+            (Self::Color, "%color", "Set a theme color"),
+            (Self::Source, "%source", "Source a devacprc configuration file"),
+            (Self::Submit, "%submit", "Submit chat prompt"),
+            (Self::Newline, "%newline", "Insert newline in chat prompt"),
+            (Self::ExternalEditor, "%external-editor", "Edit prompt in $VISUAL / $EDITOR"),
+            (Self::FocusTranscript, "%focus-transcript", "Focus transcript for selection"),
+            (Self::ScrollUp, "%scroll-up", "Scroll transcript up"),
+            (Self::ScrollDown, "%scroll-down", "Scroll transcript down"),
+            (Self::HistoryPrev, "%history-prev", "Previous input line or history entry"),
+            (Self::HistoryNext, "%history-next", "Next input line or history entry"),
+            (Self::Clear, "%clear", "Clear the transcript"),
+            (Self::Copy, "%copy", "Copy last message or code block"),
+            (Self::Fork, "%fork", "Fork the current session"),
+            (Self::Title, "%title", "Get or set session title"),
+            (Self::Tag, "%tag", "List or modify session tags"),
+            (Self::Repo, "%repo", "Show repository info"),
+            (Self::Diff, "%diff", "View working tree git diff in $PAGER"),
+            (Self::Shell, "%shell", "Open interactive shell in active sandbox"),
+            (Self::Brief, "%brief", "Edit task brief note in $VISUAL / $EDITOR"),
+            (Self::Rollback, "%rollback", "Roll back last agent checkpoint"),
+            (Self::Permissions, "%permissions", "List or revoke MCP permission rules"),
+            (Self::Attach, "%attach", "Attach repository file/image to prompt"),
+            (Self::Thoughts, "%thoughts", "Toggle reasoning visibility"),
+            (Self::MessageFormat, "%message-format", "Get or set message format markdown|raw"),
+            (Self::Send, "%send", "Send prompt text to active agent"),
+            (Self::ExitTranscript, "%exit-transcript", "Return focus to chat input"),
+            (Self::SelectPrev, "%select-prev", "Select previous transcript message"),
+            (Self::SelectNext, "%select-next", "Select next transcript message"),
+            (Self::SelectFirst, "%select-first", "Select first transcript message"),
+            (Self::SelectLast, "%select-last", "Select last transcript message"),
+            (Self::OpenItem, "%open-item", "View selected message details"),
+            (Self::SearchTranscript, "%search-transcript", "Search transcript messages"),
+            (Self::SearchNext, "%search-next", "Jump to next search match"),
+            (Self::SearchPrev, "%search-prev", "Jump to previous search match"),
+            (Self::CopySelected, "%copy-selected", "Copy selected message to clipboard"),
+            (Self::PipeSelected, "%pipe-selected", "Pipe selected message to shell command"),
+            (Self::ForkSelected, "%fork-selected", "Fork session up to selected message"),
+            (Self::ToggleExcludeSelected, "%toggle-exclude-selected", "Exclude/include message in context"),
+            (Self::DeleteSelected, "%delete-selected", "Delete selected message"),
+            (Self::IndexUp, "%index-up", "Move index cursor up"),
+            (Self::IndexDown, "%index-down", "Move index cursor down"),
+            (Self::IndexPageUp, "%index-page-up", "Move index cursor one page up"),
+            (Self::IndexPageDown, "%index-page-down", "Move index cursor one page down"),
+            (Self::IndexTop, "%index-top", "Jump to first index row"),
+            (Self::IndexBottom, "%index-bottom", "Jump to last index row"),
+            (Self::IndexOpen, "%index-open", "Open selected session or memory"),
+            (Self::IndexNew, "%index-new", "Create new session or memory note"),
+            (Self::IndexEdit, "%index-edit", "Edit selected memory note"),
+            (Self::IndexFork, "%index-fork", "Fork selected session"),
+            (Self::IndexTag, "%index-tag", "Edit tags on selected item"),
+            (Self::IndexLimit, "%index-limit", "Filter index rows"),
+            (Self::IndexSort, "%index-sort", "Cycle index sort order"),
+            (Self::MarkDelete, "%mark-delete", "Mark selected item for deletion"),
+            (Self::UnmarkDelete, "%unmark-delete", "Unmark selected item"),
+            (Self::Expunge, "%expunge", "Expunge marked items from SQLite"),
+        ]
+    }
+
     /// Return true for commands whose trailing slash argument should be passed as a single string.
     pub const fn takes_raw_rest_arg(self) -> bool {
         matches!(
@@ -265,43 +351,152 @@ pub fn parse_command_seq(raw: &str, source_name: &str, line_no: usize) -> Result
     Ok(CommandSeq(calls))
 }
 
-/// A user-visible `/slash` command registered with `command /name "%..." [description]`.
+/// Quote an argument for safe inclusion in a `devacprc` directive string.
+pub(crate) fn quote_rc_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    for ch in arg.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Parsed action from the interactive `:` command minibuffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredSlashCommand {
-    /// Leading-slash name, e.g. `/sessions`.
+pub enum CommandLineAction {
+    Empty,
+    EvalRc(String),
+    RunCommands(CommandSeq),
+}
+
+fn append_command_rest_args(seq: &mut CommandSeq, rest: &str) {
+    if !rest.is_empty()
+        && let Some(last) = seq.0.last_mut()
+    {
+        if last.id.takes_raw_rest_arg() {
+            last.args.push(rest.to_string());
+        } else if let Ok(words) = crate::rc::lexer::split_words(rest) {
+            last.args.extend(words);
+        } else {
+            last.args.extend(rest.split_whitespace().map(str::to_string));
+        }
+    }
+}
+
+/// Parse a `:` command-line input into a direct `devacprc` directive, an internal
+/// `%`-command sequence, or a registered bare command alias.
+pub fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<CommandLineAction> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(CommandLineAction::Empty);
+    }
+    if trimmed.starts_with('%') {
+        let seq = parse_command_seq(trimmed, "<command>", 1)?;
+        return Ok(CommandLineAction::RunCommands(seq));
+    }
+
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let head = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("").trim();
+
+    let is_rc_directive = matches!(
+        head,
+        "set"
+            | "unset"
+            | "reset"
+            | "bind"
+            | "unbind"
+            | "command"
+            | "uncommand"
+            | "color"
+            | "source"
+            | "ref"
+            | "sandbox-allow"
+            | "sandbox-allow-clear"
+    ) || (matches!(head, "agent" | "sandbox" | "project")
+        && rest.starts_with("remove "));
+
+    if is_rc_directive {
+        if head == "set"
+            && !rest.contains('=')
+            && let Ok(words) = crate::rc::lexer::split_words(rest)
+            && words.len() == 2
+        {
+            return Ok(CommandLineAction::EvalRc(format!(
+                "set {} = {}",
+                quote_rc_arg(&words[0]),
+                quote_rc_arg(&words[1])
+            )));
+        }
+        return Ok(CommandLineAction::EvalRc(trimmed.to_string()));
+    }
+
+    if let Some(entry) = commands.get(head) {
+        let mut seq = entry.commands.clone();
+        append_command_rest_args(&mut seq, rest);
+        return Ok(CommandLineAction::RunCommands(seq));
+    }
+
+    if let Some(id) = CommandId::parse(&format!("%{head}")) {
+        let mut seq = CommandSeq(vec![CommandCall {
+            id,
+            args: Vec::new(),
+        }]);
+        append_command_rest_args(&mut seq, rest);
+        return Ok(CommandLineAction::RunCommands(seq));
+    }
+
+    Err(anyhow!("Unknown command: '{head}'"))
+}
+
+/// A user-visible `:` command registered with `command <name> "%..." [description]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredCommand {
+    /// Bare command name without leading prefix, e.g. `sessions`.
     pub name: String,
     pub commands: CommandSeq,
     pub description: String,
 }
 
-/// Registry of `/slash` commands exposed in chat autocomplete and prompt dispatch.
+/// Registry of bare commands exposed in `:` command-line completion and dispatch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SlashCommandTable {
-    entries: BTreeMap<String, RegisteredSlashCommand>,
+pub struct CommandTable {
+    entries: BTreeMap<String, RegisteredCommand>,
 }
 
-impl SlashCommandTable {
+impl CommandTable {
     pub fn register(&mut self, name: &str, commands: CommandSeq, description: String) -> Result<()> {
         let trimmed = name.trim();
-        let bare = trimmed
-            .strip_prefix('/')
-            .ok_or_else(|| anyhow!("Slash command '{trimmed}' must start with '/'"))?;
-        if bare.is_empty() || bare.starts_with('/') {
+        if trimmed.is_empty() {
+            return Err(anyhow!("Command name cannot be empty"));
+        }
+        if trimmed.starts_with('/') {
             return Err(anyhow!(
-                "Invalid slash command name '{trimmed}': expected '/<name>'"
+                "Invalid command name '{trimmed}': omit leading '/' (commands are invoked via ':')"
             ));
         }
-        if bare.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if trimmed.starts_with(':') || trimmed.starts_with('%') {
             return Err(anyhow!(
-                "Invalid slash command name '{trimmed}': whitespace and control characters are forbidden"
+                "Invalid command name '{trimmed}': omit leading ':' or '%'"
             ));
         }
-        let key = bare.to_ascii_lowercase();
-        let canonical = format!("/{bare}");
+        if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(anyhow!(
+                "Invalid command name '{trimmed}': whitespace and control characters are forbidden"
+            ));
+        }
+        let key = trimmed.to_ascii_lowercase();
         self.entries.insert(
             key,
-            RegisteredSlashCommand {
-                name: canonical,
+            RegisteredCommand {
+                name: trimmed.to_string(),
                 commands,
                 description,
             },
@@ -311,22 +506,26 @@ impl SlashCommandTable {
 
     pub fn unregister(&mut self, name: &str) -> Result<bool> {
         let trimmed = name.trim();
-        let bare = trimmed.strip_prefix('/').unwrap_or(trimmed);
-        if bare.is_empty() {
-            return Err(anyhow!("Slash command name cannot be empty"));
+        if trimmed.is_empty() {
+            return Err(anyhow!("Command name cannot be empty"));
         }
-        Ok(self.entries.remove(&bare.to_ascii_lowercase()).is_some())
+        if trimmed.starts_with('/') {
+            return Err(anyhow!(
+                "Invalid command name '{trimmed}': omit leading '/' (commands are invoked via ':')"
+            ));
+        }
+        Ok(self.entries.remove(&trimmed.to_ascii_lowercase()).is_some())
     }
 
-    pub fn get_bare(&self, bare: &str) -> Option<&RegisteredSlashCommand> {
-        self.entries.get(&bare.to_ascii_lowercase())
+    pub fn get(&self, name: &str) -> Option<&RegisteredCommand> {
+        self.entries.get(&name.to_ascii_lowercase())
     }
 
-    pub fn contains_bare(&self, bare: &str) -> bool {
-        self.entries.contains_key(&bare.to_ascii_lowercase())
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(&name.to_ascii_lowercase())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &RegisteredSlashCommand> {
+    pub fn iter(&self) -> impl Iterator<Item = &RegisteredCommand> {
         self.entries.values()
     }
 }

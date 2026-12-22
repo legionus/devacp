@@ -7,7 +7,7 @@ use crate::sandbox::{
 use crate::keybindings::KeyMap;
 use crate::loop_guard::LoopGuardConfig;
 use crate::mcp::gate::validate_sandbox_allow_commands;
-use crate::rc::commands::SlashCommandTable;
+use crate::rc::commands::CommandTable;
 use crate::rc::parser::{eval_rc_file, eval_rc_str};
 use crate::rc::DEFAULT_RC;
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
@@ -605,7 +605,7 @@ pub struct AppConfig {
     pub mcp: McpConfig,
     pub loop_guard: LoopGuardConfig,
     pub keymap: KeyMap,
-    pub slash_commands: SlashCommandTable,
+    pub commands: CommandTable,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub sessions: SessionsConfig,
@@ -655,7 +655,7 @@ impl AppConfig {
             mcp: McpConfig::default(),
             loop_guard: LoopGuardConfig::default(),
             keymap: KeyMap::default(),
-            slash_commands: SlashCommandTable::default(),
+            commands: CommandTable::default(),
             theme: Theme::default(),
             status_bar: StatusBarConfig::default(),
             sessions: SessionsConfig::default(),

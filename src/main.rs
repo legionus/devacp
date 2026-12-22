@@ -580,7 +580,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
     };
     let ui_cfg = TuiUiConfig {
         keymap: cfg.keymap,
-        slash_commands: cfg.slash_commands,
+        commands: cfg.commands,
         theme: cfg.theme,
         status_bar: cfg.status_bar,
         show_thoughts: cfg.show_thoughts,

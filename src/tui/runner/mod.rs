@@ -79,7 +79,7 @@ pub struct TuiMcpOptions {
 
 pub struct TuiUiConfig {
     pub keymap: crate::keybindings::KeyMap,
-    pub slash_commands: crate::rc::commands::SlashCommandTable,
+    pub commands: crate::rc::commands::CommandTable,
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub show_thoughts: bool,
@@ -328,7 +328,7 @@ pub async fn run_tui(
         }
     };
 
-    initial_app.set_slash_commands(ui_cfg.slash_commands);
+    initial_app.set_commands(ui_cfg.commands);
     initial_app.show_thoughts = ui_cfg.show_thoughts;
     initial_app.message_format = preset
         .as_ref()

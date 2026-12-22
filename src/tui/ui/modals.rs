@@ -1343,13 +1343,13 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         sections.push(("Global Keybindings:".to_string(), global_rows));
     }
 
-    let slash_rows: Vec<(String, String)> = app
-        .slash_commands
+    let cmd_rows: Vec<(String, String)> = app
+        .commands
         .iter()
-        .map(|c| (c.name.clone(), c.description.clone()))
+        .map(|c| (format!(":{}", c.name), c.description.clone()))
         .collect();
-    if !slash_rows.is_empty() {
-        sections.push(("Local Slash Commands:".to_string(), slash_rows));
+    if !cmd_rows.is_empty() {
+        sections.push(("Commands (:):".to_string(), cmd_rows));
     }
 
     if !app.available_commands.is_empty() {
@@ -1374,7 +1374,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
             })
             .collect();
         sections.push((
-            "Agent Slash Commands (forwarded to ACP agent; use //<cmd> if shadowed):".to_string(),
+            "Agent Slash Commands (forwarded to ACP agent):".to_string(),
             agent_cmds,
         ));
     }

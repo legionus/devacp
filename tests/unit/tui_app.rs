@@ -247,33 +247,10 @@ fn message_format_slash_command_switches_between_markdown_and_raw() {
         ),
     );
     assert_eq!(app.message_format, MessageFormat::Markdown);
-
-    assert_eq!(
-        app.resolve_slash_or_prompt("/message_format"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%message-format", "t", 1).unwrap()
-        )
-    );
-    match app.resolve_slash_or_prompt("/message_format raw") {
-        SlashResolution::RunCommands(seq) => {
-            assert_eq!(seq.0.len(), 1);
-            assert_eq!(seq.0[0].id, crate::rc::commands::CommandId::MessageFormat);
-            assert_eq!(seq.0[0].args, vec!["raw"]);
-        }
-        other => panic!("expected RunCommands, got {other:?}"),
-    }
-    match app.resolve_slash_or_prompt("/title Fix a; b") {
-        SlashResolution::RunCommands(seq) => {
-            assert_eq!(seq.0.len(), 1);
-            assert_eq!(seq.0[0].id, crate::rc::commands::CommandId::Title);
-            assert_eq!(seq.0[0].args, vec!["Fix a; b"]);
-        }
-        other => panic!("expected RunCommands, got {other:?}"),
-    }
 }
 
 #[test]
-fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
+fn agent_picker_handles_empty_and_populated_catalog() {
     let mut app = AppState::new_standalone(
         None,
         None,
@@ -284,12 +261,6 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
         crate::status_bar::StatusBarConfig::default(),
     );
 
-    assert_eq!(
-        app.resolve_slash_or_prompt("/agent"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%agent", "t", 1).unwrap()
-        )
-    );
     app.open_agent_picker();
     assert!(app.modal.is_none());
     assert!(app.agent_probe_requested);
@@ -326,30 +297,7 @@ fn agent_slash_command_and_picker_handle_empty_and_populated_catalog() {
 }
 
 #[test]
-fn copy_slash_command_and_item_copyable_text_work_cleanly() {
-    let app = AppState::new_standalone(
-        None,
-        None,
-        "opencode".into(),
-        "http".into(),
-        crate::config::AppConfig::default().keymap,
-        Theme::default(),
-        crate::status_bar::StatusBarConfig::default(),
-    );
-
-    assert_eq!(
-        app.resolve_slash_or_prompt("/copy"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%copy", "t", 1).unwrap()
-        )
-    );
-    assert_eq!(
-        app.resolve_slash_or_prompt("/copy code"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%copy code", "t", 1).unwrap()
-        )
-    );
-
+fn item_copyable_text_works_cleanly() {
     assert_eq!(
         ChatItem::assistant("hello".into()).copyable_text().as_deref(),
         Some("hello")
@@ -559,6 +507,8 @@ fn selection_key_survives_window_prepend() {
 
 #[test]
 fn slash_popup_opens_on_leading_slash_and_tracks_query() {
+    use crate::acp::types::AvailableCommand;
+
     let mut app = AppState::new_standalone(
         None,
         None,
@@ -568,13 +518,32 @@ fn slash_popup_opens_on_leading_slash_and_tracks_query() {
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
+    app.available_commands = vec![
+        AvailableCommand {
+            name: "mode".into(),
+            description: "Switch mode".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "model".into(),
+            description: "Switch model".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "review".into(),
+            description: "Review".into(),
+            input: None,
+        },
+    ];
+    app.rebuild_slash_matcher();
 
-    // Typing `/` opens the popup with the full command list.
+    // Typing `/` opens the popup with the full agent command list.
     for ch in "/".chars() {
         app.insert_char(ch);
     }
     assert!(app.slash_popup.is_some());
     let total = app.slash_matcher.len();
+    assert_eq!(total, 3);
     assert_eq!(app.slash_popup.as_ref().unwrap().matches.len(), total);
 
     // Narrowing to `/mo` keeps only mode/model-ish commands.
@@ -583,7 +552,7 @@ fn slash_popup_opens_on_leading_slash_and_tracks_query() {
     }
     let state = app.slash_popup.as_ref().unwrap();
     assert_eq!(state.query, "mo");
-    assert!(!state.matches.is_empty());
+    assert_eq!(state.matches.len(), 2);
     for &idx in &state.matches {
         let name = app.slash_matcher.command(idx).unwrap().name.clone();
         assert!(name.contains('m') && name.contains('o'), "unexpected: {name}");
@@ -618,6 +587,8 @@ fn slash_popup_ignores_slash_mid_sentence() {
 
 #[test]
 fn slash_popup_navigation_wraps_and_substitute_fills_input() {
+    use crate::acp::types::AvailableCommand;
+
     let mut app = AppState::new_standalone(
         None,
         None,
@@ -627,11 +598,25 @@ fn slash_popup_navigation_wraps_and_substitute_fills_input() {
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
+    app.available_commands = vec![
+        AvailableCommand {
+            name: "alpha".into(),
+            description: "First".into(),
+            input: None,
+        },
+        AvailableCommand {
+            name: "beta".into(),
+            description: "Second".into(),
+            input: None,
+        },
+    ];
+    app.rebuild_slash_matcher();
 
     for ch in "/".chars() {
         app.insert_char(ch);
     }
     let count = app.slash_popup.as_ref().unwrap().matches.len();
+    assert_eq!(count, 2);
 
     // Down wraps from last to first; Up wraps back.
     for _ in 0..count {
@@ -705,19 +690,18 @@ fn slash_matcher_rebuild_tracks_agent_commands_only() {
     let with_agent = app.slash_popup.as_ref().unwrap().matches.len();
     assert_eq!(with_agent, base_len + 1);
 
-    // Typing "mo" narrows to the local /mode and /model commands (prefix tier).
-    for ch in "mo".chars() {
+    // Typing "re" narrows to the agent's /review command.
+    for ch in "re".chars() {
         app.insert_char(ch);
     }
     let state = app.slash_popup.as_ref().unwrap();
-    assert_eq!(state.query, "mo");
-    assert!(!state.matches.is_empty(), "Expected matches for 'mo' with agent commands");
-    // Verify /mode and /model are in the results.
-    let names: Vec<String> = state.matches.iter()
+    assert_eq!(state.query, "re");
+    let names: Vec<String> = state
+        .matches
+        .iter()
         .map(|&idx| app.slash_matcher.command(idx).unwrap().name.clone())
         .collect();
-    assert!(names.contains(&"/mode".to_string()), "Missing /mode in {names:?}");
-    assert!(names.contains(&"/model".to_string()), "Missing /model in {names:?}");
+    assert_eq!(names, vec!["/review"]);
 }
 
 #[test]
@@ -1117,19 +1101,7 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
 }
 
 #[test]
-fn parses_permissions_and_perms_slash_commands() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let app = AppState::new_standalone(
-        Some(repo),
-        None,
-        "test".into(),
-        "http".into(),
-        crate::config::AppConfig::default().keymap,
-        Theme::default(),
-        crate::status_bar::StatusBarConfig::default(),
-    );
-
+fn parses_permissions_command_arguments() {
     assert_eq!(
         parse_permissions_command(&[]),
         Ok(PermissionsCommand::List)
@@ -1155,16 +1127,10 @@ fn parses_permissions_and_perms_slash_commands() {
         Ok(PermissionsCommand::Remove(1))
     );
     assert!(parse_permissions_command(&["remove".into(), "0".into()]).is_err());
-    assert_eq!(
-        app.resolve_slash_or_prompt("/perms reset"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%permissions reset", "t", 1).unwrap()
-        )
-    );
 }
 
 #[test]
-fn shell_slash_command_resolves_to_open_sandbox_shell() {
+fn shell_command_is_present_in_command_line_completion() {
     let app = AppState::new_standalone(
         None,
         None,
@@ -1174,19 +1140,12 @@ fn shell_slash_command_resolves_to_open_sandbox_shell() {
         Theme::default(),
         crate::status_bar::StatusBarConfig::default(),
     );
-
-    assert_eq!(
-        app.resolve_slash_or_prompt("/shell"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%shell", "t", 1).unwrap()
-        )
-    );
-    let mut matcher = slash_complete::SlashMatcher::new(slash_complete::all_commands(
-        &app.slash_commands,
-        &[],
-    ));
+    let mut matcher =
+        slash_complete::SlashMatcher::new(slash_complete::command_line_entries(&app.commands));
     let hits = matcher.match_indices("sh");
-    assert!(hits.iter().any(|&i| matcher.command(i).is_some_and(|c| c.name == "/shell")));
+    assert!(hits
+        .iter()
+        .any(|&i| matcher.command(i).is_some_and(|c| c.name == "shell")));
 }
 
 #[test]
@@ -1614,19 +1573,6 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
             Theme::default(),
             crate::status_bar::StatusBarConfig::default(),
         ),
-    );
-
-    assert_eq!(
-        app.resolve_slash_or_prompt("/login"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%login", "t", 1).unwrap()
-        )
-    );
-    assert_eq!(
-        app.resolve_slash_or_prompt("/auth"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%login", "t", 1).unwrap()
-        )
     );
 
     let methods = vec![
@@ -2128,26 +2074,9 @@ fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_mat
         vec![("new-model", "New Model")]
     );
 
-    // Modes and models are picked through the picker modals, so per-mode and
-    // per-model entries must not appear in the slash matcher; only the bare
-    // /mode and /model commands (which open the pickers) remain.
-    let mode_cmds: Vec<String> = app
-        .slash_matcher
-        .match_indices("mode")
-        .into_iter()
-        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
-        .collect();
-    assert!(mode_cmds.contains(&"/mode".to_string()));
-    assert!(!mode_cmds.iter().any(|n| n.starts_with("/mode ")));
-
-    let model_cmds: Vec<String> = app
-        .slash_matcher
-        .match_indices("model")
-        .into_iter()
-        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
-        .collect();
-    assert!(model_cmds.contains(&"/model".to_string()));
-    assert!(!model_cmds.iter().any(|n| n.starts_with("/model ")));
+    // Modes and models are picked through the picker modals, so they must not
+    // feed the agent slash matcher.
+    assert_eq!(app.slash_matcher.len(), 0);
 }
 
 #[test]
@@ -2255,14 +2184,7 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
     assert_eq!(app.usage_size, 0);
     assert_eq!(app.config_option_id("model"), Some("custom_model"));
     assert_eq!(app.available_models[0].model_id, "m3");
-    let model_cmds: Vec<String> = app
-        .slash_matcher
-        .match_indices("model")
-        .into_iter()
-        .filter_map(|idx| app.slash_matcher.command(idx).map(|c| c.name.clone()))
-        .collect();
-    assert!(model_cmds.contains(&"/model".to_string()));
-    assert!(!model_cmds.iter().any(|n| n.starts_with("/model ")));
+    assert_eq!(app.slash_matcher.len(), 0);
 }
 
 fn make_perm_req(session_id: Option<&str>, title: &str) -> PermissionRequest {
@@ -2423,12 +2345,6 @@ fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
     );
 
     // When no config_options exist, opening config picker pushes an informative notice.
-    assert_eq!(
-        app.resolve_slash_or_prompt("/config"),
-        SlashResolution::RunCommands(
-            crate::rc::commands::parse_command_seq("%config", "t", 1).unwrap()
-        )
-    );
     app.open_config_picker();
     assert!(app.modal.is_none());
     assert!(app.items.iter().any(|i| matches!(
@@ -2579,12 +2495,8 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
     assert!(
         hits.iter()
             .filter_map(|&i| app.slash_matcher.command(i))
-            .any(|c| c.name == "//help" && c.is_agent && c.args_hint == "<topic>")
+            .any(|c| c.name == "/help" && c.is_agent && c.args_hint == "<topic>")
     );
-    match app.resolve_slash_or_prompt("//help topics") {
-        SlashResolution::ForwardToAgent(cmd) => assert_eq!(cmd, "/help topics"),
-        _ => panic!("expected //help to forward to agent"),
-    }
 
     // 3. SessionInfoUpdate distinguishes absent vs explicit null vs string title.
     app.apply_session_update(SessionUpdate::SessionInfoUpdate {
