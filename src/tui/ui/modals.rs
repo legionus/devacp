@@ -1715,7 +1715,7 @@ fn render_memory_editor(
     cursor_pos
 }
 
-pub(super) fn render_editor_field_row(
+fn render_editor_field_row(
     frame: &mut Frame,
     area: Rect,
     label: &str,

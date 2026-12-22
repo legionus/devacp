@@ -905,7 +905,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
     app.pending_workspace_hint = None;
     app.pending_sandbox_notice = None;
     app.chat_focus = ChatFocus::Input;
-    app.close_pipe_prompt();
+    app.close_minibuffer();
     app.selected_message_key = None;
     app.selection_pinned = true;
     app.needs_acp_rebuild = false;

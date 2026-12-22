@@ -184,9 +184,8 @@ fn switches_between_sessions_and_memories_tags_and_expunges_memories() {
     assert_eq!(index.selected_memory().unwrap().key, "alpha-note");
 
     // Inline tag editing in Memories mode
-    assert!(index.begin_tag_edit());
-    index.tag_draft = "ci, urgent".into();
-    index.apply_tag_edit(&store).unwrap();
+    assert!(index.selected_tags_draft().is_some());
+    index.apply_tag_edit(&store, "ci, urgent").unwrap();
     assert_eq!(
         index.selected_memory().unwrap().tags,
         vec!["ci".to_string(), "urgent".to_string()]

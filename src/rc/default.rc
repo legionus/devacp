@@ -6,6 +6,7 @@
 # ---------------------------------------------------------------------------
 bind global "Ctrl+C" "%quit-or-cancel" "Cancel active generation, or quit when idle"
 bind global "F1"     "%help"           "Toggle keybindings & help overlay"
+bind global "Ctrl+P" "%command-line"   "Open command input"
 bind global "Ctrl+G" "%agent"          "Open ACP agent selector"
 bind global "Ctrl+S" "%sandbox"        "Open sandbox preset selector"
 
@@ -37,6 +38,7 @@ bind chat "Tab"         "%focus-transcript" "Focus transcript for message select
 # ---------------------------------------------------------------------------
 bind transcript "Esc"    "%exit-transcript"        "Return focus to chat input"
 bind transcript "Tab"    "%exit-transcript"        "Return focus to chat input"
+bind transcript ":"      "%command-line"           "Open command input"
 bind transcript "i"      "%exit-transcript"        "Return focus to chat input"
 bind transcript "Enter"  "%open-item"              "View selected message details"
 bind transcript "/"      "%search-transcript"      "Search transcript messages"
@@ -72,6 +74,7 @@ bind transcript "Ctrl+N" "%brief"                  "Edit task brief note in $VIS
 # ---------------------------------------------------------------------------
 bind index,memories "?"      "%help"              "Toggle keybindings & help overlay"
 bind index,memories "F1"     "%help"              "Toggle keybindings & help overlay"
+bind index,memories ":"      "%command-line"      "Open command input"
 bind index,memories "Esc"    "%return-to-chat"    "Return to active chat session"
 bind index,memories "Ctrl+B" "%return-to-chat"    "Return to active chat session"
 bind index,memories "Up"     "%index-up"          "Move cursor up"

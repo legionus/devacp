@@ -2186,3 +2186,217 @@ async fn esc_stays_in_chat_when_idle_and_returns_from_index() {
     .await;
     assert_eq!(app.view, AppView::Chat);
 }
+
+#[tokio::test]
+async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
+    use super::{RunnerEnv, handle_key_event};
+    use crate::tui::app::MinibufferKind;
+    use crate::tui::index::IndexMode;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_mode: None,
+        initial_model: None,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    app.view = AppView::Chat;
+    app.items.push(ChatItem::assistant("hello".into()));
+    app.input = "keep my draft".into();
+    app.cursor_chars = app.input.chars().count();
+
+    // Ctrl+P opens command minibuffer while preserving unsent chat draft.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::Command)
+    );
+    assert_eq!(app.input, "keep my draft");
+
+    // Esc closes command minibuffer and restores Chat with draft intact.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.minibuffer.is_none());
+    assert_eq!(app.view, AppView::Chat);
+    assert_eq!(app.input, "keep my draft");
+
+    // Execute `:memories` via Ctrl+P.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    for ch in "memories".chars() {
+        handle_key_event(
+            &mut app,
+            &mut runtime_mgr,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut logger,
+            env,
+        )
+        .await;
+    }
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.view, AppView::Index);
+    assert_eq!(app.index.mode, IndexMode::Memories);
+    assert!(app.minibuffer.is_none());
+
+    // `:` in Index opens command minibuffer; first Esc closes it, second returns to Chat.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::Command)
+    );
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.minibuffer.is_none());
+    assert_eq!(app.view, AppView::Index);
+
+    // `l` opens Limit minibuffer with full cursor editing (Home/insert/Enter).
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::IndexLimit)
+    );
+    for ch in "foo".chars() {
+        handle_key_event(
+            &mut app,
+            &mut runtime_mgr,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut logger,
+            env,
+        )
+        .await;
+    }
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('~'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.index.limit_query, "~k foo");
+
+    // Second Esc in Index returns to Chat.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.view, AppView::Chat);
+
+    // `:q` sets should_quit.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.should_quit);
+}

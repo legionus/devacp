@@ -865,8 +865,10 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
     );
     app.index.refresh(&store).unwrap();
     app.index.set_mode(IndexMode::Memories);
-    app.index.tag_editing = true;
-    app.index.tag_draft = "build, sqlite".into();
+    assert!(app.open_index_tag());
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text("build, sqlite".into());
+    }
 
     let backend = TestBackend::new(120, 14);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -876,15 +878,24 @@ fn renders_memories_mode_tag_prompt_and_memory_viewer_modal() {
         .collect::<Vec<_>>()
         .join("\n");
 
+    let status_row = row_text(terminal.backend().buffer(), 13);
     assert!(
-        full.contains("Memories | All | 1 | sort:date-desc"),
-        "missing index status bar: {full}"
+        status_row.contains("Memories | All | 1 | sort:date-desc"),
+        "missing index status bar on bottom row: {status_row}"
     );
     assert!(full.contains("build-quirks"), "missing key column: {full}");
     assert!(full.contains("Bundled SQLite"), "missing title: {full}");
-    assert!(full.contains("Tags: build, sqlite"), "missing tag bar: {full}");
+    let echo_row = row_text(terminal.backend().buffer(), 12);
+    assert!(
+        echo_row.contains("Tags: build, sqlite"),
+        "missing tag minibuffer row: {echo_row}"
+    );
+    assert_eq!(
+        terminal.backend().buffer()[(0, 12)].bg,
+        app.theme.ui_command_gutter.color()
+    );
 
-    app.index.tag_editing = false;
+    app.close_minibuffer();
     app.modal = Some(ActiveModal::MemoryViewer {
         entry: saved,
         scroll: 0,
@@ -1084,17 +1095,33 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         assert_eq!(buf[(1, y)].bg, Color::Rgb(0x45, 0x47, 0x5a));
     }
 
-    // Inline Pipe prompt replaces bottom bar while keeping cursor inside command field
+    // Inline Pipe minibuffer occupies zone 3 (above the permanent status bar)
+    // with the distinct command gutter color and keeps the cursor inside it.
     app.open_pipe_prompt();
-    if let Some(pbuf) = app.pipe_prompt.as_mut() {
-        pbuf.set_text("cat > /tmp/z".into());
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text("cat > /tmp/z".into());
     }
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let pipe_row = row_text(terminal.backend().buffer(), 13);
-    assert!(pipe_row.starts_with("Pipe to: cat > /tmp/z"), "got: {pipe_row}");
+    let pipe_row = row_text(terminal.backend().buffer(), 12);
+    let status_row = row_text(terminal.backend().buffer(), 13);
+    assert!(
+        pipe_row.starts_with("  Pipe to: cat > /tmp/z"),
+        "got: {pipe_row}"
+    );
+    assert_eq!(
+        terminal.backend().buffer()[(0, 12)].bg,
+        app.theme.ui_command_gutter.color()
+    );
+    assert!(
+        status_row.contains("mode:") || status_row.contains("help"),
+        "status bar should remain visible: {status_row}"
+    );
     let cursor = terminal.get_cursor_position().unwrap();
-    assert_eq!((cursor.x, cursor.y), (9 + "cat > /tmp/z".len() as u16, 13));
-    app.close_pipe_prompt();
+    assert_eq!(
+        (cursor.x, cursor.y),
+        (2 + 9 + "cat > /tmp/z".len() as u16, 12)
+    );
+    app.close_minibuffer();
 
     // Custom ui_selected_bg theme override applies to the selection highlight
     // (gutter cell keeps its own color, so check column 1).
@@ -2265,8 +2292,8 @@ fn renders_transcript_search_prompt_and_match_counter() {
     });
     assert!(app.enter_transcript_focus());
     app.open_transcript_search();
-    if let Some(buf) = app.transcript_search_prompt.as_mut() {
-        buf.set_text("needle".into());
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text("needle".into());
     }
     app.update_transcript_search("needle".into());
 
@@ -2274,9 +2301,79 @@ fn renders_transcript_search_prompt_and_match_counter() {
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let divider = row_text(terminal.backend().buffer(), 9);
-    let bottom = row_text(terminal.backend().buffer(), 11);
+    let minibuffer = row_text(terminal.backend().buffer(), 10);
+    let status = row_text(terminal.backend().buffer(), 11);
     assert!(divider.contains("/needle (2/2)"), "got: {divider}");
-    assert!(bottom.contains("/needle"), "got: {bottom}");
+    assert!(minibuffer.contains("/needle"), "got: {minibuffer}");
+    assert_eq!(
+        terminal.backend().buffer()[(0, 10)].bg,
+        app.theme.ui_command_gutter.color()
+    );
+    assert!(status.contains("help"), "status bar hidden: {status}");
+}
+
+#[test]
+fn renders_command_minibuffer_soft_wrapped_with_popup_and_index_echo_bar() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::assistant("transcript stays visible".into()));
+
+    // In Chat: opening ':' command minibuffer swaps zone 3 to pink gutter,
+    // wraps long commands across multiple lines, keeps status bar on last row,
+    // and anchors command popup above the divider.
+    app.open_command_minibuffer();
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text(
+            "bind index \"X\" \"%mark-delete; %expunge\" \"Delete and expunge selected\""
+                .into(),
+        );
+        mb.buf.cursor_chars = 4;
+    }
+    app.refresh_command_popup();
+    assert!(app.command_popup.is_some());
+
+    let backend = TestBackend::new(50, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    assert!(
+        app.minibuffer.as_ref().unwrap().viewport.height >= 2,
+        "expected long command to soft-wrap across multiple rows"
+    );
+    let status = row_text(buf, 15);
+    assert!(status.contains("help"), "status bar hidden: {status}");
+    let mb_top = app.minibuffer.as_ref().unwrap().viewport.y;
+    assert_eq!(buf[(0, mb_top)].bg, app.theme.ui_command_gutter.color());
+    assert!(row_text(buf, mb_top).starts_with("  :bind"));
+    let divider = row_text(buf, mb_top - 1);
+    assert!(divider.contains("Command (Tab:complete"), "got: {divider}");
+
+    // In Index: status_flash displays in zone 3 (echo bar) while row 15 keeps
+    // the configured index_format status bar intact.
+    app.close_minibuffer();
+    app.view = AppView::Index;
+    app.index.status_flash = Some("Unknown command: 'bogus'".into());
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let ibuf = terminal.backend().buffer();
+    let echo = row_text(ibuf, 14);
+    let istatus = row_text(ibuf, 15);
+    assert!(echo.contains("Unknown command: 'bogus'"), "got: {echo}");
+    assert!(istatus.contains("Sessions | "), "got: {istatus}");
+    assert!(istatus.contains("sort:threads"), "got: {istatus}");
+    assert_eq!(ibuf[(2, 14)].fg, app.theme.status_error.color());
+
+    // Opening ':' in Index shows popup above divider and pink gutter.
+    app.open_command_minibuffer();
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text("mem".into());
+    }
+    app.refresh_command_popup();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let ibuf2 = terminal.backend().buffer();
+    let full: String = (0..16).map(|y| row_text(ibuf2, y)).collect::<Vec<_>>().join("\n");
+    assert!(full.contains("memories"), "missing popup entry:\n{full}");
+    assert_eq!(ibuf2[(0, 14)].bg, app.theme.ui_command_gutter.color());
+    assert!(row_text(ibuf2, 15).contains("Sessions | "));
 }
 
 #[test]

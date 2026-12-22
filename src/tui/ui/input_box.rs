@@ -8,6 +8,47 @@ use crate::tui::slash_complete::{SlashCommand, SlashCompleteState, SlashMatcher}
 
 pub(super) const MAX_INPUT_HEIGHT: usize = 7;
 
+pub(super) fn minibuffer_prefix(kind: MinibufferKind) -> &'static str {
+    match kind {
+        MinibufferKind::Command => ":",
+        MinibufferKind::TranscriptSearch => "/",
+        MinibufferKind::Pipe => "Pipe to: ",
+        MinibufferKind::IndexLimit => "Limit: ",
+        MinibufferKind::IndexTag => "Tags: ",
+    }
+}
+
+pub(super) fn minibuffer_placeholder(kind: MinibufferKind) -> Option<&'static str> {
+    match kind {
+        MinibufferKind::Command => Some("command or %action (Tab: complete)"),
+        MinibufferKind::TranscriptSearch => Some("search transcript"),
+        MinibufferKind::Pipe | MinibufferKind::IndexLimit | MinibufferKind::IndexTag => None,
+    }
+}
+
+pub(super) fn render_minibuffer_row(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut AppState,
+    layout: &InputBoxLayout,
+) -> Option<(u16, u16)> {
+    let modal_none = app.modal.is_none();
+    let theme = &app.theme;
+    let mb = app.minibuffer.as_mut()?;
+    let gutter = theme.ui_command_gutter.color();
+    let spec = InputBoxSpec {
+        text: &mb.buf.text,
+        cursor_chars: mb.buf.cursor_chars,
+        prefix: minibuffer_prefix(mb.kind),
+        gutter_color: gutter,
+        prefix_color: gutter,
+        text_color: theme.ui_text.color(),
+        placeholder: minibuffer_placeholder(mb.kind).map(|p| (p, theme.ui_muted.color())),
+        show_cursor: modal_none,
+    };
+    render_input_box(frame, area, theme, &spec, layout, &mut mb.viewport)
+}
+
 pub(super) struct InputBoxSpec<'a> {
     pub text: &'a str,
     pub cursor_chars: usize,

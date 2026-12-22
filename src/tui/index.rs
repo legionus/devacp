@@ -37,10 +37,6 @@ pub struct IndexState {
     pub marked_delete_memories: HashSet<i64>,
     pub memory_sort: MemorySort,
     pub limit_query: String,
-    pub limit_editing: bool,
-    pub limit_draft: String,
-    pub tag_editing: bool,
-    pub tag_draft: String,
     pub status_flash: Option<String>,
 }
 
@@ -62,10 +58,6 @@ impl IndexState {
             marked_delete_memories: HashSet::new(),
             memory_sort: MemorySort::DateDesc,
             limit_query: String::new(),
-            limit_editing: false,
-            limit_draft: String::new(),
-            tag_editing: false,
-            tag_draft: String::new(),
             status_flash: None,
         }
     }
@@ -297,22 +289,19 @@ impl IndexState {
         Ok(())
     }
 
-    pub fn begin_tag_edit(&mut self) -> bool {
+    pub fn selected_tags_draft(&mut self) -> Option<String> {
         let existing = match self.mode {
             IndexMode::Sessions => self.selected_session().map(|s| s.tags.join(", ")),
             IndexMode::Memories => self.selected_memory().map(|m| m.tags.join(", ")),
         };
-        let Some(draft) = existing else {
+        if existing.is_none() {
             self.status_flash = Some("No item selected to tag.".to_string());
-            return false;
-        };
-        self.tag_draft = draft;
-        self.tag_editing = true;
-        true
+        }
+        existing
     }
 
-    pub fn apply_tag_edit(&mut self, store: &SessionStore) -> Result<()> {
-        let tags = parse_tag_list(&self.tag_draft)?;
+    pub fn apply_tag_edit(&mut self, store: &SessionStore, raw_tags: &str) -> Result<()> {
+        let tags = parse_tag_list(raw_tags)?;
         match self.mode {
             IndexMode::Sessions => {
                 if let Some(id) = self.selected_session().map(|s| s.id.clone()) {
@@ -327,8 +316,6 @@ impl IndexState {
                 }
             }
         }
-        self.tag_editing = false;
-        self.tag_draft.clear();
         self.refresh(store)?;
         Ok(())
     }

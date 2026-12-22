@@ -4,7 +4,7 @@ pub(crate) mod actions;
 pub(crate) mod commands;
 pub(crate) mod events;
 pub(crate) mod keys_chat;
-pub(crate) mod keys_index;
+pub(crate) mod keys_minibuffer;
 pub(crate) mod keys_modal;
 pub(crate) mod runtime;
 pub(crate) mod terminal;
@@ -45,7 +45,7 @@ pub(crate) use actions::build_agent_catalog;
 pub use runtime::ProjectRuntimeDefaults;
 use crate::tui::runner::commands::execute_command_seq;
 use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
-use crate::tui::runner::keys_index::handle_index_prompt_key;
+use crate::tui::runner::keys_minibuffer::handle_minibuffer_key;
 use crate::tui::runner::keys_modal::handle_modal_key;
 use crate::tui::runner::runtime::{
     PipeDoneMsg, RuntimeBootMsg, RuntimeChannelEvent, RuntimeManager, RuntimeManagerConfig,
@@ -855,13 +855,21 @@ async fn event_loop(
                                 _ => {}
                             }
                         }
+                        let over_minibuffer = app.modal.is_none()
+                            && app.minibuffer.as_ref().is_some_and(|mb| {
+                                mb.viewport.max_scroll > 0
+                                    && mb.viewport.contains(mouse.column, mouse.row)
+                            });
                         let over_input = app.view == AppView::Chat
                             && app.modal.is_none()
+                            && app.minibuffer.is_none()
                             && app.input_viewport.max_scroll > 0
                             && app.input_viewport.contains(mouse.column, mouse.row);
                         match mouse.kind {
                             MouseEventKind::ScrollUp => {
-                                if over_input {
+                                if over_minibuffer {
+                                    app.scroll_minibuffer_up(1);
+                                } else if over_input {
                                     app.scroll_input_up(1);
                                 } else {
                                     match app.view {
@@ -876,7 +884,9 @@ async fn event_loop(
                                 }
                             }
                             MouseEventKind::ScrollDown => {
-                                if over_input {
+                                if over_minibuffer {
+                                    app.scroll_minibuffer_down(1);
+                                } else if over_input {
                                     app.scroll_input_down(1);
                                 } else {
                                     match app.view {
@@ -1000,17 +1010,14 @@ async fn handle_key_event(
         return handle_modal_key(app, runtime_mgr, key, logger, env).await;
     }
 
-    // Inline text prompts and autocomplete popups consume keys before chords/bindings.
+    if app.minibuffer.is_some() {
+        return handle_minibuffer_key(app, runtime_mgr, key, logger, env).await;
+    }
+
+    // Inline autocomplete popups consume keys before chords/bindings.
     match ctx {
         BindContext::Index | BindContext::Memories => {
-            if handle_index_prompt_key(app, key, env) {
-                return None;
-            }
-        }
-        BindContext::Transcript => {
-            if keys_chat::handle_transcript_prompt_key(app, runtime_mgr, key) {
-                return None;
-            }
+            app.index.status_flash = None;
         }
         BindContext::Chat => {
             if (app.slash_popup.is_some() || app.file_popup.is_some())
@@ -1024,7 +1031,7 @@ async fn handle_key_event(
                 return None;
             }
         }
-        BindContext::Global => {}
+        BindContext::Transcript | BindContext::Global => {}
     }
 
     match app.chord_matcher.feed(key, ctx, &app.keymap) {
@@ -1064,40 +1071,45 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
         return;
     }
 
-    if app.modal.is_some() || app.view != AppView::Chat {
+    if app.modal.is_some() {
         return;
     }
 
-    match app.chat_focus {
-        ChatFocus::Input => {
-            let sanitized = sanitize_terminal_text(&normalized);
-            let remaining =
-                crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
-            let bounded = truncate_utf8_bytes(&sanitized, remaining);
-            if !bounded.is_empty() {
-                app.insert_str(bounded);
+    if let Some(mb) = app.minibuffer.as_mut() {
+        let sanitized = sanitize_single_line(&normalized);
+        let remaining =
+            crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(mb.buf.text.len());
+        let bounded = truncate_utf8_bytes(&sanitized, remaining);
+        if !bounded.is_empty() {
+            let kind = mb.kind;
+            mb.buf.insert_str(bounded);
+            mb.viewport.follow_cursor = true;
+            mb.history_idx = None;
+            if kind == crate::tui::app::MinibufferKind::Command {
+                app.refresh_command_popup();
+            } else if kind == crate::tui::app::MinibufferKind::TranscriptSearch {
+                let q = app
+                    .minibuffer
+                    .as_ref()
+                    .map(|m| m.buf.text.clone())
+                    .unwrap_or_default();
+                app.update_transcript_search(q);
             }
         }
-        ChatFocus::Transcript => {
-            let sanitized = sanitize_single_line(&normalized);
-            if let Some(buf) = app
-                .transcript_search_prompt
-                .as_mut()
-                .or(app.pipe_prompt.as_mut())
-            {
-                let remaining =
-                    crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(buf.text.len());
-                let bounded = truncate_utf8_bytes(&sanitized, remaining);
-                buf.insert_str(bounded);
-                if app.transcript_search_prompt.is_some() {
-                    let q = app
-                        .transcript_search_prompt
-                        .as_ref()
-                        .map(|b| b.text.clone())
-                        .unwrap_or_default();
-                    app.update_transcript_search(q);
-                }
-            }
+        return;
+    }
+
+    if app.view != AppView::Chat {
+        return;
+    }
+
+    if app.chat_focus == ChatFocus::Input {
+        let sanitized = sanitize_terminal_text(&normalized);
+        let remaining =
+            crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
+        let bounded = truncate_utf8_bytes(&sanitized, remaining);
+        if !bounded.is_empty() {
+            app.insert_str(bounded);
         }
     }
 }

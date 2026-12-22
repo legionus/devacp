@@ -513,6 +513,34 @@ pub struct PendingAttachment {
     pub block: PromptBlock,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinibufferKind {
+    Command,
+    TranscriptSearch,
+    Pipe,
+    IndexLimit,
+    IndexTag,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinibufferState {
+    pub kind: MinibufferKind,
+    pub buf: TextBuffer,
+    pub viewport: InputViewport,
+    pub history_idx: Option<usize>,
+}
+
+impl MinibufferState {
+    pub fn new(kind: MinibufferKind, text: String) -> Self {
+        Self {
+            kind,
+            buf: TextBuffer::new(text),
+            viewport: InputViewport::default(),
+            history_idx: None,
+        }
+    }
+}
+
 pub struct AppState {
     pub view: AppView,
     pub index: IndexState,
@@ -601,10 +629,11 @@ pub struct AppState {
     pub input_viewport: InputViewport,
     pub input_history: Vec<String>,
     pub history_idx: Option<usize>,
-    pub pipe_prompt: Option<TextBuffer>,
+    pub minibuffer: Option<MinibufferState>,
+    pub command_history: Vec<String>,
+    pub command_matcher: SlashMatcher,
+    pub command_popup: Option<SlashCompleteState>,
     pub pipe_history: Vec<String>,
-    pub pipe_history_idx: Option<usize>,
-    pub transcript_search_prompt: Option<TextBuffer>,
     pub transcript_search_query: String,
     pub transcript_search_matches: Vec<usize>,
     pub modal: Option<ActiveModal>,
@@ -802,6 +831,7 @@ impl AppState {
         status_bar: StatusBarConfig,
     ) -> Self {
         let commands = AppConfig::default().commands;
+        let command_matcher = SlashMatcher::new(slash_complete::command_line_entries(&commands));
         let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&[]));
         let initial_filter = initial_repo.as_ref().map(|r| r.root.clone());
         let agent_status = if initial_repo.is_some() {
@@ -901,10 +931,11 @@ impl AppState {
             input_viewport: InputViewport::default(),
             input_history: Vec::new(),
             history_idx: None,
-            pipe_prompt: None,
+            minibuffer: None,
+            command_history: Vec::new(),
+            command_matcher,
+            command_popup: None,
             pipe_history: Vec::new(),
-            pipe_history_idx: None,
-            transcript_search_prompt: None,
             transcript_search_query: String::new(),
             transcript_search_matches: Vec::new(),
             modal: None,
@@ -1274,6 +1305,11 @@ impl AppState {
 
     pub fn set_commands(&mut self, table: CommandTable) {
         self.commands = table;
+        self.command_matcher =
+            SlashMatcher::new(slash_complete::command_line_entries(&self.commands));
+        if self.command_popup.is_some() {
+            self.refresh_command_popup();
+        }
     }
 
     /// Rebuild the slash-command matcher after agent-advertised commands change.
@@ -1575,24 +1611,241 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
-    pub fn open_pipe_prompt(&mut self) {
-        self.transcript_search_prompt = None;
-        self.pipe_prompt = Some(TextBuffer::new(String::new()));
-        self.pipe_history_idx = None;
+    pub fn open_command_minibuffer(&mut self) {
+        self.slash_popup = None;
+        self.file_popup = None;
+        self.command_popup = None;
+        self.index.status_flash = None;
+        self.minibuffer = Some(MinibufferState::new(MinibufferKind::Command, String::new()));
     }
 
-    pub fn close_pipe_prompt(&mut self) {
-        self.pipe_prompt = None;
-        self.pipe_history_idx = None;
+    pub fn open_pipe_prompt(&mut self) {
+        self.command_popup = None;
+        self.minibuffer = Some(MinibufferState::new(MinibufferKind::Pipe, String::new()));
     }
 
     pub fn open_transcript_search(&mut self) {
-        self.close_pipe_prompt();
-        self.transcript_search_prompt = Some(TextBuffer::new(self.transcript_search_query.clone()));
+        self.command_popup = None;
+        self.minibuffer = Some(MinibufferState::new(
+            MinibufferKind::TranscriptSearch,
+            self.transcript_search_query.clone(),
+        ));
     }
 
-    pub fn close_transcript_search(&mut self) {
-        self.transcript_search_prompt = None;
+    pub fn open_index_limit(&mut self) {
+        self.command_popup = None;
+        self.index.status_flash = None;
+        self.minibuffer = Some(MinibufferState::new(
+            MinibufferKind::IndexLimit,
+            self.index.limit_query.clone(),
+        ));
+    }
+
+    pub fn open_index_tag(&mut self) -> bool {
+        let Some(draft) = self.index.selected_tags_draft() else {
+            return false;
+        };
+        self.command_popup = None;
+        self.index.status_flash = None;
+        self.minibuffer = Some(MinibufferState::new(MinibufferKind::IndexTag, draft));
+        true
+    }
+
+    pub fn close_minibuffer(&mut self) {
+        self.minibuffer = None;
+        self.command_popup = None;
+    }
+
+    pub fn record_command_history(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() && self.command_history.last().map(String::as_str) != Some(trimmed) {
+            self.command_history.push(trimmed.to_string());
+        }
+    }
+
+    pub fn minibuffer_move_up(&mut self) -> bool {
+        let Some(mb) = self.minibuffer.as_mut() else {
+            return false;
+        };
+        let moved = move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, -1);
+        let is_cmd = mb.kind == MinibufferKind::Command;
+        if moved && is_cmd {
+            self.refresh_command_popup();
+        }
+        moved
+    }
+
+    pub fn minibuffer_move_down(&mut self) -> bool {
+        let Some(mb) = self.minibuffer.as_mut() else {
+            return false;
+        };
+        let moved = move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, 1);
+        let is_cmd = mb.kind == MinibufferKind::Command;
+        if moved && is_cmd {
+            self.refresh_command_popup();
+        }
+        moved
+    }
+
+    pub fn scroll_minibuffer_up(&mut self, lines: usize) {
+        if let Some(mb) = self.minibuffer.as_mut() {
+            mb.viewport.scroll = mb.viewport.scroll.saturating_sub(lines);
+            mb.viewport.follow_cursor = false;
+        }
+    }
+
+    pub fn scroll_minibuffer_down(&mut self, lines: usize) {
+        if let Some(mb) = self.minibuffer.as_mut() {
+            mb.viewport.scroll = mb
+                .viewport
+                .scroll
+                .saturating_add(lines)
+                .min(mb.viewport.max_scroll);
+            mb.viewport.follow_cursor = false;
+        }
+    }
+
+    pub fn minibuffer_history_up(&mut self) {
+        self.step_minibuffer_history(true);
+    }
+
+    pub fn minibuffer_history_down(&mut self) {
+        self.step_minibuffer_history(false);
+    }
+
+    fn step_minibuffer_history(&mut self, older: bool) {
+        let Some(mb) = self.minibuffer.as_mut() else {
+            return;
+        };
+        let history = match mb.kind {
+            MinibufferKind::Command => &self.command_history,
+            MinibufferKind::Pipe => &self.pipe_history,
+            _ => return,
+        };
+        let is_cmd = mb.kind == MinibufferKind::Command;
+        if let Some(val) = step_history(history, &mut mb.history_idx, older) {
+            mb.buf.set_text(val);
+            mb.viewport.follow_cursor = true;
+            if is_cmd {
+                self.refresh_command_popup();
+            }
+        }
+    }
+
+    pub fn refresh_command_popup(&mut self) {
+        let Some(mb) = self
+            .minibuffer
+            .as_ref()
+            .filter(|m| m.kind == MinibufferKind::Command)
+        else {
+            self.command_popup = None;
+            return;
+        };
+        if !slash_complete::command_popup_active(&mb.buf.text, mb.buf.cursor_chars) {
+            self.command_popup = None;
+            return;
+        }
+        let query = slash_complete::extract_command_query(&mb.buf.text, mb.buf.cursor_chars);
+        let mut matches = self.command_matcher.match_indices(&query);
+        if matches.is_empty() && !query.is_empty() {
+            matches = self.command_matcher.fuzzy_fallback(&query);
+        }
+        if matches.is_empty() {
+            self.command_popup = None;
+            return;
+        }
+        match self.command_popup.as_mut() {
+            Some(state) => {
+                state.query = query;
+                let prev_name = state
+                    .matches
+                    .get(state.selected)
+                    .and_then(|&idx| self.command_matcher.command(idx))
+                    .map(|c| c.name.clone());
+                state.matches = matches;
+                state.selected = match &prev_name {
+                    Some(name) => state
+                        .matches
+                        .iter()
+                        .position(|&idx| {
+                            self.command_matcher
+                                .command(idx)
+                                .is_some_and(|c| &c.name == name)
+                        })
+                        .unwrap_or(0),
+                    None => 0,
+                };
+            }
+            None => {
+                self.command_popup = Some(SlashCompleteState {
+                    query,
+                    selected: 0,
+                    matches,
+                });
+            }
+        }
+    }
+
+    pub fn open_command_popup_all(&mut self) {
+        let matches = self.command_matcher.match_indices("");
+        if matches.is_empty() {
+            self.command_popup = None;
+            return;
+        }
+        self.command_popup = Some(SlashCompleteState {
+            query: String::new(),
+            selected: 0,
+            matches,
+        });
+    }
+
+    pub fn command_popup_next(&mut self) {
+        if let Some(state) = &mut self.command_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = (state.selected + 1) % state.matches.len();
+        }
+    }
+
+    pub fn command_popup_prev(&mut self) {
+        if let Some(state) = &mut self.command_popup
+            && !state.matches.is_empty()
+        {
+            state.selected = if state.selected == 0 {
+                state.matches.len() - 1
+            } else {
+                state.selected - 1
+            };
+        }
+    }
+
+    pub fn command_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
+        let state = self.command_popup.as_ref()?;
+        state
+            .matches
+            .get(state.selected)
+            .and_then(|&idx| self.command_matcher.command(idx))
+    }
+
+    pub fn command_popup_substitute(&mut self) {
+        if let Some(cmd) = self.command_popup_selected().cloned()
+            && let Some(mb) = self
+                .minibuffer
+                .as_mut()
+                .filter(|m| m.kind == MinibufferKind::Command)
+        {
+            let first_end_char = mb
+                .buf
+                .text
+                .chars()
+                .position(char::is_whitespace)
+                .unwrap_or_else(|| mb.buf.text.chars().count());
+            let end_byte = char_to_byte(&mb.buf.text, first_end_char);
+            mb.buf.text.replace_range(0..end_byte, &cmd.name);
+            mb.buf.cursor_chars = cmd.name.chars().count();
+            mb.viewport.follow_cursor = true;
+        }
+        self.command_popup = None;
     }
 
     pub fn recompute_transcript_search_matches(&mut self) {
@@ -1663,22 +1916,6 @@ impl AppState {
         self.selected_message_key = self.selection_key_at(target);
         self.selection_pinned = true;
         true
-    }
-
-    pub fn pipe_history_up(&mut self) {
-        if let Some(buf) = self.pipe_prompt.as_mut()
-            && let Some(val) = step_history(&self.pipe_history, &mut self.pipe_history_idx, true)
-        {
-            buf.set_text(val);
-        }
-    }
-
-    pub fn pipe_history_down(&mut self) {
-        if let Some(buf) = self.pipe_prompt.as_mut()
-            && let Some(val) = step_history(&self.pipe_history, &mut self.pipe_history_idx, false)
-        {
-            buf.set_text(val);
-        }
     }
 
     pub fn record_pipe_history(&mut self, cmd: &str) {
@@ -1834,8 +2071,7 @@ impl AppState {
 
     pub fn exit_transcript_focus(&mut self) {
         self.chat_focus = ChatFocus::Input;
-        self.close_pipe_prompt();
-        self.close_transcript_search();
+        self.close_minibuffer();
     }
 
     fn shift_selected_message(&mut self, delta: isize) {

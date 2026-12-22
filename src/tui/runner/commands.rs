@@ -86,6 +86,9 @@ async fn execute_command_call(
             app.help_scroll.offset = 0;
             app.modal = Some(ActiveModal::Help);
         }
+        CommandId::CommandLine => {
+            app.open_command_minibuffer();
+        }
         CommandId::Sessions => {
             if app.view == AppView::Index {
                 app.index.set_mode(IndexMode::Sessions);
@@ -107,6 +110,7 @@ async fn execute_command_call(
         }
         CommandId::ReturnToChat => {
             if app.view == AppView::Index && (!app.session_id.is_empty() || !app.items.is_empty()) {
+                app.close_minibuffer();
                 app.view = AppView::Chat;
             }
         }
@@ -283,94 +287,138 @@ async fn execute_command_call(
 
         // Transcript selection mode
         CommandId::ExitTranscript => app.exit_transcript_focus(),
-        CommandId::SelectPrev => app.select_prev_message(),
-        CommandId::SelectNext => app.select_next_message(),
-        CommandId::SelectFirst => app.select_first_message(),
-        CommandId::SelectLast => app.select_last_message(),
-        CommandId::OpenItem => {
-            let _ = app.open_selected_item_viewer();
-        }
-        CommandId::SearchTranscript => app.open_transcript_search(),
-        CommandId::SearchNext => jump_search(app, true),
-        CommandId::SearchPrev => jump_search(app, false),
-        CommandId::CopySelected => {
-            if let Some(text) = app
-                .selected_message_index()
-                .and_then(|i| app.items.get(i))
-                .and_then(ChatItem::copyable_text)
-            {
-                copy_text_and_notify(
-                    app,
-                    text,
-                    "selected message",
-                    runtime_mgr.clipboard_command.clone(),
-                )
-                .await;
-            } else {
-                app.items.push(ChatItem::SystemNotice(
-                    "Nothing selected to copy.".to_string(),
-                ));
+        CommandId::SelectPrev
+        | CommandId::SelectNext
+        | CommandId::SelectFirst
+        | CommandId::SelectLast
+        | CommandId::OpenItem
+        | CommandId::SearchTranscript
+        | CommandId::SearchNext
+        | CommandId::SearchPrev
+        | CommandId::CopySelected
+        | CommandId::PipeSelected
+        | CommandId::ForkSelected
+        | CommandId::ToggleExcludeSelected
+        | CommandId::DeleteSelected => {
+            if app.view != AppView::Chat || app.chat_focus != ChatFocus::Transcript {
+                app.push_notice("Available only in Transcript selection mode.".to_string());
+                return None;
             }
-        }
-        CommandId::PipeSelected => {
-            let has_text = app
-                .selected_message_index()
-                .and_then(|i| app.items.get(i))
-                .and_then(ChatItem::copyable_text)
-                .is_some();
-            if has_text {
-                app.open_pipe_prompt();
-            } else {
-                app.items.push(ChatItem::SystemNotice(
-                    "Nothing selected to pipe.".to_string(),
-                ));
+            match call.id {
+                CommandId::SelectPrev => app.select_prev_message(),
+                CommandId::SelectNext => app.select_next_message(),
+                CommandId::SelectFirst => app.select_first_message(),
+                CommandId::SelectLast => app.select_last_message(),
+                CommandId::OpenItem => {
+                    let _ = app.open_selected_item_viewer();
+                }
+                CommandId::SearchTranscript => app.open_transcript_search(),
+                CommandId::SearchNext => jump_search(app, true),
+                CommandId::SearchPrev => jump_search(app, false),
+                CommandId::CopySelected => {
+                    if let Some(text) = app
+                        .selected_message_index()
+                        .and_then(|i| app.items.get(i))
+                        .and_then(ChatItem::copyable_text)
+                    {
+                        copy_text_and_notify(
+                            app,
+                            text,
+                            "selected message",
+                            runtime_mgr.clipboard_command.clone(),
+                        )
+                        .await;
+                    } else {
+                        app.items.push(ChatItem::SystemNotice(
+                            "Nothing selected to copy.".to_string(),
+                        ));
+                    }
+                }
+                CommandId::PipeSelected => {
+                    let has_text = app
+                        .selected_message_index()
+                        .and_then(|i| app.items.get(i))
+                        .and_then(ChatItem::copyable_text)
+                        .is_some();
+                    if has_text {
+                        app.open_pipe_prompt();
+                    } else {
+                        app.items.push(ChatItem::SystemNotice(
+                            "Nothing selected to pipe.".to_string(),
+                        ));
+                    }
+                }
+                CommandId::ForkSelected => {
+                    handle_fork_selected(app, runtime_mgr, logger, env).await;
+                }
+                CommandId::ToggleExcludeSelected => {
+                    handle_toggle_exclude_selected(app, logger, store);
+                }
+                CommandId::DeleteSelected => {
+                    handle_delete_selected(app, logger, store);
+                }
+                _ => unreachable!(),
             }
-        }
-        CommandId::ForkSelected => {
-            handle_fork_selected(app, runtime_mgr, logger, env).await;
-        }
-        CommandId::ToggleExcludeSelected => {
-            handle_toggle_exclude_selected(app, logger, store);
-        }
-        CommandId::DeleteSelected => {
-            handle_delete_selected(app, logger, store);
         }
 
         // Index & Memories
-        CommandId::IndexUp => app.index.move_up(),
-        CommandId::IndexDown => app.index.move_down(),
-        CommandId::IndexPageUp => app.index.page_up(parse_step_arg(&call.args, 15)),
-        CommandId::IndexPageDown => app.index.page_down(parse_step_arg(&call.args, 15)),
-        CommandId::IndexTop => app.index.jump_top(),
-        CommandId::IndexBottom => app.index.jump_bottom(),
-        CommandId::IndexOpen => {
-            handle_index_open(app, runtime_mgr, logger, env).await;
-        }
-        CommandId::IndexNew => {
-            handle_index_new(app, runtime_mgr, logger, env, mem_cfg).await;
-        }
-        CommandId::IndexEdit => {
-            handle_index_edit(app, store, mem_cfg);
-        }
-        CommandId::IndexFork => {
-            handle_index_fork(app, runtime_mgr, logger, env).await;
-        }
-        CommandId::IndexTag => {
-            let _ = app.index.begin_tag_edit();
-        }
-        CommandId::IndexLimit => {
-            app.index.limit_draft = app.index.limit_query.clone();
-            app.index.limit_editing = true;
-        }
-        CommandId::IndexSort => {
-            if let Err(e) = app.index.cycle_sort(store) {
-                app.index.status_flash = Some(format!("Sort failed: {e}"));
+        CommandId::IndexUp
+        | CommandId::IndexDown
+        | CommandId::IndexPageUp
+        | CommandId::IndexPageDown
+        | CommandId::IndexTop
+        | CommandId::IndexBottom
+        | CommandId::IndexOpen
+        | CommandId::IndexNew
+        | CommandId::IndexEdit
+        | CommandId::IndexFork
+        | CommandId::IndexTag
+        | CommandId::IndexLimit
+        | CommandId::IndexSort
+        | CommandId::MarkDelete
+        | CommandId::UnmarkDelete
+        | CommandId::Expunge => {
+            if app.view != AppView::Index {
+                app.push_notice("Available only in Sessions / Memories Index.".to_string());
+                return None;
             }
-        }
-        CommandId::MarkDelete => app.index.toggle_mark_delete(),
-        CommandId::UnmarkDelete => app.index.unmark_delete(),
-        CommandId::Expunge => {
-            handle_expunge(app, runtime_mgr, logger, store, sess_cfg).await;
+            match call.id {
+                CommandId::IndexUp => app.index.move_up(),
+                CommandId::IndexDown => app.index.move_down(),
+                CommandId::IndexPageUp => app.index.page_up(parse_step_arg(&call.args, 15)),
+                CommandId::IndexPageDown => app.index.page_down(parse_step_arg(&call.args, 15)),
+                CommandId::IndexTop => app.index.jump_top(),
+                CommandId::IndexBottom => app.index.jump_bottom(),
+                CommandId::IndexOpen => {
+                    handle_index_open(app, runtime_mgr, logger, env).await;
+                }
+                CommandId::IndexNew => {
+                    handle_index_new(app, runtime_mgr, logger, env, mem_cfg).await;
+                }
+                CommandId::IndexEdit => {
+                    handle_index_edit(app, store, mem_cfg);
+                }
+                CommandId::IndexFork => {
+                    handle_index_fork(app, runtime_mgr, logger, env).await;
+                }
+                CommandId::IndexTag => {
+                    let _ = app.open_index_tag();
+                }
+                CommandId::IndexLimit => {
+                    app.open_index_limit();
+                }
+                CommandId::IndexSort => {
+                    if let Err(e) = app.index.cycle_sort(store) {
+                        app.index.status_flash = Some(format!("Sort failed: {e}"));
+                    }
+                }
+                CommandId::MarkDelete => app.index.toggle_mark_delete(),
+                CommandId::UnmarkDelete => app.index.unmark_delete(),
+                CommandId::Expunge => {
+                    handle_expunge(app, runtime_mgr, logger, store, sess_cfg).await;
+                }
+                _ => unreachable!(),
+            }
         }
     }
     None
@@ -1136,10 +1184,13 @@ fn is_startup_only_option(name: &str) -> bool {
     )
 }
 
-pub(crate) fn execute_runtime_rc_command(
+/// Evaluate a single `devacprc` directive line against the live runtime config
+/// and report status or errors via `app.push_notice`.
+pub(crate) fn eval_runtime_rc_line(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
-    call: &CommandCall,
+    line: &str,
+    custom_notice: Option<String>,
 ) {
     let mut cfg = snapshot_runtime_config(app, runtime_mgr);
     let prev_default_agent = cfg.default_agent.clone();
@@ -1150,20 +1201,82 @@ pub(crate) fn execute_runtime_rc_command(
         .and_then(std::path::Path::parent);
     let mut stack = Vec::new();
 
-    let (result, notice) = match call.id {
+    if let Err(e) = crate::rc::parser::eval_rc_str(&mut cfg, line, "<runtime>", base_dir, &mut stack)
+    {
+        app.push_notice(format!(
+            "Command failed: {}",
+            sanitize_single_line(&e.to_string())
+        ));
+        return;
+    }
+
+    if let Err(e) = cfg.loop_guard.validate() {
+        app.push_notice(format!(
+            "Invalid loop_guard configuration: {}",
+            sanitize_single_line(&e.to_string())
+        ));
+        return;
+    }
+
+    let startup_changed = apply_runtime_config(
+        app,
+        runtime_mgr,
+        cfg,
+        &prev_default_agent,
+        &prev_default_sandbox,
+    );
+    if let Some(msg) = custom_notice {
+        app.push_notice(msg);
+    } else if startup_changed {
+        app.push_notice(
+            "Startup-only option updated (takes effect on next session/restart).".to_string(),
+        );
+    }
+}
+
+pub(crate) fn execute_runtime_rc_command(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    call: &CommandCall,
+) {
+    match call.id {
         CommandId::Toggle => match call.args.as_slice() {
-            [opt] => match crate::rc::options::toggle_option(&mut cfg, opt) {
-                Ok(val) => {
-                    let startup_note = if is_startup_only_option(opt) {
-                        " (takes effect on next session/restart)"
-                    } else {
-                        ""
-                    };
-                    (Ok(()), Some(format!("Set {opt} = {val}{startup_note}")))
+            [opt] => {
+                let mut cfg = snapshot_runtime_config(app, runtime_mgr);
+                let prev_default_agent = cfg.default_agent.clone();
+                let prev_default_sandbox = cfg.default_sandbox.clone();
+                match crate::rc::options::toggle_option(&mut cfg, opt) {
+                    Ok(val) => {
+                        let startup_note = if is_startup_only_option(opt) {
+                            " (takes effect on next session/restart)"
+                        } else {
+                            ""
+                        };
+                        if let Err(e) = cfg.loop_guard.validate() {
+                            app.push_notice(format!(
+                                "Invalid loop_guard configuration: {}",
+                                sanitize_single_line(&e.to_string())
+                            ));
+                            return;
+                        }
+                        apply_runtime_config(
+                            app,
+                            runtime_mgr,
+                            cfg,
+                            &prev_default_agent,
+                            &prev_default_sandbox,
+                        );
+                        app.push_notice(format!("Set {opt} = {val}{startup_note}"));
+                    }
+                    Err(e) => {
+                        app.push_notice(format!(
+                            "Command failed: {}",
+                            sanitize_single_line(&e.to_string())
+                        ));
+                    }
                 }
-                Err(e) => (Err(e), None),
-            },
-            _ => (Err(anyhow::anyhow!("Usage: %toggle <bool_option>")), None),
+            }
+            _ => app.push_notice("Usage: %toggle <bool_option>".to_string()),
         },
         CommandId::Set => {
             let line = match call.args.as_slice() {
@@ -1173,30 +1286,20 @@ pub(crate) fn execute_runtime_rc_command(
                 }
                 [opt, val] => format!("set {} = {}", quote_rc_arg(opt), quote_rc_arg(val)),
                 _ => {
-                    app.items.push(ChatItem::SystemNotice(
+                    app.push_notice(
                         "Usage: %set <option> [=] <value> or %set <bool_option>".to_string(),
-                    ));
+                    );
                     return;
                 }
             };
-            let res = crate::rc::parser::eval_rc_str(
-                &mut cfg,
-                &line,
-                "<runtime>",
-                base_dir,
-                &mut stack,
-            );
-            let msg = if res.is_ok()
-                && let Some(opt) = call.args.first()
-                && is_startup_only_option(opt)
-            {
-                Some(format!(
-                    "Option '{opt}' updated (takes effect on next session/restart)."
-                ))
-            } else {
-                None
-            };
-            (res, msg)
+            let msg = call
+                .args
+                .first()
+                .filter(|opt| is_startup_only_option(opt))
+                .map(|opt| {
+                    format!("Option '{opt}' updated (takes effect on next session/restart).")
+                });
+            eval_runtime_rc_line(app, runtime_mgr, &line, msg);
         }
         CommandId::Unset
         | CommandId::Reset
@@ -1222,53 +1325,15 @@ pub(crate) fn execute_runtime_rc_command(
                 line.push(' ');
                 line.push_str(&quote_rc_arg(arg));
             }
-            let res = crate::rc::parser::eval_rc_str(
-                &mut cfg,
-                &line,
-                "<runtime>",
-                base_dir,
-                &mut stack,
-            );
-            let msg = if res.is_ok() && call.id == CommandId::Source {
+            let msg = if call.id == CommandId::Source {
                 call.args
                     .first()
                     .map(|p| format!("Sourced '{}'.", sanitize_single_line(p)))
             } else {
                 None
             };
-            (res, msg)
+            eval_runtime_rc_line(app, runtime_mgr, &line, msg);
         }
-        _ => return,
-    };
-
-    if let Err(e) = result {
-        app.items.push(ChatItem::SystemNotice(format!(
-            "Command failed: {}",
-            sanitize_single_line(&e.to_string())
-        )));
-        return;
-    }
-
-    if let Err(e) = cfg.loop_guard.validate() {
-        app.items.push(ChatItem::SystemNotice(format!(
-            "Invalid loop_guard configuration: {}",
-            sanitize_single_line(&e.to_string())
-        )));
-        return;
-    }
-
-    let startup_changed = apply_runtime_config(
-        app,
-        runtime_mgr,
-        cfg,
-        &prev_default_agent,
-        &prev_default_sandbox,
-    );
-    if let Some(msg) = notice {
-        app.items.push(ChatItem::SystemNotice(msg));
-    } else if startup_changed {
-        app.items.push(ChatItem::SystemNotice(
-            "Startup-only option updated (takes effect on next session/restart).".to_string(),
-        ));
+        _ => {}
     }
 }

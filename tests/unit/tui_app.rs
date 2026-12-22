@@ -341,32 +341,91 @@ fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
     assert!(app.enter_transcript_focus());
 
     app.open_pipe_prompt();
-    assert!(app.pipe_prompt.is_some());
+    assert_eq!(app.minibuffer.as_ref().map(|m| m.kind), Some(MinibufferKind::Pipe));
     app.record_pipe_history("wc -l");
     app.record_pipe_history("cat > /tmp/z");
     app.record_pipe_history("cat > /tmp/z");
     assert_eq!(app.pipe_history, vec!["wc -l", "cat > /tmp/z"]);
 
-    app.pipe_history_up();
+    app.minibuffer_history_up();
     assert_eq!(
-        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
         Some("cat > /tmp/z")
     );
-    app.pipe_history_up();
+    app.minibuffer_history_up();
     assert_eq!(
-        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
         Some("wc -l")
     );
-    app.pipe_history_down();
+    app.minibuffer_history_down();
     assert_eq!(
-        app.pipe_prompt.as_ref().map(|b| b.text.as_str()),
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
         Some("cat > /tmp/z")
     );
-    app.pipe_history_down();
-    assert_eq!(app.pipe_prompt.as_ref().map(|b| b.text.as_str()), Some(""));
+    app.minibuffer_history_down();
+    assert_eq!(app.minibuffer.as_ref().map(|m| m.buf.text.as_str()), Some(""));
 
     app.exit_transcript_focus();
-    assert!(app.pipe_prompt.is_none());
+    assert!(app.minibuffer.is_none());
+}
+
+#[test]
+fn command_minibuffer_history_popup_and_substitution_work() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.input = "unsent draft".into();
+    app.cursor_chars = app.input.chars().count();
+
+    app.open_command_minibuffer();
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::Command)
+    );
+    assert!(app.command_popup.is_none());
+
+    app.record_command_history("memories");
+    app.record_command_history("set show_thoughts = false");
+    app.record_command_history("set show_thoughts = false");
+    assert_eq!(
+        app.command_history,
+        vec!["memories", "set show_thoughts = false"]
+    );
+
+    app.minibuffer_history_up();
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
+        Some("set show_thoughts = false")
+    );
+    app.minibuffer_history_up();
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
+        Some("memories")
+    );
+    // Popup stays synchronized and substitution replaces only the first word.
+    if let Some(mb) = app.minibuffer.as_mut() {
+        mb.buf.set_text("mem extra".into());
+        mb.buf.cursor_chars = 3;
+    }
+    app.refresh_command_popup();
+    assert!(app.command_popup.is_some());
+    assert_eq!(app.command_popup_selected().unwrap().name, "memories");
+    app.command_popup_substitute();
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
+        Some("memories extra")
+    );
+    assert!(app.command_popup.is_none());
+
+    app.close_minibuffer();
+    assert!(app.minibuffer.is_none());
+    assert_eq!(app.input, "unsent draft");
 }
 
 #[test]

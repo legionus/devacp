@@ -10,8 +10,11 @@ mod modals;
 pub(crate) use chat::gutter_line;
 use chat::render_chat;
 use index::render_index;
-use input_box::{InputBoxLayout, InputBoxSpec, measure_input_box, render_command_popup, render_input_box, render_popup_anchor};
-use modals::{render_editor_field_row, render_modal};
+use input_box::{
+    InputBoxLayout, InputBoxSpec, measure_input_box, minibuffer_prefix, render_command_popup,
+    render_input_box, render_minibuffer_row, render_popup_anchor,
+};
+use modals::render_modal;
 
 pub(super) use crate::config::MessageFormat;
 pub(super) use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
@@ -25,7 +28,7 @@ pub(super) use crate::tool_display::{
 };
 pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, InputViewport, MemoryEditorField,
-    MemoryEditorState, TextBuffer, compact_json_preview, display_tool_title,
+    MemoryEditorState, MinibufferKind, TextBuffer, compact_json_preview, display_tool_title,
 };
 pub(super) use crate::tui::index::{AppView, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;
@@ -241,33 +244,6 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(v[1])[1]
-}
-
-pub(super) fn render_bottom_prompt(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    modal_none: bool,
-    prompt: &str,
-    body: &str,
-    editing: bool,
-) -> Option<(u16, u16)> {
-    let line = Line::from(vec![
-        Span::styled(
-            prompt,
-            fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(body, fg_style(theme.ui_text.color())),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
-
-    if editing && modal_none && area.width > 0 {
-        let offset = prompt.chars().count() + body.chars().count();
-        let cx = area.x + (offset as u16).min(area.width.saturating_sub(1));
-        Some((cx, area.y))
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

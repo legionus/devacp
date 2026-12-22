@@ -15,9 +15,9 @@ use crate::tui::runner::actions::{
     build_prompt_blocks_for_submit, rebuild_acp_session_for_context,
 };
 use crate::tui::runner::events::flush_unlogged_items;
-use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager, RuntimeState};
+use crate::tui::runner::runtime::{RuntimeManager, RuntimeState};
 use crate::tui::runner::terminal::TerminalExternalAction;
-use crate::tui::{clipboard, pipe};
+use crate::tui::clipboard;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::{Arc, RwLock};
 
@@ -308,23 +308,6 @@ pub(crate) fn handle_chat_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
     false
 }
 
-/// Handle keys consumed by active inline prompts in transcript mode.
-pub(crate) fn handle_transcript_prompt_key(
-    app: &mut AppState,
-    runtime_mgr: &RuntimeManager,
-    key: KeyEvent,
-) -> bool {
-    if app.transcript_search_prompt.is_some() {
-        handle_transcript_search_key(app, key);
-        return true;
-    }
-    if app.pipe_prompt.is_some() {
-        handle_pipe_prompt_key(app, runtime_mgr, key);
-        return true;
-    }
-    false
-}
-
 /// Handle plain text editing keys for the chat input box (unbound keys only).
 pub(crate) fn handle_chat_text_input(app: &mut AppState, key: KeyEvent) {
     match key.code {
@@ -405,76 +388,6 @@ fn handle_file_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
     }
 }
 
-/// Handle a key press while the pipe prompt is active.
-fn handle_pipe_prompt_key(app: &mut AppState, runtime_mgr: &RuntimeManager, key: KeyEvent) {
-    match key.code {
-        KeyCode::Esc => {
-            app.close_pipe_prompt();
-        }
-        KeyCode::Up => {
-            app.pipe_history_up();
-        }
-        KeyCode::Down => {
-            app.pipe_history_down();
-        }
-        KeyCode::Enter => {
-            let raw_cmd = app
-                .pipe_prompt
-                .as_ref()
-                .map(|b| b.text.clone())
-                .unwrap_or_default();
-            app.close_pipe_prompt();
-            let trimmed = raw_cmd.trim().to_string();
-            if trimmed.is_empty() {
-                return;
-            }
-            if raw_cmd.chars().any(char::is_control) {
-                app.items.push(ChatItem::SystemNotice(
-                    "Pipe command contains disallowed control characters.".to_string(),
-                ));
-                return;
-            }
-            app.record_pipe_history(&trimmed);
-            let Some(text) = app
-                .selected_message_index()
-                .and_then(|i| app.items.get(i))
-                .and_then(ChatItem::copyable_text)
-            else {
-                app.items.push(ChatItem::SystemNotice(
-                    "Nothing selected to pipe.".to_string(),
-                ));
-                return;
-            };
-            if text.len() > pipe::MAX_PIPE_INPUT_BYTES {
-                app.items.push(ChatItem::SystemNotice(format!(
-                    "Cannot pipe message: content exceeds {} byte limit.",
-                    pipe::MAX_PIPE_INPUT_BYTES
-                )));
-                return;
-            }
-            let cwd = app.repo.root.clone();
-            let session_id = app.devacp_session_id.clone();
-            let tx = runtime_mgr.pipe_tx.clone();
-            tokio::spawn(async move {
-                let outcome =
-                    pipe::pipe_text_to_shell(&trimmed, &text, &cwd, pipe::PIPE_TIMEOUT).await;
-                let summary = pipe::format_pipe_summary(&outcome);
-                let _ = tx.send(PipeDoneMsg {
-                    session_id,
-                    summary,
-                });
-            });
-        }
-        _ => {
-            if let Some(buf) = app.pipe_prompt.as_mut()
-                && handle_text_buffer_edit_key(buf, key)
-            {
-                app.pipe_history_idx = None;
-            }
-        }
-    }
-}
-
 /// Apply cursor navigation / single-line text edits to a `TextBuffer`.
 /// Returns `true` when the text content itself changed.
 pub(crate) fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
@@ -514,62 +427,6 @@ pub(crate) fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -
     }
 }
 
-/// Handle a key press while the in-transcript `/` search prompt is active.
-fn handle_transcript_search_key(app: &mut AppState, key: KeyEvent) {
-    match key.code {
-        KeyCode::Esc => {
-            app.close_transcript_search();
-        }
-        KeyCode::Enter => {
-            let query = app
-                .transcript_search_prompt
-                .as_ref()
-                .map(|b| b.text.clone())
-                .unwrap_or_default();
-            app.close_transcript_search();
-            app.update_transcript_search(query.clone());
-            if !query.trim().is_empty() && app.transcript_search_matches.is_empty() {
-                app.items.push(ChatItem::SystemNotice(format!(
-                    "No matches for '{}'.",
-                    query.trim()
-                )));
-            }
-        }
-        _ => {
-            let updated_query = if let Some(buf) = app.transcript_search_prompt.as_mut()
-                && handle_text_buffer_edit_key(buf, key)
-            {
-                Some(buf.text.clone())
-            } else {
-                None
-            };
-            if let Some(q) = updated_query {
-                app.update_transcript_search(q);
-            }
-        }
-    }
-}
-
-/// Handle a key press while editing a single-line prompt (filter, tag draft).
-pub(crate) fn handle_prompt_edit_key(key: KeyEvent, draft: &mut String) -> Option<bool> {
-    match key.code {
-        KeyCode::Esc => Some(false),
-        KeyCode::Enter => Some(true),
-        KeyCode::Backspace => {
-            draft.pop();
-            None
-        }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            draft.push(c);
-            None
-        }
-        _ => None,
-    }
-}
-
 /// Switch back to the Sessions Index view.
 pub(crate) fn switch_to_index(
     app: &mut AppState,
@@ -579,6 +436,9 @@ pub(crate) fn switch_to_index(
 ) {
     crate::tui::runner::events::flush_unlogged_items(app, logger);
     let _ = app.index.refresh(store);
+    app.close_minibuffer();
+    app.slash_popup = None;
+    app.file_popup = None;
     app.index.mode = mode;
     app.view = crate::tui::index::AppView::Index;
 }

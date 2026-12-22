@@ -5,92 +5,142 @@
 use super::*;
 
 pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let show_prompt_bar =
-        app.index.tag_editing || app.index.limit_editing || !app.index.limit_query.is_empty();
-    let v_chunks = if show_prompt_bar {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(3),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(area)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(3),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(area)
-    };
+    let mb_kind = app.minibuffer.as_ref().map(|m| m.kind);
+    let active_layout = app.minibuffer.as_ref().map(|mb| {
+        measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
+    });
+    let input_height = active_layout.as_ref().map_or(1, |l| l.height);
 
-    let body_area = v_chunks[0];
+    // Unified 4-band layout matching Chat: table, divider, echo/command
+    // minibuffer, and permanent index status bar.
+    let v_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(input_height),
+            Constraint::Length(1),
+        ])
+        .split(area);
 
     match app.index.mode {
-        IndexMode::Sessions => render_sessions_table(frame, body_area, app),
-        IndexMode::Memories => render_memories_table(frame, body_area, app),
+        IndexMode::Sessions => render_sessions_table(frame, v_chunks[0], app),
+        IndexMode::Memories => render_memories_table(frame, v_chunks[0], app),
     }
 
-    if show_prompt_bar {
-        // Divider row above the prompt bar.
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
-                .style(Style::default().bg(app.theme.ui_divider.color())),
-            v_chunks[1],
-        );
-        if app.index.tag_editing {
-            if let Some(pos) = render_bottom_prompt(
-                frame,
-                v_chunks[2],
-                &app.theme,
-                app.modal.is_none(),
-                "Tags: ",
-                &app.index.tag_draft,
-                true,
-            ) {
-                frame.set_cursor_position((pos.0, pos.1));
-                app.cursor_pos = Some(pos);
-            }
-        } else {
-            let body = if app.index.limit_editing {
-                &app.index.limit_draft
-            } else {
-                &app.index.limit_query
-            };
-            if let Some(pos) = render_bottom_prompt(
-                frame,
-                v_chunks[2],
-                &app.theme,
-                app.modal.is_none(),
-                "Limit: ",
-                body,
-                app.index.limit_editing,
-            ) {
-                frame.set_cursor_position((pos.0, pos.1));
-                app.cursor_pos = Some(pos);
-            }
+    render_index_divider(frame, v_chunks[1], app, mb_kind);
+
+    if let Some(layout) = active_layout {
+        if let Some(pos) = render_minibuffer_row(frame, v_chunks[2], app, &layout) {
+            frame.set_cursor_position((pos.0, pos.1));
+            app.cursor_pos = Some(pos);
         }
-        // Divider row above the status bar.
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[3].width as usize))))
-                .style(Style::default().bg(app.theme.ui_divider.color())),
-            v_chunks[3],
-        );
-        render_index_status_bar(frame, v_chunks[4], app);
     } else {
-        // Divider row above the status bar.
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::raw(" ".repeat(v_chunks[1].width as usize))))
-                .style(Style::default().bg(app.theme.ui_divider.color())),
-            v_chunks[1],
-        );
-        render_index_status_bar(frame, v_chunks[2], app);
+        render_index_echo_bar(frame, v_chunks[2], app);
     }
+
+    render_index_status_bar(frame, v_chunks[3], app);
+
+    if mb_kind == Some(MinibufferKind::Command)
+        && app.modal.is_none()
+        && let Some(state) = &app.command_popup
+    {
+        render_command_popup(
+            frame,
+            area,
+            v_chunks[1].y,
+            &app.theme,
+            state,
+            &app.command_matcher,
+        );
+    }
+}
+
+fn render_index_divider(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    mb_kind: Option<MinibufferKind>,
+) {
+    let width = area.width as usize;
+    let label = match mb_kind {
+        Some(MinibufferKind::Command) => {
+            " Command (Tab:complete  Up/Down:history  Enter:run  Esc:cancel) "
+        }
+        Some(MinibufferKind::IndexLimit) => " Limit (~a ~r ~m ~t ~k ~s ~b  Enter:apply  Esc:cancel) ",
+        Some(MinibufferKind::IndexTag) => " Tags (comma-separated  Enter:save  Esc:cancel) ",
+        _ => "",
+    };
+    let line = if label.is_empty() {
+        Line::from(Span::raw(" ".repeat(width)))
+    } else {
+        Line::from(Span::styled(
+            truncate_chars(label, width),
+            fg_style(app.theme.ui_command_gutter.color()).add_modifier(Modifier::BOLD),
+        ))
+    };
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(app.theme.ui_divider.color())),
+        area,
+    );
+}
+
+fn is_error_flash(msg: &str) -> bool {
+    [
+        "Failed",
+        "Unknown",
+        "Command failed",
+        "Invalid",
+        "Filter failed",
+        "Tag update failed",
+        "Sort failed",
+        "Expunge failed",
+    ]
+    .iter()
+    .any(|prefix| msg.starts_with(prefix))
+}
+
+fn render_index_echo_bar(frame: &mut Frame, area: Rect, app: &AppState) {
+    let theme = &app.theme;
+    let flash_clean = app.index.status_flash.as_deref().map(sanitize_single_line);
+    let (prefix, prefix_color, text, text_color, placeholder) =
+        if let Some(ref flash) = flash_clean {
+            let color = if is_error_flash(flash) {
+                theme.status_error.color()
+            } else {
+                theme.ui_accent.color()
+            };
+            ("", theme.ui_muted.color(), flash.as_str(), color, None)
+        } else if !app.index.limit_query.is_empty() {
+            (
+                "Limit: ",
+                theme.ui_muted.color(),
+                app.index.limit_query.as_str(),
+                theme.ui_text.color(),
+                None,
+            )
+        } else {
+            (
+                "",
+                theme.ui_muted.color(),
+                "",
+                theme.ui_text.color(),
+                Some((": or Ctrl+P for commands", theme.ui_muted.color())),
+            )
+        };
+    let layout = measure_input_box(area.width, area.height, text, prefix);
+    let spec = InputBoxSpec {
+        text,
+        cursor_chars: 0,
+        prefix,
+        gutter_color: theme.ui_muted.color(),
+        prefix_color,
+        text_color,
+        placeholder,
+        show_cursor: false,
+    };
+    let mut viewport = InputViewport::default();
+    let _ = render_input_box(frame, area, theme, &spec, &layout, &mut viewport);
 }
 
 fn adjust_scroll_window(selected: usize, scroll_offset: &mut usize, visible_rows: usize) {
@@ -354,19 +404,6 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
 fn render_index_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
-    if let Some(ref flash) = app.index.status_flash {
-        let clean = sanitize_single_line(flash);
-        let clipped = truncate_chars(&clean, area.width as usize);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                clipped,
-                fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD),
-            ))),
-            area,
-        );
-        return;
-    }
-
     let mode_label = match app.index.mode {
         IndexMode::Sessions => "Sessions",
         IndexMode::Memories => "Memories",

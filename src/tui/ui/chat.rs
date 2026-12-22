@@ -8,11 +8,16 @@ use crate::rc::commands::CommandId;
 use super::*;
 
 pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let layout = measure_input_box(area.width, area.height, &app.input, "");
+    let mb_kind = app.minibuffer.as_ref().map(|m| m.kind);
+    let layout = if let Some(mb) = app.minibuffer.as_ref() {
+        measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
+    } else {
+        measure_input_box(area.width, area.height, &app.input, "")
+    };
 
-    // Borderless layout: transcript fills the top, then a divider row, then
-    // the input zone with its own background, then the status bar. Areas are
-    // separated by background color instead of full-width rules.
+    // Unified 4-band layout: transcript fills the top, then a divider row,
+    // then the input/minibuffer zone with its own background, then the
+    // permanent status bar.
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -25,42 +30,44 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     render_transcript(frame, chunks[0], app);
     render_divider(frame, chunks[1], app);
-    if let Some(pos) = render_input(frame, chunks[2], app, &layout) {
+    let cursor_pos = if mb_kind.is_some() {
+        render_minibuffer_row(frame, chunks[2], app, &layout)
+    } else {
+        render_input(frame, chunks[2], app, &layout)
+    };
+    if let Some(pos) = cursor_pos {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
     }
-    let prompt_row = if app.chat_focus == ChatFocus::Transcript {
-        app.transcript_search_prompt
-            .as_ref()
-            .map(|b| ("/", b, "search transcript"))
-            .or_else(|| app.pipe_prompt.as_ref().map(|b| ("Pipe to: ", b, "")))
-    } else {
-        None
-    };
-    if let Some((prefix, buf, placeholder)) = prompt_row {
-        if let Some((cx, cy)) = render_editor_field_row(
-            frame,
-            chunks[3],
-            prefix,
-            buf,
-            app.modal.is_none(),
-            placeholder,
-            &app.theme,
-        ) {
-            frame.set_cursor_position((cx, cy));
-            app.cursor_pos = Some((cx, cy));
-        }
-    } else {
-        render_status_bar(frame, chunks[3], app);
-    }
+    render_status_bar(frame, chunks[3], app);
 
-    // Slash-command and @path autocomplete popups float above the input zone.
-    if let Some(state) = &app.slash_popup
-        && app.modal.is_none()
-    {
-        render_command_popup(frame, area, chunks[1].y, &app.theme, state, &app.slash_matcher);
-    } else if app.file_popup.is_some() && app.modal.is_none() {
-        render_file_popup(frame, area, chunks[1].y, app);
+    // Floating autocomplete popups anchor directly above the divider row.
+    if app.modal.is_none() {
+        if mb_kind == Some(MinibufferKind::Command) {
+            if let Some(state) = &app.command_popup {
+                render_command_popup(
+                    frame,
+                    area,
+                    chunks[1].y,
+                    &app.theme,
+                    state,
+                    &app.command_matcher,
+                );
+            }
+        } else if mb_kind.is_none() {
+            if let Some(state) = &app.slash_popup {
+                render_command_popup(
+                    frame,
+                    area,
+                    chunks[1].y,
+                    &app.theme,
+                    state,
+                    &app.slash_matcher,
+                );
+            } else if app.file_popup.is_some() {
+                render_file_popup(frame, area, chunks[1].y, app);
+            }
+        }
     }
 }
 
@@ -101,7 +108,16 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         (None, extra) => extra,
     };
 
-    let (left_label, left_color) = if app.chat_focus == ChatFocus::Transcript {
+    let (left_label, left_color) = if app
+        .minibuffer
+        .as_ref()
+        .is_some_and(|m| m.kind == MinibufferKind::Command)
+    {
+        (
+            " Command (Tab:complete  Up/Down:history  Enter:run  Esc:cancel) ".to_string(),
+            app.theme.ui_command_gutter.color(),
+        )
+    } else if app.chat_focus == ChatFocus::Transcript {
         (
             " Transcript (j/k:select  f:fork  x:exclude  d:delete  y:copy  |:pipe  Enter:view  /:find  n/N  Esc:input) "
                 .to_string(),
