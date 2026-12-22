@@ -33,6 +33,10 @@ Inside the `:` command minibuffer you can run:
 popup, minibuffer, or modal; cancelling active generation in `chat`; returning
 from `transcript` or `index`/`memories` to `chat`). It never opens a new screen.
 
+`F2` (`%sessions`) and `F3` (`%memories`) toggle the Sessions and Memories
+index views globally; pressing the active view's hotkey again returns to `chat`
+when a session is open.
+
 ## Syntax
 
 ```text

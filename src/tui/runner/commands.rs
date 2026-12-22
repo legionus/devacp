@@ -90,18 +90,10 @@ async fn execute_command_call(
             app.open_command_minibuffer();
         }
         CommandId::Sessions => {
-            if app.view == AppView::Index {
-                app.index.set_mode(IndexMode::Sessions);
-            } else {
-                switch_to_index(app, store, logger, IndexMode::Sessions);
-            }
+            toggle_or_switch_index(app, store, logger, IndexMode::Sessions);
         }
         CommandId::Memories => {
-            if app.view == AppView::Index {
-                app.index.set_mode(IndexMode::Memories);
-            } else {
-                switch_to_index(app, store, logger, IndexMode::Memories);
-            }
+            toggle_or_switch_index(app, store, logger, IndexMode::Memories);
         }
         CommandId::ToggleIndexMode => {
             if app.view == AppView::Index {
@@ -109,10 +101,7 @@ async fn execute_command_call(
             }
         }
         CommandId::ReturnToChat => {
-            if app.view == AppView::Index && (!app.session_id.is_empty() || !app.items.is_empty()) {
-                app.close_minibuffer();
-                app.view = AppView::Chat;
-            }
+            return_to_chat_if_available(app);
         }
         CommandId::Agent => app.open_agent_picker(),
         CommandId::Model => app.open_model_picker(),
@@ -422,6 +411,28 @@ async fn execute_command_call(
         }
     }
     None
+}
+
+fn return_to_chat_if_available(app: &mut AppState) {
+    if app.view == AppView::Index && (!app.session_id.is_empty() || !app.items.is_empty()) {
+        app.close_minibuffer();
+        app.view = AppView::Chat;
+    }
+}
+
+fn toggle_or_switch_index(
+    app: &mut AppState,
+    store: &crate::sessions::SessionStore,
+    logger: &mut Option<SessionLogger>,
+    mode: IndexMode,
+) {
+    if app.view == AppView::Index && app.index.mode == mode {
+        return_to_chat_if_available(app);
+    } else if app.view == AppView::Index {
+        app.index.set_mode(mode);
+    } else {
+        switch_to_index(app, store, logger, mode);
+    }
 }
 
 fn parse_step_arg(args: &[String], default: usize) -> usize {

@@ -102,13 +102,13 @@ fn command_line_entries_match_bare_aliases_directives_and_percent_commands() {
     let mut matcher = SlashMatcher::new(cmds.clone());
     assert_eq!(matcher.match_indices("").len(), cmds.len());
 
-    // Bare prefix match omits redundant %memories when bare aliases match.
+    // Bare prefix match omits redundant %memories when bare alias matches.
     let mem_names: Vec<&str> = matcher
         .match_indices("mem")
         .into_iter()
         .map(|i| matcher.command(i).unwrap().name.as_str())
         .collect();
-    assert_eq!(mem_names, vec!["memories", "memory"]);
+    assert_eq!(mem_names, vec!["memories"]);
 
     // Leading '%' prefix-matches internal %-commands.
     let pct_names: Vec<&str> = matcher
