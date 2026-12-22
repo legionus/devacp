@@ -55,8 +55,8 @@ cargo build --release --locked
 |---|---|
 | [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
 | [Configuration & CLI](docs/configuration.md) | Unified `devacprc` syntax, `agent`/`sandbox`/`project` blocks, glob `source`, Podman/SSH/HTTP MCP, CLI & MCP tools |
-| [Keybindings & Commands](docs/keybindings.md) | Context-aware `bind`, `command /<name>`, `%`-commands, runtime reconfiguration, dynamic `F1` help |
-| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 61 color keys |
+| [Keybindings & Commands](docs/keybindings.md) | Context-aware `bind`, `command <name>`, `:` command minibuffer, `%`-commands, dynamic `F1` help |
+| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 62 color keys |
 | [Status Bar Format](docs/status-bar.md) | `chat_format` / `index_format` cockpit variables, conditionals, `%=` alignment |
 | [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
 | [config/devacprc](config/devacprc) | Ready-to-run example configuration loading `agents/*.rc`, `sandboxes/*.rc`, and `theme.rc` |

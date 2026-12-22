@@ -3,7 +3,7 @@
 #   devacp --config config/devacprc
 # Or copy config/ to $XDG_CONFIG_HOME/devacp/ (or ~/.config/devacp/).
 #
-# All configuration — options, bindings, slash commands, colors, agents,
+# All configuration — options, bindings, commands, colors, agents,
 # sandboxes, and project profiles — uses this single rc format.
 #
 # Directives:
@@ -13,8 +13,8 @@
 #   reset <option>
 #   bind <contexts> <key_or_chord> <commands> [description]
 #   unbind <contexts> <key_or_chord|*>
-#   command /<name> <commands> [description]
-#   uncommand /<name>
+#   command <name> <commands> [description]
+#   uncommand <name>
 #   color <key> "<color_value>"
 #   ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]
 #   ref remove <name>
@@ -89,14 +89,14 @@ set memory_max_memory_bytes = 16384
 # sandbox-allow make
 
 # ----------------------------------------------------------------------------
-# Custom keybindings & slash commands (layered on top of built-in default.rc)
+# Custom keybindings & ':' command aliases (layered on top of built-in default.rc)
 # Contexts: chat, transcript, index, memories, global, all
 # If description is omitted, "without description" is shown in F1 help.
 # ----------------------------------------------------------------------------
 # bind index "X" "%mark-delete; %expunge" "Delete and expunge selected"
 # bind chat "Ctrl+Y" "%copy code" "Copy last code block"
-# command /forget "%permissions reset" "Revoke all session MCP permissions"
-# command /raw "%set message_format = raw" "Switch transcript to raw mode"
+# command forget "%permissions reset" "Revoke all session MCP permissions"
+# command raw "%set message_format = raw" "Switch transcript to raw mode"
 
 # ----------------------------------------------------------------------------
 # Containerized agent image builds (used by `devacp agent build` and Agent Picker)

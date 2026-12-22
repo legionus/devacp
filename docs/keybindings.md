@@ -1,17 +1,45 @@
 # Keybindings & Commands
 
-TUI shortcuts and `/slash` commands are configured in
+TUI shortcuts and `:` command-line aliases are configured in
 `~/.config/devacp/devacprc` using mutt-style `bind`, `unbind`, `command`, and
 `uncommand` directives layered on top of the built-in `src/rc/default.rc`
 (see also [Configuration](configuration.md)).
+
+## Command Minibuffer (`:`) & Unified Layout
+
+Every view (`chat`, `transcript`, `index`, `memories`) shares the same 4-band
+layout:
+
+1. **Content:** transcript (+ floating pickers/modals) or Sessions/Memories table
+2. **Divider:** contextual mode hints, turn spinner, or search match counter
+3. **Input / Minibuffer:** soft-wrapping editor with full cursor navigation
+   - In `chat`, this is the agent prompt (plain text, `@path`, and remote ACP
+     agent `/slash` commands — never intercepted by local `devacp` commands).
+   - Pressing `Ctrl+P` (globally) or `:` (in `transcript`, `index`, or
+     `memories`) switches this band to the `:` command minibuffer with a
+     distinct `ui_command_gutter` color and keeps any unsent chat draft intact.
+   - Inline prompts (`/` transcript search, `|` pipe, `Limit:`, and `Tags:`)
+     use the same minibuffer widget; when idle in `index`/`memories`, this row
+     serves as the echo bar for status and error messages.
+4. **Status Bar:** permanently visible at the bottom row.
+
+Inside the `:` command minibuffer you can run:
+
+- Registered command aliases (`:memories`, `:agent`, `:q`, `:title Fix a; b`)
+- Internal `%`-commands and `;`-separated chains (`:%mark-delete; %expunge`)
+- Direct `devacprc` directives (`:set show_thoughts = false`, `:color ui_accent cyan`, `:source "theme.rc"`)
+
+`Esc` strictly cancels or closes the current layer (closing an autocomplete
+popup, minibuffer, or modal; cancelling active generation in `chat`; returning
+from `transcript` or `index`/`memories` to `chat`). It never opens a new screen.
 
 ## Syntax
 
 ```text
 bind <contexts> <key_or_chord> <commands> [description]
 unbind <contexts> <key_or_chord|*>
-command /<name> <commands> [description]
-uncommand /<name>
+command <name> <commands> [description]
+uncommand <name>
 ```
 
 - `<contexts>` is a comma-separated list of `chat`, `transcript`, `index`,
@@ -24,12 +52,12 @@ uncommand /<name>
   needed.
 - `[description]` is optional; when omitted, `"without description"` is shown
   in the dynamically generated `F1` help modal.
-- Trailing arguments typed after a `/slash` command in Chat (e.g.
-  `/title Fix a; b`) are appended directly to the last command call without
+- Command names in `command` / `uncommand` omit any leading `/`, `:`, or `%`.
+- Trailing arguments typed after a `:` command alias (e.g.
+  `:title Fix a; b`) are appended directly to the last command call without
   re-splitting on `;`.
-- Remote ACP agent commands that collide with a registered local `command /...`
-  are escaped to `//...`. Removing a local command with `uncommand /config`
-  exposes the agent's `/config` directly.
+- Remote ACP agent `/slash` commands are forwarded directly from the Chat
+  prompt with no `//` escaping required.
 
 ### Examples
 
@@ -37,8 +65,8 @@ uncommand /<name>
 bind index "X" "%mark-delete; %expunge" "Delete and expunge selected"
 bind chat "Ctrl+Y" "%copy code" "Copy last code block"
 bind global "F2" "%help" "Toggle help overlay"
-command /forget "%permissions reset" "Revoke all session MCP permissions"
-command /raw "%set message_format = raw" "Switch transcript to raw mode"
+command forget "%permissions reset" "Revoke all session MCP permissions"
+command raw "%set message_format = raw" "Switch transcript to raw mode"
 ```
 
 ## Context Resolution Order
@@ -47,17 +75,17 @@ command /raw "%set message_format = raw" "Switch transcript to raw mode"
 2. `global` fallback
 3. Plain text editing (only in `chat`)
 
-Inline prompts (`limit`, `tag`, transcript search, pipe command) and
-autocomplete popups consume keys before chords and bindings.
+Active minibuffer inputs (`:`, `/`, `|`, `Limit:`, `Tags:`) and autocomplete
+popups consume keys before chords and bindings.
 
 ## Internal `%`-Commands
 
 - **Global, pickers & runtime configuration:**
-  `%quit`, `%quit-or-cancel`, `%cancel`, `%help`, `%sessions`, `%memories`,
-  `%toggle-index-mode`, `%return-to-chat`, `%agent`, `%model`, `%mode`,
-  `%sandbox`, `%refs`, `%config`, `%folder`, `%login`, `%set`, `%unset`,
-  `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`, `%color`,
-  `%source`
+  `%quit`, `%quit-or-cancel`, `%cancel`, `%help`, `%command-line`, `%sessions`,
+  `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent`, `%model`,
+  `%mode`, `%sandbox`, `%refs`, `%config`, `%folder`, `%login`, `%set`,
+  `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
+  `%color`, `%source`
 - **Chat & session:**
   `%submit`, `%newline`, `%external-editor`, `%focus-transcript`,
   `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,
@@ -77,7 +105,7 @@ autocomplete popups consume keys before chords and bindings.
   `%unmark-delete`, `%expunge`
 
 Press `F1` (or `?` in Index) to view the live, scrollable list of active
-bindings and registered `/slash` commands.
+bindings and registered `:` commands.
 
 ## Supported Modifiers & Key Names
 

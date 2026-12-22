@@ -1,7 +1,7 @@
 # Configuration & CLI
 
 `devacp` uses a single unified mutt-style configuration format (`devacprc`) for
-options, keybindings, slash commands, colors, agent presets, sandbox presets,
+options, keybindings, `:` commands, colors, agent presets, sandbox presets,
 and per-repository project profiles.
 
 - **Default discovery (when `--config` is omitted):** built-in defaults
@@ -31,8 +31,8 @@ unset <option>
 reset <option>
 bind <contexts> <key_or_chord> <commands> [description]
 unbind <contexts> <key_or_chord|*>
-command /<name> <commands> [description]
-uncommand /<name>
+command <name> <commands> [description]
+uncommand <name>
 color <key> "<color_value>"
 ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]
 ref remove <name>
