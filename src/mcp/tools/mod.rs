@@ -749,7 +749,7 @@ impl ToolRegistry {
             });
             list.push(ToolDescriptor {
                 name: "repo_edit",
-                description: "Replace an exact text snippet inside a primary repository file (requires user approval and creates a git checkpoint).",
+                description: "Replace one exact text snippet (`old_text`/`new_text`) or a sequential batch (`edits`) inside a primary repository file (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoEditArgs>(),
                 annotations: ToolAnnotations::mutating_destructive(),
             });

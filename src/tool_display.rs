@@ -321,11 +321,18 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             }
             out
         }
-        "repo_symbols" | "repo_related_files" | "repo_write_file" | "repo_edit" => {
+        "repo_symbols" | "repo_related_files" | "repo_write_file" => {
             let path = str_field(map, "path")?;
             match str_field(map, "repo") {
                 Some(repo) => format!("{repo}:{path}"),
                 None => path.to_string(),
+            }
+        }
+        "repo_edit" => {
+            let path = str_field(map, "path")?;
+            match map.get("edits").and_then(Value::as_array) {
+                Some(edits) if edits.len() > 1 => format!("{path} ({} edits)", edits.len()),
+                _ => path.to_string(),
             }
         }
         "repo_git_diff" => {

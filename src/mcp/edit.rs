@@ -29,9 +29,7 @@ pub struct RepoWriteFileArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoEditArgs {
-    /// Target file path relative to the primary repository root.
-    pub path: String,
+pub struct RepoEditOp {
     /// Exact existing text snippet to replace.
     pub old_text: String,
     /// Replacement text snippet.
@@ -39,6 +37,24 @@ pub struct RepoEditArgs {
     /// Replace all occurrences instead of requiring a unique match (default: false).
     #[serde(default)]
     pub replace_all: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoEditArgs {
+    /// Target file path relative to the primary repository root.
+    pub path: String,
+    /// Exact existing text snippet to replace (for single edit; omit when passing `edits`).
+    #[serde(default)]
+    pub old_text: Option<String>,
+    /// Replacement text snippet (for single edit; omit when passing `edits`).
+    #[serde(default)]
+    pub new_text: Option<String>,
+    /// Replace all occurrences instead of requiring a unique match (default: false; single edit).
+    #[serde(default)]
+    pub replace_all: bool,
+    /// Optional list of sequential edits to apply atomically in one approval and checkpoint (max 50; omit `old_text`/`new_text`).
+    #[serde(default)]
+    pub edits: Vec<RepoEditOp>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -53,6 +69,7 @@ pub enum PreparedFileOp {
         abs_path: PathBuf,
         rel_path: String,
         content: String,
+        summary_note: Option<String>,
     },
     Delete {
         abs_path: PathBuf,
@@ -137,6 +154,7 @@ pub(crate) fn prepare_write_file(
             abs_path,
             rel_path: rel_path.clone(),
             content: args.content,
+            summary_note: Some(format!("{line_count} lines")),
         }],
         approval_title: format!("{action} {rel_path}"),
         diff_preview: clamp_preview(&preview),
@@ -144,15 +162,111 @@ pub(crate) fn prepare_write_file(
     })
 }
 
+fn line_number_at_offset(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+fn format_no_match_hint(current: &str, needle: &str) -> String {
+    let cur_lf = current.replace("\r\n", "\n");
+    let needle_lf = needle.replace("\r\n", "\n");
+    if cur_lf != *current && cur_lf.contains(&needle_lf) {
+        return "; hint: line endings differ (file uses CRLF, old_text uses LF or mixed)".into();
+    }
+    if cur_lf.contains(&needle_lf) && needle != needle_lf {
+        return "; hint: line endings differ (file uses LF, old_text uses CRLF)".into();
+    }
+    let trim_trailing = |s: &str| {
+        s.lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if trim_trailing(&cur_lf).contains(&trim_trailing(&needle_lf)) {
+        return "; hint: trailing whitespace differs".into();
+    }
+    if let Some(first_line) = needle_lf.lines().map(str::trim).find(|l| !l.is_empty()) {
+        let mut hits = Vec::new();
+        for (idx, line) in current.lines().enumerate() {
+            if line.trim() == first_line {
+                hits.push((idx + 1).to_string());
+                if hits.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        if !hits.is_empty() {
+            return format!(
+                "; hint: first line of old_text appears at line(s) {}",
+                hits.join(", ")
+            );
+        }
+    }
+    String::new()
+}
+
+fn compute_edit_line_summary(original: &str, updated: &str) -> String {
+    let old_lines: Vec<&str> = original.lines().collect();
+    let new_lines: Vec<&str> = updated.lines().collect();
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut old_end = old_lines.len();
+    let mut new_end = new_lines.len();
+    while old_end > prefix
+        && new_end > prefix
+        && old_lines[old_end - 1] == new_lines[new_end - 1]
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    let removed = old_end - prefix;
+    let added = new_end - prefix;
+    let total = new_lines.len();
+    if added == 0 && removed == 0 {
+        return format!("no line change, total {total} lines");
+    }
+    let start_1 = prefix + 1;
+    let end_1 = new_end.max(start_1);
+    format!("L{start_1}-L{end_1}, +{added}/-{removed}, total {total} lines")
+}
+
 pub(crate) fn prepare_edit(
     repo: &RepoContext,
     args: RepoEditArgs,
 ) -> Result<PreparedWrite, ToolError> {
-    if args.old_text.is_empty() {
-        return Err(ToolError::InvalidArgs("old_text cannot be empty".into()));
-    }
-    validate_write_text(&args.old_text, MAX_WRITE_FILE_BYTES, "old_text")?;
-    validate_write_text(&args.new_text, MAX_WRITE_FILE_BYTES, "new_text")?;
+    const MAX_BATCH_EDITS: usize = 50;
+    let has_single = args.old_text.is_some() || args.new_text.is_some();
+    let ops_to_apply: Vec<RepoEditOp> = if !args.edits.is_empty() {
+        if has_single {
+            return Err(ToolError::InvalidArgs(
+                "Cannot combine `edits` with `old_text`/`new_text`".into(),
+            ));
+        }
+        if args.edits.len() > MAX_BATCH_EDITS {
+            return Err(ToolError::InvalidArgs(format!(
+                "edits ({}) exceeds maximum of {MAX_BATCH_EDITS} operations",
+                args.edits.len()
+            )));
+        }
+        args.edits
+    } else {
+        match (args.old_text, args.new_text) {
+            (Some(old_text), Some(new_text)) => vec![RepoEditOp {
+                old_text,
+                new_text,
+                replace_all: args.replace_all,
+            }],
+            _ => {
+                return Err(ToolError::InvalidArgs(
+                    "Provide either (`old_text` and `new_text`) or non-empty `edits`".into(),
+                ));
+            }
+        }
+    };
 
     let abs_path = resolve_public_repo_path(repo, &args.path)?;
     if !abs_path.is_file() {
@@ -173,34 +287,77 @@ pub(crate) fn prepare_edit(
 
     let original = std::fs::read_to_string(&abs_path)
         .map_err(|e| ToolError::Execution(format!("Failed to read '{rel_path}': {e}")))?;
-    let matches = original.match_indices(&args.old_text).count();
-    if matches == 0 {
-        return Err(ToolError::Execution(format!(
-            "old_text not found in '{rel_path}'"
-        )));
-    }
-    if matches > 1 && !args.replace_all {
-        return Err(ToolError::Execution(format!(
-            "Found {matches} matches of old_text in '{rel_path}'; provide more context or set replace_all=true"
-        )));
+    let is_multi = ops_to_apply.len() > 1;
+    let mut updated = original.clone();
+    let mut total_replacements = 0usize;
+
+    for (idx, op) in ops_to_apply.iter().enumerate() {
+        let label = |msg: String| {
+            if is_multi {
+                format!("edit #{}: {msg}", idx + 1)
+            } else {
+                msg
+            }
+        };
+        if op.old_text.is_empty() {
+            return Err(ToolError::InvalidArgs(label(
+                "old_text cannot be empty".into(),
+            )));
+        }
+        validate_write_text(&op.old_text, MAX_WRITE_FILE_BYTES, "old_text")?;
+        validate_write_text(&op.new_text, MAX_WRITE_FILE_BYTES, "new_text")?;
+
+        let match_offsets: Vec<usize> = updated
+            .match_indices(&op.old_text)
+            .map(|(off, _)| off)
+            .collect();
+        let matches = match_offsets.len();
+        if matches == 0 {
+            let hint = format_no_match_hint(&updated, &op.old_text);
+            return Err(ToolError::Execution(label(format!(
+                "old_text not found in '{rel_path}'{hint}"
+            ))));
+        }
+        if matches > 1 && !op.replace_all {
+            let line_list: Vec<String> = match_offsets
+                .iter()
+                .take(10)
+                .map(|&off| line_number_at_offset(&updated, off).to_string())
+                .collect();
+            let suffix = if matches > 10 { ", ..." } else { "" };
+            return Err(ToolError::Execution(label(format!(
+                "Found {matches} matches of old_text in '{rel_path}' at lines {}{suffix}; provide more context or set replace_all=true",
+                line_list.join(", ")
+            ))));
+        }
+
+        updated = if op.replace_all {
+            updated.replace(&op.old_text, &op.new_text)
+        } else {
+            updated.replacen(&op.old_text, &op.new_text, 1)
+        };
+        validate_write_text(&updated, MAX_WRITE_FILE_BYTES, "updated file")?;
+        total_replacements += matches;
     }
 
-    let updated = if args.replace_all {
-        original.replace(&args.old_text, &args.new_text)
+    let mut preview = format!("Edit {rel_path} ({total_replacements} replacement(s)):\n");
+    let per_op_budget = (MAX_PREVIEW_LINES / ops_to_apply.len().max(1)).max(4);
+    for op in &ops_to_apply {
+        for line in op.old_text.lines().take(per_op_budget / 2) {
+            writeln!(preview, "-{line}").unwrap();
+        }
+        for line in op.new_text.lines().take(per_op_budget / 2) {
+            writeln!(preview, "+{line}").unwrap();
+        }
+    }
+
+    let (stats, diff_lines) = if is_multi {
+        build_lcs_edit_diff(&original, &updated, false)
     } else {
-        original.replacen(&args.old_text, &args.new_text, 1)
+        let only = &ops_to_apply[0];
+        build_lcs_edit_diff(&only.old_text, &only.new_text, only.replace_all)
     };
-    validate_write_text(&updated, MAX_WRITE_FILE_BYTES, "updated file")?;
-
-    let mut preview = format!("Edit {rel_path} ({matches} replacement(s)):\n");
-    for line in args.old_text.lines().take(MAX_PREVIEW_LINES / 2) {
-        writeln!(preview, "-{line}").unwrap();
-    }
-    for line in args.new_text.lines().take(MAX_PREVIEW_LINES / 2) {
-        writeln!(preview, "+{line}").unwrap();
-    }
-
-    let (stats, diff_lines) = build_lcs_edit_diff(&args.old_text, &args.new_text, args.replace_all);
+    let summary_note = compute_edit_line_summary(&original, &updated);
     let display = ToolDisplay {
         tool: "repo_edit".to_string(),
         summary: Some(rel_path.clone()),
@@ -213,13 +370,19 @@ pub(crate) fn prepare_edit(
         },
     };
 
+    let approval_title = if is_multi {
+        format!("Edit {rel_path} ({} edits)", ops_to_apply.len())
+    } else {
+        format!("Edit {rel_path}")
+    };
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
             abs_path,
             rel_path: rel_path.clone(),
             content: updated,
+            summary_note: Some(summary_note),
         }],
-        approval_title: format!("Edit {rel_path}"),
+        approval_title,
         diff_preview: clamp_preview(&preview),
         display,
     })
@@ -309,10 +472,12 @@ pub(crate) fn prepare_apply_patch(
         } else {
             validate_write_text(&patched, MAX_WRITE_FILE_BYTES, "patched file")?;
             touched.push(rel_path.clone());
+            let note = compute_edit_line_summary(&original, &patched);
             ops.push(PreparedFileOp::Write {
                 abs_path,
                 rel_path,
                 content: patched,
+                summary_note: Some(note),
             });
         }
     }
@@ -377,6 +542,7 @@ pub(crate) async fn apply_prepared_write(
                     abs_path,
                     rel_path,
                     content,
+                    summary_note,
                 } => {
                     if let Some(parent) = abs_path.parent() {
                         std::fs::create_dir_all(parent).map_err(|e| {
@@ -398,7 +564,10 @@ pub(crate) async fn apply_prepared_write(
                     std::fs::write(&abs_path, content.as_bytes()).map_err(|e| {
                         ToolError::Execution(format!("Failed to write '{rel_path}': {e}"))
                     })?;
-                    written.push(rel_path);
+                    match summary_note {
+                        Some(note) => written.push(format!("{rel_path} ({note})")),
+                        None => written.push(rel_path),
+                    }
                 }
                 PreparedFileOp::Delete { abs_path, rel_path } => {
                     std::fs::remove_file(&abs_path).map_err(|e| {

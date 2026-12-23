@@ -1151,3 +1151,120 @@ async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend(
     assert!(out.contains("init: add readme"), "got: {out}");
     assert!(out.contains("Signed-off-by: Test <test@example.com>"), "got: {out}");
 }
+
+#[tokio::test]
+async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
+    let (_dir, repo) = init_git_dir();
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo))));
+    std::fs::write(
+        repo.root.join("src/crlf.txt"),
+        "alpha\r\nbeta  \r\ngamma\r\n",
+    )
+    .unwrap();
+
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            checkpoints: Some(Arc::clone(&checkpoints)),
+            ..Default::default()
+        },
+    ));
+
+    // Mixing single and batch arguments is rejected.
+    assert!(
+        reg.call_tool_async(
+            "repo_edit",
+            json!({
+                "path": "src/lib.rs",
+                "old_text": "a",
+                "new_text": "x",
+                "edits": [{ "old_text": "b", "new_text": "y" }]
+            }),
+        )
+        .await
+        .is_err()
+    );
+
+    // Ambiguous match reports exact 1-based line numbers.
+    let amb = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({ "path": "src/lib.rs", "old_text": "-> i32", "new_text": "-> u32" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(amb.contains("at lines 1, 2"), "got: {amb}");
+
+    // Zero-match diagnostics: CRLF mismatch, trailing whitespace, and first-line hint.
+    let crlf_err = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({ "path": "src/crlf.txt", "old_text": "alpha\nbeta  \n", "new_text": "x" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(crlf_err.contains("CRLF"), "got: {crlf_err}");
+
+    let ws_err = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({ "path": "src/crlf.txt", "old_text": "beta\r\n", "new_text": "B\r\n" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(ws_err.contains("trailing whitespace"), "got: {ws_err}");
+
+    let first_err = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({ "path": "src/lib.rs", "old_text": "pub fn b() -> i32 { 2 }\nNOPE", "new_text": "x" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(first_err.contains("line(s) 2"), "got: {first_err}");
+
+    // Multi-edit failure leaves the file untouched.
+    let fail = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "{ 1 }", "new_text": "{ 10 }" },
+                    { "old_text": "MISSING", "new_text": "x" }
+                ]
+            }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(fail.contains("edit #2:"), "got: {fail}");
+    assert!(std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap().contains("{ 1 }"));
+
+    // Multi-edit success applies sequentially in a single checkpoint and reports line delta.
+    let ok = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "{ 1 }", "new_text": "{ 10 }" },
+                    { "old_text": "{ 2 }", "new_text": "{\n    20\n}" }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(ok.contains("Wrote: src/lib.rs (L1-L4, +4/-2, total 4 lines)"), "got: {ok}");
+    assert!(ok.contains("checkpoint #1"), "got: {ok}");
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),
+        "pub fn a() -> i32 { 10 }\npub fn b() -> i32 {\n    20\n}\n"
+    );
+}
