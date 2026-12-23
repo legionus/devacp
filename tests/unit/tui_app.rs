@@ -111,6 +111,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
         },
         ChatItem::ThoughtBlock {
             seq: Some(20),
+            message_id: None,
             text: "thinking".into(),
         },
         ChatItem::ToolCallBlock {
@@ -129,6 +130,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
         ChatItem::AssistantMessage {
             seq: Some(11),
             excluded: true,
+            message_id: None,
             text: "bad a1".into(),
         },
         ChatItem::UserMessage {
@@ -536,6 +538,7 @@ fn selection_key_survives_window_prepend() {
     app.items.push(ChatItem::AssistantMessage {
         seq: Some(11),
         excluded: false,
+        message_id: None,
         text: "a1".into(),
     });
 
@@ -1070,6 +1073,7 @@ fn transcript_search_matches_and_wraps_forward_and_backward() {
         ChatItem::AssistantMessage {
             seq: Some(2),
             excluded: false,
+            message_id: None,
             text: "nothing here".into(),
         },
         ChatItem::ToolCallBlock {
@@ -1088,6 +1092,7 @@ fn transcript_search_matches_and_wraps_forward_and_backward() {
         ChatItem::AssistantMessage {
             seq: Some(4),
             excluded: false,
+            message_id: None,
             text: "mutex fixed".into(),
         },
     ];
@@ -2639,4 +2644,103 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
         }
         other => panic!("Expected ToolCallBlock, got {other:?}"),
     }
+}
+
+#[test]
+fn applies_v2_upserts_notices_plan_removal_and_compaction() {
+    use crate::acp::types::NoticeSeverity;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::user("hi".into()));
+
+    app.apply_session_update(SessionUpdate::AgentMessageChunkWithId {
+        message_id: "m1".into(),
+        text: "Hel".into(),
+    });
+    app.apply_session_update(SessionUpdate::AgentMessageChunkWithId {
+        message_id: "m1".into(),
+        text: "lo".into(),
+    });
+    app.apply_session_update(SessionUpdate::AgentMessageUpsert {
+        message_id: "m1".into(),
+        text: "Final \x1b[31mAnswer\x1b[0m".into(),
+    });
+    app.apply_session_update(SessionUpdate::AgentMessageUpsert {
+        message_id: "m2".into(),
+        text: "Second".into(),
+    });
+
+    app.apply_session_update(SessionUpdate::AgentThoughtUpsert {
+        message_id: "t1".into(),
+        text: "Thinking hard".into(),
+    });
+    app.apply_session_update(SessionUpdate::AgentThoughtUpsert {
+        message_id: "t1".into(),
+        text: "Thought revised".into(),
+    });
+    app.apply_session_update(SessionUpdate::UserMessageUpsert {
+        message_id: "u1".into(),
+        text: "duplicate user text".into(),
+    });
+
+    // UserMessage + m1 + m2 + t1 (no duplicate m1, t1, or user message).
+    assert_eq!(app.items.len(), 4);
+    match &app.items[1] {
+        ChatItem::AssistantMessage { text, .. } => assert_eq!(text, "Final Answer"),
+        other => panic!("expected AssistantMessage m1, got {other:?}"),
+    }
+    match &app.items[2] {
+        ChatItem::AssistantMessage { text, .. } => assert_eq!(text, "Second"),
+        other => panic!("expected AssistantMessage m2, got {other:?}"),
+    }
+    match &app.items[3] {
+        ChatItem::ThoughtBlock { text, .. } => assert_eq!(text, "Thought revised"),
+        other => panic!("expected ThoughtBlock t1, got {other:?}"),
+    }
+
+    // plan_update then plan_removed (empty Plan) removes the active PlanBlock.
+    app.apply_session_update(SessionUpdate::Plan(vec![crate::acp::types::PlanEntry {
+        content: "step 1".into(),
+        status: Some("pending".into()),
+        priority: None,
+    }]));
+    assert!(app.items.iter().any(|i| matches!(i, ChatItem::PlanBlock(_))));
+    app.apply_session_update(SessionUpdate::Plan(Vec::new()));
+    assert!(!app.items.iter().any(|i| matches!(i, ChatItem::PlanBlock(_))));
+
+    app.apply_session_update(SessionUpdate::SessionNotice {
+        title: "MCP offline\x1b[31m".into(),
+        severity: NoticeSeverity::Warning,
+        description: Some("retrying".into()),
+    });
+    app.apply_session_update(SessionUpdate::Compaction {
+        status: Some("completed".into()),
+        summary: Some("trimmed 10 turns".into()),
+        error: None,
+    });
+    app.apply_session_update(SessionUpdate::ReplayComplete);
+
+    let notices: Vec<&str> = app
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ChatItem::SystemNotice(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        vec![
+            "[warning] MCP offline: retrying",
+            "Context compacted: trimmed 10 turns"
+        ]
+    );
 }

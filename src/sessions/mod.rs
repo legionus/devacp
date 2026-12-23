@@ -60,10 +60,12 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
         SessionRecord::AssistantMessage { text, .. } => Some(ChatItem::AssistantMessage {
             seq: Some(seq),
             excluded,
+            message_id: None,
             text: sanitize_terminal_text(&text),
         }),
         SessionRecord::Thought { text, .. } => Some(ChatItem::ThoughtBlock {
             seq: Some(seq),
+            message_id: None,
             text: sanitize_terminal_text(&text),
         }),
         SessionRecord::ToolCall {
@@ -1218,12 +1220,14 @@ impl SessionStore {
                     items.push(ChatItem::AssistantMessage {
                         seq: Some(seq),
                         excluded,
+                        message_id: None,
                         text: clean,
                     });
                 }
                 SessionRecord::Thought { text, .. } => {
                     items.push(ChatItem::ThoughtBlock {
                         seq: Some(seq),
+                        message_id: None,
                         text: sanitize_terminal_text(&text),
                     });
                 }

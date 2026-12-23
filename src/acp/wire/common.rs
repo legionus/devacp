@@ -577,6 +577,23 @@ pub(super) fn extract_content_block_text(content: &Value) -> String {
     }
 }
 
+pub(super) fn extract_content_blocks_text(content: Option<&Value>) -> String {
+    let Some(val) = content else {
+        return String::new();
+    };
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(extract_content_block_text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(""),
+        Value::Object(_) => extract_content_block_text(val),
+        _ => String::new(),
+    }
+}
+
 pub(super) fn extract_chunk_text(update: &Value) -> String {
     let Some(content) = update.get("content") else {
         return String::new();

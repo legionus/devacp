@@ -835,7 +835,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     assert_eq!(loaded.replay_turns.len(), 3);
     assert!(loaded.items.iter().any(|item| matches!(
         item,
-        ChatItem::ThoughtBlock { seq: Some(s), text }
+        ChatItem::ThoughtBlock { seq: Some(s), text, .. }
             if *s == seq_thought && text == "ephemeral scratch reasoning"
     )));
     assert!(loaded.items.iter().any(|item| matches!(
@@ -851,7 +851,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     );
     assert!(loaded.items.iter().any(|item| matches!(
         item,
-        ChatItem::AssistantMessage { seq: Some(s), excluded: true, text }
+        ChatItem::AssistantMessage { seq: Some(s), excluded: true, text, .. }
             if *s == seq2 && text == "noisy beta answer"
     )));
     let slice = store

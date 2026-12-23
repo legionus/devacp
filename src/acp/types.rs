@@ -848,11 +848,50 @@ pub struct AcpDiffContent {
     pub new_text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeSeverity {
+    Info,
+    Warning,
+    Error,
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
     AgentMessageChunk(String),
+    AgentMessageChunkWithId {
+        message_id: String,
+        text: String,
+    },
     AgentThoughtChunk(String),
+    AgentThoughtChunkWithId {
+        message_id: String,
+        text: String,
+    },
+    AgentMessageUpsert {
+        message_id: String,
+        text: String,
+    },
+    AgentThoughtUpsert {
+        message_id: String,
+        text: String,
+    },
     UserMessageChunk,
+    UserMessageUpsert {
+        message_id: String,
+        text: String,
+    },
+    SessionNotice {
+        title: String,
+        severity: NoticeSeverity,
+        description: Option<String>,
+    },
+    Compaction {
+        status: Option<String>,
+        summary: Option<String>,
+        error: Option<String>,
+    },
+    ReplayComplete,
     ToolCall {
         tool_call_id: String,
         title: String,

@@ -10,14 +10,15 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities, McpServerSpec,
-    PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities, SessionInitState,
-    SessionReplayFrom, SessionUpdate, V2SessionState,
+    NoticeSeverity, PlanEntry, PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities,
+    SessionInitState, SessionReplayFrom, SessionUpdate, V2SessionState,
 };
 use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
     SessionIdParams, WireMcpServerHttp, WirePromptContentBlock, cap_present,
     decode_incoming_request, decode_session_attach_result, encode_mcp_http, encode_prompt_block,
-    parse_json_rpc_error_value, str_field, to_value_unchecked, unsupported_protocol_version_error,
+    extract_chunk_text, extract_content_blocks_text, parse_json_rpc_error_value, str_field,
+    to_value_unchecked, unsupported_protocol_version_error,
 };
 use crate::acp::wire::v1;
 use anyhow::{Context, Result, anyhow};
@@ -314,6 +315,116 @@ pub fn parse_state_update(update: &Value) -> V2SessionState {
     }
 }
 
+fn parse_notice_severity(raw: Option<&str>) -> NoticeSeverity {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("info") | None => NoticeSeverity::Info,
+        Some("warning") | Some("warn") => NoticeSeverity::Warning,
+        Some("error") => NoticeSeverity::Error,
+        Some(_) => NoticeSeverity::Other,
+    }
+}
+
+fn parse_plan_update_entries(update: &Value) -> Vec<PlanEntry> {
+    let plan_type = update.get("type").and_then(Value::as_str);
+    if plan_type == Some("markdown") {
+        let mut entries = Vec::new();
+        if let Some(path) = str_field(update, "path").filter(|s| !s.trim().is_empty()) {
+            entries.push(PlanEntry {
+                content: format!("[plan: {}]", path.trim()),
+                status: None,
+                priority: None,
+            });
+        }
+        let body = update
+            .get("content")
+            .or_else(|| update.get("markdown"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                entries.push(PlanEntry {
+                    content: trimmed.to_string(),
+                    status: None,
+                    priority: None,
+                });
+            }
+        }
+        return entries;
+    }
+
+    update
+        .get("entries")
+        .or_else(|| update.get("items"))
+        .and_then(|v| serde_json::from_value::<Vec<PlanEntry>>(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+pub fn parse_session_update(update: &Value) -> SessionUpdate {
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+
+    let non_empty_id = |key: &str| {
+        str_field(update, key).filter(|s| !s.trim().is_empty())
+    };
+
+    match kind {
+        "agent_message_chunk" => {
+            let text = extract_chunk_text(update);
+            match non_empty_id("messageId") {
+                Some(message_id) => SessionUpdate::AgentMessageChunkWithId { message_id, text },
+                None => SessionUpdate::AgentMessageChunk(text),
+            }
+        }
+        "agent_thought_chunk" => {
+            let text = extract_chunk_text(update);
+            match non_empty_id("messageId") {
+                Some(message_id) => SessionUpdate::AgentThoughtChunkWithId { message_id, text },
+                None => SessionUpdate::AgentThoughtChunk(text),
+            }
+        }
+        "agent_message" => SessionUpdate::AgentMessageUpsert {
+            message_id: non_empty_id("messageId").unwrap_or_default(),
+            text: extract_content_blocks_text(update.get("content")),
+        },
+        "agent_thought" => SessionUpdate::AgentThoughtUpsert {
+            message_id: non_empty_id("messageId").unwrap_or_default(),
+            text: extract_content_blocks_text(update.get("content")),
+        },
+        "user_message" => SessionUpdate::UserMessageUpsert {
+            message_id: non_empty_id("messageId").unwrap_or_default(),
+            text: extract_content_blocks_text(update.get("content")),
+        },
+        "plan_update" => SessionUpdate::Plan(parse_plan_update_entries(update)),
+        "plan_removed" => SessionUpdate::Plan(Vec::new()),
+        "session_notice" => SessionUpdate::SessionNotice {
+            title: str_field(update, "title").unwrap_or_default(),
+            severity: parse_notice_severity(update.get("severity").and_then(Value::as_str)),
+            description: str_field(update, "description"),
+        },
+        "compaction" | "compaction_update" | "compaction_summary_chunk" => {
+            let raw_summary = extract_content_blocks_text(
+                update.get("summary").or_else(|| update.get("content")),
+            );
+            let error = str_field(update, "error").or_else(|| {
+                update
+                    .get("error")
+                    .filter(|v| v.is_object())
+                    .map(|v| parse_json_rpc_error_value(v).message)
+            });
+            SessionUpdate::Compaction {
+                status: str_field(update, "status"),
+                summary: (!raw_summary.trim().is_empty()).then_some(raw_summary),
+                error,
+            }
+        }
+        "replay_complete" => SessionUpdate::ReplayComplete,
+        _ => v1::parse_session_update(update),
+    }
+}
+
 pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     match rpc {
         IncomingRpc::Request { id, method, params } => {
@@ -337,7 +448,7 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
                             state: parse_state_update(update_val),
                         };
                     }
-                    let parsed = v1::parse_session_update(update_val);
+                    let parsed = parse_session_update(update_val);
                     if matches!(parsed, SessionUpdate::UsageUpdate { .. }) {
                         tracing::debug!(
                             "ACP v2 usage_update (session={:?}): {}",

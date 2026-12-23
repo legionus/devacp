@@ -1062,6 +1062,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.items.push(ChatItem::AssistantMessage {
         seq: Some(2),
         excluded: true,
+        message_id: None,
         text: "stale answer\nline two".into(),
     });
     app.chat_focus = ChatFocus::Transcript;
@@ -1139,6 +1140,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     app.theme = Theme::default();
     app.items.push(ChatItem::ThoughtBlock {
         seq: Some(3),
+        message_id: None,
         text: "reasoning step".into(),
     });
     app.selected_message_key = Some(3);
@@ -1226,6 +1228,7 @@ fn transcript_scroll_into_block_middle_does_not_panic() {
         app.items.push(ChatItem::AssistantMessage {
             seq: Some(i as i64 + 1),
             excluded: false,
+            message_id: None,
             text: format!("answer {i}\nsecond line\nthird line"),
         });
     }
@@ -2288,6 +2291,7 @@ fn renders_transcript_search_prompt_and_match_counter() {
     app.items.push(ChatItem::AssistantMessage {
         seq: Some(2),
         excluded: false,
+        message_id: None,
         text: "find needle two".into(),
     });
     assert!(app.enter_transcript_focus());

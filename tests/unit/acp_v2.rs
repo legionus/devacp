@@ -241,3 +241,124 @@ fn encode_prompt_includes_idempotency_key_and_parses_state_updates() {
         other => panic!("expected Idle error, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_v2_upserts_plan_update_notice_compaction_and_replay_complete() {
+    match parse_session_update(&json!({
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": "m-1",
+        "content": { "type": "text", "text": "part" }
+    })) {
+        SessionUpdate::AgentMessageChunkWithId { message_id, text } => {
+            assert_eq!(message_id, "m-1");
+            assert_eq!(text, "part");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "agent_message",
+        "messageId": "m-1",
+        "content": [{ "type": "text", "text": "Hello " }, { "type": "text", "text": "world" }]
+    })) {
+        SessionUpdate::AgentMessageUpsert { message_id, text } => {
+            assert_eq!(message_id, "m-1");
+            assert_eq!(text, "Hello world");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "agent_thought",
+        "messageId": "t-1",
+        "content": [{ "type": "text", "text": "hmm" }]
+    })) {
+        SessionUpdate::AgentThoughtUpsert { message_id, text } => {
+            assert_eq!(message_id, "t-1");
+            assert_eq!(text, "hmm");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "user_message",
+        "messageId": "u-1",
+        "content": [{ "type": "text", "text": "ask" }]
+    })) {
+        SessionUpdate::UserMessageUpsert { message_id, text } => {
+            assert_eq!(message_id, "u-1");
+            assert_eq!(text, "ask");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "type": "items",
+        "entries": [{ "content": "Build", "status": "in_progress", "priority": "high" }]
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].content, "Build");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "type": "markdown",
+        "path": "PLAN.md",
+        "content": "- step one\n\n- step two"
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].content, "[plan: PLAN.md]");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({ "sessionUpdate": "plan_removed", "planId": "p1" })) {
+        SessionUpdate::Plan(entries) => assert!(entries.is_empty()),
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "session_notice",
+        "title": "Quota low",
+        "severity": "warning",
+        "description": "90% used"
+    })) {
+        SessionUpdate::SessionNotice {
+            title,
+            severity,
+            description,
+        } => {
+            assert_eq!(title, "Quota low");
+            assert_eq!(severity, NoticeSeverity::Warning);
+            assert_eq!(description.as_deref(), Some("90% used"));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "compaction_update",
+        "status": "completed",
+        "summary": [{ "type": "text", "text": "summarized history" }]
+    })) {
+        SessionUpdate::Compaction {
+            status,
+            summary,
+            error,
+        } => {
+            assert_eq!(status.as_deref(), Some("completed"));
+            assert_eq!(summary.as_deref(), Some("summarized history"));
+            assert!(error.is_none());
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    assert!(matches!(
+        parse_session_update(&json!({ "sessionUpdate": "replay_complete" })),
+        SessionUpdate::ReplayComplete
+    ));
+}

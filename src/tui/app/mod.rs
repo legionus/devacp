@@ -119,10 +119,12 @@ pub enum ChatItem {
     AssistantMessage {
         seq: Option<i64>,
         excluded: bool,
+        message_id: Option<String>,
         text: String,
     },
     ThoughtBlock {
         seq: Option<i64>,
+        message_id: Option<String>,
         text: String,
     },
     ToolCallBlock {
@@ -162,16 +164,23 @@ impl ChatItem {
         }
     }
 
+    #[cfg(test)]
     pub fn assistant(text: String) -> Self {
         Self::AssistantMessage {
             seq: None,
             excluded: false,
+            message_id: None,
             text,
         }
     }
 
+    #[cfg(test)]
     pub fn thought(text: String) -> Self {
-        Self::ThoughtBlock { seq: None, text }
+        Self::ThoughtBlock {
+            seq: None,
+            message_id: None,
+            text,
+        }
     }
 
     pub fn is_selectable(&self, show_thoughts: bool) -> bool {
@@ -2269,45 +2278,240 @@ impl AppState {
         true
     }
 
+    fn find_turn_message_by_id(&self, message_id: &str, is_thought: bool) -> Option<usize> {
+        for idx in (0..self.items.len()).rev() {
+            match &self.items[idx] {
+                ChatItem::UserMessage { .. } => break,
+                ChatItem::AssistantMessage {
+                    message_id: Some(id),
+                    ..
+                } if !is_thought && id == message_id => return Some(idx),
+                ChatItem::ThoughtBlock {
+                    message_id: Some(id),
+                    ..
+                } if is_thought && id == message_id => return Some(idx),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn append_assistant_chunk(&mut self, message_id: Option<String>, text: &str) {
+        self.thought_sanitizer.reset();
+        let clean = self.msg_sanitizer.push(text);
+        if clean.is_empty() {
+            return;
+        }
+        if !self.auto_scroll {
+            self.has_unseen_output = true;
+        }
+        let target_idx = message_id
+            .as_deref()
+            .and_then(|mid| self.find_turn_message_by_id(mid, false))
+            .or_else(|| {
+                matches!(self.items.last(), Some(ChatItem::AssistantMessage { .. }))
+                    .then(|| self.items.len().saturating_sub(1))
+            });
+        if let Some(idx) = target_idx
+            && let Some(ChatItem::AssistantMessage {
+                text: buf,
+                message_id: slot,
+                ..
+            }) = self.items.get_mut(idx)
+        {
+            if slot.is_none() && message_id.is_some() {
+                *slot = message_id;
+            }
+            buf.push_str(&clean);
+            self.transcript_cache.invalidate_item(idx);
+        } else {
+            self.items.push(ChatItem::AssistantMessage {
+                seq: None,
+                excluded: false,
+                message_id,
+                text: clean,
+            });
+        }
+    }
+
+    fn upsert_assistant_message(&mut self, message_id: String, text: &str) {
+        self.thought_sanitizer.reset();
+        self.msg_sanitizer.reset();
+        let clean = sanitize_terminal_text(text);
+        if clean.is_empty() {
+            return;
+        }
+        if !self.auto_scroll {
+            self.has_unseen_output = true;
+        }
+        let mid = (!message_id.is_empty()).then_some(message_id);
+        if let Some(ref key) = mid
+            && let Some(idx) = self.find_turn_message_by_id(key, false)
+            && let Some(ChatItem::AssistantMessage { text: buf, .. }) = self.items.get_mut(idx)
+        {
+            *buf = clean;
+            self.transcript_cache.invalidate_item(idx);
+            return;
+        }
+        self.items.push(ChatItem::AssistantMessage {
+            seq: None,
+            excluded: false,
+            message_id: mid,
+            text: clean,
+        });
+    }
+
+    fn append_thought_chunk(&mut self, message_id: Option<String>, text: &str) {
+        self.msg_sanitizer.reset();
+        let clean = self.thought_sanitizer.push(text);
+        if clean.is_empty() {
+            return;
+        }
+        if !self.auto_scroll && self.show_thoughts {
+            self.has_unseen_output = true;
+        }
+        let target_idx = message_id
+            .as_deref()
+            .and_then(|mid| self.find_turn_message_by_id(mid, true))
+            .or_else(|| {
+                matches!(self.items.last(), Some(ChatItem::ThoughtBlock { .. }))
+                    .then(|| self.items.len().saturating_sub(1))
+            });
+        if let Some(idx) = target_idx
+            && let Some(ChatItem::ThoughtBlock {
+                text: buf,
+                message_id: slot,
+                ..
+            }) = self.items.get_mut(idx)
+        {
+            if slot.is_none() && message_id.is_some() {
+                *slot = message_id;
+            }
+            buf.push_str(&clean);
+            self.transcript_cache.invalidate_item(idx);
+        } else {
+            self.items.push(ChatItem::ThoughtBlock {
+                seq: None,
+                message_id,
+                text: clean,
+            });
+        }
+    }
+
+    fn upsert_thought_message(&mut self, message_id: String, text: &str) {
+        self.msg_sanitizer.reset();
+        self.thought_sanitizer.reset();
+        let clean = sanitize_terminal_text(text);
+        if clean.is_empty() {
+            return;
+        }
+        if !self.auto_scroll && self.show_thoughts {
+            self.has_unseen_output = true;
+        }
+        let mid = (!message_id.is_empty()).then_some(message_id);
+        if let Some(ref key) = mid
+            && let Some(idx) = self.find_turn_message_by_id(key, true)
+            && let Some(ChatItem::ThoughtBlock { text: buf, .. }) = self.items.get_mut(idx)
+        {
+            *buf = clean;
+            self.transcript_cache.invalidate_item(idx);
+            return;
+        }
+        self.items.push(ChatItem::ThoughtBlock {
+            seq: None,
+            message_id: mid,
+            text: clean,
+        });
+    }
+
     pub fn apply_session_update(&mut self, update: SessionUpdate) {
         match update {
             SessionUpdate::AgentMessageChunk(text) => {
-                self.thought_sanitizer.reset();
-                let clean = self.msg_sanitizer.push(&text);
-                if clean.is_empty() {
-                    return;
-                }
-                if !self.auto_scroll {
-                    self.has_unseen_output = true;
-                }
-                if let Some(ChatItem::AssistantMessage { text: buf, .. }) = self.items.last_mut() {
-                    buf.push_str(&clean);
-                    if let Some(last_idx) = self.items.len().checked_sub(1) {
-                        self.transcript_cache.invalidate_item(last_idx);
-                    }
-                } else {
-                    self.items.push(ChatItem::assistant(clean));
-                }
+                self.append_assistant_chunk(None, &text);
+            }
+            SessionUpdate::AgentMessageChunkWithId { message_id, text } => {
+                self.append_assistant_chunk(Some(message_id), &text);
+            }
+            SessionUpdate::AgentMessageUpsert { message_id, text } => {
+                self.upsert_assistant_message(message_id, &text);
             }
             SessionUpdate::AgentThoughtChunk(text) => {
-                self.msg_sanitizer.reset();
-                let clean = self.thought_sanitizer.push(&text);
-                if clean.is_empty() {
-                    return;
-                }
-                if !self.auto_scroll && self.show_thoughts {
-                    self.has_unseen_output = true;
-                }
-                if let Some(ChatItem::ThoughtBlock { text: buf, .. }) = self.items.last_mut() {
-                    buf.push_str(&clean);
-                    if let Some(last_idx) = self.items.len().checked_sub(1) {
-                        self.transcript_cache.invalidate_item(last_idx);
-                    }
-                } else {
-                    self.items.push(ChatItem::thought(clean));
-                }
+                self.append_thought_chunk(None, &text);
+            }
+            SessionUpdate::AgentThoughtChunkWithId { message_id, text } => {
+                self.append_thought_chunk(Some(message_id), &text);
+            }
+            SessionUpdate::AgentThoughtUpsert { message_id, text } => {
+                self.upsert_thought_message(message_id, &text);
             }
             SessionUpdate::UserMessageChunk => {}
+            SessionUpdate::UserMessageUpsert { message_id, text } => {
+                tracing::debug!(
+                    "ACP v2 user_message upsert (messageId={message_id}, len={})",
+                    text.len()
+                );
+            }
+            SessionUpdate::SessionNotice {
+                title,
+                severity,
+                description,
+            } => {
+                let clean_title = sanitize_single_line(&title);
+                let clean_desc = description
+                    .as_deref()
+                    .map(sanitize_single_line)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let prefix = match severity {
+                    crate::acp::types::NoticeSeverity::Warning => "[warning] ",
+                    crate::acp::types::NoticeSeverity::Error => "[error] ",
+                    crate::acp::types::NoticeSeverity::Info
+                    | crate::acp::types::NoticeSeverity::Other => "",
+                };
+                let body = match (clean_title.trim(), clean_desc.as_deref()) {
+                    ("", Some(d)) => d.to_string(),
+                    (t, Some(d)) => format!("{t}: {d}"),
+                    (t, None) => t.to_string(),
+                };
+                if !body.is_empty() {
+                    self.items
+                        .push(ChatItem::SystemNotice(format!("{prefix}{body}")));
+                }
+            }
+            SessionUpdate::Compaction {
+                status,
+                summary,
+                error,
+            } => {
+                let notice = if let Some(err) = error
+                    .as_deref()
+                    .map(sanitize_single_line)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(format!("Context compaction failed: {err}"))
+                } else if let Some(sum) = summary
+                    .as_deref()
+                    .map(sanitize_single_line)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(format!("Context compacted: {sum}"))
+                } else {
+                    match status.as_deref().map(str::trim) {
+                        Some("in_progress") => Some("Compacting context...".to_string()),
+                        Some("completed") => Some("Context compacted.".to_string()),
+                        Some("cancelled") => Some("Context compaction cancelled.".to_string()),
+                        _ => None,
+                    }
+                };
+                if let Some(msg) = notice {
+                    self.items.push(ChatItem::SystemNotice(msg));
+                }
+            }
+            SessionUpdate::ReplayComplete => {
+                tracing::debug!("ACP replay_complete received");
+            }
             SessionUpdate::ToolCall {
                 tool_call_id,
                 title,
@@ -2382,9 +2586,14 @@ impl AppState {
                     }
                 }
                 if let Some(idx) = existing_idx {
-                    self.items[idx] = ChatItem::PlanBlock(lines);
-                    self.transcript_cache.invalidate_item(idx);
-                } else {
+                    if lines.is_empty() {
+                        self.items.remove(idx);
+                        self.transcript_cache.invalidate_all();
+                    } else {
+                        self.items[idx] = ChatItem::PlanBlock(lines);
+                        self.transcript_cache.invalidate_item(idx);
+                    }
+                } else if !lines.is_empty() {
                     self.items.push(ChatItem::PlanBlock(lines));
                 }
             }
