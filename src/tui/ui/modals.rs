@@ -1147,7 +1147,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::MemoryViewer { entry, scroll } => {
-            let popup = centered_rect(78, 82, area);
+            let popup = memory_viewer_popup_rect(app, 82, area);
             let s = &entry.summary;
             let inner = render_panel(
                 frame,
@@ -1809,6 +1809,38 @@ fn picker_popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
         }
     }
     centered_rect(size_pct.0, size_pct.1, area)
+}
+
+/// Geometry for the Memories viewer dialog, which is always opened from the
+/// index view. It mirrors the chat-view picker placement (`picker_popup_rect`):
+/// full screen width with the bottom edge anchored directly above the divider
+/// row so the divider stays visible between the dialog and the prompt band.
+fn memory_viewer_popup_rect(app: &AppState, height_pct: u16, area: Rect) -> Rect {
+    // Index 4-band layout (see `render_index`): content | divider(1) |
+    // input/minibuffer(>=1) | status bar(1). The divider row sits one row
+    // above the input band.
+    let input_height = app
+        .minibuffer
+        .as_ref()
+        .map(|mb| {
+            measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
+                .height
+        })
+        .unwrap_or(1);
+    let divider_y = area.y + area.height.saturating_sub(2 + input_height);
+    let available = divider_y.saturating_sub(area.y);
+    if available == 0 {
+        return centered_rect(78, height_pct, area);
+    }
+    let height = ((area.height as u32 * height_pct as u32 / 100) as u16)
+        .min(available)
+        .max(1);
+    Rect {
+        x: area.x,
+        y: divider_y - height,
+        width: area.width,
+        height,
+    }
 }
 
 /// Popup rect for the permission modal. In the chat view it mirrors the
