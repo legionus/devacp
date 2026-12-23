@@ -248,6 +248,7 @@ impl RuntimeManager {
         app: &mut AppState,
     ) {
         self.sandbox_cfg = next.clone();
+        app.pending_sandbox_error = None;
         let is_edit = self.mcp_access_is_edit();
         let refs = Arc::clone(&self.refs);
         let err_tx = self.sandbox_err_tx.clone();

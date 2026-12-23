@@ -868,6 +868,13 @@ fn handle_toggle_exclude_selected(
         ));
         return;
     }
+    if matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
+        app.items.push(ChatItem::SystemNotice(
+            "System notices and plan blocks are already omitted from agent context; press 'd' to delete."
+                .to_string(),
+        ));
+        return;
+    }
     let new_excluded = !item.is_excluded();
     if let (Some(sid), Some(seq)) = (&app.devacp_session_id, item.event_seq())
         && logger.as_ref().is_some_and(|l| l.is_persisted())
@@ -961,6 +968,15 @@ async fn handle_fork_selected(
     let Some(idx) = app.selected_message_index() else {
         return;
     };
+    if matches!(
+        app.items.get(idx),
+        Some(ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_))
+    ) {
+        app.items.push(ChatItem::SystemNotice(
+            "Cannot fork from a system notice or plan block.".to_string(),
+        ));
+        return;
+    }
     let Some(seq) = app.items.get(idx).and_then(ChatItem::event_seq) else {
         app.items.push(ChatItem::SystemNotice(
             "Cannot fork: selected message is not persisted yet.".to_string(),

@@ -700,15 +700,71 @@ async fn handle_modal_key_inner(
             }
             app.modal = Some(modal);
         }
-        ActiveModal::ErrorDialog { scroll, .. } | ActiveModal::DetailViewer { scroll, .. } => {
+        ActiveModal::ErrorDialog {
+            summary,
+            details,
+            scroll,
+            ..
+        } => {
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+                let text = if details.is_empty() {
+                    summary.clone()
+                } else {
+                    format!("{summary}\n\n{details}")
+                };
+                crate::tui::runner::keys_chat::copy_text_and_notify(
+                    app,
+                    text,
+                    "error details",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+                app.modal = Some(modal);
                 return None;
             }
             apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }
-        ActiveModal::SandboxError { name, scroll, .. } => {
+        ActiveModal::DetailViewer { body, scroll, .. } => {
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+                let text = body.clone();
+                crate::tui::runner::keys_chat::copy_text_and_notify(
+                    app,
+                    text,
+                    "details",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+                app.modal = Some(modal);
+                return None;
+            }
+            apply_text_viewer_scroll_key(scroll, key);
+            app.modal = Some(modal);
+        }
+        ActiveModal::SandboxError {
+            name,
+            message,
+            scroll,
+        } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            if key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+                let text = message.clone();
+                crate::tui::runner::keys_chat::copy_text_and_notify(
+                    app,
+                    text,
+                    "sandbox error",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+                app.modal = Some(modal);
                 return None;
             }
             if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::NONE {

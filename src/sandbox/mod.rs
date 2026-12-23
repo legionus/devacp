@@ -1301,20 +1301,21 @@ impl SandboxSession {
                 ));
             }
             if out.exit_code != Some(0) {
-                let detail = if out.stderr.trim().is_empty() {
-                    out.stdout.trim()
-                } else {
-                    out.stderr.trim()
-                };
+                let code = format_exit_code(out.exit_code);
                 let log_hint = prepare_log
                     .as_ref()
                     .map(|p| format!(", log: {}", p.display()))
                     .unwrap_or_default();
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in '{}' failed (code {:?}{log_hint}): {detail}",
-                    idx + 1,
-                    self.name,
-                    out.exit_code
+                    "{}",
+                    format_command_failure(
+                        &format!(
+                            "sandbox_prepare step {} in '{}' failed (exit {code}{log_hint})",
+                            idx + 1,
+                            self.name
+                        ),
+                        &out
+                    )
                 ));
             }
         }
@@ -1675,6 +1676,26 @@ pub(crate) async fn run_command_with_options(
         stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
         truncated: out_trunc || err_trunc,
     })
+}
+
+/// Format an optional process exit code for user-facing error messages.
+pub(crate) fn format_exit_code(code: Option<i32>) -> String {
+    code.map_or_else(|| "unknown".to_string(), |c| c.to_string())
+}
+
+/// Format a failed command header with trimmed stderr (or stdout fallback)
+/// separated onto its own paragraph so multi-line logs stay readable.
+pub(crate) fn format_command_failure(header: &str, out: &ExecOutput) -> String {
+    let detail = if out.stderr.trim().is_empty() {
+        out.stdout.trim()
+    } else {
+        out.stderr.trim()
+    };
+    if detail.is_empty() {
+        header.to_string()
+    } else {
+        format!("{header}:\n\n{detail}")
+    }
 }
 
 /// Compute a 16-hex-char cache key from a base image fingerprint/id,

@@ -1056,17 +1056,18 @@ fn handle_sandbox_start_error_filters_stale_errors_and_sanitizes_modal() {
         Some(ChatItem::SystemNotice(s)) if s.contains("old-vm") && s.contains("boot failed")
     ));
 
-    // Matching sandbox opens modal with multiline sanitized details and single-line chat notice.
+    // Matching sandbox opens modal with multiline sanitized details and first-line summary notice.
     super::handle_sandbox_start_error(
         SandboxStartError {
             name: "fedora".into(),
-            message: "\x1b[31mline 1\nline 2\x1b[0m".into(),
+            message: "\x1b[31mline 1:\nline 2\x1b[0m".into(),
         },
         &mut app,
     );
     assert!(matches!(
         app.items.last(),
-        Some(ChatItem::SystemNotice(s)) if !s.contains('\n') && s.contains("line 1 line 2")
+        Some(ChatItem::SystemNotice(s))
+            if !s.contains('\n') && s.contains("line 1") && !s.contains("line 2")
     ));
     match &app.modal {
         Some(ActiveModal::SandboxError {
@@ -1075,11 +1076,60 @@ fn handle_sandbox_start_error_filters_stale_errors_and_sanitizes_modal() {
             scroll,
         }) => {
             assert_eq!(name, "fedora");
-            assert_eq!(message, "line 1\nline 2");
+            assert_eq!(message, "line 1:\nline 2");
             assert_eq!(*scroll, 0);
         }
         _ => panic!("expected SandboxError modal"),
     }
+
+    // When another modal is open, matching error is queued and promoted once cleared.
+    app.modal = Some(ActiveModal::Help);
+    super::handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "queued line 1\nqueued line 2".into(),
+        },
+        &mut app,
+    );
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(app.pending_sandbox_error.is_some());
+    app.modal = None;
+    assert!(app.promote_pending_sandbox_error());
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::SandboxError { name, message, scroll: 0 })
+            if name == "fedora" && message == "queued line 1\nqueued line 2"
+    ));
+
+    // Queued error is discarded on promotion if the active sandbox changed.
+    app.modal = Some(ActiveModal::Help);
+    super::handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "stale queued".into(),
+        },
+        &mut app,
+    );
+    app.sandbox_name = Some("other".into());
+    app.modal = None;
+    assert!(!app.promote_pending_sandbox_error());
+    assert!(app.modal.is_none());
+
+    // Matching error also opens the modal immediately in Index view.
+    app.view = AppView::Index;
+    app.sandbox_name = Some("fedora".into());
+    super::handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "index failure".into(),
+        },
+        &mut app,
+    );
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::SandboxError { name, message, .. })
+            if name == "fedora" && message == "index failure"
+    ));
 }
 
 #[tokio::test]
@@ -1208,6 +1258,23 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
             ..
         })
     ));
+
+    // Unmodified 'y' keeps modal open and reports copy attempt for sandbox error.
+    let prev_items = app.items.len();
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::SandboxError { .. })));
+    assert!(app.items.len() > prev_items);
+    assert!(app.items.iter().skip(prev_items).any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(s) if s.contains("sandbox error")
+    )));
 
     // Unmodified 'r' while generating refuses retry and pushes notice.
     app.is_generating = true;

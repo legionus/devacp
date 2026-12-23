@@ -12,7 +12,7 @@ use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
 use crate::tui::app::ConfigPickerState;
 use crate::tui::picker_filter::PickerFilter;
 
-const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
+const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
 
 struct TextViewerSpec<'a> {
     size_pct: (u16, u16),
@@ -42,14 +42,19 @@ fn render_text_viewer_modal(
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let wrap_w = inner.width as usize;
+    let inner_w = inner.width as usize;
+    let wrap_w = if inner.width > 12 {
+        inner_w - 1
+    } else {
+        inner_w
+    };
     let mut view_lines: Vec<Line<'static>> = Vec::new();
     if !spec.header.is_empty() {
         for line in wrap_plain_lines(spec.header, wrap_w) {
             view_lines.push(Line::from(Span::styled(line, spec.header_style)));
         }
         view_lines.push(Line::from(Span::styled(
-            "─".repeat(inner.width as usize),
+            "─".repeat(wrap_w),
             fg_style(theme.ui_divider.color()),
         )));
     }
@@ -57,12 +62,26 @@ fn render_text_viewer_modal(
     for line in wrap_plain_lines(spec.body, wrap_w) {
         view_lines.push(Line::from(Span::styled(line, body_style)));
     }
+    let has_scrollbar = view_lines.len() > inner.height as usize && inner.width > 12;
     let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
     let clamped = spec.scroll.min(max_scroll);
+    let text_area = if has_scrollbar {
+        Rect {
+            width: inner.width - 1,
+            ..inner
+        }
+    } else {
+        inner
+    };
     frame.render_widget(
         Paragraph::new(view_lines).scroll((clamped as u16, 0)),
-        inner,
+        text_area,
     );
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
+    }
 }
 
 struct AuthDialogView<'a> {
@@ -1211,9 +1230,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 TextViewerSpec {
                     size_pct: (82, 75),
                     title: &format!("Sandbox '{name}' failed to start"),
-                    controls: "r=retry, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close",
+                    controls: "r=retry, y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close",
                     accent: theme.status_error.color(),
-                    header: "Press 'r' to retry starting the sandbox, or Esc/Enter/q to dismiss.",
+                    header: "Press 'r' to retry starting the sandbox, 'y' to copy, or Esc/Enter/q to dismiss.",
                     header_style: fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
                     body: message,
                     scroll: *scroll,

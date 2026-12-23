@@ -2534,6 +2534,7 @@ fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
         .join("\n");
     assert!(top_text.contains("Sandbox 'qemu' failed to start"), "{top_text}");
     assert!(top_text.contains("r=retry"), "{top_text}");
+    assert!(top_text.contains("y=copy"), "{top_text}");
     assert!(top_text.contains("Press 'r' to retry starting the sandbox"), "{top_text}");
     assert!(top_text.contains("prepare stderr line 1"), "{top_text}");
 
@@ -2546,6 +2547,25 @@ fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(bot_text.contains("prepare stderr line 30"), "{bot_text}");
+}
+
+#[test]
+fn highlights_selected_system_notice_in_transcript_focus() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(ChatItem::SystemNotice(
+        "Sandbox 'ubuntu-latest' failed to start: boom".into(),
+    ));
+    assert!(app.enter_transcript_focus());
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let notice_row = (0..12)
+        .find(|&y| row_text(buf, y).contains("Sandbox 'ubuntu-latest'"))
+        .expect("system notice row must be rendered");
+    assert_eq!(buf[(2, notice_row)].bg, app.theme.ui_selected_bg.color());
 }
 
 #[test]

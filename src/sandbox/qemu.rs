@@ -13,8 +13,9 @@ use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
     AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig,
-    SandboxLiveState, SandboxMountMode, SandboxShell, host_arch, prepared_cache_key,
-    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
+    SandboxLiveState, SandboxMountMode, SandboxShell, format_command_failure, format_exit_code,
+    host_arch, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
+    run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
 use crate::validate::{expand_tilde_path, validate_host_bind_path};
@@ -1664,17 +1665,18 @@ impl QemuInstance {
                 ));
             }
             if out.exit_code != Some(0) {
-                let detail = if out.stderr.trim().is_empty() {
-                    out.stdout.trim()
-                } else {
-                    out.stderr.trim()
-                };
+                let code = format_exit_code(out.exit_code);
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in QEMU '{}' failed (code {:?}, logs: {}): {detail}",
-                    idx + 1,
-                    env_name,
-                    out.exit_code,
-                    self.state_dir.display()
+                    "{}",
+                    format_command_failure(
+                        &format!(
+                            "sandbox_prepare step {} in QEMU '{}' failed (exit {code}, logs: {})",
+                            idx + 1,
+                            env_name,
+                            self.state_dir.display()
+                        ),
+                        &out
+                    )
                 ));
             }
         }

@@ -444,14 +444,12 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
     let show_thoughts = opts.show_thoughts;
     let message_format = opts.message_format;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut msg_start = 0usize;
-    let mut msg_end = 0usize;
+    let msg_start = lines.len();
 
     match item {
         ChatItem::UserMessage {
             excluded, ts, text, ..
         } => {
-            msg_start = lines.len();
             let gutter = if *excluded {
                 theme.chat_system_gutter.color()
             } else {
@@ -549,7 +547,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             if lines.len() == msg_start {
                 lines.push(gutter_line(Some(gutter), Vec::new()));
             }
-            msg_end = lines.len();
         }
         ChatItem::ThoughtBlock { text, .. } => {
             if !show_thoughts {
@@ -560,7 +557,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                     msg_end: 0,
                 };
             }
-            msg_start = lines.len();
             for l in wrap_plain_lines(text, width) {
                 lines.push(gutter_line(
                     Some(theme.chat_thinking_gutter.color()),
@@ -573,7 +569,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                     Vec::new(),
                 ));
             }
-            msg_end = lines.len();
         }
         ChatItem::ToolCallBlock {
             title,
@@ -586,7 +581,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             mime_type,
             ..
         } => {
-            msg_start = lines.len();
             render_tool_call_block(
                 &mut lines,
                 ToolCallRenderArgs {
@@ -601,7 +595,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 },
                 opts,
             );
-            msg_end = lines.len();
         }
         ChatItem::PlanBlock(entries) => {
             let plan_gutter = theme.chat_plan_gutter.color();
@@ -661,7 +654,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             }
         }
         ChatItem::AssistantMessage { excluded, text, .. } => {
-            msg_start = lines.len();
             if *excluded {
                 let gutter = theme.chat_system_gutter.color();
                 lines.push(gutter_line(
@@ -691,7 +683,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
             if lines.len() == msg_start {
                 lines.push(gutter_line(Some(theme.chat_agent_gutter.color()), Vec::new()));
             }
-            msg_end = lines.len();
         }
         ChatItem::SystemNotice(text) => {
             for l in wrap_plain_lines(text, width) {
@@ -700,9 +691,16 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                     vec![Span::styled(l, fg_style(theme.chat_system_text.color()))],
                 ));
             }
+            if lines.len() == msg_start {
+                lines.push(gutter_line(
+                    Some(theme.chat_system_gutter.color()),
+                    Vec::new(),
+                ));
+            }
         }
     }
 
+    let msg_end = lines.len();
     CachedBlock {
         lines,
         msg_start,

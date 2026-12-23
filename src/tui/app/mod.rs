@@ -187,9 +187,10 @@ impl ChatItem {
         match self {
             Self::UserMessage { .. }
             | Self::AssistantMessage { .. }
-            | Self::ToolCallBlock { .. } => true,
+            | Self::ToolCallBlock { .. }
+            | Self::PlanBlock(_)
+            | Self::SystemNotice(_) => true,
             Self::ThoughtBlock { .. } => show_thoughts,
-            _ => false,
         }
     }
 
@@ -289,7 +290,7 @@ impl ChatItem {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            Self::SystemNotice(_) => None,
+            Self::SystemNotice(text) => Some(text.clone()),
         }
     }
 }
@@ -647,6 +648,7 @@ pub struct AppState {
     pub transcript_search_matches: Vec<usize>,
     pub modal: Option<ActiveModal>,
     pub pending_acp_permissions: VecDeque<PendingAcpPermission>,
+    pub pending_sandbox_error: Option<crate::sandbox::SandboxStartError>,
     /// Vertical scroll offset of the full-screen help modal (reset on open).
     pub help_scroll: HelpScroll,
     pub should_quit: bool,
@@ -949,6 +951,7 @@ impl AppState {
             transcript_search_matches: Vec::new(),
             modal: None,
             pending_acp_permissions: VecDeque::new(),
+            pending_sandbox_error: None,
             help_scroll: HelpScroll::default(),
             should_quit: false,
             slash_matcher,
@@ -1222,6 +1225,24 @@ impl AppState {
                 selected: 0,
                 reason_input: None,
                 is_acp: true,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn promote_pending_sandbox_error(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        let Some(err) = self.pending_sandbox_error.take() else {
+            return false;
+        };
+        if self.sandbox_name.as_deref() == Some(err.name.as_str()) {
+            self.modal = Some(ActiveModal::SandboxError {
+                name: sanitize_single_line(&err.name),
+                message: sanitize_terminal_text(&err.message),
+                scroll: 0,
             });
             return true;
         }
@@ -1991,15 +2012,44 @@ impl AppState {
             return 0;
         }
         let mut to_remove = ephemeral_count - MAX_EPHEMERAL_ITEMS;
+        let selected_idx = self.selected_message_key.and_then(|k| {
+            if k < 0 {
+                Some((-k - 1) as usize)
+            } else {
+                None
+            }
+        });
         let mut removed = 0usize;
+        let mut removed_before = 0usize;
+        let mut selected_dropped = false;
+        let mut idx = 0usize;
         self.items.retain(|item| {
+            let cur_idx = idx;
+            idx += 1;
             if to_remove > 0 && matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
                 to_remove -= 1;
                 removed += 1;
+                if let Some(sel) = selected_idx {
+                    if cur_idx < sel {
+                        removed_before += 1;
+                    } else if cur_idx == sel {
+                        selected_dropped = true;
+                    }
+                }
                 return false;
             }
             true
         });
+        if selected_dropped {
+            self.selected_message_key = None;
+            if self.chat_focus == ChatFocus::Transcript {
+                self.sync_selection_after_visibility_change();
+            }
+        } else if let Some(sel) = selected_idx
+            && removed_before > 0
+        {
+            self.selected_message_key = Some(-((sel - removed_before) as i64 + 1));
+        }
         removed
     }
 
@@ -2751,6 +2801,25 @@ impl AppState {
                     title: "Thinking".to_string(),
                     subtitle: String::new(),
                     body: text.clone(),
+                    scroll: 0,
+                });
+                true
+            }
+            ChatItem::SystemNotice(text) => {
+                self.modal = Some(ActiveModal::DetailViewer {
+                    title: "System Notice".to_string(),
+                    subtitle: String::new(),
+                    body: text.clone(),
+                    scroll: 0,
+                });
+                true
+            }
+            ChatItem::PlanBlock(_) => {
+                let body = self.items[idx].copyable_text().unwrap_or_default();
+                self.modal = Some(ActiveModal::DetailViewer {
+                    title: "Plan".to_string(),
+                    subtitle: String::new(),
+                    body,
                     scroll: 0,
                 });
                 true

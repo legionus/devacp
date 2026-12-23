@@ -164,8 +164,12 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
     app.select_prev_message();
     assert_eq!(app.selected_message_key, Some(10));
     app.select_prev_message();
-    assert_eq!(app.selected_message_key, Some(10));
+    assert_eq!(app.selected_message_key, Some(-1));
+    app.select_prev_message();
+    assert_eq!(app.selected_message_key, Some(-1));
 
+    app.select_next_message();
+    assert_eq!(app.selected_message_key, Some(10));
     app.select_next_message();
     assert_eq!(app.selected_message_key, Some(21));
     app.select_next_message();
@@ -173,7 +177,7 @@ fn transcript_focus_navigates_messages_and_skips_excluded_in_replay() {
     app.select_last_message();
     assert_eq!(app.selected_message_key, Some(12));
     app.select_first_message();
-    assert_eq!(app.selected_message_key, Some(10));
+    assert_eq!(app.selected_message_key, Some(-1));
 
     let active = app.active_replay_turns();
     assert_eq!(active.len(), 2);
@@ -308,7 +312,10 @@ fn item_copyable_text_works_cleanly() {
         ChatItem::user("prompt".into()).copyable_text().as_deref(),
         Some("prompt")
     );
-    assert!(ChatItem::SystemNotice("notice".into()).copyable_text().is_none());
+    assert_eq!(
+        ChatItem::SystemNotice("notice".into()).copyable_text().as_deref(),
+        Some("notice")
+    );
     let tc = ChatItem::ToolCallBlock {
         seq: Some(1),
         id: "t1".into(),
@@ -472,6 +479,72 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
 
     // Below the cap: no-op.
     assert_eq!(app.cap_ephemeral_items(), 0);
+}
+
+#[test]
+fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
+    use crate::tui::app::PlanLine;
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::UserMessage {
+        seq: Some(1),
+        excluded: false,
+        ts: None,
+        text: "keep me".into(),
+    });
+    for i in 0..55 {
+        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+    }
+    app.chat_focus = ChatFocus::Transcript;
+    // Select index 30 ("notice 29"). Dropping 5 oldest notices (indices 1..=5) shifts it to 25.
+    app.selected_message_key = Some(-(30 + 1));
+    assert_eq!(app.cap_ephemeral_items(), 5);
+    assert_eq!(app.selected_message_key, Some(-(25 + 1)));
+    assert!(matches!(
+        app.items.get(app.selected_message_index().unwrap()),
+        Some(ChatItem::SystemNotice(s)) if s == "notice 29"
+    ));
+
+    // Add 5 more notices so the oldest (now at index 1) will be dropped while selected.
+    for i in 55..60 {
+        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+    }
+    app.selected_message_key = Some(-(1 + 1));
+    assert_eq!(app.cap_ephemeral_items(), 5);
+    assert_ne!(app.selected_message_key, Some(-(1 + 1)));
+    assert!(app.selected_message_index().is_some());
+
+    // open_selected_item_viewer supports SystemNotice and PlanBlock.
+    let notice_idx = app.items.len() - 1;
+    app.selected_message_key = Some(-(notice_idx as i64 + 1));
+    assert!(app.open_selected_item_viewer());
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::DetailViewer { title, body, .. })
+            if title == "System Notice" && body == "notice 59"
+    ));
+
+    app.items.push(ChatItem::PlanBlock(vec![PlanLine {
+        status: Some("in_progress".into()),
+        priority: None,
+        text: "Fix bug".into(),
+    }]));
+    let plan_idx = app.items.len() - 1;
+    app.selected_message_key = Some(-(plan_idx as i64 + 1));
+    assert!(app.open_selected_item_viewer());
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::DetailViewer { title, body, .. })
+            if title == "Plan" && body.contains("Fix bug")
+    ));
 }
 
 #[test]

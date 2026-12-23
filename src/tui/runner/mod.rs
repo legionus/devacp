@@ -604,6 +604,9 @@ async fn event_loop(
             });
         }
 
+        if app.modal.is_none() && !app.promote_next_acp_permission() {
+            app.promote_pending_sandbox_error();
+        }
         terminal.draw(|frame| {
             crate::tui::ui::render(frame, app);
             app.cursor_pos.map(|(x, y)| ratatui::layout::Position::new(x, y))
@@ -1118,21 +1121,36 @@ fn push_permission_notice(app: &mut AppState, prefix: &str, tool_title: &str) {
     app.push_notice(format!("{prefix}: {}", sanitize_single_line(tool_title)));
 }
 
+fn sandbox_error_summary(clean_message: &str) -> &str {
+    clean_message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_end_matches(':'))
+        .filter(|line| !line.is_empty())
+        .unwrap_or("unknown error")
+}
+
 fn handle_sandbox_start_error(err: SandboxStartError, app: &mut AppState) {
     let clean_name = sanitize_single_line(&err.name);
+    let clean_message = sanitize_terminal_text(&err.message);
+    let summary = sandbox_error_summary(&clean_message);
     app.push_notice(format!(
-        "Sandbox '{clean_name}' failed to start: {}",
-        sanitize_single_line(&err.message)
+        "Sandbox '{clean_name}' failed to start: {summary}"
     ));
-    if app.view == AppView::Chat
-        && app.modal.is_none()
-        && app.sandbox_name.as_deref() == Some(err.name.as_str())
-    {
-        app.modal = Some(ActiveModal::SandboxError {
-            name: clean_name,
-            message: sanitize_terminal_text(&err.message),
-            scroll: 0,
-        });
+    if app.sandbox_name.as_deref() == Some(err.name.as_str()) {
+        if app.modal.is_none() {
+            app.modal = Some(ActiveModal::SandboxError {
+                name: clean_name,
+                message: clean_message,
+                scroll: 0,
+            });
+        } else {
+            app.pending_sandbox_error = Some(SandboxStartError {
+                name: err.name,
+                message: clean_message,
+            });
+        }
     }
 }
 

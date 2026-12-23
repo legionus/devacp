@@ -363,3 +363,42 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         let _ = std::fs::remove_dir_all(state_dir);
     }
 }
+
+#[test]
+fn build_prepare_args_disables_layer_cache_and_passes_optional_platform() {
+    let cf = Path::new("/tmp/devacp-prepare/Containerfile");
+    let dir = Path::new("/tmp/devacp-prepare");
+    let tag = "localhost/devacp-prepared:0123456789abcdef";
+
+    let args = build_prepare_args(tag, cf, dir, None);
+    assert_eq!(
+        args,
+        vec![
+            "build",
+            "--pull=never",
+            "--no-cache",
+            "-t",
+            tag,
+            "-f",
+            "/tmp/devacp-prepare/Containerfile",
+            "/tmp/devacp-prepare",
+        ]
+    );
+
+    let plat_args = build_prepare_args(tag, cf, dir, Some("linux/arm64"));
+    assert_eq!(
+        plat_args,
+        vec![
+            "build",
+            "--pull=never",
+            "--no-cache",
+            "--platform",
+            "linux/arm64",
+            "-t",
+            tag,
+            "-f",
+            "/tmp/devacp-prepare/Containerfile",
+            "/tmp/devacp-prepare",
+        ]
+    );
+}

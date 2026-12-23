@@ -3,9 +3,10 @@
 //! Podman container build and test environment driver.
 
 use crate::sandbox::{
-    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell, host_arch, inspect,
-    normalize_sandbox_arch, normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir,
-    run_command_bounded, run_command_with_options,
+    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell,
+    format_command_failure, format_exit_code, host_arch, inspect, normalize_sandbox_arch,
+    normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
+    run_command_with_options,
 };
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
@@ -182,17 +183,47 @@ pub(crate) async fn pull_image(
         ));
     }
     if out.exit_code != Some(0) {
-        let detail = if out.stderr.trim().is_empty() {
-            out.stdout.trim()
-        } else {
-            out.stderr.trim()
-        };
+        let code = format_exit_code(out.exit_code);
         return Err(anyhow!(
-            "Failed to pull Podman base image '{image}' (code {:?}): {detail}",
-            out.exit_code
+            "{}",
+            format_command_failure(
+                &format!("Failed to pull Podman base image '{image}' (exit {code})"),
+                &out
+            )
         ));
     }
     Ok(())
+}
+
+/// Build `podman build ...` arguments for creating a cached prepared image.
+///
+/// Uses `--no-cache` because `ensure_prepared_image` already caches the final
+/// image tag (`localhost/devacp-prepared:<hash16>`); on a cache miss, reusing
+/// stale intermediate `RUN` layers (e.g. an outdated `apt-get update` list)
+/// causes package installation failures such as 404 Not Found.
+pub(crate) fn build_prepare_args(
+    tag: &str,
+    containerfile_path: &Path,
+    build_dir: &Path,
+    platform: Option<&str>,
+) -> Vec<String> {
+    let mut build_args = vec![
+        "build".to_string(),
+        "--pull=never".to_string(),
+        "--no-cache".to_string(),
+    ];
+    if let Some(p) = platform {
+        build_args.push("--platform".to_string());
+        build_args.push(p.to_string());
+    }
+    build_args.extend([
+        "-t".to_string(),
+        tag.to_string(),
+        "-f".to_string(),
+        containerfile_path.to_string_lossy().into_owned(),
+        build_dir.to_string_lossy().into_owned(),
+    ]);
+    build_args
 }
 
 /// Ensure a cached prepared Podman image exists for `(cfg.image, cfg.sandbox_shell,
@@ -266,18 +297,12 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         .prepare_step_timeout()
         .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
     let mut cmd = Command::new("podman");
-    let mut build_args = vec!["build".to_string(), "--pull=never".to_string()];
-    if let Some(p) = platform.as_deref() {
-        build_args.push("--platform".to_string());
-        build_args.push(p.to_string());
-    }
-    build_args.extend([
-        "-t".to_string(),
-        tag.clone(),
-        "-f".to_string(),
-        containerfile_path.to_string_lossy().into_owned(),
-        build_dir.to_string_lossy().into_owned(),
-    ]);
+    let build_args = build_prepare_args(
+        &tag,
+        &containerfile_path,
+        &build_dir,
+        platform.as_deref(),
+    );
     cmd.args(&build_args);
     let out = run_command_with_options(
         &mut cmd,
@@ -296,15 +321,16 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         ));
     }
     if out.exit_code != Some(0) {
-        let detail = if out.stderr.trim().is_empty() {
-            out.stdout.trim()
-        } else {
-            out.stderr.trim()
-        };
+        let code = format_exit_code(out.exit_code);
         return Err(anyhow!(
-            "Failed to build prepared Podman image '{tag}' from '{base_image}' (code {:?}, log: {}): {detail}",
-            out.exit_code,
-            prepare_log.display()
+            "{}",
+            format_command_failure(
+                &format!(
+                    "Failed to build prepared Podman image '{tag}' from '{base_image}' (exit {code}, log: {})",
+                    prepare_log.display()
+                ),
+                &out
+            )
         ));
     }
     Ok(tag)
