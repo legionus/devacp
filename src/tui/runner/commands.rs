@@ -111,6 +111,7 @@ async fn execute_command_call(
         CommandId::Config => app.open_config_picker(),
         CommandId::Folder => app.open_folder_picker(),
         CommandId::Login => open_auth_dialog(app, runtime_mgr),
+        CommandId::Logout => handle_logout(app, runtime_mgr).await,
         CommandId::Set
         | CommandId::Unset
         | CommandId::Reset
@@ -448,6 +449,28 @@ fn jump_search(app: &mut AppState, forward: bool) {
             "No matches for '{}'.",
             app.transcript_search_query
         )));
+    }
+}
+
+async fn handle_logout(app: &mut AppState, runtime_mgr: &RuntimeManager) {
+    let RuntimeState::Ready(rt) = &runtime_mgr.state else {
+        app.push_notice("No active ACP agent connected.".to_string());
+        return;
+    };
+    if rt.client.version() != crate::acp::AcpVersion::V2 {
+        app.push_notice("ACP logout requires an ACP v2 agent.".to_string());
+        return;
+    }
+    if rt.init.auth_methods.is_empty() {
+        app.push_notice("Active agent does not advertise authentication methods.".to_string());
+        return;
+    }
+    match rt.client.logout().await {
+        Ok(()) => app.push_notice("Logged out from ACP agent.".to_string()),
+        Err(err) => app.push_notice(format!(
+            "ACP logout failed: {}",
+            sanitize_single_line(&format!("{err:#}"))
+        )),
     }
 }
 

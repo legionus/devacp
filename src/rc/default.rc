@@ -133,6 +133,7 @@ command config         "%config"         "Inspect or change session config optio
 command agent          "%agent"          "Switch agent preset"
 command sandbox        "%sandbox"        "Switch sandbox preset"
 command login          "%login"          "Authenticate with the active ACP agent"
+command logout         "%logout"         "Log out from the active ACP v2 agent"
 command auth           "%login"          "Authenticate with the active ACP agent"
 command set            "%set"            "Set a configuration option <option> = <value>"
 command unset          "%unset"          "Unset a boolean or optional configuration option"

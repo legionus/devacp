@@ -68,7 +68,15 @@ impl AcpDialect {
 
     pub fn encode_authenticate(self, method_id: String) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_authenticate(method_id),
+            Self::V1 => v1::encode_authenticate(method_id),
+            Self::V2 => v2::encode_authenticate(method_id),
+        }
+    }
+
+    pub fn encode_logout(self) -> Option<(&'static str, Value)> {
+        match self {
+            Self::V1 => None,
+            Self::V2 => Some(v2::encode_logout()),
         }
     }
 

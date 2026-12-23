@@ -99,3 +99,23 @@ fn parse_agent_capabilities_v2_honors_explicit_false_for_baseline_ops() {
     assert!(!caps.session.delete);
     assert!(!caps.load_session);
 }
+
+#[test]
+fn encode_auth_v2_uses_auth_login_and_auth_logout() {
+    let (login_method, login_params) = encode_authenticate("oauth-personal".to_string());
+    assert_eq!(login_method, "auth/login");
+    assert_eq!(login_params, json!({ "methodId": "oauth-personal" }));
+
+    let (logout_method, logout_params) = encode_logout();
+    assert_eq!(logout_method, "auth/logout");
+    assert_eq!(logout_params, json!({}));
+
+    let method: AuthMethod = serde_json::from_value(json!({
+        "methodId": "cli-term",
+        "name": "Terminal Login",
+        "type": "terminal"
+    }))
+    .unwrap();
+    assert_eq!(method.id, "cli-term");
+    assert!(method.kind.is_terminal());
+}

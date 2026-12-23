@@ -101,6 +101,14 @@ pub fn encode_initialize() -> (&'static str, Value) {
     ("initialize", to_value_unchecked(params))
 }
 
+pub fn encode_authenticate(method_id: String) -> (&'static str, Value) {
+    ("auth/login", json!({ "methodId": method_id }))
+}
+
+pub fn encode_logout() -> (&'static str, Value) {
+    ("auth/logout", json!({}))
+}
+
 pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
     if let Some(ver) = val
         .get("protocolVersion")

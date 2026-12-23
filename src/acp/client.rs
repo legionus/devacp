@@ -266,6 +266,14 @@ impl AcpClient {
         Ok(())
     }
 
+    pub async fn logout(&self) -> Result<()> {
+        let Some((method, params)) = self.dialect().encode_logout() else {
+            return Err(anyhow!("ACP logout is only supported on protocol v2"));
+        };
+        let _: Value = self.transport.request(method, params).await?;
+        Ok(())
+    }
+
     pub fn authenticate_async(self: &Arc<Self>, method_id: String) {
         let this = Arc::clone(self);
         tokio::spawn(async move {

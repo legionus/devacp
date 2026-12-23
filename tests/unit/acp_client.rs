@@ -461,7 +461,7 @@ async fn authenticate_and_authenticate_async_emit_auth_finished() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
-        preferred_acp_version: None,
+        preferred_acp_version: Some(AcpVersion::V1),
     };
 
     let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -795,4 +795,74 @@ async fn initialize_respects_forced_acp_version() {
     let err = client.initialize().await.unwrap_err().to_string();
     assert!(err.contains("requires version 2"), "got: {err}");
     assert!(client.try_wait_exited().await.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_auth_login_and_logout_and_v1_logout_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("auth-v2.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-auth.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}},\"authMethods\":[{{\"methodId\":\"oauth\",\"name\":\"OAuth\",\"type\":\"agent\"}}]}}}}'\n",
+                "IFS= read -r req2\n",
+                "printf '%s\\n' \"$req2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\n",
+                "IFS= read -r req3\n",
+                "printf '%s\\n' \"$req3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+    client.authenticate("oauth".to_string()).await.unwrap();
+    client.logout().await.unwrap();
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["method"], "auth/login");
+    assert_eq!(reqs[0]["params"]["methodId"], "oauth");
+    assert_eq!(reqs[1]["method"], "auth/logout");
+    assert_eq!(reqs[1]["params"], serde_json::json!({}));
+
+    // V1 rejects logout() without sending an RPC.
+    let v1_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v1-no-logout.sh",
+        "IFS= read -r _init\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\nIFS= read -r _hold || true\n",
+    );
+    let v1_spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![v1_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V1),
+    };
+    let (v1_client, _rx) = AcpClient::spawn_spec(&v1_spec).unwrap();
+    v1_client.initialize().await.unwrap();
+    let err = v1_client.logout().await.unwrap_err().to_string();
+    assert!(err.contains("protocol v2"), "got: {err}");
+    v1_client.shutdown().await;
 }
