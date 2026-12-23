@@ -4,12 +4,12 @@ use crate::acp::AcpVersion;
 use crate::acp::launcher::AgentLaunchSpec;
 #[cfg(test)]
 use crate::acp::launcher::build_agent_launch_spec;
-use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, TransportEvent};
+use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, RpcIdKey, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
-    ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult, JsonRpcError,
-    McpServerSpec, PermissionOutcome, PromptBlock, SessionInitState, SessionReplayFrom,
-    SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
+    ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult,
+    JSON_RPC_REQUEST_CANCELLED, JsonRpcError, McpServerSpec, PermissionOutcome, PromptBlock,
+    SessionInitState, SessionReplayFrom, SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 #[cfg(test)]
@@ -17,9 +17,18 @@ use crate::config::AgentPreset;
 use crate::repo::RepoContext;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot};
+
+type PendingCancelMap = Arc<std::sync::Mutex<HashMap<RpcIdKey, oneshot::Sender<()>>>>;
+
+struct IncomingDispatchCtx {
+    transport: Arc<JsonRpcTransport>,
+    active_v2_turns: Arc<std::sync::Mutex<HashSet<String>>>,
+    pending_incoming_cancels: PendingCancelMap,
+    event_tx: mpsc::UnboundedSender<AcpEvent>,
+}
 
 pub struct AcpClient {
     transport: Arc<JsonRpcTransport>,
@@ -50,33 +59,38 @@ impl AcpClient {
             .unwrap_or(AcpDialect::V2);
         let dialect = Arc::new(RwLock::new(initial_dialect));
         let active_v2_turns = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let pending_incoming_cancels: PendingCancelMap =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
 
-        let dispatch_transport = Arc::clone(&transport);
+        let dispatch_ctx = IncomingDispatchCtx {
+            transport: Arc::clone(&transport),
+            active_v2_turns: Arc::clone(&active_v2_turns),
+            pending_incoming_cancels,
+            event_tx: event_tx.clone(),
+        };
         let dispatch_dialect = Arc::clone(&dialect);
-        let dispatch_turns = Arc::clone(&active_v2_turns);
-        let dispatch_event_tx = event_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = transport_rx.recv().await {
                 match ev {
                     TransportEvent::Incoming(rpc) => {
                         let active = *dispatch_dialect.read().unwrap_or_else(|e| e.into_inner());
-                        handle_incoming_rpc(
-                            &dispatch_transport,
-                            active,
-                            rpc,
-                            &dispatch_turns,
-                            &dispatch_event_tx,
-                        );
+                        handle_incoming_rpc(&dispatch_ctx, active, rpc);
                     }
                     TransportEvent::StderrLine(line) => {
-                        let _ = dispatch_event_tx.send(AcpEvent::StderrLine(line));
+                        let _ = dispatch_ctx.event_tx.send(AcpEvent::StderrLine(line));
                     }
                     TransportEvent::Closed => {
-                        dispatch_turns
+                        dispatch_ctx
+                            .active_v2_turns
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
-                        let _ = dispatch_event_tx.send(AcpEvent::AgentExited);
+                        dispatch_ctx
+                            .pending_incoming_cancels
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
+                        let _ = dispatch_ctx.event_tx.send(AcpEvent::AgentExited);
                         break;
                     }
                 }
@@ -352,6 +366,11 @@ impl AcpClient {
     pub async fn try_wait_exited(&self) -> Result<bool> {
         self.transport.try_wait_exited().await
     }
+
+    #[cfg(test)]
+    pub fn active_incoming_len(&self) -> usize {
+        self.transport.active_incoming_len()
+    }
 }
 
 fn is_v2_init_fallback_error(err: &anyhow::Error) -> bool {
@@ -377,37 +396,79 @@ fn take_active_v2_turn(
     }
 }
 
-fn handle_incoming_rpc(
-    transport: &Arc<JsonRpcTransport>,
-    dialect: AcpDialect,
-    rpc: IncomingRpc,
-    active_v2_turns: &Arc<std::sync::Mutex<HashSet<String>>>,
-    event_tx: &mpsc::UnboundedSender<AcpEvent>,
-) {
+fn handle_incoming_rpc(ctx: &IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
     match dialect.decode_incoming(rpc) {
         DecodedIncoming::PermissionRequest { rpc_id, req } => {
             let (reply_tx, reply_rx) = oneshot::channel::<PermissionOutcome>();
-            if event_tx
+            if ctx
+                .event_tx
                 .send(AcpEvent::PermissionRequest {
                     req,
                     reply: reply_tx,
                 })
                 .is_err()
             {
-                transport.send_result(
+                ctx.transport.send_result(
                     rpc_id,
                     dialect.encode_permission_outcome(&PermissionOutcome::Cancelled),
                 );
                 return;
             }
-            let reply_transport = Arc::clone(transport);
+            let rpc_key = RpcIdKey::from_value(&rpc_id);
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+            if let Some(ref key) = rpc_key {
+                ctx.pending_incoming_cancels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone(), cancel_tx);
+            }
+            let reply_transport = Arc::clone(&ctx.transport);
+            let cancels = Arc::clone(&ctx.pending_incoming_cancels);
             tokio::spawn(async move {
-                let outcome = reply_rx.await.unwrap_or(PermissionOutcome::Cancelled);
-                reply_transport.send_result(rpc_id, dialect.encode_permission_outcome(&outcome));
+                tokio::select! {
+                    res = reply_rx => {
+                        if let Some(ref key) = rpc_key {
+                            cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                        }
+                        let outcome = res.unwrap_or(PermissionOutcome::Cancelled);
+                        reply_transport.send_result(
+                            rpc_id,
+                            dialect.encode_permission_outcome(&outcome),
+                        );
+                    }
+                    _ = cancel_rx => {
+                        if let Some(ref key) = rpc_key {
+                            cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                        }
+                        reply_transport.send_error(
+                            rpc_id,
+                            JSON_RPC_REQUEST_CANCELLED,
+                            "Request cancelled".to_string(),
+                        );
+                    }
+                }
             });
         }
+        DecodedIncoming::CancelRequest { request_id } => {
+            if let Some(key) = RpcIdKey::from_value(&request_id)
+                && let Some(cancel_tx) = ctx
+                    .pending_incoming_cancels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key)
+            {
+                let _ = cancel_tx.send(());
+            } else {
+                tracing::debug!(
+                    "Ignoring $/cancel_request for unknown or completed requestId: {}",
+                    request_id
+                );
+            }
+        }
         DecodedIncoming::SessionUpdate { session_id, update } => {
-            let _ = event_tx.send(AcpEvent::SessionUpdate { session_id, update });
+            let _ = ctx
+                .event_tx
+                .send(AcpEvent::SessionUpdate { session_id, update });
         }
         DecodedIncoming::TurnState { session_id, state } => match state {
             V2SessionState::Idle {
@@ -416,7 +477,7 @@ fn handle_incoming_rpc(
                 error,
             } => {
                 if let Some(active_sid) =
-                    take_active_v2_turn(active_v2_turns, session_id.as_deref())
+                    take_active_v2_turn(&ctx.active_v2_turns, session_id.as_deref())
                 {
                     let result = if stop_reason == "error" || error.is_some() {
                         Err(error
@@ -430,7 +491,7 @@ fn handle_incoming_rpc(
                         active_sid,
                         result
                     );
-                    let _ = event_tx.send(AcpEvent::TurnFinished {
+                    let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
                         session_id: active_sid,
                         result,
                     });
@@ -454,7 +515,7 @@ fn handle_incoming_rpc(
             code,
             message,
         } => {
-            transport.send_error(rpc_id, code, message);
+            ctx.transport.send_error(rpc_id, code, message);
         }
         DecodedIncoming::Ignored => {}
     }

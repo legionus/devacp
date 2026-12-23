@@ -28,6 +28,9 @@ pub enum DecodedIncoming {
         rpc_id: Value,
         req: PermissionRequest,
     },
+    CancelRequest {
+        request_id: Value,
+    },
     InvalidIncomingRequest {
         rpc_id: Value,
         code: i64,

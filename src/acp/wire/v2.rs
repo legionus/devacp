@@ -431,6 +431,18 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
             decode_incoming_request(id, method, params)
         }
         IncomingRpc::Notification { method, params } => {
+            if method == "$/cancel_request" {
+                let request_id = params
+                    .get("requestId")
+                    .or_else(|| params.get("id"))
+                    .cloned()
+                    .filter(|v| !v.is_null());
+                if let Some(request_id) = request_id {
+                    return DecodedIncoming::CancelRequest { request_id };
+                }
+                tracing::debug!("Ignoring $/cancel_request with missing or null requestId");
+                return DecodedIncoming::Ignored;
+            }
             if method == "session/update" {
                 let session_id = params
                     .get("sessionId")

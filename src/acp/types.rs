@@ -13,6 +13,8 @@ pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
 pub const ACP_ERROR_UNSUPPORTED_VERSION: i64 = -32022;
 /// Standard JSON-RPC error code: requested method does not exist / is not supported.
 pub const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
+/// LSP/ACP JSON-RPC error code: request cancelled by peer via `$/cancel_request`.
+pub const JSON_RPC_REQUEST_CANCELLED: i64 = -32800;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpCapabilities {

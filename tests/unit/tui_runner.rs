@@ -2540,3 +2540,63 @@ async fn f2_and_f3_toggle_sessions_and_memories_globally() {
     assert!(!app.commands.contains("memory"));
     assert!(app.commands.contains("memories"));
 }
+
+#[test]
+fn cancelled_permission_request_auto_dismisses_and_promotes_next_queued() {
+    use crate::acp::types::{PermissionOption, PermissionRequest, PermissionToolCall};
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        crate::theme::Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.session_id = "s-v2".into();
+
+    let (tx1, rx1) = tokio::sync::oneshot::channel();
+    let (_tx2, _rx2) = tokio::sync::oneshot::channel();
+    app.enqueue_acp_permission(
+        PermissionRequest {
+            session_id: Some("s-v2".into()),
+            tool_call: PermissionToolCall {
+                title: Some("first tool".into()),
+                ..Default::default()
+            },
+            options: vec![PermissionOption {
+                option_id: "allow".into(),
+                name: "Allow".into(),
+                kind: None,
+            }],
+        },
+        tx1,
+    );
+    app.enqueue_acp_permission(
+        PermissionRequest {
+            session_id: Some("s-v2".into()),
+            tool_call: PermissionToolCall {
+                title: Some("second tool".into()),
+                ..Default::default()
+            },
+            options: vec![PermissionOption {
+                option_id: "allow".into(),
+                name: "Allow".into(),
+                kind: None,
+            }],
+        },
+        _tx2,
+    );
+
+    // Simulate incoming $/cancel_request dropping reply_rx for the first permission.
+    drop(rx1);
+    assert!(super::dismiss_expired_permission_modal(&mut app));
+
+    match &app.modal {
+        Some(crate::tui::app::ActiveModal::Permission { req, .. }) => {
+            assert_eq!(req.tool_call.title.as_deref(), Some("second tool"));
+        }
+        _ => panic!("expected promoted second Permission modal"),
+    }
+}

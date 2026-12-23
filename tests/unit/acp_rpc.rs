@@ -244,3 +244,34 @@ async fn rpc_drops_oversized_stdout_and_stderr_lines_without_derailing_stream() 
 
     transport.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_ignores_null_id_and_batch_arrays_safely() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = concat!(
+        "IFS= read -r _req\n",
+        "printf '%s\\n' '[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"bad\":true}}]'\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"bad\":true}}'\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ignored/req\",\"params\":{}}'\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}'\n",
+        "IFS= read -r _hold || true\n",
+    );
+    let spec = mock_spec(tmp.path(), "rpc-strict.sh", script);
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let res: Value = transport.request("ping", json!({})).await.unwrap();
+    assert_eq!(res, json!({"ok": true}));
+
+    // The null-id method arrived as a notification, never as an incoming request with null id.
+    let ev = tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev,
+        TransportEvent::Incoming(IncomingRpc::Notification { method, .. }) if method == "ignored/req"
+    ));
+
+    transport.shutdown().await;
+}

@@ -1065,3 +1065,204 @@ async fn v2_non_blocking_prompt_finishes_on_state_update_and_handles_errors() {
         assert!(r["params"]["idempotencyKey"].as_str().is_some());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_cancel_request_closes_permission_reply_and_sends_32800() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("cancel-v2.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-cancel.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"s1\",\"toolCall\":{{\"title\":\"Run\"}},\"options\":[{{\"optionId\":\"allow\",\"name\":\"Allow\"}}]}}}}'\n",
+                "sleep 0.1\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel_request\",\"params\":{{\"requestId\":42}}}}'\n",
+                "IFS= read -r rep\n",
+                "printf '%s\\n' \"$rep\" >> '{}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+
+    let reply = match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::PermissionRequest { reply, .. } => reply,
+        other => panic!("expected PermissionRequest, got {other:?}"),
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !reply.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("expected reply sender to close after $/cancel_request");
+
+    // Wait briefly for the -32800 response to flush to log.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while std::fs::read_to_string(&log).unwrap_or_default().trim().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(client.active_incoming_len(), 0);
+    client.shutdown().await;
+
+    let rep: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+    assert_eq!(rep["id"], 42);
+    assert_eq!(rep["error"]["code"], -32800);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_full_lifecycle_against_mock_stdio_agent() {
+    use crate::acp::types::{NoticeSeverity, SessionUpdate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let log = tmp.path().join("v2-lifecycle.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-full.sh",
+        &format!(
+            concat!(
+                "IFS= read -r r1\nprintf '%s\\n' \"$r1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"full-v2\",\"title\":\"Full V2\"}},\"capabilities\":{{\"session\":{{\"mcp\":{{\"http\":{{}}}}}}}},\"authMethods\":[{{\"methodId\":\"tok\",\"name\":\"Token\",\"type\":\"agent\"}}]}}}}'\n",
+                "IFS= read -r r2\nprintf '%s\\n' \"$r2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\n",
+                "IFS= read -r r3\nprintf '%s\\n' \"$r3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"sessionId\":\"s-v2\",\"availableCommands\":[{{\"name\":\"lint\",\"description\":\"Lint\"}}]}}}}'\n",
+                "IFS= read -r r4\nprintf '%s\\n' \"$r4\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{{\"messageId\":\"m-user\"}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-v2\",\"update\":{{\"sessionUpdate\":\"agent_thought\",\"messageId\":\"t1\",\"content\":[{{\"type\":\"text\",\"text\":\"Plan\"}}]}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-v2\",\"update\":{{\"sessionUpdate\":\"plan_update\",\"type\":\"items\",\"entries\":[{{\"content\":\"Answer\",\"status\":\"completed\"}}]}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-v2\",\"update\":{{\"sessionUpdate\":\"session_notice\",\"title\":\"Heads up\",\"severity\":\"info\"}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-v2\",\"update\":{{\"sessionUpdate\":\"agent_message\",\"messageId\":\"a1\",\"content\":[{{\"type\":\"text\",\"text\":\"Hi v2\"}}]}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s-v2\",\"update\":{{\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"end_turn\",\"usage\":{{\"totalTokens\":55}}}}}}}}'\n",
+                "IFS= read -r r5\nprintf '%s\\n' \"$r5\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{{}}}}'\n",
+                "IFS= read -r r6\nprintf '%s\\n' \"$r6\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{{}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+            log.display(),
+            log.display(),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: None,
+    };
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V2);
+    assert!(init.supports_http_mcp());
+    assert!(init.supports_session_close());
+
+    client.authenticate("tok".into()).await.unwrap();
+    let sess = client
+        .session_new(
+            &repo,
+            vec![McpServerSpec::Stdio {
+                name: "devacp-repo".into(),
+                command: "devacp".into(),
+                args: vec!["mcp-serve".into()],
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(sess.session_id, "s-v2");
+    assert_eq!(sess.available_commands[0].name, "lint");
+
+    client.prompt_async("s-v2".into(), vec![PromptBlock::text("hello")]);
+    let mut saw_thought = false;
+    let mut saw_plan = false;
+    let mut saw_notice = false;
+    let mut saw_msg = false;
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            AcpEvent::SessionUpdate { update, .. } => match update {
+                SessionUpdate::AgentThoughtUpsert { text, .. } => {
+                    assert_eq!(text, "Plan");
+                    saw_thought = true;
+                }
+                SessionUpdate::Plan(entries) => {
+                    assert_eq!(entries.len(), 1);
+                    saw_plan = true;
+                }
+                SessionUpdate::SessionNotice {
+                    title, severity, ..
+                } => {
+                    assert_eq!(title, "Heads up");
+                    assert_eq!(severity, NoticeSeverity::Info);
+                    saw_notice = true;
+                }
+                SessionUpdate::AgentMessageUpsert { text, .. } => {
+                    assert_eq!(text, "Hi v2");
+                    saw_msg = true;
+                }
+                _ => {}
+            },
+            AcpEvent::TurnFinished { session_id, result } => {
+                assert_eq!(session_id, "s-v2");
+                assert_eq!(result.unwrap().usage.unwrap().total_tokens, Some(55));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_thought && saw_plan && saw_notice && saw_msg);
+
+    client.session_close("s-v2".into()).await.unwrap();
+    client.logout().await.unwrap();
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 6);
+    assert_eq!(reqs[0]["method"], "initialize");
+    assert_eq!(reqs[0]["params"]["protocolVersion"], 2);
+    assert!(reqs[0]["params"]["capabilities"].get("fs").is_none());
+    assert_eq!(reqs[1]["method"], "auth/login");
+    assert_eq!(reqs[2]["method"], "session/new");
+    assert_eq!(reqs[2]["params"]["mcpServers"][0]["type"], "stdio");
+    assert_eq!(reqs[3]["method"], "session/prompt");
+    assert!(reqs[3]["params"]["idempotencyKey"].as_str().is_some());
+    assert_eq!(reqs[4]["method"], "session/close");
+    assert_eq!(reqs[5]["method"], "auth/logout");
+}

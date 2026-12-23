@@ -362,3 +362,37 @@ fn parses_v2_upserts_plan_update_notice_compaction_and_replay_complete() {
         SessionUpdate::ReplayComplete
     ));
 }
+
+#[test]
+fn decodes_cancel_request_notifications_and_ignores_invalid() {
+    match decode_incoming(IncomingRpc::Notification {
+        method: "$/cancel_request".to_string(),
+        params: json!({ "requestId": 42 }),
+    }) {
+        DecodedIncoming::CancelRequest { request_id } => assert_eq!(request_id, json!(42)),
+        other => panic!("expected CancelRequest, got {other:?}"),
+    }
+
+    match decode_incoming(IncomingRpc::Notification {
+        method: "$/cancel_request".to_string(),
+        params: json!({ "requestId": "req-abc" }),
+    }) {
+        DecodedIncoming::CancelRequest { request_id } => assert_eq!(request_id, json!("req-abc")),
+        other => panic!("expected CancelRequest, got {other:?}"),
+    }
+
+    assert!(matches!(
+        decode_incoming(IncomingRpc::Notification {
+            method: "$/cancel_request".to_string(),
+            params: json!({ "requestId": null }),
+        }),
+        DecodedIncoming::Ignored
+    ));
+    assert!(matches!(
+        decode_incoming(IncomingRpc::Notification {
+            method: "$/cancel_request".to_string(),
+            params: json!({}),
+        }),
+        DecodedIncoming::Ignored
+    ));
+}
