@@ -56,7 +56,7 @@ use crate::tui::runner::terminal::{
     run_external_action,
 };
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyEventKind, MouseEventKind};
+use crossterm::event::{Event, EventStream, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -900,59 +900,7 @@ async fn event_loop(
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
-                        if matches!(app.modal, Some(ActiveModal::Help)) {
-                            match mouse.kind {
-                                MouseEventKind::ScrollUp => {
-                                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(3);
-                                }
-                                MouseEventKind::ScrollDown => {
-                                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(3);
-                                }
-                                _ => {}
-                            }
-                        }
-                        let over_minibuffer = app.modal.is_none()
-                            && app.minibuffer.as_ref().is_some_and(|mb| {
-                                mb.viewport.max_scroll > 0
-                                    && mb.viewport.contains(mouse.column, mouse.row)
-                            });
-                        let over_input = app.view == AppView::Chat
-                            && app.modal.is_none()
-                            && app.minibuffer.is_none()
-                            && app.input_viewport.max_scroll > 0
-                            && app.input_viewport.contains(mouse.column, mouse.row);
-                        match mouse.kind {
-                            MouseEventKind::ScrollUp => {
-                                if over_minibuffer {
-                                    app.scroll_minibuffer_up(1);
-                                } else if over_input {
-                                    app.scroll_input_up(1);
-                                } else {
-                                    match app.view {
-                                        AppView::Chat => {
-                                            app.scroll_up(3);
-                                            if app.scroll_offset == 0 {
-                                                load_older_window(app, env.store);
-                                            }
-                                        }
-                                        AppView::Index => app.index.move_up(),
-                                    }
-                                }
-                            }
-                            MouseEventKind::ScrollDown => {
-                                if over_minibuffer {
-                                    app.scroll_minibuffer_down(1);
-                                } else if over_input {
-                                    app.scroll_input_down(1);
-                                } else {
-                                    match app.view {
-                                        AppView::Chat => app.scroll_down(3),
-                                        AppView::Index => app.index.move_down(),
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+                        handle_mouse_event(app, mouse, env.store);
                     }
                     Some(Ok(Event::Paste(raw))) => {
                         handle_paste_event(app, &raw);
@@ -1002,6 +950,87 @@ async fn event_loop(
     }
 
     Ok(())
+}
+
+pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &SessionStore) {
+    if let Some(modal) = &mut app.modal {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => match modal {
+                ActiveModal::Help => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(3);
+                }
+                ActiveModal::MemoryViewer { scroll, .. }
+                | ActiveModal::ErrorDialog { scroll, .. }
+                | ActiveModal::SandboxError { scroll, .. }
+                | ActiveModal::DetailViewer { scroll, .. }
+                | ActiveModal::AuthDialog { scroll, .. } => {
+                    *scroll = scroll.saturating_sub(3);
+                }
+                ActiveModal::AgentBuild(state) => {
+                    state.scroll = state.scroll.saturating_sub(3);
+                }
+                _ => {}
+            },
+            MouseEventKind::ScrollDown => match modal {
+                ActiveModal::Help => {
+                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(3);
+                }
+                ActiveModal::MemoryViewer { scroll, .. }
+                | ActiveModal::ErrorDialog { scroll, .. }
+                | ActiveModal::SandboxError { scroll, .. }
+                | ActiveModal::DetailViewer { scroll, .. }
+                | ActiveModal::AuthDialog { scroll, .. } => {
+                    *scroll = scroll.saturating_add(3);
+                }
+                ActiveModal::AgentBuild(state) => {
+                    state.scroll = state.scroll.saturating_add(3);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        return;
+    }
+
+    let over_minibuffer = app.minibuffer.as_ref().is_some_and(|mb| {
+        mb.viewport.max_scroll > 0 && mb.viewport.contains(mouse.column, mouse.row)
+    });
+    let over_input = app.view == AppView::Chat
+        && app.minibuffer.is_none()
+        && app.input_viewport.max_scroll > 0
+        && app.input_viewport.contains(mouse.column, mouse.row);
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if over_minibuffer {
+                app.scroll_minibuffer_up(1);
+            } else if over_input {
+                app.scroll_input_up(1);
+            } else {
+                match app.view {
+                    AppView::Chat => {
+                        app.scroll_up(3);
+                        if app.scroll_offset == 0 {
+                            load_older_window(app, store);
+                        }
+                    }
+                    AppView::Index => app.index.move_up(),
+                }
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if over_minibuffer {
+                app.scroll_minibuffer_down(1);
+            } else if over_input {
+                app.scroll_input_down(1);
+            } else {
+                match app.view {
+                    AppView::Chat => app.scroll_down(3),
+                    AppView::Index => app.index.move_down(),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn cancel_active_turn(
