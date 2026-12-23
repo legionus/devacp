@@ -376,12 +376,14 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         },
     ));
 
+    // Test explicit wait_sec=0 returns running immediately, then poll for completion.
     let res = reg
         .call_tool_async(
             "sandbox_exec",
             json!({
                 "argv": ["/bin/sh", "-c", "pwd; printf '\\033[31mred-err\\033[0m\\n' >&2"],
-                "cwd": "sub"
+                "cwd": "sub",
+                "wait_sec": 0
             }),
         )
         .await
@@ -1389,4 +1391,84 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
     assert!(repo.root.join("src/lib.rs").exists());
     assert!(!repo.root.join("pkg/inner/mod.rs").exists());
     assert!(!repo.root.join("pkg/existing.rs").exists());
+}
+
+#[tokio::test]
+async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
+    use crate::refs::{RefRepoConfig, RefRepoRegistry};
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+    use std::collections::BTreeMap;
+
+    let (_dir, repo) = init_git_dir();
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(ref_dir.path().join("ref.h"), "/* header */\n").unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "linux".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: None,
+            mount_in_sandbox: true,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+
+    // Read-only hides and rejects sandbox_info.
+    let ro = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext::default(),
+    ));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "sandbox_info"));
+    assert!(matches!(
+        ro.call_tool_async("sandbox_info", json!({})).await,
+        Err(ToolError::UnknownTool(_))
+    ));
+
+    // Edit mode with no sandbox selected reports none.
+    let no_sb = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+    let none_info = no_sb.call_tool_async("sandbox_info", json!({})).await.unwrap();
+    assert!(none_info.contains("No sandbox is currently selected"), "got: {none_info}");
+
+    // Active sandbox: default fast-wait finishes quick command in a single call.
+    let cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            refs: Arc::clone(&refs),
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local-sb".into(),
+                cfg,
+                Arc::clone(&repo),
+                refs,
+            ))),
+            ..Default::default()
+        },
+    ));
+
+    let fast = reg
+        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "quick-done"] }))
+        .await
+        .unwrap();
+    assert!(fast.contains("status=finished"), "got: {fast}");
+    assert!(fast.contains("exit_code=0"), "got: {fast}");
+    assert!(fast.contains("quick-done"), "got: {fast}");
+
+    let info = reg.call_tool_async("sandbox_info", json!({})).await.unwrap();
+    assert!(info.contains("Sandbox: local-sb"), "got:\n{info}");
+    assert!(info.contains("driver=local"), "got:\n{info}");
+    assert!(info.contains("/refs/linux"), "got:\n{info}");
+    assert!(info.contains("finished exit=0"), "got:\n{info}");
+    assert!(info.contains("echo quick-done"), "got:\n{info}");
 }

@@ -411,6 +411,11 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
         SandboxJobState::Cancelled
     );
 
+    let listed = registry.list_snapshots().await;
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0].0, id_cancel);
+    assert_eq!(listed[1].0, id_deny);
+
     registry.abort_all().await;
     session.lock().await.shutdown().await;
 }

@@ -242,6 +242,32 @@ impl SandboxJobRegistry {
         Some(snapshot_from_record(record))
     }
 
+    /// List running/pending jobs (sorted by id) followed by recent finished
+    /// jobs in reverse chronological order.
+    pub async fn list_snapshots(&self) -> Vec<(String, JobSnapshot)> {
+        let inner = self.inner.lock().await;
+        let mut active: Vec<(String, JobSnapshot)> = inner
+            .running
+            .iter()
+            .map(|(id, rec)| (id.clone(), snapshot_from_record(rec)))
+            .collect();
+        active.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut finished: Vec<(String, JobSnapshot)> = inner
+            .finished_order
+            .iter()
+            .rev()
+            .filter_map(|id| {
+                inner
+                    .finished
+                    .get(id)
+                    .map(|rec| (id.clone(), snapshot_from_record(rec)))
+            })
+            .collect();
+        active.append(&mut finished);
+        active
+    }
+
     /// Poll a job by id. Returns `None` when the id is unknown or was evicted.
     #[cfg(test)]
     pub async fn status(&self, id: &str) -> Option<JobSnapshot> {

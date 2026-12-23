@@ -867,10 +867,13 @@ async fn registry_emits_structured_tool_display_events() {
         }
     ));
 
-    // 9. sandbox_exec + sandbox_job_status
-    reg.call_tool_async("sandbox_exec", json!({ "argv": ["echo", "hi-sandbox"] }))
-        .await
-        .unwrap();
+    // 9. sandbox_exec (wait_sec=0) + sandbox_job_status
+    reg.call_tool_async(
+        "sandbox_exec",
+        json!({ "argv": ["echo", "hi-sandbox"], "wait_sec": 0 }),
+    )
+    .await
+    .unwrap();
     let launch_ev = event_rx.try_recv().unwrap();
     assert_eq!(launch_ev.display.tool, "sandbox_exec");
     assert!(!launch_ev.is_job_status_poll);

@@ -17,8 +17,9 @@ pub use repo::{
     RepoRelatedFilesArgs, RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
 };
 pub use sandbox::{
-    DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs,
-    SandboxJobIdArgs, SandboxJobStatusArgs,
+    DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
+    DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs, SandboxInfoArgs, SandboxJobIdArgs,
+    SandboxJobStatusArgs,
 };
 pub use store::{
     RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
@@ -178,6 +179,7 @@ pub struct McpToolContext {
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     pub sandbox: SharedSandbox,
     pub sandbox_exec_approval_wait: Duration,
+    pub sandbox_exec_run_wait: Duration,
     pub sandbox_job_status_wait: Duration,
     pub loop_guard: LoopGuardConfig,
     pub tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
@@ -193,6 +195,7 @@ impl Default for McpToolContext {
             checkpoints: None,
             sandbox: new_shared_sandbox(None),
             sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
+            sandbox_exec_run_wait: DEFAULT_SANDBOX_EXEC_RUN_WAIT,
             sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
             loop_guard: LoopGuardConfig::default(),
             tool_event_tx: None,
@@ -222,6 +225,7 @@ pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_memory_list",
     "repo_memory_get",
     "repo_memory_search",
+    "sandbox_info",
 ];
 
 /// Repository file-editing MCP tools gated by approval and rendered with diff previews.
@@ -274,6 +278,7 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
     "repo_delete_file",
     "repo_move_file",
     "repo_git_commit",
+    "sandbox_info",
     "sandbox_exec",
     "sandbox_job_status",
     "sandbox_job_cancel",
@@ -388,6 +393,7 @@ pub struct ToolRegistry {
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     sandbox: SharedSandbox,
     sandbox_exec_approval_wait: Duration,
+    sandbox_exec_run_wait: Duration,
     sandbox_job_status_wait: Duration,
     call_count: Arc<AtomicU64>,
     loop_tracker: Mutex<ReadOnlyLoopTracker>,
@@ -429,6 +435,7 @@ impl ToolRegistry {
             checkpoints: ctx.checkpoints,
             sandbox: ctx.sandbox,
             sandbox_exec_approval_wait: ctx.sandbox_exec_approval_wait,
+            sandbox_exec_run_wait: ctx.sandbox_exec_run_wait,
             sandbox_job_status_wait: ctx.sandbox_job_status_wait,
             call_count: Arc::new(AtomicU64::new(0)),
             loop_tracker: Mutex::new(ReadOnlyLoopTracker::new(ctx.loop_guard)),
@@ -483,6 +490,34 @@ impl ToolRegistry {
                 Err(err)
             }
         }
+    }
+
+    fn apply_read_only_loop_guard(
+        &self,
+        name: &str,
+        args_val: &Value,
+        mut result: Result<ToolExecOutput, ToolError>,
+    ) -> Result<ToolExecOutput, ToolError> {
+        if let Ok(exec_out) = &mut result
+            && let Ok(mut guard) = self.loop_tracker.lock()
+        {
+            let (verdict, _) = guard.record_read_only(name, args_val, &exec_out.text);
+            match verdict {
+                LoopVerdict::Allow => {}
+                LoopVerdict::Warn { count, ago } => {
+                    exec_out.text = format!(
+                        "{LOOP_WARN_PREFIX} identical call #{count} to '{name}' ({ago} calls ago) with unchanged output. Avoid repeating the same read-only query.\n\n{}",
+                        exec_out.text
+                    );
+                }
+                LoopVerdict::Block { count } => {
+                    result = Err(ToolError::Execution(format!(
+                        "{LOOP_ERROR_PREFIX} '{name}' was called {count} times in the last window with identical arguments and unchanged output, with no intervening edits or sandbox_exec runs. Stop repeating this call; use information already in context, broaden/change your query, or ask the user."
+                    )));
+                }
+            }
+        }
+        result
     }
 
     fn reset_loop_tracker(&self) {
@@ -591,7 +626,7 @@ impl ToolRegistry {
         }
         if self.access_mode == McpAccessMode::Edit {
             steps.push(
-                "make changes with repo_edit, repo_write_file, repo_apply_patch, repo_delete_file, or repo_move_file, commit with repo_git_commit, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
+                "make changes with repo_edit, repo_write_file, repo_apply_patch, repo_delete_file, or repo_move_file, commit with repo_git_commit, inspect the active sandbox with sandbox_info, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
             );
         }
         let mut out = String::from(
@@ -788,8 +823,14 @@ impl ToolRegistry {
             // Always advertise sandbox tools in Edit mode so hot-swapping a
             // sandbox via Ctrl+S works without restarting the agent.
             list.push(ToolDescriptor {
+                name: "sandbox_info",
+                description: "Inspect the currently active build/test sandbox (name, driver, live state, platform, mounted read-only /refs/* paths, and active/recent job IDs). No approval required.",
+                input_schema: schema_json::<SandboxInfoArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            });
+            list.push(ToolDescriptor {
                 name: "sandbox_exec",
-                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Waits up to wait_sec (default 5s, max 20s, 0 to return immediately) for quick completion; otherwise returns a job_id with status=running (or pending_approval) to poll with sandbox_job_status or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
                 annotations: ToolAnnotations::sandbox_exec(),
             });
@@ -817,6 +858,11 @@ impl ToolRegistry {
         args: Value,
     ) -> Result<String, ToolError> {
         let normalized = if args.is_null() { json!({}) } else { args };
+        if name == "sandbox_info" {
+            let res = self.call_sandbox_info(normalized.clone()).await;
+            let guarded = self.apply_read_only_loop_guard(name, &normalized, res);
+            return self.emit_result(name, &normalized, guarded);
+        }
         if name == "sandbox_exec" {
             let res = self.call_sandbox_exec(normalized.clone()).await;
             if res.is_ok() {
@@ -895,7 +941,7 @@ impl ToolRegistry {
         let wrap_text = |res: Result<String, ToolError>| {
             res.map(|text| ToolExecOutput::text_only(name, text))
         };
-        let mut result = match name {
+        let result = match name {
             "repo_refs_list" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_refs_list(p)))
             }
@@ -949,25 +995,11 @@ impl ToolRegistry {
             return self.emit_result(name, &args_for_emit, result);
         }
 
-        if let (Ok(exec_out), Some(args_val)) = (&mut result, args_for_hash)
-            && let Ok(mut guard) = self.loop_tracker.lock()
-        {
-            let (verdict, _) = guard.record_read_only(name, &args_val, &exec_out.text);
-            match verdict {
-                LoopVerdict::Allow => {}
-                LoopVerdict::Warn { count, ago } => {
-                    exec_out.text = format!(
-                        "{LOOP_WARN_PREFIX} identical call #{count} to '{name}' ({ago} calls ago) with unchanged output. Avoid repeating the same read-only query.\n\n{}",
-                        exec_out.text
-                    );
-                }
-                LoopVerdict::Block { count } => {
-                    result = Err(ToolError::Execution(format!(
-                        "{LOOP_ERROR_PREFIX} '{name}' was called {count} times in the last window with identical arguments and unchanged output, with no intervening edits or sandbox_exec runs. Stop repeating this call; use information already in context, broaden/change your query, or ask the user."
-                    )));
-                }
-            }
-        }
+        let result = if let Some(args_val) = args_for_hash {
+            self.apply_read_only_loop_guard(name, &args_val, result)
+        } else {
+            result
+        };
 
         self.emit_result(name, &args_for_emit, result)
     }

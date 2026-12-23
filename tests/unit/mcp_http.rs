@@ -621,7 +621,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         "tools/call",
         json!({
             "name": "sandbox_exec",
-            "arguments": {"argv": ["cat", "src/lib.rs"], "timeout_sec": 5}
+            "arguments": {"argv": ["cat", "src/lib.rs"], "timeout_sec": 5, "wait_sec": 0}
         }),
     )
     .await;

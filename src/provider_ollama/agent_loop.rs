@@ -136,6 +136,7 @@ pub fn infer_tool_kind(tool_name: &str) -> &'static str {
         | "repo_memory_get"
         | "repo_git_blame"
         | "repo_git_refs"
+        | "sandbox_info"
         | "repo_session_read" => "read",
         "repo_search" | "repo_memory_search" | "repo_session_search" => "search",
         "repo_write_file"
