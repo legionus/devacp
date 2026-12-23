@@ -42,7 +42,7 @@ use crate::tool_display::{
 };
 use crate::util::truncate_chars;
 use schemars::{JsonSchema, schema_for};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
@@ -54,11 +54,59 @@ use std::time::Duration;
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+}
+
+impl ToolAnnotations {
+    pub const fn read_only() -> Self {
+        Self {
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        }
+    }
+
+    pub const fn mutating_destructive() -> Self {
+        Self {
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: false,
+        }
+    }
+
+    pub const fn mutating_idempotent(destructive: bool) -> Self {
+        Self {
+            read_only_hint: false,
+            destructive_hint: destructive,
+            idempotent_hint: true,
+            open_world_hint: false,
+        }
+    }
+
+    pub const fn sandbox_exec() -> Self {
+        Self {
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolDescriptor {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
+    pub annotations: ToolAnnotations,
 }
 
 #[derive(Debug)]
@@ -494,57 +542,115 @@ impl ToolRegistry {
         self.call_count.load(Ordering::Relaxed)
     }
 
+    /// Build dynamic server `instructions` advertising only the capabilities
+    /// currently enabled in this registry instance.
+    pub fn instructions(&self) -> String {
+        let mut steps = vec![
+            "orient with repo_overview or repo_tree before any code change".to_string(),
+            "locate code with repo_search and repo_symbols".to_string(),
+            "read only targeted sections via repo_read_context".to_string(),
+            "inspect git state and history with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files".to_string(),
+        ];
+        if !self.refs.is_empty() {
+            steps.push(
+                "call repo_refs_list and pass repo=\"<name>\" to read-only tools to inspect attached reference repositories".to_string(),
+            );
+        }
+        if self.memory_ctx_enabled().is_some() {
+            if self.memory_ctx_writable().is_some() {
+                steps.push(
+                    "before starting non-trivial work, consult persistent notes with repo_memory_search and repo_memory_list, and after completing significant findings, decisions, or fixes, record them with repo_memory_save so future sessions benefit".to_string(),
+                );
+            } else {
+                steps.push(
+                    "before starting non-trivial work, consult persistent notes with repo_memory_search and repo_memory_list".to_string(),
+                );
+            }
+        }
+        if self.session_store_enabled().is_some() {
+            steps.push(
+                "search past conversations with repo_session_search and repo_session_read when prior context is relevant".to_string(),
+            );
+        }
+        if self.access_mode == McpAccessMode::Edit {
+            steps.push(
+                "make changes with repo_edit, repo_write_file, or repo_apply_patch, commit with repo_git_commit, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
+            );
+        }
+        let mut out = String::from(
+            "MANDATORY: inspect this repository exclusively through the devacp-repo MCP tools below; do not guess repository contents. Required workflow for every task: ",
+        );
+        for (idx, step) in steps.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("; ");
+            }
+            let _ = write!(out, "({}) {step}", idx + 1);
+        }
+        out.push_str(". Do not repeat identical read-only tool calls when files have not changed; reuse prior tool outputs already in context.");
+        out
+    }
+
     pub fn descriptors(&self) -> Vec<ToolDescriptor> {
         let mut list = vec![
             ToolDescriptor {
                 name: "repo_overview",
                 description: "Get a concise overview of the repository: git root, branch, HEAD, dirty summary, language/extension breakdown, key manifest files, and top-level directory structure.",
                 input_schema: schema_json::<RepoOverviewArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_tree",
                 description: "List files and directories respecting .gitignore with depth, glob, and entry limits.",
                 input_schema: schema_json::<RepoTreeArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_search",
                 description: "Fast .gitignore-aware ripgrep search across the repository with optional regex, glob, context lines, and files_only mode.",
                 input_schema: schema_json::<RepoSearchArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_symbols",
                 description: "Extract structural code symbols (functions, structs, classes, traits, methods, headings) with line ranges from a file or directory using tree-sitter.",
                 input_schema: schema_json::<RepoSymbolsArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_read_context",
                 description: "Read a targeted line range or symbol definition from a file with line numbers, avoiding loading whole large files into context.",
                 input_schema: schema_json::<RepoReadContextArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_git_status",
                 description: "Show current git branch, ahead/behind tracking status, staged/unstaged/untracked files, and optional diff stat.",
                 input_schema: schema_json::<RepoGitStatusArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_git_diff",
                 description: "Show unified git diff for unstaged, staged, or revision-compared changes (use repo_git_show to inspect a single commit), optionally filtered by path and capped in lines.",
                 input_schema: schema_json::<RepoGitDiffArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_git_show",
                 description: "Show a specific git commit's metadata, message, --stat summary, and unified diff (works on root commits too; default rev: HEAD).",
                 input_schema: schema_json::<RepoGitShowArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_git_log",
                 description: "Show recent git commit history, optionally filtered by file path or commit message.",
                 input_schema: schema_json::<RepoGitLogArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
                 name: "repo_related_files",
                 description: "Find files related to a given file via local imports/modules, reverse references in the repo, and git co-change history.",
                 input_schema: schema_json::<RepoRelatedFilesArgs>(),
+                annotations: ToolAnnotations::read_only(),
             },
         ];
 
@@ -553,6 +659,7 @@ impl ToolRegistry {
                 name: "repo_refs_list",
                 description: "List read-only reference repositories attached to this session. Pass any returned name as the `repo` parameter to read-only repo_* tools.",
                 input_schema: schema_json::<RepoRefsListArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
         }
 
@@ -561,11 +668,13 @@ impl ToolRegistry {
                 name: "repo_session_search",
                 description: "Search past devacp conversation sessions belonging to this repository using full-text search (FTS5) and/or tags.",
                 input_schema: schema_json::<RepoSessionSearchArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
             list.push(ToolDescriptor {
                 name: "repo_session_read",
                 description: "Read user/assistant conversation turns from a past devacp session belonging to this repository (bounded excerpt).",
                 input_schema: schema_json::<RepoSessionReadArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
         }
 
@@ -574,22 +683,26 @@ impl ToolRegistry {
                 name: "repo_memory_list",
                 description: "List saved memory note keys, titles, sources, and tags for this repository.",
                 input_schema: schema_json::<RepoMemoryListArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
             list.push(ToolDescriptor {
                 name: "repo_memory_search",
                 description: "Search persistent notes/memories for this repository using FTS5 full-text search and/or tags.",
                 input_schema: schema_json::<RepoMemorySearchArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
             if mctx.memory.allow_agent_write {
                 list.push(ToolDescriptor {
                     name: "repo_memory_save",
                     description: "Create or update a persistent repository-scoped memory note identified by a stable key.",
                     input_schema: schema_json::<RepoMemorySaveArgs>(),
+                    annotations: ToolAnnotations::mutating_idempotent(false),
                 });
                 list.push(ToolDescriptor {
                     name: "repo_memory_delete",
                     description: "Delete a persistent memory note belonging to this repository by key.",
                     input_schema: schema_json::<RepoMemoryDeleteArgs>(),
+                    annotations: ToolAnnotations::mutating_idempotent(true),
                 });
             }
         }
@@ -599,21 +712,25 @@ impl ToolRegistry {
                 name: "repo_write_file",
                 description: "Create or overwrite a file strictly inside the primary repository (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoWriteFileArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
             });
             list.push(ToolDescriptor {
                 name: "repo_edit",
                 description: "Replace an exact text snippet inside a primary repository file (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoEditArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
             });
             list.push(ToolDescriptor {
                 name: "repo_apply_patch",
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
             });
             list.push(ToolDescriptor {
                 name: "repo_git_commit",
                 description: "Create or amend a git commit in the primary repository with optional path staging, --all, --signoff, --amend, --no-edit, and --allow-empty (requires user approval for every commit).",
                 input_schema: schema_json::<RepoGitCommitArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
             });
             // Always advertise sandbox tools in Edit mode so hot-swapping a
             // sandbox via Ctrl+S works without restarting the agent.
@@ -621,16 +738,19 @@ impl ToolRegistry {
                 name: "sandbox_exec",
                 description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Returns a job_id with status=running (or status=pending_approval if the user is still reviewing the prompt); poll sandbox_job_status for completion and bounded output or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
+                annotations: ToolAnnotations::sandbox_exec(),
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_status",
                 description: "Wait up to wait_sec (default 25s) via server-side long-poll for a sandbox_exec job to transition, returning its state (pending_approval, running, finished, cancelled, or denied), exit code, and bounded stdout/stderr. Keep polling while pending_approval or running. No additional approval is required.",
                 input_schema: schema_json::<SandboxJobStatusArgs>(),
+                annotations: ToolAnnotations::read_only(),
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_cancel",
                 description: "Cancel a running or pending_approval background job started with sandbox_exec by job_id. No additional approval is required.",
                 input_schema: schema_json::<SandboxJobIdArgs>(),
+                annotations: ToolAnnotations::mutating_idempotent(true),
             });
         }
 

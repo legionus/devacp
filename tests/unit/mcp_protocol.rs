@@ -106,3 +106,109 @@ async fn mcp_stdio_returns_is_error_on_third_identical_read_only_call() {
     assert!(err_txt.starts_with(LOOP_ERROR_PREFIX), "got: {err_txt}");
     assert!(!err_txt.contains("pub fn hello"));
 }
+
+#[tokio::test]
+async fn mcp_exposes_annotations_and_dynamic_instructions() {
+    use crate::config::{McpAccessMode, MemoryConfig};
+    use crate::mcp::tools::McpStoreContext;
+    use crate::refs::{RefRepoConfig, RefRepoRegistry};
+    use crate::sessions::SessionStore;
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_ro = RepoContext::discover(Some(tmp.path())).unwrap();
+    let init_and_list = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        "\n"
+    );
+
+    let mut out_ro: Vec<u8> = Vec::new();
+    run_mcp_io(repo_ro, BufReader::new(init_and_list.as_bytes()), &mut out_ro)
+        .await
+        .unwrap();
+    let lines_ro: Vec<Value> = String::from_utf8(out_ro)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let instr_ro = lines_ro[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instr_ro.contains("repo_overview"));
+    assert!(!instr_ro.contains("repo_refs_list"));
+    assert!(!instr_ro.contains("repo_memory_search"));
+    assert!(!instr_ro.contains("repo_session_search"));
+    assert!(!instr_ro.contains("repo_edit"));
+    assert!(!instr_ro.contains("sandbox_exec"));
+
+    for tool in lines_ro[1]["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert_eq!(tool["annotations"]["idempotentHint"], true);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+    }
+
+    // Now enable refs, sessions, writable memory, and Edit mode.
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(ref_dir.path().join("r.txt"), "ref\n").unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "ref1".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: None,
+            mount_in_sandbox: false,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+    let ctx = McpToolContext {
+        store: Some(McpStoreContext::with_agent_label(
+            store,
+            true,
+            MemoryConfig {
+                enabled: true,
+                allow_agent_write: true,
+                ..Default::default()
+            },
+            "test",
+        )),
+        refs,
+        access_mode: McpAccessMode::Edit,
+        ..Default::default()
+    };
+    let repo_full = Arc::new(RepoContext::discover(Some(tmp.path())).unwrap());
+    let mut out_full: Vec<u8> = Vec::new();
+    run_mcp_io_with_context(
+        repo_full,
+        ctx,
+        BufReader::new(init_and_list.as_bytes()),
+        &mut out_full,
+    )
+    .await
+    .unwrap();
+    let lines_full: Vec<Value> = String::from_utf8(out_full)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let instr_full = lines_full[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instr_full.contains("repo_refs_list"));
+    assert!(instr_full.contains("repo_memory_search"));
+    assert!(instr_full.contains("repo_memory_save"));
+    assert!(instr_full.contains("repo_session_search"));
+    assert!(instr_full.contains("repo_edit"));
+    assert!(instr_full.contains("sandbox_exec"));
+
+    let tools_full = lines_full[1]["result"]["tools"].as_array().unwrap();
+    let find_tool = |n: &str| tools_full.iter().find(|t| t["name"] == n).unwrap();
+    assert_eq!(find_tool("repo_search")["annotations"]["readOnlyHint"], true);
+    assert_eq!(find_tool("sandbox_job_status")["annotations"]["readOnlyHint"], true);
+    assert_eq!(find_tool("repo_edit")["annotations"]["readOnlyHint"], false);
+    assert_eq!(find_tool("repo_edit")["annotations"]["destructiveHint"], true);
+    assert_eq!(find_tool("repo_memory_save")["annotations"]["readOnlyHint"], false);
+    assert_eq!(find_tool("repo_memory_save")["annotations"]["idempotentHint"], true);
+    assert_eq!(find_tool("repo_memory_save")["annotations"]["destructiveHint"], false);
+    assert_eq!(find_tool("sandbox_exec")["annotations"]["openWorldHint"], true);
+}

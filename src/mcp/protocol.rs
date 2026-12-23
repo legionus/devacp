@@ -167,7 +167,7 @@ async fn handle_request(
                         "name": "devacp-repo",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "MANDATORY: inspect this repository exclusively through the devacp-repo MCP tools below; do not guess repository contents. Required workflow for every task: (1) orient with repo_overview or repo_tree before any code change; (2) locate code with repo_search and repo_symbols; (3) read only targeted sections via repo_read_context; (4) inspect git state and history with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files; (5) call repo_refs_list and pass repo=\"<name>\" to read-only tools to inspect attached reference repositories; (6) before starting non-trivial work, consult persistent notes with repo_memory_search and repo_memory_list, and after completing significant findings, decisions, or fixes, record them with repo_memory_save so future sessions benefit; (7) search past conversations with repo_session_search and repo_session_read when prior context is relevant. Do not repeat identical read-only tool calls when files have not changed; reuse prior tool outputs already in context."
+                    "instructions": registry.instructions()
                 }
             })
         }
@@ -184,7 +184,8 @@ async fn handle_request(
                     json!({
                         "name": d.name,
                         "description": d.description,
-                        "inputSchema": d.input_schema
+                        "inputSchema": d.input_schema,
+                        "annotations": d.annotations
                     })
                 })
                 .collect();
