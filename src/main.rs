@@ -200,25 +200,12 @@ enum Commands {
     },
     /// List saved devacp sessions (or export a session to JSONL)
     Sessions {
-        /// Repository or workspace directory (omit to list across all repositories)
-        #[arg(long, value_name = "PATH")]
-        repo: Option<PathBuf>,
+        #[command(flatten)]
+        list: SessionsListArgs,
 
-        /// List sessions across all repositories
-        #[arg(long)]
-        all: bool,
-
-        /// Mutt-style limit query (supports ~a, ~r, ~m, ~b, ~t, and free text)
-        #[arg(long, value_name = "QUERY")]
-        query: Option<String>,
-
-        /// Export matching session ID (or unique prefix) as JSONL to stdout
-        #[arg(long, value_name = "ID")]
-        export: Option<String>,
-
-        /// Explicit path to devacprc configuration file
-        #[arg(long, value_name = "PATH")]
-        config: Option<PathBuf>,
+        /// Explicit list form (`devacp sessions list`) for consistency with other list commands
+        #[command(subcommand)]
+        action: Option<SessionsCommands>,
     },
     /// Manage persistent repository-scoped memory notes
     Memory {
@@ -242,6 +229,39 @@ enum Commands {
     },
 }
 
+#[derive(Debug, Args, Clone)]
+struct SessionsListArgs {
+    /// Repository or workspace directory (omit to list across all repositories)
+    #[arg(long, value_name = "PATH")]
+    repo: Option<PathBuf>,
+
+    /// List sessions across all repositories
+    #[arg(long)]
+    all: bool,
+
+    /// Mutt-style limit query (supports ~a, ~r, ~m, ~b, ~t, and free text)
+    #[arg(long, value_name = "QUERY")]
+    query: Option<String>,
+
+    /// Export matching session ID (or unique prefix) as JSONL to stdout
+    #[arg(long, value_name = "ID")]
+    export: Option<String>,
+
+    /// Output format template, e.g. "{id}\t{subject}" (placeholders: id, repo, root, branch, agent, model, mode, title, subject, tags, created, last_update, messages; {{ and }} escape braces; \t \n \r \\ are escapes)
+    #[arg(long, value_name = "FORMAT")]
+    format: Option<String>,
+
+    /// Explicit path to devacprc configuration file
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionsCommands {
+    /// List saved sessions (same options as bare `devacp sessions`)
+    List(SessionsListArgs),
+}
+
 #[derive(Debug, Subcommand)]
 enum AgentCommands {
     /// List configured agent presets and built-in ACP recipes with availability
@@ -249,6 +269,10 @@ enum AgentCommands {
         /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
+
+        /// Output format template, e.g. "{name}\t{status}" (placeholders: name, runtime, status, source, command; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
     },
     /// Show details and manual host install command for a built-in ACP recipe
     Show {
@@ -311,7 +335,11 @@ enum SandboxCommands {
         source: SandboxLogSource,
     },
     /// List known sandboxes, their live status, and log directories
-    List,
+    List {
+        /// Output format template, e.g. "{name}\t{status}" (placeholders: name, status, driver, repo, pid, logs; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -321,6 +349,10 @@ enum WsCommands {
         /// Repository or worktree path (defaults to CWD)
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
+
+        /// Output format template, e.g. "{path}\t{branch}" (placeholders: path, head, branch, bare, detached, current; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
     },
     /// Create a new linked git worktree on a new branch
     New {
@@ -492,20 +524,19 @@ async fn main() -> Result<()> {
             init_logging(None, false)?;
             run_login(agent.as_deref(), config.as_deref())
         }
-        Some(Commands::Sessions {
-            repo,
-            all,
-            query,
-            export,
-            config,
-        }) => {
+        Some(Commands::Sessions { list, action }) => {
             init_logging(None, false)?;
+            let args = match action {
+                Some(SessionsCommands::List(args)) => args,
+                None => list,
+            };
             run_list_sessions(
-                repo.as_deref(),
-                all,
-                query.as_deref(),
-                export.as_deref(),
-                config.as_deref(),
+                args.repo.as_deref(),
+                args.all,
+                args.query.as_deref(),
+                args.export.as_deref(),
+                args.config.as_deref(),
+                args.format.as_deref(),
             )
         }
         Some(Commands::Memory { action }) => {
@@ -1011,6 +1042,7 @@ fn run_list_sessions(
     query: Option<&str>,
     export: Option<&str>,
     config_path: Option<&std::path::Path>,
+    format: Option<&str>,
 ) -> Result<()> {
     let cfg = AppConfig::load(config_path)?;
     let store = SessionStore::from_config(&cfg.sessions)?;
@@ -1036,7 +1068,7 @@ fn run_list_sessions(
         repo_ctx.as_ref().map(|r| r.root.as_path()),
         query.unwrap_or(""),
     )?;
-    if list.is_empty() {
+    if list.is_empty() && format.is_none() {
         match &repo_ctx {
             Some(r) => println!("No saved sessions for {}.", r.root.display()),
             None => println!("No saved sessions."),
@@ -1045,6 +1077,27 @@ fn run_list_sessions(
     }
 
     let rows = build_threaded_rows(list, SessionSort::Threads);
+    if format.is_some() {
+        return cli_format::print_rows(&rows, format, SESSION_FORMAT_VARS, |name, row| {
+            let s = &row.summary;
+            match name {
+                "id" => s.id.clone(),
+                "repo" => s.repo_name.clone(),
+                "root" => s.repo_root.clone(),
+                "branch" => s.git_branch.clone(),
+                "agent" => s.agent.clone(),
+                "model" => s.model.clone(),
+                "mode" => s.mode.clone(),
+                "title" => s.title.clone(),
+                "subject" => s.display_subject().to_string(),
+                "tags" => s.tags.join(","),
+                "created" => format_unix_datetime(s.created_ts),
+                "last_update" => format_unix_datetime(s.updated_ts),
+                "messages" => s.message_count.to_string(),
+                _ => String::new(),
+            }
+        });
+    }
     println!(
         "{:<19} {:<16} {:<14} {:<18} {:>4}  SUBJECT",
         "ID", "UPDATED", "REPO", "AGENT/MODEL", "MSGS"
@@ -1075,6 +1128,23 @@ fn run_list_sessions(
     }
     Ok(())
 }
+
+/// Placeholder names accepted in `devacp sessions ... --format` templates.
+const SESSION_FORMAT_VARS: &[&str] = &[
+    "id",
+    "repo",
+    "root",
+    "branch",
+    "agent",
+    "model",
+    "mode",
+    "title",
+    "subject",
+    "tags",
+    "created",
+    "last_update",
+    "messages",
+];
 
 fn build_mcp_store_ctx(cfg: &AppConfig, agent_label: &str) -> Option<McpStoreContext> {
     if !cfg.sessions.enabled && !cfg.memory.enabled {
@@ -1215,16 +1285,41 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
     }
 }
 
+/// Placeholder names accepted in `devacp ws list --format` templates.
+const WS_FORMAT_VARS: &[&str] = &["path", "head", "branch", "bare", "detached", "current"];
+
 fn run_ws_cli(action: WsCommands) -> Result<()> {
     match action {
-        WsCommands::List { repo } => {
+        WsCommands::List { repo, format } => {
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
             let entries = worktree::list_worktrees(&repo_ctx)?;
-            if entries.is_empty() {
+            if entries.is_empty() && format.is_none() {
                 println!("No worktrees found for {}.", repo_ctx.root.display());
                 return Ok(());
             }
-            for e in entries {
+            if format.is_some() {
+                return cli_format::print_rows(&entries, format.as_deref(), WS_FORMAT_VARS, |name, e| {
+                    let current = if std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone())
+                        == repo_ctx.root
+                    {
+                        "yes"
+                    } else {
+                        "no"
+                    };
+                    match name {
+                        "path" => e.path.display().to_string(),
+                        "head" => e.head.clone().unwrap_or_default(),
+                        "branch" => e.branch.clone().unwrap_or_default(),
+                        "bare" => if e.is_bare { "yes" } else { "no" }.to_string(),
+                        "detached" => {
+                            if e.is_detached { "yes" } else { "no" }.to_string()
+                        }
+                        "current" => current.to_string(),
+                        _ => String::new(),
+                    }
+                });
+            }
+            for e in &entries {
                 let canon_entry = std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone());
                 let mark = if canon_entry == repo_ctx.root {
                     "*"
@@ -1286,7 +1381,7 @@ fn print_memory_table(
     repo_ctx: Option<&RepoContext>,
     format: Option<&str>,
 ) -> Result<()> {
-    if list.is_empty() {
+    if list.is_empty() && format.is_none() {
         match repo_ctx {
             Some(r) => println!("No memory notes for {}.", r.root.display()),
             None => println!("No memory notes."),
@@ -1476,33 +1571,65 @@ fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String
     Some(out)
 }
 
+/// Placeholder names accepted in `devacp sandbox list --format` templates.
+const SANDBOX_FORMAT_VARS: &[&str] = &["name", "status", "driver", "repo", "pid", "logs"];
+
+fn sandbox_driver_name(info: &sandbox::inspect::SandboxRuntimeInfo) -> &'static str {
+    match info.endpoint {
+        sandbox::inspect::SandboxEndpoint::Qemu { .. } => "qemu",
+        sandbox::inspect::SandboxEndpoint::Podman { .. } => "podman",
+        sandbox::inspect::SandboxEndpoint::Ssh { .. } => "ssh",
+    }
+}
+
 async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
     match action {
-        SandboxCommands::List => {
+        SandboxCommands::List { format } => {
             let entries = sandbox::inspect::list_sandbox_entries();
-            if entries.is_empty() {
+            if entries.is_empty() && format.is_none() {
                 println!(
                     "No sandbox state directories under {}.",
                     sandbox::inspect::sandboxes_state_root().display()
                 );
                 return Ok(());
             }
+            if format.is_some() {
+                return cli_format::print_rows(&entries, format.as_deref(), SANDBOX_FORMAT_VARS, |name, entry| {
+                    let (sb_name, dir, live) = entry;
+                    match name {
+                        "name" => sb_name.clone(),
+                        "status" => live
+                            .as_ref()
+                            .map(|info| info.phase.clone())
+                            .unwrap_or_else(|| "stopped".to_string()),
+                        "driver" => live
+                            .as_ref()
+                            .map(|info| sandbox_driver_name(info).to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        "repo" => live
+                            .as_ref()
+                            .map(|info| info.repo_root.display().to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        "pid" => live
+                            .as_ref()
+                            .map(|info| info.pid.to_string())
+                            .unwrap_or_default(),
+                        "logs" => dir.display().to_string(),
+                        _ => String::new(),
+                    }
+                });
+            }
             println!(
                 "{:<18} {:<12} {:<8} {:<24} LOGS",
                 "NAME", "STATUS", "DRIVER", "REPO"
             );
-            for (name, dir, live) in entries {
+            for (name, dir, live) in &entries {
                 if let Some(info) = live {
-                    let drv = match info.endpoint {
-                        sandbox::inspect::SandboxEndpoint::Qemu { .. } => "qemu",
-                        sandbox::inspect::SandboxEndpoint::Podman { .. } => "podman",
-                        sandbox::inspect::SandboxEndpoint::Ssh { .. } => "ssh",
-                    };
                     println!(
                         "{:<18} {:<12} {:<8} {:<24} {}",
                         name,
                         info.phase,
-                        drv,
+                        sandbox_driver_name(info),
                         truncate_chars(&info.repo_root.display().to_string(), 24),
                         dir.display()
                     );
@@ -1616,9 +1743,12 @@ async fn wait_shutdown_signal() {
     }
 }
 
+/// Placeholder names accepted in `devacp agent list --format` templates.
+const AGENT_FORMAT_VARS: &[&str] = &["name", "runtime", "status", "source", "command"];
+
 async fn run_agent_cli(action: AgentCommands) -> Result<()> {
     match action {
-        AgentCommands::List { config } => {
+        AgentCommands::List { config, format } => {
             let cfg = AppConfig::load(config.as_deref())?;
             let configured: std::collections::BTreeMap<String, config::AgentPreset> =
                 cfg.agents.into_iter().collect();
@@ -1628,6 +1758,20 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                 &cfg.container_build,
                 Some(&snap),
             );
+            if format.is_some() {
+                return cli_format::print_rows(&catalog, format.as_deref(), AGENT_FORMAT_VARS, |name, entry| {
+                    match name {
+                        "name" => entry.name.clone(),
+                        "runtime" => entry.runtime.as_str().to_string(),
+                        "status" => entry.status.as_str().to_string(),
+                        "source" => {
+                            if entry.configured { "config" } else { "recipe" }.to_string()
+                        }
+                        "command" => entry.command_summary.clone(),
+                        _ => String::new(),
+                    }
+                });
+            }
             println!(
                 "{:<20} {:<8} {:<10} {:<10} COMMAND / IMAGE",
                 "NAME", "RUNTIME", "STATUS", "SOURCE"

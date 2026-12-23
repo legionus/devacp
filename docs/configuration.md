@@ -464,16 +464,27 @@ TUI flags (apply to `devacp` and `devacp new`):
 Subcommands:
 
 - `devacp login --agent <NAME> [--repo <PATH>] [--config <PATH>]` — Run an agent preset's interactive terminal login command (`login-args`) in a detached `podman run -it` container or on the host.
-- `devacp sandbox shell [NAME]` / `devacp sandbox logs [NAME] [--follow] [--source all|prepare|console|qemu]` / `devacp sandbox list` — Open an interactive shell inside a running sandbox, inspect sandbox logs, and list sandboxes with live status.
+- `devacp sandbox shell [NAME]` / `devacp sandbox logs [NAME] [--follow] [--source all|prepare|console|qemu]` / `devacp sandbox list [--format <FORMAT>]` — Open an interactive shell inside a running sandbox, inspect sandbox logs, and list sandboxes with live status.
 - `devacp new [TUI_ARGS]` — Start a new interactive chat session directly in the repository cockpit.
 - `devacp mcp-serve --repo <PATH> [--ref NAME=PATH...] [--mcp-access readonly|edit] [--config <PATH>] [--log-file <PATH>]` — Run standalone `stdio` JSON-RPC 2.0 MCP (`stdout` reserved strictly for JSON-RPC frames).
 - `devacp check ...` — Non-interactive ACP handshake, MCP attachment, `refs`, and sandbox validation check.
-- `devacp agent list [--config <PATH>]` — List configured presets and built-in ACP recipes with `available`/`remote`/`missing` status.
+- `devacp agent list [--config <PATH>] [--format <FORMAT>]` — List configured presets and built-in ACP recipes with `available`/`remote`/`missing` status.
 - `devacp agent show <NAME> [--config <PATH>]` — Inspect a built-in ACP recipe, its `dir` entries, target image, `Containerfile` source, and manual host install command.
 - `devacp agent build <NAME> [--upgrade] [--no-save] [--print-containerfile] [--config <PATH>]` — Build or upgrade a recipe's Podman container image and persist `agents/<name>-podman.rc` (unless `--no-save`).
-- `devacp ws list [--repo <PATH>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
-- `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — List threaded sessions or export JSONL to `stdout`.
-- `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes. `list`/`search` accept `--format` with `{key}`, `{last_update}` (alias `{updated}`), `{repo}`, `{root}`, `{src}`, `{agent}`, `{created}`, `{title}`, `{tags}`, `{snippet}`, `{id}` placeholders (`{{`/`}}` escape literal braces; `\t`, `\n`, `\r`, `\\` are escape sequences), e.g. `devacp memory list --format '{key}'` to get untruncated keys for `devacp memory get`.
+- `devacp ws list [--repo <PATH>] [--format <FORMAT>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
+- `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--format <FORMAT>] [--config <PATH>]` (also `devacp sessions list ...`) — List threaded sessions or export JSONL to `stdout`.
+- `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.
+
+`--format <FORMAT>` on the list commands (`memory list/search`, `sessions`,
+`sandbox list`, `ws list`, `agent list`) renders one line per row from a
+`{placeholder}` template; `{{`/`}}` escape literal braces and `\t`, `\n`, `\r`,
+`\\` are escape sequences. Placeholders per command:
+
+- `memory list/search`: `id`, `key`, `root`, `repo`, `src`, `agent`, `created`, `last_update` (alias `updated`), `title`, `tags`, `snippet`; e.g. `devacp memory list --format '{key}'` to get untruncated keys for `devacp memory get`.
+- `sessions`: `id`, `repo`, `root`, `branch`, `agent`, `model`, `mode`, `title`, `subject`, `tags`, `created`, `last_update`, `messages`.
+- `sandbox list`: `name`, `status`, `driver`, `repo`, `pid`, `logs`.
+- `ws list`: `path`, `head`, `branch`, `bare`, `detached`, `current`.
+- `agent list`: `name`, `runtime`, `status`, `source`, `command`.
 
 ## Embedded `devacp-repo` MCP Tools
 

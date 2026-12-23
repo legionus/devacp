@@ -149,6 +149,28 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
     let list_stdout = String::from_utf8_lossy(&ws_list.stdout);
     assert!(list_stdout.contains("feat/cli-wt"), "got:\n{list_stdout}");
 
+    let ws_list_fmt = Command::new(devacp_bin())
+        .args([
+            "ws",
+            "list",
+            "--format",
+            "{path}\\t{branch}\\t{current}",
+            "--repo",
+        ])
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        ws_list_fmt.status.success(),
+        "ws list --format failed: {}",
+        String::from_utf8_lossy(&ws_list_fmt.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ws_list_fmt.stdout).contains("feat/cli-wt\tno\n"),
+        "got: {:?}",
+        String::from_utf8_lossy(&ws_list_fmt.stdout)
+    );
+
     let db_path = tmp.path().join("sessions.db");
     let cfg_path = tmp.path().join("devacprc");
     std::fs::write(
@@ -607,5 +629,44 @@ fn sessions_cli_lists_empty_store_with_isolated_db() {
         "devacp sessions failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+
+    let fmt_out = Command::new(devacp_bin())
+        .args([
+            "sessions",
+            "list",
+            "--format",
+            "{id}",
+            "--all",
+            "--config",
+        ])
+        .arg(&cfg_path)
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "devacp sessions list --format failed:\n{}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    let bad_fmt = Command::new(devacp_bin())
+        .args([
+            "sessions",
+            "list",
+            "--format",
+            "{nope}",
+            "--all",
+            "--config",
+        ])
+        .arg(&cfg_path)
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
+        .output()
+        .unwrap();
+    assert!(!bad_fmt.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_fmt.stderr).contains("Unknown format placeholder"),
+        "got: {}",
+        String::from_utf8_lossy(&bad_fmt.stderr)
     );
 }
