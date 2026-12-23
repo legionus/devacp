@@ -2666,3 +2666,416 @@ fn cancelled_permission_request_auto_dismisses_and_promotes_next_queued() {
         _ => panic!("expected promoted second Permission modal"),
     }
 }
+
+#[test]
+fn initial_session_defaults_scope_saved_values_to_owning_agent() {
+    use crate::sessions::SessionStartupDefaults;
+
+    let saved = SessionStartupDefaults {
+        agent: Some("opencode".into()),
+        model: Some("ollama/qwen4:latest".into()),
+        mode: Some("build".into()),
+        sandbox: None,
+    };
+
+    // Matching agent retains saved model and mode only for that agent.
+    let same = InitialSessionDefaults::from_startup(None, saved.clone(), Some("opencode"));
+    assert_eq!(same.model_for_agent("opencode"), Some("ollama/qwen4:latest"));
+    assert_eq!(same.mode_for_agent("opencode"), Some("build"));
+    assert_eq!(same.model_for_agent("ollama"), None);
+    assert_eq!(same.mode_for_agent("ollama"), None);
+
+    // Explicit CLI --mode overrides saved mode for the owning agent.
+    let with_cli =
+        InitialSessionDefaults::from_startup(Some("plan".into()), saved.clone(), Some("opencode"));
+    assert_eq!(with_cli.mode_for_agent("opencode"), Some("plan"));
+    assert_eq!(with_cli.mode_for_agent("ollama"), Some("plan"));
+    assert_eq!(
+        with_cli.model_for_agent("opencode"),
+        Some("ollama/qwen4:latest")
+    );
+    assert_eq!(with_cli.model_for_agent("ollama"), None);
+
+    // Mismatched agent drops saved model/mode while preserving explicit CLI --mode.
+    let different =
+        InitialSessionDefaults::from_startup(Some("plan".into()), saved.clone(), Some("ollama"));
+    assert_eq!(different.defaults_agent, None);
+    assert_eq!(different.saved_mode, None);
+    assert_eq!(different.saved_model, None);
+    assert_eq!(different.mode_for_agent("ollama"), Some("plan"));
+    assert_eq!(different.mode_for_agent("opencode"), Some("plan"));
+    assert_eq!(different.model_for_agent("opencode"), None);
+    assert_eq!(different.model_for_agent("ollama"), None);
+
+    // No active agent drops saved model/mode while preserving explicit CLI --mode.
+    let no_agent = InitialSessionDefaults::from_startup(Some("plan".into()), saved, None);
+    assert_eq!(no_agent.defaults_agent, None);
+    assert_eq!(no_agent.saved_mode, None);
+    assert_eq!(no_agent.saved_model, None);
+    assert_eq!(no_agent.mode_for_agent("ollama"), Some("plan"));
+    assert_eq!(no_agent.model_for_agent("ollama"), None);
+}
+
+#[cfg(unix)]
+fn attach_mock_ready_runtime(
+    runtime_mgr: &mut RuntimeManager,
+    dir: &std::path::Path,
+    script_name: &str,
+    script_body: &str,
+    agent_label: &str,
+) -> (RepoContext, Arc<crate::acp::client::AcpClient>) {
+    use super::runtime::{RepoRuntime, RuntimeState};
+    use crate::acp::types::{AgentCapabilities, InitializeResult};
+    use crate::checkpoint::CheckpointManager;
+    use crate::mcp::gate::McpPermissionPolicy;
+    use crate::sandbox::new_shared_sandbox;
+    use tokio::sync::Mutex;
+
+    let repo = RepoContext::discover(Some(dir)).unwrap();
+    let (client, event_rx) = spawn_mock_acp_client(dir, script_name, script_body);
+    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    runtime_mgr.agent_label = agent_label.into();
+    runtime_mgr.state = RuntimeState::Ready(Box::new(RepoRuntime {
+        repo: repo.clone(),
+        agent_label: agent_label.into(),
+        runtime_kind: AgentRuntime::Ollama,
+        client: Arc::clone(&client),
+        event_rx,
+        mcp_approval_rx,
+        mcp_tool_rx,
+        init: InitializeResult {
+            protocol_version: 1,
+            agent_info: None,
+            agent_capabilities: AgentCapabilities::default(),
+            auth_methods: vec![],
+        },
+        attached_servers: vec![],
+        mcp_label: "http".into(),
+        mcp_server: None,
+        mcp_call_count: None,
+        checkpoints: Arc::new(Mutex::new(CheckpointManager::new(Arc::new(repo.clone())))),
+        sandbox: new_shared_sandbox(None),
+        sandbox_state: None,
+        sandbox_platform: None,
+        approval_tx,
+        mcp_tool_tx,
+        mcp_policy: Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default())),
+    }));
+    (repo, client)
+}
+
+#[cfg(unix)]
+fn mock_session_new_ollama_script(req_log: &std::path::Path, extra: &str) -> String {
+    format!(
+        concat!(
+            "IFS= read -r r1\n",
+            "printf '%s\\n' \"$r1\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"sessionId\":\"s-ollama\",\"configOptions\":[",
+            "{{\"id\":\"model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"qwen4:latest\",\"options\":[{{\"value\":\"qwen4:latest\",\"name\":\"qwen4:latest\"}}]}}",
+            "]}}}}'\n",
+            "{}",
+            "IFS= read -r _hold || true\n",
+        ),
+        req_log.display(),
+        extra,
+    )
+}
+
+#[cfg(unix)]
+fn create_saved_session(
+    store: &SessionStore,
+    id: &str,
+    repo: &RepoContext,
+    agent: &str,
+    model: &str,
+    mode: &str,
+) -> crate::sessions::LoadedSession {
+    store
+        .create_session(&crate::sessions::CreateSessionParams {
+            id: id.into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: repo.repo_name(),
+            git_branch: String::new(),
+            agent: agent.into(),
+            model: model.into(),
+            mode: mode.into(),
+            sandbox: String::new(),
+            acp_session_id: "s-prev".into(),
+            title: "Test".into(),
+            ts: 1,
+        })
+        .unwrap();
+    store.load_session(id).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn attach_existing_skips_model_and_mode_restore_across_agents() {
+    use super::actions::run_pending_chat_action;
+    use super::{PendingChatAction, RunnerEnv};
+
+    let (_tmp_store, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let tmp = tempfile::tempdir().unwrap();
+    let req_log = tmp.path().join("cross-agent.jsonl");
+    let script = mock_session_new_ollama_script(&req_log, "");
+    let (repo, client) =
+        attach_mock_ready_runtime(&mut runtime_mgr, tmp.path(), "mock-cross.sh", &script, "ollama");
+    app.agent_label = "ollama".into();
+
+    let loaded = create_saved_session(
+        &store,
+        "20260101-000001-cross",
+        &repo,
+        "opencode",
+        "ollama/qwen4:latest",
+        "build",
+    );
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    run_pending_chat_action(
+        PendingChatAction::AttachExisting {
+            loaded: Box::new(loaded),
+        },
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    client.shutdown().await;
+
+    assert_eq!(app.current_model, "qwen4:latest");
+    assert!(!app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Failed to restore model")
+    )));
+    let reloaded = store.load_session("20260101-000001-cross").unwrap();
+    assert_eq!(reloaded.last_agent.as_deref(), Some("ollama"));
+    assert_eq!(reloaded.last_model.as_deref(), Some("qwen4:latest"));
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&req_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["method"], "session/new");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_and_continue_session_skip_other_agent_defaults() {
+    use super::actions::run_pending_chat_action;
+    use super::{PendingChatAction, RunnerEnv};
+
+    let opencode_defaults = InitialSessionDefaults {
+        cli_mode: None,
+        defaults_agent: Some("opencode".into()),
+        saved_mode: Some("build".into()),
+        saved_model: Some("ollama/qwen4:latest".into()),
+    };
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+
+    for is_continue in [false, true] {
+        let (_tmp_store, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+            test_runtime_and_app(MessageFormat::Markdown);
+        let tmp = tempfile::tempdir().unwrap();
+        let req_log = tmp.path().join("defaults.jsonl");
+        let script = mock_session_new_ollama_script(&req_log, "");
+        let (_repo, client) = attach_mock_ready_runtime(
+            &mut runtime_mgr,
+            tmp.path(),
+            "mock-defaults.sh",
+            &script,
+            "ollama",
+        );
+        app.agent_label = "ollama".into();
+        let env = RunnerEnv {
+            store: &store,
+            sess_cfg: &sess_cfg,
+            mem_cfg: &mem_cfg,
+            initial_defaults: &opencode_defaults,
+            interactive_shell: None,
+            sandboxes: &sandboxes,
+        };
+        let action = if is_continue {
+            PendingChatAction::ContinueCurrentSession {
+                was_persisted: false,
+                deferred_tags: vec![],
+                handoff_from_agent: Some("opencode".into()),
+            }
+        } else {
+            PendingChatAction::NewSession {
+                parent_session_id: None,
+                replay_context: None,
+                title: String::new(),
+            }
+        };
+
+        run_pending_chat_action(action, &mut app, &mut runtime_mgr, &mut logger, env).await;
+        client.shutdown().await;
+
+        assert_eq!(app.current_model, "qwen4:latest");
+        assert!(!app.items.iter().any(|item| matches!(
+            item,
+            ChatItem::SystemNotice(msg) if msg.contains("Failed to restore model")
+        )));
+        let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&req_log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0]["method"], "session/new");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn attach_existing_preserves_active_model_on_restore_failure_and_skips_matching() {
+    use super::actions::run_pending_chat_action;
+    use super::{PendingChatAction, RunnerEnv};
+
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+
+    // 1. Failing restore keeps the active model and heals the persisted metadata.
+    let (_tmp_store, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let tmp = tempfile::tempdir().unwrap();
+    let req_log = tmp.path().join("restore-fail.jsonl");
+    let extra = format!(
+        concat!(
+            "IFS= read -r r2\n",
+            "printf '%s\\n' \"$r2\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{{\"code\":-32603,\"message\":\"model not found\"}}}}'\n",
+            "IFS= read -r r3\n",
+            "printf '%s\\n' \"$r3\" >> '{}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32603,\"message\":\"model not found\"}}}}'\n",
+        ),
+        req_log.display(),
+        req_log.display(),
+    );
+    let script = mock_session_new_ollama_script(&req_log, &extra);
+    let (repo, client) =
+        attach_mock_ready_runtime(&mut runtime_mgr, tmp.path(), "mock-fail.sh", &script, "ollama");
+    app.agent_label = "ollama".into();
+
+    let loaded = create_saved_session(
+        &store,
+        "20260101-000002-fail",
+        &repo,
+        "ollama",
+        "ollama/qwen4:latest",
+        "",
+    );
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    run_pending_chat_action(
+        PendingChatAction::AttachExisting {
+            loaded: Box::new(loaded),
+        },
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    client.shutdown().await;
+
+    assert_eq!(app.current_model, "qwen4:latest");
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Failed to restore model 'ollama/qwen4:latest'")
+    )));
+    let reloaded = store.load_session("20260101-000002-fail").unwrap();
+    assert_eq!(reloaded.last_model.as_deref(), Some("qwen4:latest"));
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&req_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0]["method"], "session/new");
+    assert_eq!(reqs[1]["method"], "session/set_config_option");
+    assert_eq!(reqs[2]["method"], "session/set_model");
+
+    // 2. Same-agent resume with matching active model skips redundant RPCs.
+    let (_tmp_store2, store2, mut app2, mut runtime_mgr2, mut logger2, _boot_rx2) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let tmp2 = tempfile::tempdir().unwrap();
+    let req_log2 = tmp2.path().join("restore-match.jsonl");
+    let script2 = mock_session_new_ollama_script(&req_log2, "");
+    let (repo2, client2) = attach_mock_ready_runtime(
+        &mut runtime_mgr2,
+        tmp2.path(),
+        "mock-match.sh",
+        &script2,
+        "ollama",
+    );
+    app2.agent_label = "ollama".into();
+
+    let loaded2 = create_saved_session(
+        &store2,
+        "20260101-000003-match",
+        &repo2,
+        "ollama",
+        "qwen4:latest",
+        "",
+    );
+    let env2 = RunnerEnv {
+        store: &store2,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    run_pending_chat_action(
+        PendingChatAction::AttachExisting {
+            loaded: Box::new(loaded2),
+        },
+        &mut app2,
+        &mut runtime_mgr2,
+        &mut logger2,
+        env2,
+    )
+    .await;
+    client2.shutdown().await;
+
+    assert_eq!(app2.current_model, "qwen4:latest");
+    assert!(!app2.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Failed to restore model")
+    )));
+    let reqs2: Vec<serde_json::Value> = std::fs::read_to_string(&req_log2)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs2.len(), 1);
+    assert_eq!(reqs2[0]["method"], "session/new");
+}
