@@ -58,6 +58,25 @@ pub struct WireMcpServerHttp {
     pub headers: Vec<WireMcpHttpHeader>,
 }
 
+pub(super) fn encode_mcp_http(
+    name: String,
+    url: String,
+    headers: Vec<crate::acp::types::McpHttpHeader>,
+) -> WireMcpServerHttp {
+    WireMcpServerHttp {
+        transport_type: "http".to_string(),
+        name,
+        url,
+        headers: headers
+            .into_iter()
+            .map(|crate::acp::types::McpHttpHeader { name, value }| WireMcpHttpHeader {
+                name,
+                value,
+            })
+            .collect(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionIdParams {

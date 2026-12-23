@@ -8,11 +8,12 @@
 
 use crate::acp::AcpVersion;
 use crate::acp::types::{
-    AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities,
-    PromptCapabilities, SessionCapabilities,
+    AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities, McpServerSpec,
+    PromptCapabilities, SessionCapabilities, SessionInitState, SessionReplayFrom,
 };
 use crate::acp::wire::common::{
-    cap_present, to_value_unchecked, unsupported_protocol_version_error,
+    SessionIdParams, WireMcpServerHttp, cap_present, decode_session_attach_result,
+    encode_mcp_http, to_value_unchecked, unsupported_protocol_version_error,
 };
 use crate::acp::wire::v1;
 use anyhow::{Context, Result};
@@ -107,6 +108,134 @@ pub fn encode_authenticate(method_id: String) -> (&'static str, Value) {
 
 pub fn encode_logout() -> (&'static str, Value) {
     ("auth/logout", json!({}))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireMcpServerStdioV2 {
+    #[serde(rename = "type")]
+    pub transport_type: String,
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum WireMcpServerConfigV2 {
+    Stdio(WireMcpServerStdioV2),
+    Http(WireMcpServerHttp),
+}
+
+pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfigV2 {
+    match spec {
+        McpServerSpec::Stdio {
+            name,
+            command,
+            args,
+        } => WireMcpServerConfigV2::Stdio(WireMcpServerStdioV2 {
+            transport_type: "stdio".to_string(),
+            name,
+            command,
+            args,
+            env: Vec::new(),
+        }),
+        McpServerSpec::Http {
+            name,
+            url,
+            headers,
+        } => WireMcpServerConfigV2::Http(encode_mcp_http(name, url, headers)),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionNewParamsV2 {
+    cwd: String,
+    mcp_servers: Vec<WireMcpServerConfigV2>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireReplayFrom {
+    Start,
+}
+
+impl From<SessionReplayFrom> for WireReplayFrom {
+    fn from(value: SessionReplayFrom) -> Self {
+        match value {
+            SessionReplayFrom::Start => Self::Start,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionResumeParamsV2 {
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<WireMcpServerConfigV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_from: Option<WireReplayFrom>,
+}
+
+pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'static str, Value) {
+    let params = SessionNewParamsV2 {
+        cwd,
+        mcp_servers: mcp_servers.into_iter().map(encode_mcp_server).collect(),
+    };
+    ("session/new", to_value_unchecked(params))
+}
+
+pub fn decode_session_new(val: Value) -> Result<SessionInitState> {
+    v1::decode_session_new(val)
+}
+
+pub fn encode_session_resume(
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+    replay_from: Option<SessionReplayFrom>,
+) -> (&'static str, Value) {
+    let params = SessionResumeParamsV2 {
+        session_id,
+        cwd,
+        mcp_servers: mcp_servers.into_iter().map(encode_mcp_server).collect(),
+        replay_from: replay_from.map(Into::into),
+    };
+    ("session/resume", to_value_unchecked(params))
+}
+
+pub fn decode_session_resume(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+    decode_session_attach_result("session/resume", requested_session_id, val)
+}
+
+/// ACP v2 removes `session/load`; map it to `session/resume` with `replayFrom: {"type": "start"}`.
+pub fn encode_session_load(
+    session_id: String,
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+) -> (&'static str, Value) {
+    encode_session_resume(session_id, cwd, mcp_servers, Some(SessionReplayFrom::Start))
+}
+
+pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+    decode_session_resume(requested_session_id, val)
+}
+
+pub fn encode_session_close(session_id: String) -> (&'static str, Value) {
+    (
+        "session/close",
+        to_value_unchecked(SessionIdParams { session_id }),
+    )
+}
+
+pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
+    (
+        "session/delete",
+        to_value_unchecked(SessionIdParams { session_id }),
+    )
 }
 
 pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {

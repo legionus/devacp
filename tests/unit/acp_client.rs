@@ -595,7 +595,7 @@ async fn session_resume_sends_rpc_and_decodes_state() {
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
     let state = client
-        .session_resume("ses-42".into(), &repo, vec![])
+        .session_resume("ses-42".into(), &repo, vec![], None)
         .await
         .unwrap();
     client.shutdown().await;
@@ -865,4 +865,86 @@ async fn v2_auth_login_and_logout_and_v1_logout_rejected() {
     let err = v1_client.logout().await.unwrap_err().to_string();
     assert!(err.contains("protocol v2"), "got: {err}");
     v1_client.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn v2_session_new_resume_close_delete_use_v2_wire_format() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let log = tmp.path().join("sess-v2.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-sess.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}}}}}}'\n",
+                "IFS= read -r r2\nprintf '%s\\n' \"$r2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s2\",\"availableCommands\":[{{\"name\":\"plan\",\"description\":\"Plan\"}}]}}}}'\n",
+                "IFS= read -r r3\nprintf '%s\\n' \"$r3\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"sessionId\":\"s2\"}}}}'\n",
+                "IFS= read -r r4\nprintf '%s\\n' \"$r4\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{{\"sessionId\":\"s2\"}}}}'\n",
+                "IFS= read -r r5\nprintf '%s\\n' \"$r5\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{{}}}}'\n",
+                "IFS= read -r r6\nprintf '%s\\n' \"$r6\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{{}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+            log.display(),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+    let s = client
+        .session_new(
+            &repo,
+            vec![McpServerSpec::Stdio {
+                name: "devacp-repo".into(),
+                command: "devacp".into(),
+                args: vec!["mcp-serve".into()],
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(s.available_commands.len(), 1);
+    client
+        .session_resume("s2".into(), &repo, vec![], None)
+        .await
+        .unwrap();
+    client
+        .session_resume("s2".into(), &repo, vec![], Some(SessionReplayFrom::Start))
+        .await
+        .unwrap();
+    client.session_close("s2".into()).await.unwrap();
+    client.session_delete("s2".into()).await.unwrap();
+    client.shutdown().await;
+
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 5);
+    assert_eq!(reqs[0]["method"], "session/new");
+    assert_eq!(reqs[0]["params"]["mcpServers"][0]["type"], "stdio");
+    assert_eq!(reqs[1]["method"], "session/resume");
+    assert!(reqs[1]["params"].get("replayFrom").is_none());
+    assert_eq!(reqs[2]["method"], "session/resume");
+    assert_eq!(reqs[2]["params"]["replayFrom"]["type"], "start");
+    assert_eq!(reqs[3]["method"], "session/close");
+    assert_eq!(reqs[4]["method"], "session/delete");
 }

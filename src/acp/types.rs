@@ -587,6 +587,11 @@ pub struct AvailableCommand {
     pub input: Option<AvailableCommandInput>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionReplayFrom {
+    Start,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionInitState {
     pub session_id: String,

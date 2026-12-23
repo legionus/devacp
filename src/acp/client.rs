@@ -8,7 +8,8 @@ use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
     ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult, JsonRpcError,
-    McpServerSpec, PermissionOutcome, PromptBlock, SessionInitState, SetSessionConfigOptionResult,
+    McpServerSpec, PermissionOutcome, PromptBlock, SessionInitState, SessionReplayFrom,
+    SetSessionConfigOptionResult,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 #[cfg(test)]
@@ -170,12 +171,14 @@ impl AcpClient {
         session_id: String,
         repo: &RepoContext,
         mcp_servers: Vec<McpServerSpec>,
+        replay_from: Option<SessionReplayFrom>,
     ) -> Result<SessionInitState> {
         let dialect = self.dialect();
         let (method, params) = dialect.encode_session_resume(
             session_id.clone(),
             repo.root.to_string_lossy().into_owned(),
             mcp_servers,
+            replay_from,
         );
         let val: Value = self.transport.request(method, params).await?;
         dialect.decode_session_resume(&session_id, val)

@@ -119,3 +119,65 @@ fn encode_auth_v2_uses_auth_login_and_auth_logout() {
     assert_eq!(method.id, "cli-term");
     assert!(method.kind.is_terminal());
 }
+
+#[test]
+fn encode_session_v2_sets_explicit_mcp_types_and_replay_from() {
+    use crate::acp::types::McpHttpHeader;
+
+    let (new_method, new_params) = encode_session_new(
+        "/repo".to_string(),
+        vec![
+            McpServerSpec::Stdio {
+                name: "devacp-repo".to_string(),
+                command: "devacp".to_string(),
+                args: vec!["mcp-serve".to_string()],
+            },
+            McpServerSpec::Http {
+                name: "devacp-http".to_string(),
+                url: "http://127.0.0.1:8080/mcp".to_string(),
+                headers: vec![McpHttpHeader {
+                    name: "Authorization".to_string(),
+                    value: "Bearer tok".to_string(),
+                }],
+            },
+        ],
+    );
+    assert_eq!(new_method, "session/new");
+    assert_eq!(new_params["mcpServers"][0]["type"], "stdio");
+    assert_eq!(new_params["mcpServers"][1]["type"], "http");
+
+    let (res_method, res_no_replay) =
+        encode_session_resume("s1".into(), "/repo".into(), vec![], None);
+    assert_eq!(res_method, "session/resume");
+    assert!(res_no_replay.get("replayFrom").is_none());
+
+    let (res_method2, res_replay) = encode_session_resume(
+        "s1".into(),
+        "/repo".into(),
+        vec![],
+        Some(SessionReplayFrom::Start),
+    );
+    assert_eq!(res_method2, "session/resume");
+    assert_eq!(res_replay["replayFrom"], json!({ "type": "start" }));
+
+    let (load_method, load_params) = encode_session_load("s1".into(), "/repo".into(), vec![]);
+    assert_eq!(load_method, "session/resume");
+    assert_eq!(load_params["replayFrom"], json!({ "type": "start" }));
+
+    let sess = decode_session_new(json!({
+        "sessionId": "s-v2",
+        "availableCommands": [{ "name": "review", "description": "Review code" }]
+    }))
+    .unwrap();
+    assert_eq!(sess.session_id, "s-v2");
+    assert_eq!(sess.available_commands.len(), 1);
+    assert_eq!(sess.available_commands[0].name, "review");
+
+    let (close_method, close_params) = encode_session_close("s-v2".into());
+    assert_eq!(close_method, "session/close");
+    assert_eq!(close_params, json!({ "sessionId": "s-v2" }));
+
+    let (del_method, del_params) = encode_session_delete("s-v2".into());
+    assert_eq!(del_method, "session/delete");
+    assert_eq!(del_params, json!({ "sessionId": "s-v2" }));
+}

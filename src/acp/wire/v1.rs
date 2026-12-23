@@ -4,7 +4,7 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue,
-    InitializeResult, McpCapabilities, McpHttpHeader, McpServerSpec, PermissionOutcome, PlanEntry,
+    InitializeResult, McpCapabilities, McpServerSpec, PermissionOutcome, PlanEntry,
     PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities, SessionConfigOption,
     SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
     deserialize_config_options, parse_config_options, parse_json_u64,
@@ -12,12 +12,11 @@ use crate::acp::types::{
 use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
     SessionCancelParams, SessionIdParams, SessionSetConfigOptionParams, SessionSetModeParams,
-    SessionSetModelParams, SessionSetTitleParams, WireMcpHttpHeader, WireMcpServerHttp,
-    WirePromptContentBlock, WireSessionModelsState, WireSessionModesState, cap_bool, cap_present,
-    decode_incoming_request, decode_session_attach_result, encode_prompt_block,
-    extract_chunk_text, extract_tool_content, extract_tool_locations, normalize_session_init,
-    parse_usage_cost, resolve_tool_call_title, str_field, to_value_unchecked,
-    unsupported_protocol_version_error,
+    SessionSetModelParams, SessionSetTitleParams, WireMcpServerHttp, WirePromptContentBlock,
+    WireSessionModelsState, WireSessionModesState, cap_bool, cap_present, decode_incoming_request,
+    decode_session_attach_result, encode_mcp_http, encode_prompt_block, extract_chunk_text,
+    extract_tool_content, extract_tool_locations, normalize_session_init, parse_usage_cost,
+    resolve_tool_call_title, str_field, to_value_unchecked, unsupported_protocol_version_error,
 };
 #[cfg(test)]
 use crate::acp::wire::common::PermissionRequestParams;
@@ -127,15 +126,7 @@ pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfig {
             name,
             url,
             headers,
-        } => WireMcpServerConfig::Http(WireMcpServerHttp {
-            transport_type: "http".to_string(),
-            name,
-            url,
-            headers: headers
-                .into_iter()
-                .map(|McpHttpHeader { name, value }| WireMcpHttpHeader { name, value })
-                .collect(),
-        }),
+        } => WireMcpServerConfig::Http(encode_mcp_http(name, url, headers)),
     }
 }
 

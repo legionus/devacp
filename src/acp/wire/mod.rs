@@ -8,7 +8,8 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
-    PromptBlock, SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
+    PromptBlock, SessionInitState, SessionReplayFrom, SessionUpdate,
+    SetSessionConfigOptionResult, TurnOutcome,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -86,13 +87,15 @@ impl AcpDialect {
         mcp_servers: Vec<McpServerSpec>,
     ) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_session_new(cwd, mcp_servers),
+            Self::V1 => v1::encode_session_new(cwd, mcp_servers),
+            Self::V2 => v2::encode_session_new(cwd, mcp_servers),
         }
     }
 
     pub fn decode_session_new(self, val: Value) -> Result<SessionInitState> {
         match self {
-            Self::V1 | Self::V2 => v1::decode_session_new(val),
+            Self::V1 => v1::decode_session_new(val),
+            Self::V2 => v2::decode_session_new(val),
         }
     }
 
@@ -103,7 +106,8 @@ impl AcpDialect {
         mcp_servers: Vec<McpServerSpec>,
     ) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_session_load(session_id, cwd, mcp_servers),
+            Self::V1 => v1::encode_session_load(session_id, cwd, mcp_servers),
+            Self::V2 => v2::encode_session_load(session_id, cwd, mcp_servers),
         }
     }
 
@@ -113,7 +117,8 @@ impl AcpDialect {
         val: Value,
     ) -> Result<SessionInitState> {
         match self {
-            Self::V1 | Self::V2 => v1::decode_session_load(requested_session_id, val),
+            Self::V1 => v1::decode_session_load(requested_session_id, val),
+            Self::V2 => v2::decode_session_load(requested_session_id, val),
         }
     }
 
@@ -122,9 +127,11 @@ impl AcpDialect {
         session_id: String,
         cwd: String,
         mcp_servers: Vec<McpServerSpec>,
+        replay_from: Option<SessionReplayFrom>,
     ) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_session_resume(session_id, cwd, mcp_servers),
+            Self::V1 => v1::encode_session_resume(session_id, cwd, mcp_servers),
+            Self::V2 => v2::encode_session_resume(session_id, cwd, mcp_servers, replay_from),
         }
     }
 
@@ -134,19 +141,22 @@ impl AcpDialect {
         val: Value,
     ) -> Result<SessionInitState> {
         match self {
-            Self::V1 | Self::V2 => v1::decode_session_resume(requested_session_id, val),
+            Self::V1 => v1::decode_session_resume(requested_session_id, val),
+            Self::V2 => v2::decode_session_resume(requested_session_id, val),
         }
     }
 
     pub fn encode_session_delete(self, session_id: String) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_session_delete(session_id),
+            Self::V1 => v1::encode_session_delete(session_id),
+            Self::V2 => v2::encode_session_delete(session_id),
         }
     }
 
     pub fn encode_session_close(self, session_id: String) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_session_close(session_id),
+            Self::V1 => v1::encode_session_close(session_id),
+            Self::V2 => v2::encode_session_close(session_id),
         }
     }
 

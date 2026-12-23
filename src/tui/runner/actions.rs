@@ -314,7 +314,12 @@ pub(crate) async fn run_pending_chat_action(
                 if rt.init.supports_session_resume() {
                     match rt
                         .client
-                        .session_resume(acp_sid.clone(), &rt.repo, rt.attached_servers.clone())
+                        .session_resume(
+                            acp_sid.clone(),
+                            &rt.repo,
+                            rt.attached_servers.clone(),
+                            None,
+                        )
                         .await
                     {
                         Ok(s) => {
