@@ -234,6 +234,20 @@ pub(crate) fn gutter_line(color: Option<Color>, mut rest: Vec<Span<'static>>) ->
     Line::from(spans)
 }
 
+fn get_or_render_block<'a>(
+    cache: &'a mut TranscriptRenderCache,
+    items: &[ChatItem],
+    idx: usize,
+    opts: &BlockRenderOpts<'_>,
+) -> Option<&'a CachedBlock> {
+    if cache.get(idx).is_none() {
+        let item = items.get(idx)?;
+        let block = render_item_block(item, opts);
+        cache.store(idx, block);
+    }
+    cache.get(idx)
+}
+
 fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
     let theme = &app.theme;
@@ -285,7 +299,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if app.chat_focus == ChatFocus::Transcript
         && let Some(sel_idx) = app.selected_message_index()
         && sel_idx < app.items.len()
-        && let Some(block) = app.transcript_cache.get(sel_idx)
+        && let Some(block) =
+            get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
     {
         let abs_start = item_offsets[sel_idx];
         selected_line_range = Some((abs_start + block.msg_start, abs_start + block.msg_end));
@@ -333,7 +348,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             break;
         }
         if line_cursor + n > app.scroll_offset
-            && let Some(block) = app.transcript_cache.get(idx)
+            && let Some(block) =
+                get_or_render_block(&mut app.transcript_cache, &app.items, idx, &block_opts)
         {
             let start = app.scroll_offset.saturating_sub(line_cursor);
             // The window ends at `window_end` in absolute coordinates; clamp to
@@ -369,7 +385,9 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 abs_start += 1;
             }
         }
-        if let Some(block) = app.transcript_cache.get(sel_idx) {
+        if let Some(block) =
+            get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
+        {
             // Absolute position of the message in the full transcript.
             let abs_msg_start = abs_start + block.msg_start;
             let abs_msg_end = abs_start + block.msg_end;

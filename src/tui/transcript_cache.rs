@@ -41,7 +41,9 @@ pub struct TranscriptRenderCache {
     key: Option<CacheKey>,
     /// Cached blocks aligned with `AppState::items` by index.
     blocks: Vec<Option<CachedBlock>>,
-    /// Per-item rendered line counts. Survives LRU block eviction so the
+    /// Number of `Some` entries currently stored in `blocks`.
+    cached_len: usize,
+    /// Per-item rendered line counts. Survives block eviction so the
     /// renderer can compute `total_lines` and selection ranges without
     /// re-rendering; `None` means the count is unknown (stale or evicted).
     counts: Vec<Option<usize>>,
@@ -52,6 +54,7 @@ impl TranscriptRenderCache {
         Self {
             key: None,
             blocks: Vec::new(),
+            cached_len: 0,
             counts: Vec::new(),
         }
     }
@@ -61,6 +64,7 @@ impl TranscriptRenderCache {
     pub fn invalidate_all(&mut self) {
         self.key = None;
         self.blocks.clear();
+        self.cached_len = 0;
         self.counts.clear();
     }
 
@@ -96,6 +100,10 @@ impl TranscriptRenderCache {
     /// trailing slots.
     pub fn sync_len(&mut self, items_len: usize) {
         if self.blocks.len() > items_len {
+            self.cached_len -= self.blocks[items_len..]
+                .iter()
+                .filter(|b| b.is_some())
+                .count();
             self.blocks.truncate(items_len);
             self.counts.truncate(items_len);
         } else {
@@ -106,19 +114,39 @@ impl TranscriptRenderCache {
 
     /// Store a freshly rendered block for item `idx`.
     pub fn store(&mut self, idx: usize, block: CachedBlock) {
-        if idx < self.blocks.len() {
-            let n_lines = block.lines.len();
-            self.blocks[idx] = Some(block);
-            if idx < self.counts.len() {
-                self.counts[idx] = Some(n_lines);
-            }
+        if idx >= self.blocks.len() {
+            return;
         }
-        // Enforce the LRU-ish cap by dropping the oldest cached blocks.
-        while self.cached_count() > MAX_CACHED_BLOCKS && !self.blocks.is_empty() {
-            let Some(pos) = self.blocks.iter().position(Option::is_some) else {
-                break;
+        let n_lines = block.lines.len();
+        if self.blocks[idx].is_none() {
+            self.cached_len += 1;
+        }
+        self.blocks[idx] = Some(block);
+        if idx < self.counts.len() {
+            self.counts[idx] = Some(n_lines);
+        }
+        // Enforce the cap by evicting the cached block farthest from `idx`,
+        // so the block just stored (and nearby viewport items) stay warm.
+        while self.cached_len > MAX_CACHED_BLOCKS {
+            let first = self.blocks[..idx].iter().position(Option::is_some);
+            let last = self.blocks[idx + 1..]
+                .iter()
+                .rposition(Option::is_some)
+                .map(|rel| idx + 1 + rel);
+            let evict_pos = match (first, last) {
+                (Some(f), Some(l)) => {
+                    if idx - f >= l - idx {
+                        f
+                    } else {
+                        l
+                    }
+                }
+                (Some(f), None) => f,
+                (None, Some(l)) => l,
+                (None, None) => break,
             };
-            self.blocks[pos] = None;
+            self.blocks[evict_pos] = None;
+            self.cached_len -= 1;
         }
     }
 
@@ -135,8 +163,8 @@ impl TranscriptRenderCache {
     /// Mark the block at `idx` as needing a re-render (in-place mutation of
     /// that item). The line count becomes unknown until it is re-stored.
     pub fn invalidate_item(&mut self, idx: usize) {
-        if idx < self.blocks.len() {
-            self.blocks[idx] = None;
+        if idx < self.blocks.len() && self.blocks[idx].take().is_some() {
+            self.cached_len -= 1;
         }
         if idx < self.counts.len() {
             self.counts[idx] = None;
@@ -148,13 +176,11 @@ impl TranscriptRenderCache {
     /// shifted into position `idx` (its separator may change).
     pub fn remove_item(&mut self, idx: usize) {
         if idx < self.blocks.len() {
-            self.blocks.remove(idx);
+            if self.blocks.remove(idx).is_some() {
+                self.cached_len -= 1;
+            }
             self.counts.remove(idx);
         }
-    }
-
-    fn cached_count(&self) -> usize {
-        self.blocks.iter().filter(|b| b.is_some()).count()
     }
 }
 

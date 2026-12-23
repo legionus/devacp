@@ -35,7 +35,7 @@ pub(super) use crate::tui::markdown::render_markdown_lines;
 pub(super) use crate::tui::text_width::{
     WrappedTextLayout, display_width, render_editor_line_text, wrap_editor_text, wrap_plain_lines,
 };
-pub(super) use crate::tui::transcript_cache::CachedBlock;
+pub(super) use crate::tui::transcript_cache::{CachedBlock, TranscriptRenderCache};
 pub(super) use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
 pub(super) use ratatui::Frame;
 pub(super) use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
