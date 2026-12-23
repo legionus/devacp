@@ -3328,3 +3328,58 @@ fn renders_web_search_tool_call_with_human_readable_subject_and_body() {
     assert!(!screen.contains("\"domain\""), "{screen}");
     assert!(!screen.contains("\"query\""), "{screen}");
 }
+
+#[test]
+fn exit_transcript_focus_jumps_to_latest_output_and_bottom_clamp_restores_auto_scroll() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.message_format = crate::config::MessageFormat::Raw;
+    for i in 0..20 {
+        app.items.push(ChatItem::user(format!("line {i}")));
+    }
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.max_scroll > 0);
+    assert!(app.auto_scroll);
+
+    // Entering transcript focus and rendering disables auto_scroll.
+    assert!(app.enter_transcript_focus());
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(!app.auto_scroll);
+
+    // New agent output arriving while in transcript mode sets has_unseen_output.
+    app.apply_session_update(crate::acp::types::SessionUpdate::AgentMessageChunk(
+        "brand new tail message".into(),
+    ));
+    assert!(app.has_unseen_output);
+
+    // Exiting transcript focus always jumps to the bottom and restores auto_scroll.
+    app.exit_transcript_focus();
+    assert!(app.auto_scroll);
+    assert!(!app.has_unseen_output);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert_eq!(app.scroll_offset, app.max_scroll);
+    let screen: String = (0..9)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("brand new tail message"), "{screen}");
+
+    // Shrinking the transcript in Input focus so scroll_offset >= max_scroll
+    // re-enables auto_scroll and clears has_unseen_output.
+    for i in 0..15 {
+        app.items.push(ChatItem::thought(format!("thought {i}")));
+    }
+    app.show_thoughts = true;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    app.scroll_up(5);
+    assert!(!app.auto_scroll);
+    app.has_unseen_output = true;
+    app.show_thoughts = false;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert_eq!(app.scroll_offset, app.max_scroll);
+    assert!(app.auto_scroll);
+    assert!(!app.has_unseen_output);
+}

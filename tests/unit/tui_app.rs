@@ -2817,3 +2817,32 @@ fn applies_v2_upserts_notices_plan_removal_and_compaction() {
         ]
     );
 }
+
+#[test]
+fn exit_transcript_focus_and_scroll_up_at_zero_preserve_auto_scroll() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.items.push(ChatItem::user("hello".into()));
+
+    app.chat_focus = ChatFocus::Transcript;
+    app.auto_scroll = false;
+    app.has_unseen_output = true;
+    app.exit_transcript_focus();
+    assert_eq!(app.chat_focus, ChatFocus::Input);
+    assert!(app.auto_scroll);
+    assert!(!app.has_unseen_output);
+
+    // Scrolling up when max_scroll == 0 must not latch auto_scroll false.
+    app.max_scroll = 0;
+    app.selection_pinned = true;
+    app.scroll_up(5);
+    assert!(app.auto_scroll);
+    assert!(!app.selection_pinned);
+}
