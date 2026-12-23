@@ -320,7 +320,8 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         .unwrap();
     assert_eq!(flood_out.exit_code, Some(0));
     assert!(flood_out.truncated);
-    assert_eq!(flood_out.stdout.len(), 128);
+    assert!(flood_out.stdout.len() <= 128);
+    assert!(flood_out.stdout.contains("... [omitted "));
 
     // Timeout terminates the command and flags timed_out.
     let sleep_argv = vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()];

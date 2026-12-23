@@ -134,37 +134,152 @@ pub async fn read_bounded_stream<R: AsyncRead + Unpin>(
 
 /// Read an entire `AsyncRead` stream into memory capped at `max_bytes` while
 /// streaming every raw chunk live into an optional log file.
+///
+/// When `max_bytes >= 128` and the stream exceeds `max_bytes`, preserves a
+/// head (25%) and tail (75%) slice separated by an omission marker so build
+/// summaries and errors at the end of the stream remain visible.
 pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
     log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::collections::VecDeque;
     use std::io::Write;
 
-    let mut out = Vec::new();
+    const MIN_HEAD_TAIL_CAP: usize = 128;
+    const MARKER_RESERVE: usize = 64;
+
+    let head_tail_enabled = max_bytes >= MIN_HEAD_TAIL_CAP;
+    let head_cap = if head_tail_enabled {
+        (max_bytes - MARKER_RESERVE) / 4
+    } else {
+        max_bytes
+    };
+    let tail_cap = if head_tail_enabled {
+        max_bytes - MARKER_RESERVE - head_cap
+    } else {
+        0
+    };
+
+    let mut head: Vec<u8> = Vec::new();
+    let mut tail: VecDeque<u8> = VecDeque::new();
+    let mut omitted: usize = 0;
     let mut truncated = false;
     let mut chunk = [0u8; 4096];
 
     loop {
         let n = reader.read(&mut chunk).await?;
         if n == 0 {
-            return Ok((out, truncated));
+            if !truncated || !head_tail_enabled {
+                return Ok((head, truncated));
+            }
+            // Snap head back to the last newline if doing so retains at least half of head.
+            if let Some(pos) = head.iter().rposition(|&b| b == b'\n')
+                && pos >= head.len() / 2
+            {
+                omitted += head.len() - pos;
+                head.truncate(pos);
+            }
+            // Snap tail forward past its first newline if doing so retains at least half of tail.
+            if let Some(pos) = tail.iter().position(|&b| b == b'\n')
+                && tail.len() - (pos + 1) >= tail.len() / 2
+            {
+                tail.drain(..=pos);
+                omitted += pos + 1;
+            }
+            let mut marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
+            let avail_for_marker = max_bytes.saturating_sub(head.len() + tail.len());
+            if marker.len() > avail_for_marker {
+                let excess = marker.len() - avail_for_marker;
+                let drop_n = excess.min(tail.len());
+                tail.drain(..drop_n);
+                omitted += drop_n;
+                marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
+                // Account for any extra digits added by the increased `omitted` count.
+                let still_over = (head.len() + marker.len() + tail.len()).saturating_sub(max_bytes);
+                if still_over > 0 {
+                    let drop_more = still_over.min(tail.len());
+                    tail.drain(..drop_more);
+                }
+            }
+            let mut out = Vec::with_capacity(head.len() + marker.len() + tail.len());
+            out.extend_from_slice(&head);
+            out.extend_from_slice(&marker);
+            let (s1, s2) = tail.as_slices();
+            out.extend_from_slice(s1);
+            out.extend_from_slice(s2);
+            return Ok((out, true));
         }
+
+        let data = &chunk[..n];
         if let Some(ref log_file) = log
             && let Ok(mut guard) = log_file.lock()
         {
-            let _ = guard.write_all(&chunk[..n]);
+            let _ = guard.write_all(data);
             let _ = guard.flush();
         }
-        let remaining = max_bytes.saturating_sub(out.len());
-        let take = n.min(remaining);
-        if take > 0 {
-            out.extend_from_slice(&chunk[..take]);
+
+        if !head_tail_enabled {
+            let remaining = max_bytes.saturating_sub(head.len());
+            let take = n.min(remaining);
+            if take > 0 {
+                head.extend_from_slice(&data[..take]);
+            }
+            if take < n {
+                truncated = true;
+            }
+            continue;
         }
-        if take < n {
+
+        if !truncated {
+            if head.len() + n <= max_bytes {
+                head.extend_from_slice(data);
+                continue;
+            }
+            // Transition into head+tail mode: keep first `head_cap` bytes in `head`
+            // and roll the overflow into `tail`, counting any evicted bytes.
             truncated = true;
+            let combined_tail_start = head_cap;
+            let mut spill: Vec<u8> = Vec::new();
+            if head.len() > combined_tail_start {
+                spill.extend_from_slice(&head[combined_tail_start..]);
+                head.truncate(combined_tail_start);
+            }
+            let head_rem = head_cap.saturating_sub(head.len());
+            let take_head = n.min(head_rem);
+            if take_head > 0 {
+                head.extend_from_slice(&data[..take_head]);
+            }
+            spill.extend_from_slice(&data[take_head..]);
+            push_tail_ring(&mut tail, &spill, tail_cap, &mut omitted);
+        } else {
+            push_tail_ring(&mut tail, data, tail_cap, &mut omitted);
         }
     }
+}
+
+fn push_tail_ring(
+    tail: &mut std::collections::VecDeque<u8>,
+    data: &[u8],
+    tail_cap: usize,
+    omitted: &mut usize,
+) {
+    if tail_cap == 0 {
+        *omitted += data.len();
+        return;
+    }
+    if data.len() >= tail_cap {
+        *omitted += tail.len() + (data.len() - tail_cap);
+        tail.clear();
+        tail.extend(&data[data.len() - tail_cap..]);
+        return;
+    }
+    let overflow = (tail.len() + data.len()).saturating_sub(tail_cap);
+    if overflow > 0 {
+        tail.drain(..overflow);
+        *omitted += overflow;
+    }
+    tail.extend(data);
 }
 
 #[cfg(test)]
