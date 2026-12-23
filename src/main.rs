@@ -155,7 +155,7 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
 
@@ -216,7 +216,7 @@ enum Commands {
         #[arg(long, value_name = "ID")]
         export: Option<String>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
@@ -361,7 +361,7 @@ enum MemoryCommands {
         #[arg(long, value_name = "QUERY")]
         query: Option<String>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
@@ -382,7 +382,7 @@ enum MemoryCommands {
         #[arg(long, value_name = "TAG")]
         tag: Option<String>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
@@ -395,7 +395,7 @@ enum MemoryCommands {
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
@@ -420,7 +420,7 @@ enum MemoryCommands {
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
@@ -433,7 +433,7 @@ enum MemoryCommands {
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
 
-        /// Explicit path to devacp TOML config file
+        /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
