@@ -132,3 +132,10 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 - Every color displayed in the TUI must come from [`Theme`](src/theme.rs) under the appropriate category prefix (`ui_*`, `status_*`, `chat_*`, `tool_*`, `status_bar_*`, `modal_*`, `markdown_*`, `syntax_*`, `diff_*`), with zone backgrounds using `*_bg` inside their owning category.
 - Keep UI chrome/status styles strictly separated from content highlighting (`markdown_*`, `syntax_*`, `diff_*`).
 - Whenever a color key is added or renamed in `Theme`, update [`config/theme.rc`](config/theme.rc) and [`docs/theme.md`](docs/theme.md) in the same change.
+
+---
+
+## 11. Separate Commits for New Tests
+
+- **Do not commit new tests in the same commit as production code changes.** New unit or integration tests must be added in their own dedicated commit(s), separate from the production code commit.
+- **Exception for updating existing tests:** If a production code change breaks or requires adjusting existing tests so the test suite remains green, those updates to existing tests may be included in the same commit as the production code change.
