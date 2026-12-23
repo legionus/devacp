@@ -668,6 +668,19 @@ pub struct TurnOutcome {
     pub usage: Option<PromptUsage>,
 }
 
+/// Foreground session state reported by ACP v2 `session/update` (`state_update`).
+#[derive(Debug, Clone)]
+pub enum V2SessionState {
+    Running,
+    RequiresAction,
+    Unknown,
+    Idle {
+        stop_reason: String,
+        usage: Option<PromptUsage>,
+        error: Option<JsonRpcError>,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanPriority {
     High,

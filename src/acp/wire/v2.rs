@@ -7,18 +7,23 @@
 //! capability parsing, and protocol changes.
 
 use crate::acp::AcpVersion;
+use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities, McpServerSpec,
-    PromptCapabilities, SessionCapabilities, SessionInitState, SessionReplayFrom,
+    PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities, SessionInitState,
+    SessionReplayFrom, SessionUpdate, V2SessionState,
 };
+use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
-    SessionIdParams, WireMcpServerHttp, cap_present, decode_session_attach_result,
-    encode_mcp_http, to_value_unchecked, unsupported_protocol_version_error,
+    SessionIdParams, WireMcpServerHttp, WirePromptContentBlock, cap_present,
+    decode_incoming_request, decode_session_attach_result, encode_mcp_http, encode_prompt_block,
+    parse_json_rpc_error_value, str_field, to_value_unchecked, unsupported_protocol_version_error,
 };
 use crate::acp::wire::v1;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,6 +241,127 @@ pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
         "session/delete",
         to_value_unchecked(SessionIdParams { session_id }),
     )
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionPromptParamsV2 {
+    session_id: String,
+    prompt: Vec<WirePromptContentBlock>,
+    idempotency_key: String,
+}
+
+pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
+    let params = SessionPromptParamsV2 {
+        session_id,
+        prompt: prompt.into_iter().map(encode_prompt_block).collect(),
+        idempotency_key: Uuid::new_v4().to_string(),
+    };
+    ("session/prompt", to_value_unchecked(params))
+}
+
+pub fn decode_prompt_ack(val: Value) -> Result<Option<String>> {
+    match val {
+        Value::Null => Ok(None),
+        Value::Object(map) => Ok(map
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)),
+        other => Err(anyhow!(
+            "Invalid ACP v2 session/prompt response (expected object or null, got {other})"
+        )),
+    }
+}
+
+pub fn parse_state_update(update: &Value) -> V2SessionState {
+    let (state_kind, container) = match update.get("state") {
+        Some(Value::String(s)) => (s.as_str(), update),
+        Some(obj @ Value::Object(_)) => (
+            obj.get("type")
+                .or_else(|| obj.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            obj,
+        ),
+        _ => ("unknown", update),
+    };
+
+    match state_kind {
+        "running" => V2SessionState::Running,
+        "requires_action" => V2SessionState::RequiresAction,
+        "idle" => {
+            let stop_reason = str_field(container, "stopReason")
+                .or_else(|| str_field(update, "stopReason"))
+                .unwrap_or_else(|| "end_turn".to_string());
+            let usage = container
+                .get("usage")
+                .or_else(|| update.get("usage"))
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<PromptUsage>(v.clone()).ok());
+            let error = container
+                .get("error")
+                .or_else(|| update.get("error"))
+                .filter(|v| v.is_object())
+                .map(parse_json_rpc_error_value);
+            V2SessionState::Idle {
+                stop_reason,
+                usage,
+                error,
+            }
+        }
+        _ => V2SessionState::Unknown,
+    }
+}
+
+pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
+    match rpc {
+        IncomingRpc::Request { id, method, params } => {
+            decode_incoming_request(id, method, params)
+        }
+        IncomingRpc::Notification { method, params } => {
+            if method == "session/update" {
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let update_val = params
+                    .get("update")
+                    .or_else(|| params.get("sessionUpdate").map(|_| &params));
+                if let Some(update_val) = update_val {
+                    if update_val.get("sessionUpdate").and_then(Value::as_str)
+                        == Some("state_update")
+                    {
+                        return DecodedIncoming::TurnState {
+                            session_id,
+                            state: parse_state_update(update_val),
+                        };
+                    }
+                    let parsed = v1::parse_session_update(update_val);
+                    if matches!(parsed, SessionUpdate::UsageUpdate { .. }) {
+                        tracing::debug!(
+                            "ACP v2 usage_update (session={:?}): {}",
+                            session_id,
+                            update_val
+                        );
+                    } else if matches!(parsed, SessionUpdate::Unknown) {
+                        tracing::debug!(
+                            "ACP v2 unknown session/update (session={:?}): {:?}",
+                            session_id,
+                            update_val.get("sessionUpdate")
+                        );
+                    }
+                    return DecodedIncoming::SessionUpdate {
+                        session_id,
+                        update: parsed,
+                    };
+                }
+            } else {
+                tracing::debug!("ACP v2 notification '{}': {}", method, params);
+            }
+            DecodedIncoming::Ignored
+        }
+    }
 }
 
 pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {

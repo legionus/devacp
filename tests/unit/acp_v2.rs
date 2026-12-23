@@ -181,3 +181,63 @@ fn encode_session_v2_sets_explicit_mcp_types_and_replay_from() {
     assert_eq!(del_method, "session/delete");
     assert_eq!(del_params, json!({ "sessionId": "s-v2" }));
 }
+
+#[test]
+fn encode_prompt_includes_idempotency_key_and_parses_state_updates() {
+    let (method, params) = encode_prompt("s-1".into(), vec![PromptBlock::text("hi")]);
+    assert_eq!(method, "session/prompt");
+    assert_eq!(params["sessionId"], "s-1");
+    let key = params["idempotencyKey"].as_str().unwrap();
+    assert!(Uuid::parse_str(key).is_ok(), "expected UUID, got: {key}");
+
+    assert_eq!(
+        decode_prompt_ack(json!({ "messageId": "msg-1" })).unwrap(),
+        Some("msg-1".to_string())
+    );
+    assert_eq!(decode_prompt_ack(Value::Null).unwrap(), None);
+    assert!(decode_prompt_ack(json!("bad")).is_err());
+
+    assert!(matches!(
+        parse_state_update(&json!({ "sessionUpdate": "state_update", "state": "running" })),
+        V2SessionState::Running
+    ));
+    assert!(matches!(
+        parse_state_update(&json!({ "sessionUpdate": "state_update", "state": "requires_action" })),
+        V2SessionState::RequiresAction
+    ));
+
+    match parse_state_update(&json!({
+        "sessionUpdate": "state_update",
+        "state": "idle",
+        "stopReason": "end_turn",
+        "usage": { "totalTokens": 123 }
+    })) {
+        V2SessionState::Idle {
+            stop_reason,
+            usage,
+            error,
+        } => {
+            assert_eq!(stop_reason, "end_turn");
+            assert_eq!(usage.unwrap().total_tokens, Some(123));
+            assert!(error.is_none());
+        }
+        other => panic!("expected Idle, got {other:?}"),
+    }
+
+    match parse_state_update(&json!({
+        "sessionUpdate": "state_update",
+        "state": {
+            "type": "idle",
+            "stopReason": "error",
+            "error": { "code": -32000, "message": "boom" }
+        }
+    })) {
+        V2SessionState::Idle {
+            stop_reason, error, ..
+        } => {
+            assert_eq!(stop_reason, "error");
+            assert_eq!(error.unwrap().message, "boom");
+        }
+        other => panic!("expected Idle error, got {other:?}"),
+    }
+}

@@ -9,7 +9,7 @@ pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
     ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult, JsonRpcError,
     McpServerSpec, PermissionOutcome, PromptBlock, SessionInitState, SessionReplayFrom,
-    SetSessionConfigOptionResult,
+    SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 #[cfg(test)]
@@ -17,12 +17,14 @@ use crate::config::AgentPreset;
 use crate::repo::RepoContext;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot};
 
 pub struct AcpClient {
     transport: Arc<JsonRpcTransport>,
     dialect: Arc<RwLock<AcpDialect>>,
+    active_v2_turns: Arc<std::sync::Mutex<HashSet<String>>>,
     forced_version: Option<AcpVersion>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
@@ -47,21 +49,33 @@ impl AcpClient {
             .map(AcpDialect::from_version)
             .unwrap_or(AcpDialect::V2);
         let dialect = Arc::new(RwLock::new(initial_dialect));
+        let active_v2_turns = Arc::new(std::sync::Mutex::new(HashSet::new()));
 
         let dispatch_transport = Arc::clone(&transport);
         let dispatch_dialect = Arc::clone(&dialect);
+        let dispatch_turns = Arc::clone(&active_v2_turns);
         let dispatch_event_tx = event_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = transport_rx.recv().await {
                 match ev {
                     TransportEvent::Incoming(rpc) => {
                         let active = *dispatch_dialect.read().unwrap_or_else(|e| e.into_inner());
-                        handle_incoming_rpc(&dispatch_transport, active, rpc, &dispatch_event_tx);
+                        handle_incoming_rpc(
+                            &dispatch_transport,
+                            active,
+                            rpc,
+                            &dispatch_turns,
+                            &dispatch_event_tx,
+                        );
                     }
                     TransportEvent::StderrLine(line) => {
                         let _ = dispatch_event_tx.send(AcpEvent::StderrLine(line));
                     }
                     TransportEvent::Closed => {
+                        dispatch_turns
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
                         let _ = dispatch_event_tx.send(AcpEvent::AgentExited);
                         break;
                     }
@@ -72,6 +86,7 @@ impl AcpClient {
         let client = Arc::new(Self {
             transport,
             dialect,
+            active_v2_turns,
             forced_version,
             event_tx,
         });
@@ -214,6 +229,42 @@ impl AcpClient {
             let sid_for_event = session_id.clone();
             let dialect = this.dialect();
             let (method, params) = dialect.encode_prompt(session_id, prompt);
+
+            if dialect.is_non_blocking_prompt() {
+                // Insert before sending to avoid racing with an early `state_update -> idle`.
+                this.active_v2_turns
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(sid_for_event.clone());
+                let ack = match this.transport.request::<_, Value>(method, params).await {
+                    Ok(val) => dialect.decode_prompt_ack(val),
+                    Err(e) => Err(e),
+                };
+                match ack {
+                    Ok(msg_id) => {
+                        tracing::debug!(
+                            "ACP v2 session/prompt accepted (session={}, messageId={:?})",
+                            sid_for_event,
+                            msg_id
+                        );
+                    }
+                    Err(err) => {
+                        let removed = this
+                            .active_v2_turns
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&sid_for_event);
+                        if removed {
+                            let _ = this.event_tx.send(AcpEvent::TurnFinished {
+                                session_id: sid_for_event,
+                                result: Err(err.to_string()),
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+
             let res = match this.transport.request::<_, Value>(method, params).await {
                 Ok(val) => dialect.decode_prompt_result(val),
                 Err(e) => Err(e),
@@ -314,10 +365,23 @@ fn is_v2_init_fallback_error(err: &anyhow::Error) -> bool {
         })
 }
 
+fn take_active_v2_turn(
+    active_v2_turns: &Arc<std::sync::Mutex<HashSet<String>>>,
+    session_id: Option<&str>,
+) -> Option<String> {
+    let mut turns = active_v2_turns.lock().unwrap_or_else(|e| e.into_inner());
+    match session_id.filter(|s| !s.is_empty()) {
+        Some(sid) => turns.take(sid),
+        None if turns.len() == 1 => turns.iter().next().cloned().and_then(|s| turns.take(&s)),
+        None => None,
+    }
+}
+
 fn handle_incoming_rpc(
     transport: &Arc<JsonRpcTransport>,
     dialect: AcpDialect,
     rpc: IncomingRpc,
+    active_v2_turns: &Arc<std::sync::Mutex<HashSet<String>>>,
     event_tx: &mpsc::UnboundedSender<AcpEvent>,
 ) {
     match dialect.decode_incoming(rpc) {
@@ -345,6 +409,46 @@ fn handle_incoming_rpc(
         DecodedIncoming::SessionUpdate { session_id, update } => {
             let _ = event_tx.send(AcpEvent::SessionUpdate { session_id, update });
         }
+        DecodedIncoming::TurnState { session_id, state } => match state {
+            V2SessionState::Idle {
+                stop_reason,
+                usage,
+                error,
+            } => {
+                if let Some(active_sid) =
+                    take_active_v2_turn(active_v2_turns, session_id.as_deref())
+                {
+                    let result = if stop_reason == "error" || error.is_some() {
+                        Err(error
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "Agent turn failed with error".to_string()))
+                    } else {
+                        Ok(TurnOutcome { stop_reason, usage })
+                    };
+                    tracing::debug!(
+                        "ACP v2 turn finished (session={}): {:?}",
+                        active_sid,
+                        result
+                    );
+                    let _ = event_tx.send(AcpEvent::TurnFinished {
+                        session_id: active_sid,
+                        result,
+                    });
+                } else {
+                    tracing::debug!(
+                        "Ignoring ACP v2 idle state_update with no active turn (session={:?})",
+                        session_id
+                    );
+                }
+            }
+            V2SessionState::Running | V2SessionState::RequiresAction | V2SessionState::Unknown => {
+                tracing::debug!(
+                    "ACP v2 state_update (session={:?}): {:?}",
+                    session_id,
+                    state
+                );
+            }
+        },
         DecodedIncoming::InvalidIncomingRequest {
             rpc_id,
             code,

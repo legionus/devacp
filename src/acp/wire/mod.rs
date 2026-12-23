@@ -9,7 +9,7 @@ use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
     PromptBlock, SessionInitState, SessionReplayFrom, SessionUpdate,
-    SetSessionConfigOptionResult, TurnOutcome,
+    SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -19,6 +19,10 @@ pub enum DecodedIncoming {
     SessionUpdate {
         session_id: Option<String>,
         update: SessionUpdate,
+    },
+    TurnState {
+        session_id: Option<String>,
+        state: V2SessionState,
     },
     PermissionRequest {
         rpc_id: Value,
@@ -166,9 +170,21 @@ impl AcpDialect {
         }
     }
 
+    pub fn is_non_blocking_prompt(self) -> bool {
+        matches!(self, Self::V2)
+    }
+
     pub fn encode_prompt(self, session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
         match self {
-            Self::V1 | Self::V2 => v1::encode_prompt(session_id, prompt),
+            Self::V1 => v1::encode_prompt(session_id, prompt),
+            Self::V2 => v2::encode_prompt(session_id, prompt),
+        }
+    }
+
+    pub fn decode_prompt_ack(self, val: Value) -> Result<Option<String>> {
+        match self {
+            Self::V1 => Ok(None),
+            Self::V2 => v2::decode_prompt_ack(val),
         }
     }
 
@@ -221,7 +237,8 @@ impl AcpDialect {
 
     pub fn decode_incoming(self, rpc: IncomingRpc) -> DecodedIncoming {
         match self {
-            Self::V1 | Self::V2 => v1::decode_incoming(rpc),
+            Self::V1 => v1::decode_incoming(rpc),
+            Self::V2 => v2::decode_incoming(rpc),
         }
     }
 }

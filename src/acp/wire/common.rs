@@ -502,6 +502,21 @@ pub(super) fn str_field(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
+pub(super) fn parse_json_rpc_error_value(err: &Value) -> crate::acp::types::JsonRpcError {
+    let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+    let message = err
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown error")
+        .to_string();
+    let data = err.get("data").cloned().filter(|v| !v.is_null());
+    crate::acp::types::JsonRpcError {
+        code,
+        message,
+        data,
+    }
+}
+
 pub(super) fn extract_tool_meta_name(update: &Value) -> Option<&str> {
     [
         update.get("name"),
