@@ -1956,10 +1956,13 @@ impl AppState {
     }
 
     pub fn scroll_up(&mut self, lines: usize) {
-        self.auto_scroll = false;
         // Manual scrolling releases the selection pin so a tall selected
         // message can be scrolled through line by line.
         self.selection_pinned = false;
+        if self.max_scroll == 0 {
+            return;
+        }
+        self.auto_scroll = false;
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
     }
 
@@ -2130,6 +2133,8 @@ impl AppState {
 
     pub fn exit_transcript_focus(&mut self) {
         self.chat_focus = ChatFocus::Input;
+        self.auto_scroll = true;
+        self.has_unseen_output = false;
         self.close_minibuffer();
     }
 

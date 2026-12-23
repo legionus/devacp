@@ -315,6 +315,9 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         app.scroll_offset = app.scroll_offset.min(app.max_scroll);
         if app.scroll_offset >= app.max_scroll {
             app.has_unseen_output = false;
+            if app.chat_focus == ChatFocus::Input {
+                app.auto_scroll = true;
+            }
         }
     }
 
