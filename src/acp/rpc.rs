@@ -17,7 +17,12 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 
-type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, JsonRpcError>>>>>;
+enum PendingReply {
+    Oneshot(oneshot::Sender<std::result::Result<Value, JsonRpcError>>),
+    Event,
+}
+
+type PendingMap = Arc<std::sync::Mutex<HashMap<u64, PendingReply>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RpcIdKey {
@@ -54,6 +59,10 @@ pub enum IncomingRpc {
 #[derive(Debug)]
 pub enum TransportEvent {
     Incoming(IncomingRpc),
+    Response {
+        id: u64,
+        result: std::result::Result<Value, JsonRpcError>,
+    },
     StderrLine(String),
     Closed,
 }
@@ -114,7 +123,7 @@ impl JsonRpcTransport {
 
         let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<String>();
         let (event_tx, event_rx) = mpsc::unbounded_channel::<TransportEvent>();
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let active_incoming = Arc::new(std::sync::Mutex::new(HashSet::new()));
 
         // Dedicated writer task
@@ -188,28 +197,43 @@ impl JsonRpcTransport {
                 let id_opt = msg.get("id").cloned().filter(|v| !v.is_null());
 
                 if !has_method && let Some(id_val) = id_opt {
-                    if let Some(req_id) = id_val.as_u64()
-                        && let Some(tx) = stdout_pending.lock().await.remove(&req_id)
-                    {
-                        if let Some(err) = msg.get("error") {
-                            let code = err
-                                .get("code")
-                                .and_then(|c| c.as_i64())
-                                .unwrap_or(-32000);
-                            let message = err
-                                .get("message")
-                                .and_then(|m| m.as_str())
-                                .unwrap_or("Unknown error")
-                                .to_string();
-                            let data = err.get("data").cloned().filter(|v| !v.is_null());
-                            let _ = tx.send(Err(JsonRpcError {
-                                code,
-                                message,
-                                data,
-                            }));
-                        } else {
-                            let result = msg.get("result").cloned().unwrap_or(Value::Null);
-                            let _ = tx.send(Ok(result));
+                    if let Some(req_id) = id_val.as_u64() {
+                        let reply = stdout_pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&req_id);
+                        if let Some(reply) = reply {
+                            let resp = if let Some(err) = msg.get("error") {
+                                let code = err
+                                    .get("code")
+                                    .and_then(|c| c.as_i64())
+                                    .unwrap_or(-32000);
+                                let message = err
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("Unknown error")
+                                    .to_string();
+                                let data = err.get("data").cloned().filter(|v| !v.is_null());
+                                Err(JsonRpcError {
+                                    code,
+                                    message,
+                                    data,
+                                })
+                            } else {
+                                let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                                Ok(result)
+                            };
+                            match reply {
+                                PendingReply::Oneshot(tx) => {
+                                    let _ = tx.send(resp);
+                                }
+                                PendingReply::Event => {
+                                    let _ = stdout_event_tx.send(TransportEvent::Response {
+                                        id: req_id,
+                                        result: resp,
+                                    });
+                                }
+                            }
                         }
                     }
                     continue;
@@ -250,13 +274,28 @@ impl JsonRpcTransport {
             }
 
             // Fail any in-flight pending requests on EOF
-            let mut map = stdout_pending.lock().await;
-            for (_, tx) in map.drain() {
-                let _ = tx.send(Err(JsonRpcError {
+            let pending_entries: Vec<(u64, PendingReply)> = stdout_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain()
+                .collect();
+            for (req_id, reply) in pending_entries {
+                let err = JsonRpcError {
                     code: -32000,
                     message: "ACP agent closed connection".to_string(),
                     data: None,
-                }));
+                };
+                match reply {
+                    PendingReply::Oneshot(tx) => {
+                        let _ = tx.send(Err(err));
+                    }
+                    PendingReply::Event => {
+                        let _ = stdout_event_tx.send(TransportEvent::Response {
+                            id: req_id,
+                            result: Err(err),
+                        });
+                    }
+                }
             }
             stdout_active_incoming
                 .lock()
@@ -277,22 +316,49 @@ impl JsonRpcTransport {
         Ok((transport, event_rx))
     }
 
-    pub async fn request<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    pub fn next_request_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn enqueue_request<P: Serialize>(
+        &self,
+        id: u64,
+        method: &str,
+        params: P,
+        reply: PendingReply,
+    ) -> Result<()> {
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": serde_json::to_value(params)?
         });
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
-
         let serialized = serde_json::to_string(&payload)?;
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, reply);
         if self.writer_tx.send(serialized).is_err() {
-            self.pending.lock().await.remove(&id);
-            return Err(anyhow!("Failed to send '{}' to ACP agent (stdin closed)", method));
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(anyhow!(
+                "Failed to send '{}' to ACP agent (stdin closed)",
+                method
+            ));
         }
+        Ok(())
+    }
+
+    pub fn send_event_request<P: Serialize>(&self, id: u64, method: &str, params: P) -> Result<()> {
+        self.enqueue_request(id, method, params, PendingReply::Event)
+    }
+
+    pub async fn request<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
+        let id = self.next_request_id();
+        let (tx, rx) = oneshot::channel();
+        self.enqueue_request(id, method, params, PendingReply::Oneshot(tx))?;
 
         let resp = rx
             .await

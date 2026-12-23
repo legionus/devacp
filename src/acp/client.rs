@@ -7,7 +7,7 @@ use crate::acp::launcher::build_agent_launch_spec;
 use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, RpcIdKey, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
-    ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult,
+    ACP_ERROR_UNSUPPORTED_VERSION, AcpRpcError, ConfigOptionValue, InitializeResult,
     JSON_RPC_REQUEST_CANCELLED, JsonRpcError, McpServerSpec, PermissionOutcome, PromptBlock,
     SessionInitState, SessionReplayFrom, SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
 };
@@ -21,11 +21,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot};
 
+struct PendingPrompt {
+    session_id: String,
+    method: &'static str,
+    dialect: AcpDialect,
+}
+
+type PendingPromptMap = Arc<std::sync::Mutex<HashMap<u64, PendingPrompt>>>;
 type PendingCancelMap = Arc<std::sync::Mutex<HashMap<RpcIdKey, oneshot::Sender<()>>>>;
 
 struct IncomingDispatchCtx {
     transport: Arc<JsonRpcTransport>,
-    active_v2_turns: Arc<std::sync::Mutex<HashSet<String>>>,
+    active_v2_turns: HashSet<String>,
+    pending_prompts: PendingPromptMap,
     pending_incoming_cancels: PendingCancelMap,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
@@ -33,7 +41,7 @@ struct IncomingDispatchCtx {
 pub struct AcpClient {
     transport: Arc<JsonRpcTransport>,
     dialect: Arc<RwLock<AcpDialect>>,
-    active_v2_turns: Arc<std::sync::Mutex<HashSet<String>>>,
+    pending_prompts: PendingPromptMap,
     forced_version: Option<AcpVersion>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
@@ -58,13 +66,14 @@ impl AcpClient {
             .map(AcpDialect::from_version)
             .unwrap_or(AcpDialect::V2);
         let dialect = Arc::new(RwLock::new(initial_dialect));
-        let active_v2_turns = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let pending_prompts: PendingPromptMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
         let pending_incoming_cancels: PendingCancelMap =
             Arc::new(std::sync::Mutex::new(HashMap::new()));
 
-        let dispatch_ctx = IncomingDispatchCtx {
+        let mut dispatch_ctx = IncomingDispatchCtx {
             transport: Arc::clone(&transport),
-            active_v2_turns: Arc::clone(&active_v2_turns),
+            active_v2_turns: HashSet::new(),
+            pending_prompts: Arc::clone(&pending_prompts),
             pending_incoming_cancels,
             event_tx: event_tx.clone(),
         };
@@ -74,14 +83,18 @@ impl AcpClient {
                 match ev {
                     TransportEvent::Incoming(rpc) => {
                         let active = *dispatch_dialect.read().unwrap_or_else(|e| e.into_inner());
-                        handle_incoming_rpc(&dispatch_ctx, active, rpc);
+                        handle_incoming_rpc(&mut dispatch_ctx, active, rpc);
+                    }
+                    TransportEvent::Response { id, result } => {
+                        handle_prompt_response(&mut dispatch_ctx, id, result);
                     }
                     TransportEvent::StderrLine(line) => {
                         let _ = dispatch_ctx.event_tx.send(AcpEvent::StderrLine(line));
                     }
                     TransportEvent::Closed => {
+                        dispatch_ctx.active_v2_turns.clear();
                         dispatch_ctx
-                            .active_v2_turns
+                            .pending_prompts
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
@@ -100,7 +113,7 @@ impl AcpClient {
         let client = Arc::new(Self {
             transport,
             dialect,
-            active_v2_turns,
+            pending_prompts,
             forced_version,
             event_tx,
         });
@@ -237,66 +250,35 @@ impl AcpClient {
         Ok(())
     }
 
-    pub fn prompt_async(self: &Arc<Self>, session_id: String, prompt: Vec<PromptBlock>) {
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            let sid_for_event = session_id.clone();
-            let dialect = this.dialect();
-            let (method, params) = dialect.encode_prompt(session_id, prompt);
-
-            if dialect.is_non_blocking_prompt() {
-                // Insert before sending to avoid racing with an early `state_update -> idle`.
-                this.active_v2_turns
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(sid_for_event.clone());
-                let ack = match this.transport.request::<_, Value>(method, params).await {
-                    Ok(val) => dialect.decode_prompt_ack(val),
-                    Err(e) => Err(e),
-                };
-                match ack {
-                    Ok(msg_id) => {
-                        tracing::debug!(
-                            "ACP v2 session/prompt accepted (session={}, messageId={:?})",
-                            sid_for_event,
-                            msg_id
-                        );
-                    }
-                    Err(err) => {
-                        let removed = this
-                            .active_v2_turns
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&sid_for_event);
-                        if removed {
-                            let _ = this.event_tx.send(AcpEvent::TurnFinished {
-                                session_id: sid_for_event,
-                                result: Err(err.to_string()),
-                            });
-                        }
-                    }
-                }
-                return;
+    pub fn prompt_async(&self, session_id: String, prompt: Vec<PromptBlock>) {
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_prompt(session_id.clone(), prompt);
+        let id = self.transport.next_request_id();
+        // Register before sending so a fast response cannot overtake map insertion.
+        self.pending_prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                PendingPrompt {
+                    session_id: session_id.clone(),
+                    method,
+                    dialect,
+                },
+            );
+        if let Err(err) = self.transport.send_event_request(id, method, params) {
+            let removed = self
+                .pending_prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            if removed.is_some() {
+                let _ = self.event_tx.send(AcpEvent::TurnFinished {
+                    session_id,
+                    result: Err(err.to_string()),
+                });
             }
-
-            let res = match this.transport.request::<_, Value>(method, params).await {
-                Ok(val) => dialect.decode_prompt_result(val),
-                Err(e) => Err(e),
-            };
-            if let Ok(ref r) = res {
-                tracing::debug!(
-                    "ACP session/prompt finished (session={}): stop_reason={}, usage={:?}",
-                    sid_for_event,
-                    r.stop_reason,
-                    r.usage
-                );
-            }
-            let mapped = res.map_err(|e| e.to_string());
-            let _ = this.event_tx.send(AcpEvent::TurnFinished {
-                session_id: sid_for_event,
-                result: mapped,
-            });
-        });
+        }
     }
 
     pub fn cancel(&self, session_id: String) -> Result<()> {
@@ -385,10 +367,9 @@ fn is_v2_init_fallback_error(err: &anyhow::Error) -> bool {
 }
 
 fn take_active_v2_turn(
-    active_v2_turns: &Arc<std::sync::Mutex<HashSet<String>>>,
+    turns: &mut HashSet<String>,
     session_id: Option<&str>,
 ) -> Option<String> {
-    let mut turns = active_v2_turns.lock().unwrap_or_else(|e| e.into_inner());
     match session_id.filter(|s| !s.is_empty()) {
         Some(sid) => turns.take(sid),
         None if turns.len() == 1 => turns.iter().next().cloned().and_then(|s| turns.take(&s)),
@@ -396,7 +377,65 @@ fn take_active_v2_turn(
     }
 }
 
-fn handle_incoming_rpc(ctx: &IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
+fn handle_prompt_response(
+    ctx: &mut IncomingDispatchCtx,
+    id: u64,
+    result: std::result::Result<Value, JsonRpcError>,
+) {
+    let Some(prompt) = ctx
+        .pending_prompts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+    else {
+        tracing::debug!("Ignoring ACP response for unknown prompt request id={id}");
+        return;
+    };
+
+    let value = result.map_err(|error| {
+        anyhow::Error::new(AcpRpcError {
+            method: prompt.method.to_string(),
+            error,
+        })
+    });
+
+    if prompt.dialect.is_non_blocking_prompt() {
+        let ack = value.and_then(|val| prompt.dialect.decode_prompt_ack(val));
+        match ack {
+            Ok(msg_id) => {
+                ctx.active_v2_turns.insert(prompt.session_id.clone());
+                tracing::debug!(
+                    "ACP v2 session/prompt accepted (session={}, messageId={:?})",
+                    prompt.session_id,
+                    msg_id
+                );
+            }
+            Err(err) => {
+                let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
+                    session_id: prompt.session_id,
+                    result: Err(err.to_string()),
+                });
+            }
+        }
+        return;
+    }
+
+    let res = value.and_then(|val| prompt.dialect.decode_prompt_result(val));
+    if let Ok(ref r) = res {
+        tracing::debug!(
+            "ACP session/prompt finished (session={}): stop_reason={}, usage={:?}",
+            prompt.session_id,
+            r.stop_reason,
+            r.usage
+        );
+    }
+    let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
+        session_id: prompt.session_id,
+        result: res.map_err(|e| e.to_string()),
+    });
+}
+
+fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
     match dialect.decode_incoming(rpc) {
         DecodedIncoming::PermissionRequest { rpc_id, req } => {
             let (reply_tx, reply_rx) = oneshot::channel::<PermissionOutcome>();
@@ -477,7 +516,7 @@ fn handle_incoming_rpc(ctx: &IncomingDispatchCtx, dialect: AcpDialect, rpc: Inco
                 error,
             } => {
                 if let Some(active_sid) =
-                    take_active_v2_turn(&ctx.active_v2_turns, session_id.as_deref())
+                    take_active_v2_turn(&mut ctx.active_v2_turns, session_id.as_deref())
                 {
                     let result = if stop_reason == "error" || error.is_some() {
                         Err(error
