@@ -12,6 +12,9 @@ tests/          Optional black-box integration tests
 docs/           User and contributor documentation
 ```
 
+The per-module responsibility table lives in [Module Map](module-map.md); the
+runtime topology and isolation model in [Architecture](architecture.md).
+
 ### Code & Test Separation
 
 - Do not place inline `#[cfg(test)] mod tests { ... }` blocks inside `src/`.

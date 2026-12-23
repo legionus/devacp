@@ -1,10 +1,11 @@
 # Architecture
 
 `devacp` is a single foreground process that acts as a cockpit for ACP coding
-agents. This document describes the runtime topology and module layout; the
-mandatory engineering rules (tests, `unsafe`, DCO) live in
-[Contributing](contributing.md), and user-facing configuration lives in
-[Configuration](configuration.md).
+agents. This document describes the runtime topology; the per-module layout is
+tabulated in the [Module Map](module-map.md), the mandatory engineering rules
+(tests, `unsafe`, DCO) live in [Contributing](contributing.md), and the
+user-facing surface in [Configuration](configuration.md),
+[Status Bar](status-bar.md), and [Theme](theme.md).
 
 ## Isolation Model
 
@@ -19,13 +20,13 @@ The working formula is three orthogonal layers that never leak into each other:
   ┌─────────────────────────────────────────────────────────────────────────┐
   │  devacp (foreground TUI — lives while open; closed = everything down)   │
   │   • Single chat + embedded Markdown + permissions + git checkpoints     │
-  │   • SQLite history, FTS5 search, and repo memories (src/sessions.rs)    │
+  │   • SQLite history, FTS5 search, and repo memories (src/sessions/)      │
   │   • Embedded MCP server (repo + refs + gated edits + sandbox_exec jobs) │
   └──────────────────┬───────────────────────────────────┬──────────────────┘
                      │ ACP (stdio)                       │ podman / qemu / ssh
                      ▼                                   ▼
   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-  │ Agent container (`podman --rm`)  │   │ Build sandboxes (preset files)                           │
+  │ Agent container (`podman --rm`)  │   │ Build sandboxes (preset files)   │
   │ • One generic image per agent    │   │ • Clean toolchain                │
   │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
   │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
@@ -65,28 +66,47 @@ The embedded `devacp-repo` MCP server is attached to every agent session:
   support (such as `agy`). `stdout` is reserved strictly for JSON-RPC 2.0
   frames; all logging goes to `stderr` or `--log-file`.
 
+## Message flow
+
+Every agent turn follows the same pipeline:
+
+```text
+agent ── ACP ──────────────> src/acp/ (client, wire framing)
+                          ─> src/tui/runner/ (agent event loop: permission
+                             prompts, loop-guard accounting)
+                          ─> src/tui/ (transcript cache, Markdown renderer,
+                             render pipeline → terminal frames)
+agent ── MCP tool call ────> src/mcp/tools/ (dispatcher) → src/sessions/
+                             (persist + FTS5 index) → src/tool_display.rs →
+                             src/tui/ structured rendering
+```
+
+`src/tool_display.rs` is the seam between the MCP tool results and the TUI:
+tools emit structured display payloads (diff previews, tables, truncation
+metadata) that the TUI renders uniformly instead of reverse-parsing LLM text.
+
 ## Build environments and background jobs
 
 Sandbox presets are defined with `sandbox <name> { ... }` blocks (typically
-sourced via `source "sandboxes/*.rc"`) driven
-by `local`, `podman`, `qemu`, or `ssh` drivers (`src/sandbox/`). When MCP runs in
-`edit` mode, the configured sandbox starts eagerly in the background on repo
-attach or hot-swap (`Ctrl+S`), executing any configured `prepare`
-steps (or building/reusing a cached `localhost/devacp-prepared:<hash>` Podman
-image or `~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when
-`commit_changes = true`) while showing `starting` in the status bar;
-in `readonly` mode it stays `idle`. Podman sandbox containers run with `--entrypoint ""` so images with their own `ENTRYPOINT`
-still receive `sleep infinity` as the container command, and are watched by a
-detached `podman wait` child: when the container dies (OOM, manual removal,
-podman restart), the watcher flips the shared running flag immediately — the
-status bar goes idle at once — and the next exec transparently recreates the
-container. External (`container = "..."`) containers are not owned by devacp;
-their liveness is checked with a cheap `podman inspect` before each exec.
-QEMU sandboxes share the workspace, optional `build_dir`/`cache_dirs`, and
-`mount_in_sandbox` references over `virtiofsd` (`--sandbox namespace --seccomp kill`,
-adding `--readonly` when read-only), provision a pure-Rust ISO 9660 `NoCloud`
-seed (`src/sandbox/iso9660.rs`), and execute commands over ephemeral loopback
-SSH against a copy-on-write `qcow2` overlay.
+sourced via `source "sandboxes/*.rc"`) driven by `local`, `podman`, `qemu`, or
+`ssh` drivers (`src/sandbox/`). When MCP runs in `edit` mode, the configured
+sandbox starts eagerly in the background on repo attach or hot-swap (`Ctrl+S`),
+executing any configured `prepare` steps (or building/reusing a cached
+`localhost/devacp-prepared:<hash>` Podman image or
+`~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when `commit_changes =
+true`) while showing `starting` in the status bar; in `readonly` mode it stays
+`idle`. Podman sandbox containers run with `--entrypoint ""` so images with
+their own `ENTRYPOINT` still receive `sleep infinity` as the container command,
+and are watched by a detached `podman wait` child: when the container dies (OOM,
+manual removal, podman restart), the watcher flips the shared running flag
+immediately — the status bar goes idle at once — and the next exec transparently
+recreates the container. External (`container = "..."`) containers are not owned
+by devacp; their liveness is checked with a cheap `podman inspect` before each
+exec.  QEMU sandboxes share the workspace, optional `build_dir`/`cache_dirs`,
+and `mount_in_sandbox` references over `virtiofsd` (`--sandbox namespace
+--seccomp kill`, adding `--readonly` when read-only), provision a pure-Rust ISO
+9660 `NoCloud` seed (`src/sandbox/iso9660.rs`), and execute commands over
+ephemeral loopback SSH against a copy-on-write `qcow2` overlay.
 
 Approved `sandbox_exec` calls run as detached background jobs
 (`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
@@ -99,21 +119,4 @@ the TUI show live sandbox state while a build runs.
 
 ## Module map
 
-| Path | Responsibility |
-|---|---|
-| `src/lib.rs` | Shared library crate exporting `io_util`, `sanitize`, and `validate` |
-| `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
-| `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (`provider-ollama` feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
-| `src/config.rs` | `devacprc` loading, `agent`/`sandbox`/`project` validation, `ref`, `mcp` |
-| `src/rc/` | Mutt-style lexer, parser (with glob `source` and named blocks), typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
-| `src/keybindings.rs` | Context-aware `KeyMap` (`chat`, `transcript`, `index`, `memories`, `global`) and `ChordMatcher` |
-| `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
-| `src/refs.rs` | Read-only reference repository registry (`ref add`, `--ref`) |
-| `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, session lifecycle, container watcher, background job registry |
-| `src/acp/` | ACP client, agent launcher (host/podman/ssh/ollama), protocol types |
-| `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |
-| `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |
-| `src/checkpoint.rs` | Git `write-tree` working-tree checkpoints and conflict-aware rollback |
-| `src/tui/` | Ratatui cockpit: chat view, sessions index, Markdown renderer, runner (agent event loop), modals |
-| `src/status_bar.rs` | tmux-style status bar template engine (`chat_format` / `index_format`) |
-| `src/sanitize.rs`, `src/io_util.rs`, `src/validate.rs` | Terminal sanitization, bounded I/O helpers, input validation shared across modules |
+The per-module responsibility table lives in [Module Map](module-map.md).
