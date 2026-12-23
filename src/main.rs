@@ -604,6 +604,13 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         args.common.agent.is_some() || args.common.agent_cmd.is_some(),
     )?;
 
+    let active_agent_label = initial_agent.as_ref().map(|(label, _)| label.as_str());
+    let initial_defaults = tui::runner::InitialSessionDefaults::from_startup(
+        args.mode,
+        session_defaults,
+        active_agent_label,
+    );
+
     let sess_opts = TuiSessionOptions {
         config: cfg.sessions,
         memory: cfg.memory,
@@ -611,8 +618,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         sandbox: resolved_sandbox,
         project_defaults,
         start,
-        initial_mode: args.mode.or(session_defaults.mode),
-        initial_model: session_defaults.model,
+        initial_defaults,
         cwd_repo,
         config_path: args.common.config.or(cfg.loaded_config_path),
     };

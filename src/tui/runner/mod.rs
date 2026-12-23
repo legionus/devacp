@@ -169,6 +169,62 @@ pub fn resolve_tui_start_mode(
     Ok(TuiStartMode::Index { initial_repo: None })
 }
 
+/// Initial mode/model defaults for new ACP sessions.
+///
+/// Persisted session defaults (`saved_mode`, `saved_model`) are scoped to
+/// `defaults_agent` so switching agents (via CLI `--agent`, agent picker, or
+/// cross-agent resume) never sends another agent's model or mode IDs.
+/// An explicit CLI `--mode` (`cli_mode`) applies regardless of the active agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InitialSessionDefaults {
+    pub cli_mode: Option<String>,
+    pub defaults_agent: Option<String>,
+    pub saved_mode: Option<String>,
+    pub saved_model: Option<String>,
+}
+
+impl InitialSessionDefaults {
+    pub fn from_startup(
+        cli_mode: Option<String>,
+        session_defaults: crate::sessions::SessionStartupDefaults,
+        active_agent: Option<&str>,
+    ) -> Self {
+        let same_agent = session_defaults
+            .agent
+            .as_deref()
+            .is_some_and(|saved| active_agent == Some(saved));
+        if same_agent {
+            Self {
+                cli_mode,
+                defaults_agent: session_defaults.agent,
+                saved_mode: session_defaults.mode,
+                saved_model: session_defaults.model,
+            }
+        } else {
+            Self {
+                cli_mode,
+                defaults_agent: None,
+                saved_mode: None,
+                saved_model: None,
+            }
+        }
+    }
+
+    pub fn mode_for_agent(&self, agent_label: &str) -> Option<&str> {
+        self.cli_mode.as_deref().or_else(|| {
+            (self.defaults_agent.as_deref() == Some(agent_label))
+                .then_some(self.saved_mode.as_deref())
+                .flatten()
+        })
+    }
+
+    pub fn model_for_agent(&self, agent_label: &str) -> Option<&str> {
+        (self.defaults_agent.as_deref() == Some(agent_label))
+            .then_some(self.saved_model.as_deref())
+            .flatten()
+    }
+}
+
 pub struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
@@ -176,8 +232,7 @@ pub struct TuiSessionOptions {
     pub sandbox: Option<(String, Arc<SandboxConfig>)>,
     pub project_defaults: ProjectRuntimeDefaults,
     pub start: TuiStartMode,
-    pub initial_mode: Option<String>,
-    pub initial_model: Option<String>,
+    pub initial_defaults: InitialSessionDefaults,
     pub cwd_repo: Option<RepoContext>,
     pub config_path: Option<PathBuf>,
 }
@@ -203,8 +258,7 @@ pub(crate) struct RunnerEnv<'a> {
     pub(crate) store: &'a SessionStore,
     pub(crate) sess_cfg: &'a SessionsConfig,
     pub(crate) mem_cfg: &'a MemoryConfig,
-    pub(crate) initial_mode: Option<&'a str>,
-    pub(crate) initial_model: Option<&'a str>,
+    pub(crate) initial_defaults: &'a InitialSessionDefaults,
     pub(crate) interactive_shell: Option<&'a str>,
     pub(crate) sandboxes: &'a BTreeMap<String, SandboxConfig>,
 }
@@ -440,8 +494,7 @@ pub async fn run_tui(
         store: &store,
         sess_cfg: &sess_opts.config,
         mem_cfg: &sess_opts.memory,
-        initial_mode: sess_opts.initial_mode.as_deref(),
-        initial_model: sess_opts.initial_model.as_deref(),
+        initial_defaults: &sess_opts.initial_defaults,
         interactive_shell: ui_cfg.interactive_shell.as_deref(),
         sandboxes: &ui_cfg.sandboxes,
     };

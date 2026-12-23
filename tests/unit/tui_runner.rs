@@ -9,7 +9,9 @@ use super::runtime::{
     ProjectRuntimeDefaults, RuntimeBootMsg, RuntimeManager, RuntimeManagerConfig,
     SavedAgentResolution, resolve_saved_session_agent,
 };
-use super::{ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode};
+use super::{
+    InitialSessionDefaults, ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode,
+};
 use crate::repo::RepoContext;
 use crate::config::{
     AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat,
@@ -25,6 +27,13 @@ use crate::refs::RefRepoRegistry;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+const EMPTY_INITIAL_DEFAULTS: InitialSessionDefaults = InitialSessionDefaults {
+    cli_mode: None,
+    defaults_agent: None,
+    saved_mode: None,
+    saved_model: None,
+};
 
 fn test_presets() -> HashMap<String, AgentPreset> {
     let mut map = HashMap::new();
@@ -291,8 +300,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -947,8 +955,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1205,8 +1212,7 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1319,8 +1325,7 @@ async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitiz
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1779,8 +1784,7 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1901,8 +1905,7 @@ async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -1988,8 +1991,7 @@ async fn permission_modal_hotkeys_y_and_n_select_allow_once_and_reject_only() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -2212,8 +2214,7 @@ async fn esc_stays_in_chat_when_idle_and_returns_from_index() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -2271,8 +2272,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };
@@ -2484,8 +2484,7 @@ async fn f2_and_f3_toggle_sessions_and_memories_globally() {
         store: &store,
         sess_cfg: &sess_cfg,
         mem_cfg: &mem_cfg,
-        initial_mode: None,
-        initial_model: None,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
         interactive_shell: None,
         sandboxes: &sandboxes,
     };

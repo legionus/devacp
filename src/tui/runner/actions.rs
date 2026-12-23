@@ -185,8 +185,7 @@ pub(crate) async fn run_pending_chat_action(
     logger: &mut Option<SessionLogger>,
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
-    let (store, sess_cfg, initial_mode, initial_model) =
-        (env.store, env.sess_cfg, env.initial_mode, env.initial_model);
+    let (store, sess_cfg, initial_defaults) = (env.store, env.sess_cfg, env.initial_defaults);
     crate::tui::runner::events::flush_unlogged_items(app, logger);
 
     // Close any previous ACP session on the same runtime before creating/attaching another.
@@ -250,8 +249,18 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_label.clone(),
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
-            apply_initial_mode(&rt.client, app, initial_mode).await;
-            apply_initial_model(&rt.client, app, initial_model).await;
+            apply_initial_mode(
+                &rt.client,
+                app,
+                initial_defaults.mode_for_agent(&app.agent_label),
+            )
+            .await;
+            apply_initial_model(
+                &rt.client,
+                app,
+                initial_defaults.model_for_agent(&app.agent_label),
+            )
+            .await;
 
             app.items.clear();
             app.transcript_cache.invalidate_all();
@@ -301,9 +310,9 @@ pub(crate) async fn run_pending_chat_action(
             let _ = app.index.refresh(store);
         }
         PendingChatAction::AttachExisting { loaded } => {
-            let can_native_attach = !sess_cfg.delete_agent_session_on_exit
-                && !loaded.agent_session_deleted
-                && loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
+            let same_agent = loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
+            let can_native_attach =
+                !sess_cfg.delete_agent_session_on_exit && !loaded.agent_session_deleted && same_agent;
 
             let mut load_meta_updates: Vec<SessionUpdate> = Vec::new();
             let mut native_how: Option<&'static str> = None;
@@ -439,8 +448,13 @@ pub(crate) async fn run_pending_chat_action(
             for upd in load_meta_updates {
                 app.apply_session_update(upd);
             }
-            apply_initial_mode(&rt.client, app, loaded.last_mode.as_deref()).await;
-            apply_initial_model(&rt.client, app, loaded.last_model.as_deref()).await;
+            let (restore_mode, restore_model) = if same_agent {
+                (loaded.last_mode.as_deref(), loaded.last_model.as_deref())
+            } else {
+                (initial_defaults.cli_mode.as_deref(), None)
+            };
+            apply_initial_mode(&rt.client, app, restore_mode).await;
+            apply_initial_model(&rt.client, app, restore_model).await;
 
             let resumed_natively = native_how.is_some();
             let how = if let Some(how_label) = native_how {
@@ -536,8 +550,18 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_label.clone(),
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
-            apply_initial_mode(&rt.client, app, initial_mode).await;
-            apply_initial_model(&rt.client, app, initial_model).await;
+            apply_initial_mode(
+                &rt.client,
+                app,
+                initial_defaults.mode_for_agent(&app.agent_label),
+            )
+            .await;
+            apply_initial_model(
+                &rt.client,
+                app,
+                initial_defaults.model_for_agent(&app.agent_label),
+            )
+            .await;
 
             let active_turns = app.active_replay_turns();
             app.pending_replay_context = match handoff_from_agent {
@@ -796,6 +820,8 @@ pub(crate) async fn fork_session_and_attach(
     } else {
         truncate_chars(&format!("Fork: {}", source.title), 200)
     };
+    let same_source_agent = source.last_agent.is_none()
+        || source.last_agent.as_deref() == Some(app.agent_label.as_str());
     let forked = store
         .fork_session_from_seq(&ForkSessionParams {
             source_session_id: source.id,
@@ -803,10 +829,20 @@ pub(crate) async fn fork_session_and_attach(
             up_to_seq,
             title,
             agent: source.last_agent.unwrap_or_else(|| app.agent_label.clone()),
-            model: source
-                .last_model
-                .unwrap_or_else(|| app.current_model.clone()),
-            mode: source.last_mode.unwrap_or_else(|| app.current_mode.clone()),
+            model: source.last_model.unwrap_or_else(|| {
+                if same_source_agent {
+                    app.current_model.clone()
+                } else {
+                    String::new()
+                }
+            }),
+            mode: source.last_mode.unwrap_or_else(|| {
+                if same_source_agent {
+                    app.current_mode.clone()
+                } else {
+                    String::new()
+                }
+            }),
             sandbox: source
                 .last_sandbox
                 .unwrap_or_else(|| app.sandbox_name.clone().unwrap_or_default()),
