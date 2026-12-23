@@ -54,7 +54,7 @@ fn setup_sample_git_repo() -> (tempfile::TempDir, RepoContext) {
 fn all_ten_tools_execute_against_git_repo() {
     let (_dir, repo) = setup_sample_git_repo();
     let reg = ToolRegistry::new(repo);
-    assert_eq!(reg.descriptors().len(), 10);
+    assert_eq!(reg.descriptors().len(), 11);
     assert_eq!(reg.call_count(), 0);
 
     let overview = reg.call_tool("repo_overview", json!({})).unwrap();
@@ -266,7 +266,7 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
             "test",
         )),
     );
-    assert_eq!(reg.descriptors().len(), 12);
+    assert_eq!(reg.descriptors().len(), 13);
 
     let searched = reg
         .call_tool(
@@ -312,7 +312,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_a.descriptors().len(), 16);
+    assert_eq!(reg_a.descriptors().len(), 17);
 
     let saved = reg_a
         .call_tool(
@@ -372,7 +372,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_ro.descriptors().len(), 14);
+    assert_eq!(reg_ro.descriptors().len(), 15);
     assert!(matches!(
         reg_ro.call_tool(
             "repo_memory_save",
@@ -1138,4 +1138,82 @@ fn repo_symbols_supports_glob_and_kind_filters() {
     assert!(only_macros.contains("ping"), "got:\n{only_macros}");
     assert!(!only_macros.contains("start"), "got:\n{only_macros}");
     assert!(!only_macros.contains("Svc"), "got:\n{only_macros}");
+}
+
+#[test]
+fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps() {
+    use crate::refs::RefRepoConfig;
+    use std::collections::BTreeMap;
+
+    let (_dir, repo) = setup_sample_git_repo();
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(ref_dir.path().join("ref.rs"), "pub fn from_ref() -> u8 { 7 }\n").unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "ext".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: None,
+            mount_in_sandbox: false,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+    let reg = ToolRegistry::with_tool_context(
+        Arc::new(repo),
+        McpToolContext {
+            refs,
+            ..Default::default()
+        },
+    );
+
+    let out = reg
+        .call_tool(
+            "repo_read_batch",
+            json!({
+                "items": [
+                    { "path": "src/helper.rs", "symbol": "compute_answer", "context_lines": 0 },
+                    { "path": "src/main.rs", "start_line": 1, "end_line": 2 },
+                    { "path": "src/main.rs", "start_line": 3, "end_line": 5 },
+                    { "repo": "ext", "path": "ref.rs", "start_line": 1, "end_line": 1 },
+                    { "path": "src/missing.rs" }
+                ],
+                "max_total_lines": 100
+            }),
+        )
+        .unwrap();
+    assert!(out.contains("43"), "got:\n{out}");
+    assert!(out.contains("mod helper;"), "got:\n{out}");
+    assert!(out.contains("fn main()"), "got:\n{out}");
+    assert!(out.contains("ext:ref.rs"), "got:\n{out}");
+    assert!(out.contains("from_ref"), "got:\n{out}");
+    assert!(out.contains("[ERROR: File does not exist]"), "got:\n{out}");
+
+    // Line cap stops further items cleanly.
+    let capped = reg
+        .call_tool(
+            "repo_read_batch",
+            json!({
+                "items": [
+                    { "path": "src/main.rs", "start_line": 1, "end_line": 5 },
+                    { "path": "src/helper.rs", "start_line": 1, "end_line": 3 }
+                ],
+                "max_total_lines": 3
+            }),
+        )
+        .unwrap();
+    assert!(capped.contains("batch truncated after 1 of 2 items"), "got:\n{capped}");
+
+    // Security checks still fail the entire call.
+    assert!(
+        reg.call_tool("repo_read_batch", json!({ "items": [{ "path": ".git/config" }] }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_read_batch", json!({ "items": [{ "path": "../../etc/passwd" }] }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_read_batch", json!({ "items": [] }))
+            .is_err()
+    );
 }

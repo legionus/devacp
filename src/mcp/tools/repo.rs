@@ -165,6 +165,40 @@ fn default_max_read_lines() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoReadBatchItem {
+    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// File path relative to repository root.
+    pub path: String,
+    /// 1-based start line (optional; ignored if symbol is specified).
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// 1-based inclusive end line (optional).
+    #[serde(default)]
+    pub end_line: Option<usize>,
+    /// Symbol name (or Parent::child) to locate and read with context.
+    #[serde(default)]
+    pub symbol: Option<String>,
+    /// Extra context lines before/after symbol or range (default: 5).
+    #[serde(default = "default_read_context")]
+    pub context_lines: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoReadBatchArgs {
+    /// List of targeted file ranges or symbols to read in a single call (1..=20 items).
+    pub items: Vec<RepoReadBatchItem>,
+    /// Maximum total lines returned across all items combined (default: 400, max: 800).
+    #[serde(default = "default_batch_total_lines")]
+    pub max_total_lines: usize,
+}
+
+fn default_batch_total_lines() -> usize {
+    400
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 
 pub struct RepoRelatedFilesArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
@@ -702,112 +736,147 @@ impl ToolRegistry {
     ) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
+        let rel = repo.relative_display(&target);
         if !target.is_file() {
-            return Err(ToolError::Execution(format!(
-                "File does not exist: {}",
-                repo.relative_display(&target)
+            return Err(ToolError::Execution(format!("File does not exist: {rel}")));
+        }
+        let max_lines = args.max_lines.clamp(1, 500);
+        let section = read_context_section(
+            repo,
+            &target,
+            &rel,
+            &ReadSectionParams {
+                start_line: args.start_line,
+                end_line: args.end_line,
+                symbol: args.symbol.as_deref(),
+                context_lines: args.context_lines.min(50),
+                max_lines,
+                max_bytes: MAX_TOOL_OUTPUT_BYTES,
+                explicit_continuation_hint: true,
+            },
+        )?;
+        let badge_text = if section.empty_file {
+            "empty".to_string()
+        } else if args.start_line == Some(section.start_line)
+            && args.end_line == Some(section.end_line)
+        {
+            format!(
+                "{} lines / {}",
+                section.end_line.saturating_sub(section.start_line) + 1,
+                section.total_lines
+            )
+        } else {
+            format!(
+                "L{}-{} / {}",
+                section.start_line, section.last_emitted, section.total_lines
+            )
+        };
+        Ok(ToolExecOutput::simple(
+            section.text,
+            ToolDisplay {
+                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
+                ..ToolDisplay::minimal("repo_read_context")
+            },
+        ))
+    }
+
+    pub(super) fn repo_read_batch(
+        &self,
+        args: RepoReadBatchArgs,
+    ) -> Result<ToolExecOutput, ToolError> {
+        const MAX_BATCH_ITEMS: usize = 20;
+        if args.items.is_empty() {
+            return Err(ToolError::InvalidArgs("items cannot be empty".into()));
+        }
+        if args.items.len() > MAX_BATCH_ITEMS {
+            return Err(ToolError::InvalidArgs(format!(
+                "items ({}) exceeds maximum batch size of {MAX_BATCH_ITEMS}",
+                args.items.len()
             )));
         }
-        let content = read_bounded_file(repo, &target)?;
-        let lines: Vec<&str> = content.lines().collect();
-        let total_lines = lines.len();
-        let rel = repo.relative_display(&target);
 
-        if total_lines == 0 {
-            return Ok(ToolExecOutput::simple(
-                format!("{rel} (empty file, 0 lines)"),
-                ToolDisplay {
-                    badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
-                    ..ToolDisplay::minimal("repo_read_context")
-                },
-            ));
-        }
+        let max_total_lines = args.max_total_lines.clamp(1, 800);
+        let mut remaining_lines = max_total_lines;
+        let mut remaining_bytes = MAX_TOOL_OUTPUT_BYTES;
+        let mut blocks: Vec<String> = Vec::new();
+        let mut lines_emitted = 0usize;
+        let mut truncated = false;
 
-        let max_lines = args.max_lines.clamp(1, 500);
-        let ctx = args.context_lines.min(50);
-
-        let (start_1, end_1, note) = if let Some(sym_name) = args
-            .symbol
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let matches = find_symbols_in_file(&target, &content, sym_name);
-            let Some((_, sym)) = matches.first() else {
-                return Err(ToolError::Execution(format!(
-                    "Symbol '{sym_name}' not found in {rel}"
-                )));
+        for item in &args.items {
+            // Security checks (invalid ref repo, path traversal, .git/) always abort the call.
+            let repo = self.resolve_read_repo(item.repo.as_deref())?;
+            let target = resolve_public_repo_path(repo, &item.path)?;
+            let rel = repo.relative_display(&target);
+            let label = match item.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(r) => format!("{r}:{rel}"),
+                None => rel.clone(),
             };
-            let s = sym.start_line.saturating_sub(ctx).max(1);
-            let e = (sym.end_line + ctx).min(total_lines);
-            let clamped_e = e.min(s + max_lines - 1);
-            let mut note = format!(
-                "symbol {} ({}, lines {}-{})",
-                sym.name, sym.kind, sym.start_line, sym.end_line
-            );
-            if matches.len() > 1 {
-                let extras: Vec<String> = matches[1..]
-                    .iter()
-                    .take(5)
-                    .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
-                    .collect();
-                let more = matches.len().saturating_sub(6);
-                let suffix = if more > 0 {
-                    format!(", +{more} more")
-                } else {
-                    String::new()
-                };
-                write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
-            }
-            (s, clamped_e, note)
-        } else {
-            let s = args.start_line.unwrap_or(1).max(1).min(total_lines);
-            let raw_end = args.end_line.unwrap_or(s + max_lines - 1).max(s);
-            let e = raw_end.min(total_lines).min(s + max_lines - 1);
-            (s, e, format!("lines {s}-{e}"))
-        };
 
-        let mut out = String::new();
-        writeln!(out, "{rel} [{note} | total {total_lines} lines]:").unwrap();
-        let mut last_emitted = start_1.saturating_sub(1);
-        let mut byte_capped = false;
-        for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
-            let line_no = idx + 1;
-            let trimmed = truncate_long_line(text, MAX_OUTPUT_LINE_CHARS);
-            let formatted = format!("{line_no:>5} | {trimmed}\n");
-            if last_emitted >= start_1 && out.len() + formatted.len() > MAX_TOOL_OUTPUT_BYTES {
-                byte_capped = true;
+            if remaining_lines == 0 || remaining_bytes == 0 {
+                truncated = true;
                 break;
             }
-            out.push_str(&formatted);
-            last_emitted = line_no;
+            if !target.is_file() {
+                let err_block = format!("=== {label} [ERROR: File does not exist] ===");
+                remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
+                blocks.push(err_block);
+                continue;
+            }
+
+            let res = read_context_section(
+                repo,
+                &target,
+                &label,
+                &ReadSectionParams {
+                    start_line: item.start_line,
+                    end_line: item.end_line,
+                    symbol: item.symbol.as_deref(),
+                    context_lines: item.context_lines.min(50),
+                    max_lines: remaining_lines,
+                    max_bytes: remaining_bytes,
+                    explicit_continuation_hint: false,
+                },
+            );
+            match res {
+                Ok(section) => {
+                    let count = section.lines_emitted();
+                    lines_emitted += count;
+                    remaining_lines = remaining_lines.saturating_sub(count);
+                    if section.byte_capped {
+                        remaining_bytes = 0;
+                        truncated = true;
+                    } else {
+                        remaining_bytes = remaining_bytes.saturating_sub(section.text.len() + 2);
+                    }
+                    blocks.push(format!("=== {} ===", section.text.trim_end()));
+                }
+                Err(ToolError::Execution(msg)) => {
+                    let err_block = format!("=== {label} [ERROR: {msg}] ===");
+                    remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
+                    blocks.push(err_block);
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if byte_capped {
+
+        let sections = blocks.len();
+        let mut out = blocks.join("\n\n");
+        out.push('\n');
+        if truncated && sections < args.items.len() {
             writeln!(
                 out,
-                "... (output byte limit reached at line {last_emitted}; continue with start_line={})",
-                last_emitted + 1
-            )
-            .unwrap();
-        } else if end_1 < total_lines && args.symbol.is_none() && args.end_line.is_none() {
-            writeln!(
-                out,
-                "... ({} more lines; specify start_line/end_line to continue)",
-                total_lines - end_1
+                "\n... batch truncated after {sections} of {} items (budget: {max_total_lines} lines / {MAX_TOOL_OUTPUT_BYTES} B)",
+                args.items.len()
             )
             .unwrap();
         }
-        let explicit_range = args.start_line == Some(start_1) && args.end_line == Some(end_1);
-        let badge_text = if explicit_range {
-            format!("{} lines / {total_lines}", end_1.saturating_sub(start_1) + 1)
-        } else {
-            format!("L{start_1}-{last_emitted} / {total_lines}")
-        };
+        let sec_word = if sections == 1 { "section" } else { "sections" };
+        let badge_text = format!("{sections} {sec_word} · {lines_emitted} lines");
         Ok(ToolExecOutput::simple(
             out,
             ToolDisplay {
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("repo_read_context")
+                ..ToolDisplay::minimal("repo_read_batch")
             },
         ))
     }
@@ -1199,6 +1268,144 @@ fn format_symbol_list(
             format_symbol_list(&sym.children, filter, depth + 1, max_depth, out);
         }
     }
+}
+
+struct ReadSectionParams<'a> {
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    symbol: Option<&'a str>,
+    context_lines: usize,
+    max_lines: usize,
+    max_bytes: usize,
+    explicit_continuation_hint: bool,
+}
+
+struct ReadSectionResult {
+    text: String,
+    start_line: usize,
+    end_line: usize,
+    last_emitted: usize,
+    total_lines: usize,
+    empty_file: bool,
+    byte_capped: bool,
+}
+
+impl ReadSectionResult {
+    fn lines_emitted(&self) -> usize {
+        if self.empty_file || self.last_emitted < self.start_line {
+            0
+        } else {
+            self.last_emitted - self.start_line + 1
+        }
+    }
+}
+
+fn read_context_section(
+    repo: &RepoContext,
+    target: &Path,
+    display_label: &str,
+    params: &ReadSectionParams<'_>,
+) -> Result<ReadSectionResult, ToolError> {
+    let content = read_bounded_file(repo, target)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let total_lines = lines.len();
+    if total_lines == 0 {
+        return Ok(ReadSectionResult {
+            text: format!("{display_label} (empty file, 0 lines)"),
+            start_line: 0,
+            end_line: 0,
+            last_emitted: 0,
+            total_lines: 0,
+            empty_file: true,
+            byte_capped: false,
+        });
+    }
+
+    let max_lines = params.max_lines.max(1);
+    let ctx = params.context_lines;
+    let (start_1, end_1, note) = if let Some(sym_name) = params
+        .symbol
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let matches = find_symbols_in_file(target, &content, sym_name);
+        let Some((_, sym)) = matches.first() else {
+            return Err(ToolError::Execution(format!(
+                "Symbol '{sym_name}' not found in {display_label}"
+            )));
+        };
+        let s = sym.start_line.saturating_sub(ctx).max(1);
+        let e = (sym.end_line + ctx).min(total_lines);
+        let clamped_e = e.min(s + max_lines - 1);
+        let mut note = format!(
+            "symbol {} ({}, lines {}-{})",
+            sym.name, sym.kind, sym.start_line, sym.end_line
+        );
+        if matches.len() > 1 {
+            let extras: Vec<String> = matches[1..]
+                .iter()
+                .take(5)
+                .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
+                .collect();
+            let more = matches.len().saturating_sub(6);
+            let suffix = if more > 0 {
+                format!(", +{more} more")
+            } else {
+                String::new()
+            };
+            write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
+        }
+        (s, clamped_e, note)
+    } else {
+        let s = params.start_line.unwrap_or(1).max(1).min(total_lines);
+        let raw_end = params.end_line.unwrap_or(s + max_lines - 1).max(s);
+        let e = raw_end.min(total_lines).min(s + max_lines - 1);
+        (s, e, format!("lines {s}-{e}"))
+    };
+
+    let mut out = String::new();
+    writeln!(out, "{display_label} [{note} | total {total_lines} lines]:").unwrap();
+    let mut last_emitted = start_1.saturating_sub(1);
+    let mut byte_capped = false;
+    for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
+        let line_no = idx + 1;
+        let trimmed = truncate_long_line(text, MAX_OUTPUT_LINE_CHARS);
+        let formatted = format!("{line_no:>5} | {trimmed}\n");
+        if last_emitted >= start_1 && out.len() + formatted.len() > params.max_bytes {
+            byte_capped = true;
+            break;
+        }
+        out.push_str(&formatted);
+        last_emitted = line_no;
+    }
+    if byte_capped {
+        writeln!(
+            out,
+            "... (output byte limit reached at line {last_emitted}; continue with start_line={})",
+            last_emitted + 1
+        )
+        .unwrap();
+    } else if params.explicit_continuation_hint
+        && end_1 < total_lines
+        && params.symbol.is_none()
+        && params.end_line.is_none()
+    {
+        writeln!(
+            out,
+            "... ({} more lines; specify start_line/end_line to continue)",
+            total_lines - end_1
+        )
+        .unwrap();
+    }
+    Ok(ReadSectionResult {
+        text: out,
+        start_line: start_1,
+        end_line: end_1,
+        last_emitted,
+        total_lines,
+        empty_file: false,
+        byte_capped,
+    })
 }
 
 fn read_bounded_file(repo: &RepoContext, path: &Path) -> Result<String, ToolError> {

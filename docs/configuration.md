@@ -438,6 +438,7 @@ Read-only tools (available in both `readonly` and `edit` modes; accept optional
 | `repo_search` | Ripgrep search (`grep-searcher`) with regex, case, glob, context, and `files_only` |
 | `repo_symbols` | `tree-sitter` AST symbol outline + regex fallback |
 | `repo_read_context` | Targeted line-range or symbol-name file reader with 1-based line numbers |
+| `repo_read_batch` | Read multiple targeted line ranges or symbols across files in one call |
 | `repo_git_status` | Branch tracking summary, staged/unstaged/untracked lists, and diff stat |
 | `repo_git_diff` | Unified diff (`--no-ext-diff --no-textconv`) with validated base revision and path filter |
 | `repo_git_show` | Specific commit metadata, `--stat`, and unified diff (`--no-ext-diff --no-textconv`) |

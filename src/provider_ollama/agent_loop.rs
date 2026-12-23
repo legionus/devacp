@@ -128,6 +128,7 @@ pub fn infer_tool_kind(tool_name: &str) -> &'static str {
         "repo_overview"
         | "repo_tree"
         | "repo_read_context"
+        | "repo_read_batch"
         | "repo_symbols"
         | "repo_refs_list"
         | "repo_related_files"

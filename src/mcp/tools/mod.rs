@@ -12,8 +12,8 @@ pub use git::{
     RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitShowArgs, RepoGitStatusArgs,
 };
 pub use repo::{
-    RepoOverviewArgs, RepoReadContextArgs, RepoRefsListArgs, RepoRelatedFilesArgs,
-    RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
+    RepoOverviewArgs, RepoReadBatchArgs, RepoReadContextArgs, RepoRefsListArgs,
+    RepoRelatedFilesArgs, RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
 };
 pub use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs,
@@ -205,6 +205,7 @@ pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_search",
     "repo_symbols",
     "repo_read_context",
+    "repo_read_batch",
     "repo_git_status",
     "repo_git_diff",
     "repo_git_show",
@@ -243,6 +244,7 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
     "repo_search",
     "repo_symbols",
     "repo_read_context",
+    "repo_read_batch",
     "repo_git_status",
     "repo_git_diff",
     "repo_git_show",
@@ -548,7 +550,7 @@ impl ToolRegistry {
         let mut steps = vec![
             "orient with repo_overview or repo_tree before any code change".to_string(),
             "locate code with repo_search and repo_symbols".to_string(),
-            "read only targeted sections via repo_read_context".to_string(),
+            "read only targeted sections via repo_read_context or repo_read_batch".to_string(),
             "inspect git state and history with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files".to_string(),
         ];
         if !self.refs.is_empty() {
@@ -620,6 +622,12 @@ impl ToolRegistry {
                 name: "repo_read_context",
                 description: "Read a targeted line range or symbol definition from a file with line numbers, avoiding loading whole large files into context.",
                 input_schema: schema_json::<RepoReadContextArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            },
+            ToolDescriptor {
+                name: "repo_read_batch",
+                description: "Read multiple targeted line ranges or symbol definitions across one or more files in a single call with a shared line and byte budget.",
+                input_schema: schema_json::<RepoReadBatchArgs>(),
                 annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
@@ -824,6 +832,7 @@ impl ToolRegistry {
                     | "repo_search"
                     | "repo_symbols"
                     | "repo_read_context"
+                    | "repo_read_batch"
                     | "repo_git_status"
                     | "repo_git_diff"
                     | "repo_git_show"
@@ -854,6 +863,7 @@ impl ToolRegistry {
             "repo_read_context" => {
                 parse_args(normalized_args).and_then(|p| self.repo_read_context(p))
             }
+            "repo_read_batch" => parse_args(normalized_args).and_then(|p| self.repo_read_batch(p)),
             "repo_git_status" => parse_args(normalized_args).and_then(|p| self.repo_git_status(p)),
             "repo_git_diff" => parse_args(normalized_args).and_then(|p| self.repo_git_diff(p)),
             "repo_git_show" => parse_args(normalized_args).and_then(|p| self.repo_git_show(p)),

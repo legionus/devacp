@@ -263,6 +263,12 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             }
             out
         }
+        "repo_read_batch" => {
+            let items = map.get("items").and_then(Value::as_array)?;
+            let count = items.len();
+            let word = if count == 1 { "item" } else { "items" };
+            format!("{count} {word}")
+        }
         "repo_search" => {
             let query = str_field(map, "query")?;
             let is_regex = map.get("is_regex").and_then(Value::as_bool) == Some(true);

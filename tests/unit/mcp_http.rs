@@ -168,7 +168,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     .await;
     assert_eq!(status, 200);
     let list_json: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
-    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 11);
     assert_eq!(srv.call_count(), 0);
 
     // 8. tools/call -> 200 OK
