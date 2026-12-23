@@ -312,7 +312,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_a.descriptors().len(), 17);
+    assert_eq!(reg_a.descriptors().len(), 18);
 
     let saved = reg_a
         .call_tool(
@@ -332,6 +332,22 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
         .unwrap();
     assert!(listed.contains("arch/build"));
     assert!(listed.contains("Build quirks"));
+
+    let fetched = reg_a
+        .call_tool("repo_memory_get", json!({ "key": "arch/build" }))
+        .unwrap();
+    assert!(fetched.contains("<untrusted_repo_memory"));
+    assert!(fetched.contains("Uses bundled SQLite FTS5 by default."));
+    assert!(fetched.contains("tags=[build,sqlite]"));
+    let get_miss = reg_a
+        .call_tool("repo_memory_get", json!({ "key": "arch/missing" }))
+        .unwrap();
+    assert!(get_miss.contains("not found"));
+    assert!(
+        reg_a
+            .call_tool("repo_memory_get", json!({ "key": "bad key with spaces" }))
+            .is_err()
+    );
 
     let found = reg_a
         .call_tool("repo_memory_search", json!({ "query": "FTS5" }))
@@ -372,7 +388,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_ro.descriptors().len(), 15);
+    assert_eq!(reg_ro.descriptors().len(), 16);
     assert!(matches!(
         reg_ro.call_tool(
             "repo_memory_save",

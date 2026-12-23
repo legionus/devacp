@@ -20,8 +20,8 @@ pub use sandbox::{
     SandboxJobIdArgs, SandboxJobStatusArgs,
 };
 pub use store::{
-    RepoMemoryDeleteArgs, RepoMemoryListArgs, RepoMemorySaveArgs, RepoMemorySearchArgs,
-    RepoSessionReadArgs, RepoSessionSearchArgs,
+    RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
+    RepoMemorySearchArgs, RepoSessionReadArgs, RepoSessionSearchArgs,
 };
 use crate::mcp::edit::{RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs};
 use crate::checkpoint::CheckpointManager;
@@ -215,6 +215,7 @@ pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_session_search",
     "repo_session_read",
     "repo_memory_list",
+    "repo_memory_get",
     "repo_memory_search",
 ];
 
@@ -254,6 +255,7 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
     "repo_session_search",
     "repo_session_read",
     "repo_memory_list",
+    "repo_memory_get",
     "repo_memory_search",
     "repo_write_file",
     "repo_edit",
@@ -561,11 +563,11 @@ impl ToolRegistry {
         if self.memory_ctx_enabled().is_some() {
             if self.memory_ctx_writable().is_some() {
                 steps.push(
-                    "before starting non-trivial work, consult persistent notes with repo_memory_search and repo_memory_list, and after completing significant findings, decisions, or fixes, record them with repo_memory_save so future sessions benefit".to_string(),
+                    "before starting non-trivial work, consult persistent notes with repo_memory_search, repo_memory_list, and repo_memory_get, and after completing significant findings, decisions, or fixes, record them with repo_memory_save so future sessions benefit".to_string(),
                 );
             } else {
                 steps.push(
-                    "before starting non-trivial work, consult persistent notes with repo_memory_search and repo_memory_list".to_string(),
+                    "before starting non-trivial work, consult persistent notes with repo_memory_search, repo_memory_list, and repo_memory_get".to_string(),
                 );
             }
         }
@@ -694,6 +696,12 @@ impl ToolRegistry {
                 annotations: ToolAnnotations::read_only(),
             });
             list.push(ToolDescriptor {
+                name: "repo_memory_get",
+                description: "Retrieve a single persistent repository-scoped memory note by exact key.",
+                input_schema: schema_json::<RepoMemoryGetArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            });
+            list.push(ToolDescriptor {
                 name: "repo_memory_search",
                 description: "Search persistent notes/memories for this repository using FTS5 full-text search and/or tags.",
                 input_schema: schema_json::<RepoMemorySearchArgs>(),
@@ -818,7 +826,7 @@ impl ToolRegistry {
         let known_session_tool = self.session_store_enabled().is_some()
             && matches!(name, "repo_session_search" | "repo_session_read");
         let known_memory_read = self.memory_ctx_enabled().is_some()
-            && matches!(name, "repo_memory_list" | "repo_memory_search");
+            && matches!(name, "repo_memory_list" | "repo_memory_get" | "repo_memory_search");
         let known_memory_write = self.memory_ctx_writable().is_some()
             && matches!(name, "repo_memory_save" | "repo_memory_delete");
         if !known_refs_list
@@ -879,6 +887,9 @@ impl ToolRegistry {
             }
             "repo_memory_list" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_list(p)))
+            }
+            "repo_memory_get" => {
+                wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_get(p)))
             }
             "repo_memory_search" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_search(p)))

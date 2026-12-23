@@ -447,6 +447,7 @@ Read-only tools (available in both `readonly` and `edit` modes; accept optional
 | `repo_session_search` | FTS5/tag search over past `devacp` sessions (primary repository only) |
 | `repo_session_read` | Read bounded `User`/`Assistant` turns from a past session (primary repository only) |
 | `repo_memory_list` | List saved memory keys, titles, sources, and tags (primary repository only) |
+| `repo_memory_get` | Fetch a single saved memory note by exact key (primary repository only) |
 | `repo_memory_search` | FTS5/tag search over repository memory notes (primary repository only) |
 | `repo_memory_save` | Create or update a memory note by key (primary repository; when `allow_agent_write = true`) |
 | `repo_memory_delete` | Delete a memory note by key (primary repository; when `allow_agent_write = true`) |

@@ -433,7 +433,9 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
         }
         "repo_memory_list" => format!("tag={}", str_field(map, "tag")?),
         "repo_session_read" => str_field(map, "session_id")?.to_string(),
-        "repo_memory_save" | "repo_memory_delete" => str_field(map, "key")?.to_string(),
+        "repo_memory_get" | "repo_memory_save" | "repo_memory_delete" => {
+            str_field(map, "key")?.to_string()
+        }
         "sandbox_job_cancel" => str_field(map, "job_id")?.to_string(),
         _ => format_generic_json_summary(map)?,
     };

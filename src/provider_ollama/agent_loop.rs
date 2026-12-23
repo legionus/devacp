@@ -133,6 +133,7 @@ pub fn infer_tool_kind(tool_name: &str) -> &'static str {
         | "repo_refs_list"
         | "repo_related_files"
         | "repo_memory_list"
+        | "repo_memory_get"
         | "repo_session_read" => "read",
         "repo_search" | "repo_memory_search" | "repo_session_search" => "search",
         "repo_write_file"
