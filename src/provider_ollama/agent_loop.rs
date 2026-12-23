@@ -141,6 +141,8 @@ pub fn infer_tool_kind(tool_name: &str) -> &'static str {
         "repo_write_file"
         | "repo_edit"
         | "repo_apply_patch"
+        | "repo_delete_file"
+        | "repo_move_file"
         | "repo_git_commit"
         | "repo_memory_save"
         | "repo_memory_delete" => "edit",

@@ -1268,3 +1268,125 @@ async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
         "pub fn a() -> i32 { 10 }\npub fn b() -> i32 {\n    20\n}\n"
     );
 }
+
+#[tokio::test]
+async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() {
+    let (_dir, repo) = init_git_dir();
+    let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo))));
+
+    // Read-only hides and rejects delete/move.
+    let ro = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext::default(),
+    ));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_delete_file"));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_move_file"));
+    assert!(matches!(
+        ro.call_tool_async("repo_delete_file", json!({ "path": "src/lib.rs" }))
+            .await,
+        Err(ToolError::UnknownTool(_))
+    ));
+
+    // Deny gate blocks delete and move.
+    let deny = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(DenyAllGate),
+            ..Default::default()
+        },
+    ));
+    assert!(
+        deny.call_tool_async("repo_delete_file", json!({ "path": "src/lib.rs" }))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("User denied")
+    );
+    assert!(repo.root.join("src/lib.rs").exists());
+
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            checkpoints: Some(Arc::clone(&checkpoints)),
+            ..Default::default()
+        },
+    ));
+
+    // Safety rejections: .git/, traversal, directories.
+    assert!(
+        reg.call_tool_async("repo_delete_file", json!({ "path": ".git/config" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async("repo_delete_file", json!({ "path": "src" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        reg.call_tool_async(
+            "repo_move_file",
+            json!({ "from": "src/lib.rs", "to": "../escape.rs" })
+        )
+        .await
+        .is_err()
+    );
+
+    // Move into a new nested directory.
+    let moved = reg
+        .call_tool_async(
+            "repo_move_file",
+            json!({ "from": "src/lib.rs", "to": "pkg/inner/mod.rs" }),
+        )
+        .await
+        .unwrap();
+    assert!(moved.contains("Moved: src/lib.rs -> pkg/inner/mod.rs"), "got: {moved}");
+    assert!(!repo.root.join("src/lib.rs").exists());
+    assert!(repo.root.join("pkg/inner/mod.rs").exists());
+
+    // Overwrite guard: false fails, true replaces.
+    std::fs::write(repo.root.join("pkg/existing.rs"), "old\n").unwrap();
+    assert!(
+        reg.call_tool_async(
+            "repo_move_file",
+            json!({ "from": "pkg/inner/mod.rs", "to": "pkg/existing.rs" })
+        )
+        .await
+        .is_err()
+    );
+    let overwrote = reg
+        .call_tool_async(
+            "repo_move_file",
+            json!({
+                "from": "pkg/inner/mod.rs",
+                "to": "pkg/existing.rs",
+                "overwrite": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(overwrote.contains("Moved:"), "got: {overwrote}");
+    assert!(!repo.root.join("pkg/inner/mod.rs").exists());
+    assert!(
+        std::fs::read_to_string(repo.root.join("pkg/existing.rs"))
+            .unwrap()
+            .contains("pub fn a()")
+    );
+
+    // Delete file.
+    let deleted = reg
+        .call_tool_async("repo_delete_file", json!({ "path": "pkg/existing.rs" }))
+        .await
+        .unwrap();
+    assert!(deleted.contains("Deleted: pkg/existing.rs"), "got: {deleted}");
+    assert!(!repo.root.join("pkg/existing.rs").exists());
+
+    // Checkpoint rollback restores original src/lib.rs and removes moved copy.
+    checkpoints.lock().await.rollback_latest(true).unwrap();
+    assert!(repo.root.join("src/lib.rs").exists());
+    assert!(!repo.root.join("pkg/inner/mod.rs").exists());
+    assert!(!repo.root.join("pkg/existing.rs").exists());
+}

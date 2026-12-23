@@ -24,7 +24,9 @@ pub use store::{
     RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
     RepoMemorySearchArgs, RepoSessionReadArgs, RepoSessionSearchArgs,
 };
-use crate::mcp::edit::{RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs};
+use crate::mcp::edit::{
+    RepoApplyPatchArgs, RepoDeleteFileArgs, RepoEditArgs, RepoMoveFileArgs, RepoWriteFileArgs,
+};
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
 use crate::loop_guard::{
@@ -227,6 +229,8 @@ pub const EDIT_MCP_TOOLS: &[&str] = &[
     "repo_write_file",
     "repo_edit",
     "repo_apply_patch",
+    "repo_delete_file",
+    "repo_move_file",
 ];
 
 /// State-mutating `devacp-repo` MCP tools that reset the read-only loop window.
@@ -234,6 +238,8 @@ pub const MUTATING_MCP_TOOLS: &[&str] = &[
     "repo_write_file",
     "repo_edit",
     "repo_apply_patch",
+    "repo_delete_file",
+    "repo_move_file",
     "repo_git_commit",
     "sandbox_exec",
     "sandbox_job_cancel",
@@ -265,6 +271,8 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
     "repo_write_file",
     "repo_edit",
     "repo_apply_patch",
+    "repo_delete_file",
+    "repo_move_file",
     "repo_git_commit",
     "sandbox_exec",
     "sandbox_job_status",
@@ -583,7 +591,7 @@ impl ToolRegistry {
         }
         if self.access_mode == McpAccessMode::Edit {
             steps.push(
-                "make changes with repo_edit, repo_write_file, or repo_apply_patch, commit with repo_git_commit, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
+                "make changes with repo_edit, repo_write_file, repo_apply_patch, repo_delete_file, or repo_move_file, commit with repo_git_commit, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
             );
         }
         let mut out = String::from(
@@ -757,6 +765,18 @@ impl ToolRegistry {
                 name: "repo_apply_patch",
                 description: "Apply a unified diff patch atomically to primary repository files (requires user approval and creates a git checkpoint).",
                 input_schema: schema_json::<RepoApplyPatchArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_delete_file",
+                description: "Delete a regular file strictly inside the primary repository (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoDeleteFileArgs>(),
+                annotations: ToolAnnotations::mutating_destructive(),
+            });
+            list.push(ToolDescriptor {
+                name: "repo_move_file",
+                description: "Move or rename a regular file strictly inside the primary repository (requires user approval and creates a git checkpoint).",
+                input_schema: schema_json::<RepoMoveFileArgs>(),
                 annotations: ToolAnnotations::mutating_destructive(),
             });
             list.push(ToolDescriptor {

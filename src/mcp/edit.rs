@@ -63,6 +63,23 @@ pub struct RepoApplyPatchArgs {
     pub patch: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoDeleteFileArgs {
+    /// Regular file path relative to the primary repository root to delete.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoMoveFileArgs {
+    /// Source file path relative to the primary repository root.
+    pub from: String,
+    /// Destination file path relative to the primary repository root.
+    pub to: String,
+    /// Allow overwriting an existing destination regular file (default: false).
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum PreparedFileOp {
     Write {
@@ -74,6 +91,12 @@ pub enum PreparedFileOp {
     Delete {
         abs_path: PathBuf,
         rel_path: String,
+    },
+    Move {
+        from_abs: PathBuf,
+        from_rel: String,
+        to_abs: PathBuf,
+        to_rel: String,
     },
 }
 
@@ -509,6 +532,126 @@ pub(crate) fn prepare_apply_patch(
     })
 }
 
+pub(crate) fn prepare_delete_file(
+    repo: &RepoContext,
+    args: RepoDeleteFileArgs,
+) -> Result<PreparedWrite, ToolError> {
+    let abs_path = resolve_public_repo_path(repo, &args.path)?;
+    let rel_path = repo.relative_display(&abs_path);
+    if !abs_path.is_file() {
+        return Err(ToolError::Execution(format!(
+            "Target '{rel_path}' does not exist or is not a regular file"
+        )));
+    }
+    let meta = std::fs::metadata(&abs_path)
+        .map_err(|e| ToolError::Execution(format!("Failed to stat '{rel_path}': {e}")))?;
+    let line_count = (meta.len() as usize <= MAX_WRITE_FILE_BYTES)
+        .then(|| std::fs::read_to_string(&abs_path).ok())
+        .flatten()
+        .map(|s| s.lines().count());
+    let stats = line_count.map(|n| format!("(-{n})"));
+    let detail = match line_count {
+        Some(n) => format!("Delete {rel_path} ({} bytes, {n} lines)", meta.len()),
+        None => format!("Delete {rel_path} ({} bytes)", meta.len()),
+    };
+    let display = ToolDisplay {
+        tool: "repo_delete_file".to_string(),
+        summary: Some(rel_path.clone()),
+        stats,
+        badge: None,
+        body: ToolDisplayBody::None,
+    };
+    Ok(PreparedWrite {
+        ops: vec![PreparedFileOp::Delete {
+            abs_path,
+            rel_path: rel_path.clone(),
+        }],
+        approval_title: format!("Delete {rel_path}"),
+        diff_preview: detail,
+        display,
+    })
+}
+
+pub(crate) fn prepare_move_file(
+    repo: &RepoContext,
+    args: RepoMoveFileArgs,
+) -> Result<PreparedWrite, ToolError> {
+    let from_abs = resolve_public_repo_path(repo, &args.from)?;
+    let to_abs = resolve_public_repo_path(repo, &args.to)?;
+    let from_rel = repo.relative_display(&from_abs);
+    let to_rel = repo.relative_display(&to_abs);
+    if !from_abs.is_file() {
+        return Err(ToolError::Execution(format!(
+            "Source '{from_rel}' does not exist or is not a regular file"
+        )));
+    }
+    if from_abs == to_abs {
+        return Err(ToolError::InvalidArgs(format!(
+            "Source and destination are the same path ('{from_rel}')"
+        )));
+    }
+    if to_abs.is_dir() {
+        return Err(ToolError::Execution(format!(
+            "Destination '{to_rel}' is a directory"
+        )));
+    }
+    let overwriting = to_abs.exists();
+    if overwriting && !args.overwrite {
+        return Err(ToolError::Execution(format!(
+            "Destination '{to_rel}' already exists (set overwrite=true to replace)"
+        )));
+    }
+    let summary = format!("{from_rel} -> {to_rel}");
+    let preview = if overwriting {
+        format!("Move {summary} (overwrite existing destination)")
+    } else {
+        format!("Move {summary}")
+    };
+    let display = ToolDisplay {
+        tool: "repo_move_file".to_string(),
+        summary: Some(summary.clone()),
+        stats: None,
+        badge: None,
+        body: ToolDisplayBody::None,
+    };
+    Ok(PreparedWrite {
+        ops: vec![PreparedFileOp::Move {
+            from_abs,
+            from_rel,
+            to_abs,
+            to_rel,
+        }],
+        approval_title: format!("Move {summary}"),
+        diff_preview: preview,
+        display,
+    })
+}
+
+fn ensure_parent_inside_root(
+    root: &std::path::Path,
+    abs_path: &std::path::Path,
+    rel_path: &str,
+) -> Result<(), ToolError> {
+    if let Some(parent) = abs_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            ToolError::Execution(format!(
+                "Failed to create parent directory for '{rel_path}': {e}"
+            ))
+        })?;
+        let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
+            ToolError::Execution(format!(
+                "Failed to verify parent directory for '{rel_path}': {e}"
+            ))
+        })?;
+        if !canon_parent.starts_with(root) {
+            return Err(ToolError::Execution(format!(
+                "Parent directory for '{rel_path}' escapes repository root"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn apply_prepared_write(
     repo: &RepoContext,
     prepared: PreparedWrite,
@@ -536,6 +679,7 @@ pub(crate) async fn apply_prepared_write(
     let text = tokio::task::spawn_blocking(move || {
         let mut written = Vec::new();
         let mut deleted = Vec::new();
+        let mut moved = Vec::new();
         for op in ops {
             match op {
                 PreparedFileOp::Write {
@@ -544,23 +688,7 @@ pub(crate) async fn apply_prepared_write(
                     content,
                     summary_note,
                 } => {
-                    if let Some(parent) = abs_path.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| {
-                            ToolError::Execution(format!(
-                                "Failed to create parent directory for '{rel_path}': {e}"
-                            ))
-                        })?;
-                        let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
-                            ToolError::Execution(format!(
-                                "Failed to verify parent directory for '{rel_path}': {e}"
-                            ))
-                        })?;
-                        if !canon_parent.starts_with(&root) {
-                            return Err(ToolError::Execution(format!(
-                                "Parent directory for '{rel_path}' escapes repository root"
-                            )));
-                        }
-                    }
+                    ensure_parent_inside_root(&root, &abs_path, &rel_path)?;
                     std::fs::write(&abs_path, content.as_bytes()).map_err(|e| {
                         ToolError::Execution(format!("Failed to write '{rel_path}': {e}"))
                     })?;
@@ -575,6 +703,20 @@ pub(crate) async fn apply_prepared_write(
                     })?;
                     deleted.push(rel_path);
                 }
+                PreparedFileOp::Move {
+                    from_abs,
+                    from_rel,
+                    to_abs,
+                    to_rel,
+                } => {
+                    ensure_parent_inside_root(&root, &to_abs, &to_rel)?;
+                    std::fs::rename(&from_abs, &to_abs).map_err(|e| {
+                        ToolError::Execution(format!(
+                            "Failed to move '{from_rel}' to '{to_rel}': {e}"
+                        ))
+                    })?;
+                    moved.push(format!("{from_rel} -> {to_rel}"));
+                }
             }
         }
 
@@ -584,6 +726,9 @@ pub(crate) async fn apply_prepared_write(
         }
         if !deleted.is_empty() {
             parts.push(format!("Deleted: {}", deleted.join(", ")));
+        }
+        if !moved.is_empty() {
+            parts.push(format!("Moved: {}", moved.join(", ")));
         }
         if let Some(id) = checkpoint_id {
             parts.push(format!("checkpoint #{id}"));

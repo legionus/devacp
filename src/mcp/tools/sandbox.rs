@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::mcp::edit::{
-    PreparedFileOp, RepoApplyPatchArgs, RepoEditArgs, RepoWriteFileArgs, apply_prepared_write,
-    prepare_apply_patch, prepare_edit, prepare_write_file,
+    PreparedFileOp, RepoApplyPatchArgs, RepoDeleteFileArgs, RepoEditArgs, RepoMoveFileArgs,
+    RepoWriteFileArgs, apply_prepared_write, prepare_apply_patch, prepare_delete_file,
+    prepare_edit, prepare_move_file, prepare_write_file,
 };
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
@@ -567,19 +568,35 @@ impl ToolRegistry {
                 let parsed: RepoApplyPatchArgs = parse_args(normalized)?;
                 prepare_apply_patch(&reg.repo, parsed)
             }
+            "repo_delete_file" => {
+                let parsed: RepoDeleteFileArgs = parse_args(normalized)?;
+                prepare_delete_file(&reg.repo, parsed)
+            }
+            "repo_move_file" => {
+                let parsed: RepoMoveFileArgs = parse_args(normalized)?;
+                prepare_move_file(&reg.repo, parsed)
+            }
             _ => unreachable!(),
         })
         .await
         .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
 
         let mut rel_paths = Vec::new();
+        let mut push_unique = |p: &str| {
+            if !rel_paths.iter().any(|existing| existing == p) {
+                rel_paths.push(p.to_string());
+            }
+        };
         for op in &prepared.ops {
-            let p = match op {
+            match op {
                 PreparedFileOp::Write { rel_path, .. }
-                | PreparedFileOp::Delete { rel_path, .. } => rel_path,
-            };
-            if !rel_paths.contains(p) {
-                rel_paths.push(p.clone());
+                | PreparedFileOp::Delete { rel_path, .. } => push_unique(rel_path),
+                PreparedFileOp::Move {
+                    from_rel, to_rel, ..
+                } => {
+                    push_unique(from_rel);
+                    push_unique(to_rel);
+                }
             }
         }
         let decision = self

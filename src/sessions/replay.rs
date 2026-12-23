@@ -86,7 +86,7 @@ pub fn build_isolated_workspace_hint(
     }
     if access == McpAccessMode::Edit {
         let mut write_tools = String::from(
-            "Use repo_edit, repo_apply_patch, and repo_write_file for repository edits, \
+            "Use repo_edit, repo_apply_patch, repo_write_file, repo_delete_file, and repo_move_file for repository edits, \
              repo_git_commit for git commits",
         );
         if has_env {

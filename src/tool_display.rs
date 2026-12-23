@@ -321,12 +321,17 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             }
             out
         }
-        "repo_symbols" | "repo_related_files" | "repo_write_file" => {
+        "repo_symbols" | "repo_related_files" | "repo_write_file" | "repo_delete_file" => {
             let path = str_field(map, "path")?;
             match str_field(map, "repo") {
                 Some(repo) => format!("{repo}:{path}"),
                 None => path.to_string(),
             }
+        }
+        "repo_move_file" => {
+            let from = str_field(map, "from")?;
+            let to = str_field(map, "to")?;
+            format!("{from} -> {to}")
         }
         "repo_edit" => {
             let path = str_field(map, "path")?;

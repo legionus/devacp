@@ -462,6 +462,8 @@ and per-call user approval):
 | `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
 | `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
+| `repo_delete_file` | Delete a regular file inside primary `repo.root` (captures checkpoint first) |
+| `repo_move_file` | Move or rename a regular file inside primary `repo.root` with overwrite guard (captures checkpoint first) |
 | `repo_git_commit` | Create or amend a git commit in primary `repo.root` with optional `paths`, `all`, `signoff`, `amend`, `no_edit`, and `allow_empty` (always requires per-commit user approval) |
 | `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600); returns a `job_id` immediately — poll `sandbox_job_status` for the exit code and bounded (64 KiB) sanitized output; requires a sandbox configured |
 | `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |
