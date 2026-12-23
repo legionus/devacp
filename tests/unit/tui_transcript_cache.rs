@@ -167,3 +167,35 @@ fn invalidate_all_clears_everything() {
     // Key reset means the next sync_key reports a change.
     assert!(cache.sync_key(80, true, MessageFormat::Markdown, 8, 6, &theme));
 }
+
+#[test]
+fn store_evicts_farthest_block_and_keeps_cap_accurate_after_shrink_and_remove() {
+    let mut cache = TranscriptRenderCache::new();
+    let theme = Theme::default();
+    cache.sync_key(80, true, MessageFormat::Markdown, 8, 6, &theme);
+
+    let total = 4097;
+    cache.sync_len(total);
+    for i in 1..total {
+        cache.store(i, block(1));
+    }
+    assert!(cache.get(0).is_none());
+    assert!(cache.get(total - 1).is_some());
+
+    // Storing index 0 must keep index 0 warm and evict the farthest block (4096).
+    cache.store(0, block(2));
+    assert!(cache.get(0).is_some());
+    assert!(cache.get(total - 1).is_none());
+    assert_eq!(cache.count(total - 1), Some(1));
+
+    // Removing a cached item and shrinking must decrement the cached count so
+    // subsequent stores do not evict prematurely.
+    cache.remove_item(10); // 4095 cached in 0..=4094; slot 4095 is None.
+    cache.sync_len(4094); // Drops cached slot 4094 -> 4094 cached.
+    cache.sync_len(4096); // Adds two empty slots at 4094 and 4095.
+    cache.store(4094, block(1)); // 4095 cached (no eviction).
+    cache.store(4095, block(1)); // 4096 cached (still at cap, no eviction).
+    assert!(cache.get(0).is_some());
+    assert!(cache.get(4094).is_some());
+    assert!(cache.get(4095).is_some());
+}

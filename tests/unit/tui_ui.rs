@@ -3383,3 +3383,28 @@ fn exit_transcript_focus_jumps_to_latest_output_and_bottom_clamp_restores_auto_s
     assert!(app.auto_scroll);
     assert!(!app.has_unseen_output);
 }
+
+#[test]
+fn evicted_transcript_block_rerenders_when_scrolled_to_top() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.message_format = crate::config::MessageFormat::Raw;
+    for i in 0..4100 {
+        app.items.push(ChatItem::user(format!("msg-{i}")));
+    }
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    app.auto_scroll = true;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(
+        app.transcript_cache.get(0).is_none(),
+        "expected block 0 to be evicted after rendering 4100 items"
+    );
+
+    app.auto_scroll = false;
+    app.scroll_offset = 0;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let row0 = row_text(terminal.backend().buffer(), 0);
+    assert!(row0.contains("msg-0"), "row 0 should show msg-0, got: {row0}");
+}
