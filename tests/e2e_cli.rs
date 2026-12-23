@@ -194,6 +194,106 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
     assert!(mem_get.status.success());
     assert!(String::from_utf8_lossy(&mem_get.stdout).contains("Verify CLI memory store"));
 
+    let mem_list = Command::new(devacp_bin())
+        .args([
+            "memory",
+            "list",
+            "--format",
+            "{key}\\t{title}|{src}|{{{tags}}}\\n",
+            "--repo",
+        ])
+        .arg(&repo)
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .unwrap();
+    assert!(
+        mem_list.status.success(),
+        "memory list --format failed: {}",
+        String::from_utf8_lossy(&mem_list.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&mem_list.stdout).contains("task-brief\tGoal|user|{brief}\n"),
+        "got: {:?}",
+        String::from_utf8_lossy(&mem_list.stdout)
+    );
+
+    let long_title = "L".repeat(300);
+    let mem_set_long = Command::new(devacp_bin())
+        .args([
+            "memory",
+            "set",
+            "long-title-note",
+            "--title",
+            &long_title,
+            "--content",
+            "long title storage",
+            "--repo",
+        ])
+        .arg(&repo)
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .unwrap();
+    assert!(
+        mem_set_long.status.success(),
+        "memory set (long title) failed: {}",
+        String::from_utf8_lossy(&mem_set_long.stderr)
+    );
+
+    let mem_list_long = Command::new(devacp_bin())
+        .args([
+            "memory",
+            "list",
+            "--format",
+            "{title}",
+            "--repo",
+        ])
+        .arg(&repo)
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .unwrap();
+    assert!(
+        mem_list_long.status.success(),
+        "memory list (long title) failed: {}",
+        String::from_utf8_lossy(&mem_list_long.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&mem_list_long.stdout).contains(&long_title),
+        "long title truncated: {:?}",
+        String::from_utf8_lossy(&mem_list_long.stdout)
+    );
+
+    let mem_list_bad_fmt = Command::new(devacp_bin())
+        .args(["memory", "list", "--format", "{nope}", "--repo"])
+        .arg(&repo)
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .unwrap();
+    assert!(!mem_list_bad_fmt.status.success());
+    assert!(
+        String::from_utf8_lossy(&mem_list_bad_fmt.stderr)
+            .contains("Unknown format placeholder"),
+        "got: {}",
+        String::from_utf8_lossy(&mem_list_bad_fmt.stderr)
+    );
+
+    let mem_list_bad_escape = Command::new(devacp_bin())
+        .args(["memory", "list", "--format", "{key}\\q", "--repo"])
+        .arg(&repo)
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .unwrap();
+    assert!(!mem_list_bad_escape.status.success());
+    assert!(
+        String::from_utf8_lossy(&mem_list_bad_escape.stderr).contains("Unknown escape"),
+        "got: {}",
+        String::from_utf8_lossy(&mem_list_bad_escape.stderr)
+    );
+
     let mem_rm = Command::new(devacp_bin())
         .args(["memory", "rm", "task-brief", "--repo"])
         .arg(&repo)

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use devacp::{io_util, sanitize, validate};
+pub(crate) use devacp::{cli_format, io_util, sanitize, validate};
 
 mod acp;
 mod agents;
@@ -361,6 +361,10 @@ enum MemoryCommands {
         #[arg(long, value_name = "QUERY")]
         query: Option<String>,
 
+        /// Output format template, e.g. "{key}\t{last_update}" (placeholders: id, key, root, repo, src, agent, created, last_update, title, tags, snippet; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+
         /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
@@ -381,6 +385,10 @@ enum MemoryCommands {
         /// Filter by tag
         #[arg(long, value_name = "TAG")]
         tag: Option<String>,
+
+        /// Output format template, e.g. "{key}\t{last_update}" (placeholders: id, key, root, repo, src, agent, created, last_update, title, tags, snippet; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
 
         /// Explicit path to devacprc configuration file
         #[arg(long, value_name = "PATH")]
@@ -1088,6 +1096,7 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             all,
             tag,
             query,
+            format,
             config,
         } => {
             let cfg = AppConfig::load(config.as_deref())?;
@@ -1104,7 +1113,7 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
                 repo_ctx.as_ref().map(|r| r.root.as_path()),
                 &filter_parts.join(" "),
             )?;
-            print_memory_table(&list, repo_ctx.as_ref());
+            print_memory_table(&list, repo_ctx.as_ref(), format.as_deref())?;
             Ok(())
         }
         MemoryCommands::Search {
@@ -1112,6 +1121,7 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             repo,
             all,
             tag,
+            format,
             config,
         } => {
             let cfg = AppConfig::load(config.as_deref())?;
@@ -1125,7 +1135,7 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
                 repo_ctx.as_ref().map(|r| r.root.as_path()),
                 &filter_parts.join(" "),
             )?;
-            print_memory_table(&list, repo_ctx.as_ref());
+            print_memory_table(&list, repo_ctx.as_ref(), format.as_deref())?;
             Ok(())
         }
         MemoryCommands::Get { key, repo, config } => {
@@ -1271,13 +1281,34 @@ fn resolve_optional_repo(
     }
 }
 
-fn print_memory_table(list: &[MemorySummary], repo_ctx: Option<&RepoContext>) {
+fn print_memory_table(
+    list: &[MemorySummary],
+    repo_ctx: Option<&RepoContext>,
+    format: Option<&str>,
+) -> Result<()> {
     if list.is_empty() {
         match repo_ctx {
             Some(r) => println!("No memory notes for {}.", r.root.display()),
             None => println!("No memory notes."),
         }
-        return;
+        return Ok(());
+    }
+    if let Some(fmt) = format {
+        cli_format::print_rows(list, Some(fmt), MEMORY_FORMAT_VARS, |name, m| match name {
+            "id" => m.id.to_string(),
+            "key" => m.key.clone(),
+            "root" => m.repo_root.clone(),
+            "repo" => m.repo_name.clone(),
+            "src" => m.source.as_str().to_string(),
+            "agent" => m.agent.clone(),
+            "created" => format_unix_datetime(m.created_ts),
+            "last_update" | "updated" => format_unix_datetime(m.updated_ts),
+            "title" => m.title.clone(),
+            "tags" => m.tags.join(","),
+            "snippet" => m.snippet.clone(),
+            _ => String::new(),
+        })?;
+        return Ok(());
     }
     println!(
         "{:<24} {:<16} {:<14} {:<6}  TITLE",
@@ -1299,7 +1330,24 @@ fn print_memory_table(list: &[MemorySummary], repo_ctx: Option<&RepoContext>) {
             tag_suffix,
         );
     }
+    Ok(())
 }
+
+/// Placeholder names accepted in `devacp memory list/search --format` templates.
+const MEMORY_FORMAT_VARS: &[&str] = &[
+    "id",
+    "key",
+    "root",
+    "repo",
+    "src",
+    "agent",
+    "created",
+    "last_update",
+    "updated",
+    "title",
+    "tags",
+    "snippet",
+];
 
 fn resolve_live_sandbox(name: Option<&str>) -> Result<sandbox::inspect::SandboxRuntimeInfo> {
     if let Some(target) = name {

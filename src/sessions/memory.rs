@@ -128,7 +128,7 @@ impl SessionStore {
             ));
         }
         let clean_repo_name = sanitize_single_line(&p.repo_name);
-        let clean_title = truncate_chars(&sanitize_single_line(&p.title), 200);
+        let clean_title = sanitize_single_line(&p.title);
         let clean_content = sanitize_terminal_text(&p.content);
         let clean_agent = sanitize_single_line(&p.agent);
         let clean_tags = normalize_tag_vec(&p.tags)?;

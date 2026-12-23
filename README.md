@@ -47,6 +47,7 @@ cargo build --release --locked
 ./target/release/devacp sessions --query "~b io_uring"
 ./target/release/devacp memory set task-brief --title "Task Brief" --content "Track syscall decoding." --tag brief
 ./target/release/devacp memory list
+./target/release/devacp memory list --format '{key}\t{last_update}'
 ```
 
 ## Documentation

@@ -473,7 +473,7 @@ Subcommands:
 - `devacp agent build <NAME> [--upgrade] [--no-save] [--print-containerfile] [--config <PATH>]` — Build or upgrade a recipe's Podman container image and persist `agents/<name>-podman.rc` (unless `--no-save`).
 - `devacp ws list [--repo <PATH>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
 - `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--config <PATH>]` — List threaded sessions or export JSONL to `stdout`.
-- `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.
+- `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes. `list`/`search` accept `--format` with `{key}`, `{last_update}` (alias `{updated}`), `{repo}`, `{root}`, `{src}`, `{agent}`, `{created}`, `{title}`, `{tags}`, `{snippet}`, `{id}` placeholders (`{{`/`}}` escape literal braces; `\t`, `\n`, `\r`, `\\` are escape sequences), e.g. `devacp memory list --format '{key}'` to get untruncated keys for `devacp memory get`.
 
 ## Embedded `devacp-repo` MCP Tools
 
