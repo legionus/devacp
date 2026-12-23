@@ -54,7 +54,7 @@ fn setup_sample_git_repo() -> (tempfile::TempDir, RepoContext) {
 fn all_ten_tools_execute_against_git_repo() {
     let (_dir, repo) = setup_sample_git_repo();
     let reg = ToolRegistry::new(repo);
-    assert_eq!(reg.descriptors().len(), 11);
+    assert_eq!(reg.descriptors().len(), 13);
     assert_eq!(reg.call_count(), 0);
 
     let overview = reg.call_tool("repo_overview", json!({})).unwrap();
@@ -266,7 +266,7 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
             "test",
         )),
     );
-    assert_eq!(reg.descriptors().len(), 13);
+    assert_eq!(reg.descriptors().len(), 15);
 
     let searched = reg
         .call_tool(
@@ -312,7 +312,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_a.descriptors().len(), 18);
+    assert_eq!(reg_a.descriptors().len(), 20);
 
     let saved = reg_a
         .call_tool(
@@ -388,7 +388,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             "opencode",
         )),
     );
-    assert_eq!(reg_ro.descriptors().len(), 16);
+    assert_eq!(reg_ro.descriptors().len(), 18);
     assert!(matches!(
         reg_ro.call_tool(
             "repo_memory_save",
@@ -1230,6 +1230,143 @@ fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps(
     );
     assert!(
         reg.call_tool("repo_read_batch", json!({ "items": [] }))
+            .is_err()
+    );
+}
+
+#[test]
+fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init"]);
+    run(&["config", "user.email", "alice@example.com"]);
+    run(&["config", "user.name", "Alice"]);
+    std::fs::write(dir.path().join("legacy.rs"), "pub fn old_fn() -> u8 { 1 }\n").unwrap();
+    std::fs::write(dir.path().join("app.rs"), "pub fn greet() -> &'static str {\n    \"hi\"\n}\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "initial alice"]);
+    run(&["tag", "v0.1.0"]);
+
+    run(&["config", "user.email", "bob@example.com"]);
+    run(&["config", "user.name", "Bob"]);
+    std::fs::remove_file(dir.path().join("legacy.rs")).unwrap();
+    std::fs::write(
+        dir.path().join("app.rs"),
+        "pub fn greet() -> &'static str {\n    \"hello world\"\n}\n// MAGIC_TOKEN\n",
+    )
+    .unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "bob update"]);
+    run(&["branch", "topic"]);
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // repo_git_blame
+    let blame = reg
+        .call_tool(
+            "repo_git_blame",
+            json!({ "path": "app.rs", "start_line": 1, "end_line": 4 }),
+        )
+        .unwrap();
+    assert!(blame.contains("Alice"), "got:\n{blame}");
+    assert!(blame.contains("Bob"), "got:\n{blame}");
+    assert!(blame.contains("Commits:"), "got:\n{blame}");
+    assert!(blame.contains("MAGIC_TOKEN"), "got:\n{blame}");
+    assert!(
+        reg.call_tool("repo_git_blame", json!({ "path": "app.rs", "rev": "HEAD:app.rs" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_git_blame", json!({ "path": ".git/config" }))
+            .is_err()
+    );
+
+    // repo_git_refs
+    let refs = reg.call_tool("repo_git_refs", json!({})).unwrap();
+    assert!(refs.contains("HEAD:"), "got:\n{refs}");
+    assert!(refs.contains("topic"), "got:\n{refs}");
+    assert!(refs.contains("v0.1.0"), "got:\n{refs}");
+
+    // Historical file read via rev (including deleted file!)
+    let old_app = reg
+        .call_tool(
+            "repo_read_context",
+            json!({ "path": "app.rs", "rev": "v0.1.0", "symbol": "greet" }),
+        )
+        .unwrap();
+    assert!(old_app.contains("app.rs@v0.1.0"), "got:\n{old_app}");
+    assert!(old_app.contains("\"hi\""), "got:\n{old_app}");
+
+    let deleted = reg
+        .call_tool(
+            "repo_read_context",
+            json!({ "path": "legacy.rs", "rev": "v0.1.0" }),
+        )
+        .unwrap();
+    assert!(deleted.contains("old_fn"), "got:\n{deleted}");
+    assert!(
+        reg.call_tool(
+            "repo_read_context",
+            json!({ "path": "app.rs", "rev": "HEAD:other" }),
+        )
+        .is_err()
+    );
+
+    // repo_read_batch with rev
+    let batch = reg
+        .call_tool(
+            "repo_read_batch",
+            json!({
+                "items": [{ "path": "legacy.rs", "rev": "v0.1.0" }]
+            }),
+        )
+        .unwrap();
+    assert!(batch.contains("legacy.rs@v0.1.0"), "got:\n{batch}");
+    assert!(batch.contains("old_fn"), "got:\n{batch}");
+
+    // repo_git_log filters
+    let by_author = reg
+        .call_tool("repo_git_log", json!({ "author": "Bob" }))
+        .unwrap();
+    assert!(by_author.contains("bob update"), "got:\n{by_author}");
+    assert!(!by_author.contains("initial alice"), "got:\n{by_author}");
+
+    let by_pickaxe = reg
+        .call_tool("repo_git_log", json!({ "pickaxe": "MAGIC_TOKEN" }))
+        .unwrap();
+    assert!(by_pickaxe.contains("bob update"), "got:\n{by_pickaxe}");
+    assert!(!by_pickaxe.contains("initial alice"), "got:\n{by_pickaxe}");
+
+    let by_regex = reg
+        .call_tool(
+            "repo_git_log",
+            json!({ "pickaxe": "MAGIC_[A-Z]+", "pickaxe_regex": true }),
+        )
+        .unwrap();
+    assert!(by_regex.contains("bob update"), "got:\n{by_regex}");
+
+    let by_rev = reg
+        .call_tool("repo_git_log", json!({ "rev": "v0.1.0..HEAD" }))
+        .unwrap();
+    assert!(by_rev.contains("bob update"), "got:\n{by_rev}");
+    assert!(!by_rev.contains("initial alice"), "got:\n{by_rev}");
+
+    assert!(
+        reg.call_tool("repo_git_log", json!({ "rev": "--all" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_git_log", json!({ "rev": "HEAD:app.rs" }))
             .is_err()
     );
 }

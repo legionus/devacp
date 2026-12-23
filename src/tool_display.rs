@@ -250,6 +250,9 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
                 Some(repo) => format!("{repo}:{path}"),
                 None => path.to_string(),
             };
+            if let Some(rev) = str_field(map, "rev") {
+                out.push_str(&format!("@{rev}"));
+            }
             let start = map.get("start_line").and_then(Value::as_u64);
             let end = map.get("end_line").and_then(Value::as_u64);
             match (start, end) {
@@ -386,7 +389,24 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             }
             parts.join(" ")
         }
-        "repo_overview" | "repo_git_status" => {
+        "repo_git_blame" => {
+            let path = str_field(map, "path")?;
+            let mut out = match str_field(map, "repo") {
+                Some(repo) => format!("{repo}:{path}"),
+                None => path.to_string(),
+            };
+            if let Some(rev) = str_field(map, "rev") {
+                out.push_str(&format!("@{rev}"));
+            }
+            if let Some(s) = map.get("start_line").and_then(Value::as_u64) {
+                match map.get("end_line").and_then(Value::as_u64) {
+                    Some(e) => out.push_str(&format!(":{s}-{e}")),
+                    None => out.push_str(&format!(":{s}")),
+                }
+            }
+            out
+        }
+        "repo_overview" | "repo_git_status" | "repo_git_refs" => {
             let repo = str_field(map, "repo")?;
             format!("repo={repo}")
         }

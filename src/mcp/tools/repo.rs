@@ -140,6 +140,9 @@ pub struct RepoReadContextArgs {
     pub repo: Option<String>,
     /// File path relative to repository root.
     pub path: String,
+    /// Optional git revision to read the file at (e.g. "HEAD", "HEAD~1", branch or commit hash; default: working tree).
+    #[serde(default)]
+    pub rev: Option<String>,
     /// 1-based start line (optional; ignored if symbol is specified).
     #[serde(default)]
     pub start_line: Option<usize>,
@@ -171,6 +174,9 @@ pub struct RepoReadBatchItem {
     pub repo: Option<String>,
     /// File path relative to repository root.
     pub path: String,
+    /// Optional git revision to read the file at (e.g. "HEAD", "HEAD~1", branch or commit hash; default: working tree).
+    #[serde(default)]
+    pub rev: Option<String>,
     /// 1-based start line (optional; ignored if symbol is specified).
     #[serde(default)]
     pub start_line: Option<usize>,
@@ -737,7 +743,12 @@ impl ToolRegistry {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
         let rel = repo.relative_display(&target);
-        if !target.is_file() {
+        let rev_opt = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let label = match rev_opt {
+            Some(rev) => format!("{rel}@{rev}"),
+            None => rel.clone(),
+        };
+        if rev_opt.is_none() && !target.is_file() {
             return Err(ToolError::Execution(format!("File does not exist: {rel}")));
         }
         let max_lines = args.max_lines.clamp(1, 500);
@@ -745,7 +756,9 @@ impl ToolRegistry {
             repo,
             &target,
             &rel,
+            &label,
             &ReadSectionParams {
+                rev: rev_opt,
                 start_line: args.start_line,
                 end_line: args.end_line,
                 symbol: args.symbol.as_deref(),
@@ -807,16 +820,21 @@ impl ToolRegistry {
             let repo = self.resolve_read_repo(item.repo.as_deref())?;
             let target = resolve_public_repo_path(repo, &item.path)?;
             let rel = repo.relative_display(&target);
-            let label = match item.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let rev_opt = item.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let base_label = match item.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(r) => format!("{r}:{rel}"),
                 None => rel.clone(),
+            };
+            let label = match rev_opt {
+                Some(rev) => format!("{base_label}@{rev}"),
+                None => base_label,
             };
 
             if remaining_lines == 0 || remaining_bytes == 0 {
                 truncated = true;
                 break;
             }
-            if !target.is_file() {
+            if rev_opt.is_none() && !target.is_file() {
                 let err_block = format!("=== {label} [ERROR: File does not exist] ===");
                 remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
                 blocks.push(err_block);
@@ -826,8 +844,10 @@ impl ToolRegistry {
             let res = read_context_section(
                 repo,
                 &target,
+                &rel,
                 &label,
                 &ReadSectionParams {
+                    rev: rev_opt,
                     start_line: item.start_line,
                     end_line: item.end_line,
                     symbol: item.symbol.as_deref(),
@@ -1271,6 +1291,7 @@ fn format_symbol_list(
 }
 
 struct ReadSectionParams<'a> {
+    rev: Option<&'a str>,
     start_line: Option<usize>,
     end_line: Option<usize>,
     symbol: Option<&'a str>,
@@ -1303,10 +1324,32 @@ impl ReadSectionResult {
 fn read_context_section(
     repo: &RepoContext,
     target: &Path,
+    rel_path: &str,
     display_label: &str,
     params: &ReadSectionParams<'_>,
 ) -> Result<ReadSectionResult, ToolError> {
-    let content = read_bounded_file(repo, target)?;
+    let content = if let Some(rev) = params.rev {
+        RepoContext::validate_git_rev(rev)
+            .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        if rev.contains(':') {
+            return Err(ToolError::InvalidArgs(
+                "Invalid git revision: ':' object syntax is not allowed".to_string(),
+            ));
+        }
+        let spec = format!("{rev}:{rel_path}");
+        let raw = repo
+            .run_git(&["show", "--no-ext-diff", "--no-textconv", &spec])
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        if raw.len() as u64 > MAX_READ_FILE_BYTES {
+            return Err(ToolError::Execution(format!(
+                "File '{display_label}' ({} bytes) exceeds maximum read limit of {MAX_READ_FILE_BYTES} bytes",
+                raw.len()
+            )));
+        }
+        raw
+    } else {
+        read_bounded_file(repo, target)?
+    };
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
     if total_lines == 0 {

@@ -90,6 +90,9 @@ pub struct RepoGitLogArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
+    /// Optional revision or range (e.g. "HEAD~10..HEAD", "main..feature").
+    #[serde(default)]
+    pub rev: Option<String>,
     /// Maximum number of commits to show (default: 15).
     #[serde(default = "default_log_limit")]
     pub limit: usize,
@@ -99,6 +102,15 @@ pub struct RepoGitLogArgs {
     /// Optional commit message substring/regex filter (`--grep`).
     #[serde(default)]
     pub grep: Option<String>,
+    /// Optional commit author filter (`--author`).
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Optional pickaxe filter finding commits that added/removed text (`-S`, or regex `-G` when pickaxe_regex=true).
+    #[serde(default)]
+    pub pickaxe: Option<String>,
+    /// Interpret `pickaxe` as a regular expression (`-G` instead of `-S`; default: false).
+    #[serde(default)]
+    pub pickaxe_regex: bool,
     /// Include changed files summary per commit (default: false).
     #[serde(default)]
     pub stat: bool,
@@ -106,6 +118,42 @@ pub struct RepoGitLogArgs {
 
 fn default_log_limit() -> usize {
     15
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoGitBlameArgs {
+    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// File path relative to repository root.
+    pub path: String,
+    /// 1-based start line (default: 1).
+    #[serde(default = "default_blame_start")]
+    pub start_line: usize,
+    /// 1-based inclusive end line (default: start_line + 49; span capped at 100 lines).
+    #[serde(default)]
+    pub end_line: Option<usize>,
+    /// Optional revision to blame at (e.g. "HEAD", "HEAD~1", commit hash; default: working tree).
+    #[serde(default)]
+    pub rev: Option<String>,
+}
+
+fn default_blame_start() -> usize {
+    1
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RepoGitRefsArgs {
+    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Maximum entries per section (branches, tags; default: 30, max: 100).
+    #[serde(default = "default_refs_limit")]
+    pub limit: usize,
+}
+
+fn default_refs_limit() -> usize {
+    30
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -554,6 +602,33 @@ impl ToolRegistry {
             cmd_args.push(format!("--grep={grep}"));
             cmd_args.push("-i".into());
         }
+        if let Some(author) = args.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if author.chars().any(char::is_control) {
+                return Err(ToolError::InvalidArgs(
+                    "author filter cannot contain control characters".to_string(),
+                ));
+            }
+            cmd_args.push(format!("--author={author}"));
+        }
+        if let Some(pickaxe) = args.pickaxe.as_deref().filter(|s| !s.is_empty()) {
+            if pickaxe.chars().any(char::is_control) {
+                return Err(ToolError::InvalidArgs(
+                    "pickaxe filter cannot contain control characters".to_string(),
+                ));
+            }
+            let flag = if args.pickaxe_regex { "-G" } else { "-S" };
+            cmd_args.push(format!("{flag}{pickaxe}"));
+        }
+        if let Some(rev) = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            RepoContext::validate_git_rev(rev)
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            if rev.contains(':') {
+                return Err(ToolError::InvalidArgs(
+                    "Invalid git revision: ':' object syntax is not allowed".to_string(),
+                ));
+            }
+            cmd_args.push(rev.to_string());
+        }
         push_optional_repo_path(repo, &mut cmd_args, args.path.as_deref(), false)?;
 
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
@@ -612,6 +687,195 @@ impl ToolRegistry {
                 badge: (total_commits > 0)
                     .then(|| ToolBadge::new(format!("{total_commits} {word}"), DisplayTone::Muted)),
                 body,
+            },
+        ))
+    }
+
+    pub(super) fn repo_git_blame(&self, args: RepoGitBlameArgs) -> Result<ToolExecOutput, ToolError> {
+        const MAX_BLAME_SPAN: usize = 100;
+        let repo = self.resolve_read_repo(args.repo.as_deref())?;
+        let target = resolve_public_repo_path(repo, &args.path)?;
+        let rel = repo.relative_display(&target);
+        let start = args.start_line.max(1);
+        let raw_end = args.end_line.unwrap_or(start + 49).max(start);
+        let end = raw_end.min(start + MAX_BLAME_SPAN - 1);
+
+        let rev_opt = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(rev) = rev_opt {
+            RepoContext::validate_git_rev(rev)
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            if rev.contains(':') {
+                return Err(ToolError::InvalidArgs(
+                    "Invalid git revision: ':' object syntax is not allowed".to_string(),
+                ));
+            }
+        } else if !target.is_file() {
+            return Err(ToolError::Execution(format!("File does not exist: {rel}")));
+        }
+
+        let range = format!("{start},{end}");
+        let mut cmd_args: Vec<String> = vec!["blame".into(), "--porcelain".into(), "-L".into(), range];
+        if let Some(rev) = rev_opt {
+            cmd_args.push(rev.to_string());
+        }
+        cmd_args.push("--".into());
+        cmd_args.push(rel.clone());
+
+        let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+        let porcelain = repo
+            .run_git(&arg_refs)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        let (blame_lines, legend) = parse_git_blame_porcelain(&porcelain);
+        if blame_lines.is_empty() {
+            return Ok(ToolExecOutput::simple(
+                format!("(no blame lines for {rel})"),
+                ToolDisplay {
+                    badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
+                    ..ToolDisplay::minimal("repo_git_blame")
+                },
+            ));
+        }
+
+        let header = match rev_opt {
+            Some(rev) => format!("Blame {rel}@{rev} (L{start}-L{end}):"),
+            None => format!("Blame {rel} (L{start}-L{end}):"),
+        };
+        let mut out = format!("{header}\n");
+        for line in &blame_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if !legend.is_empty() {
+            out.push_str("\nCommits:\n");
+            for entry in &legend {
+                out.push_str("  ");
+                out.push_str(entry);
+                out.push('\n');
+            }
+        }
+        let text = truncate_output_lines(
+            out,
+            250,
+            "blame output",
+            "narrow start_line/end_line range",
+        );
+        let badge_text = format!(
+            "{} {} · {} {}",
+            blame_lines.len(),
+            if blame_lines.len() == 1 { "line" } else { "lines" },
+            legend.len(),
+            if legend.len() == 1 { "commit" } else { "commits" }
+        );
+        Ok(ToolExecOutput::simple(
+            text,
+            ToolDisplay {
+                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
+                ..ToolDisplay::minimal("repo_git_blame")
+            },
+        ))
+    }
+
+    pub(super) fn repo_git_refs(&self, args: RepoGitRefsArgs) -> Result<ToolExecOutput, ToolError> {
+        let repo = self.resolve_read_repo(args.repo.as_deref())?;
+        let limit = args.limit.clamp(1, 100);
+        let mut out = String::new();
+
+        let head_branch = repo
+            .run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "(unborn)".to_string());
+        let head_oid = repo
+            .run_git(&["rev-parse", "--short", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "-".to_string());
+        writeln!(out, "HEAD: {head_branch} ({head_oid})").unwrap();
+
+        let mut branch_count = 0usize;
+        writeln!(out, "\nBranches:").unwrap();
+        if let Ok(raw) = repo.run_git(&[
+            "branch",
+            "--format=%(HEAD)\t%(refname:short)\t%(objectname:short)\t%(upstream:short)",
+        ]) {
+            let lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
+            branch_count = lines.len();
+            if lines.is_empty() {
+                writeln!(out, "  (none)").unwrap();
+            } else {
+                for line in lines.iter().take(limit) {
+                    let mut parts = line.split('\t');
+                    let marker = parts.next().unwrap_or(" ");
+                    let name = sanitize_single_line(parts.next().unwrap_or(""));
+                    let oid = parts.next().unwrap_or("");
+                    let upstream = parts.next().unwrap_or("");
+                    let prefix = if marker == "*" { "*" } else { " " };
+                    if upstream.is_empty() {
+                        writeln!(out, "  {prefix} {name}  {oid}").unwrap();
+                    } else {
+                        writeln!(out, "  {prefix} {name}  {oid} -> {}", sanitize_single_line(upstream)).unwrap();
+                    }
+                }
+                if lines.len() > limit {
+                    writeln!(out, "  ... ({} more branches)", lines.len() - limit).unwrap();
+                }
+            }
+        } else {
+            writeln!(out, "  (unavailable)").unwrap();
+        }
+
+        writeln!(out, "\nRemotes:").unwrap();
+        if let Ok(raw) = repo.run_git(&["remote"]) {
+            let remotes: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+            if remotes.is_empty() {
+                writeln!(out, "  (none)").unwrap();
+            } else {
+                for r in remotes.iter().take(limit) {
+                    writeln!(out, "  {}", sanitize_single_line(r.trim())).unwrap();
+                }
+            }
+        } else {
+            writeln!(out, "  (none)").unwrap();
+        }
+
+        let mut tag_count = 0usize;
+        writeln!(out, "\nRecent tags:").unwrap();
+        if let Ok(raw) = repo.run_git(&[
+            "tag",
+            "--sort=-creatordate",
+            "--format=%(refname:short)\t%(objectname:short)\t%(creatordate:short)",
+        ]) {
+            let tags: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
+            tag_count = tags.len();
+            if tags.is_empty() {
+                writeln!(out, "  (none)").unwrap();
+            } else {
+                for line in tags.iter().take(limit) {
+                    let mut parts = line.split('\t');
+                    let name = sanitize_single_line(parts.next().unwrap_or(""));
+                    let oid = parts.next().unwrap_or("");
+                    let date = parts.next().unwrap_or("");
+                    writeln!(out, "  {name}  {oid}  {date}").unwrap();
+                }
+                if tags.len() > limit {
+                    writeln!(out, "  ... ({} more tags)", tags.len() - limit).unwrap();
+                }
+            }
+        } else {
+            writeln!(out, "  (none)").unwrap();
+        }
+
+        let badge = format!(
+            "{branch_count} {} · {tag_count} {}",
+            if branch_count == 1 { "branch" } else { "branches" },
+            if tag_count == 1 { "tag" } else { "tags" }
+        );
+        Ok(ToolExecOutput::simple(
+            out,
+            ToolDisplay {
+                badge: Some(ToolBadge::new(badge, DisplayTone::Muted)),
+                ..ToolDisplay::minimal("repo_git_refs")
             },
         ))
     }
@@ -1216,6 +1480,82 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
         badge,
         body: display_body,
     }
+}
+
+fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
+    use std::collections::HashSet;
+
+    #[derive(Default, Clone)]
+    struct CommitMeta {
+        author: String,
+        date: String,
+        summary: String,
+    }
+
+    let mut meta_map: HashMap<String, CommitMeta> = HashMap::new();
+    let mut legend_seen: HashSet<String> = HashSet::new();
+    let mut legend: Vec<String> = Vec::new();
+    let mut out_lines: Vec<String> = Vec::new();
+
+    let mut lines = porcelain.lines().peekable();
+    while let Some(header) = lines.next() {
+        let mut parts = header.split_whitespace();
+        let Some(oid) = parts.next() else {
+            continue;
+        };
+        if oid.len() < 7 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let _orig_line = parts.next();
+        let final_line = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+
+        let entry = meta_map.entry(oid.to_string()).or_default();
+        let mut code_line = String::new();
+        for next_line in lines.by_ref() {
+            if let Some(code) = next_line.strip_prefix('\t') {
+                code_line = code.to_string();
+                break;
+            } else if let Some(a) = next_line.strip_prefix("author ") {
+                entry.author = sanitize_single_line(a.trim());
+            } else if let Some(ts) = next_line.strip_prefix("author-time ") {
+                if let Ok(epoch) = ts.trim().parse::<u64>() {
+                    let full = crate::util::format_unix_datetime(epoch);
+                    entry.date = full.chars().take(10).collect();
+                }
+            } else if let Some(sum) = next_line.strip_prefix("summary ") {
+                entry.summary = sanitize_single_line(sum.trim());
+            }
+        }
+
+        let short_oid = &oid[..8.min(oid.len())];
+        let is_uncommitted = oid.bytes().all(|b| b == b'0');
+        let author = if entry.author.is_empty() {
+            if is_uncommitted { "uncommitted" } else { "unknown" }
+        } else {
+            entry.author.as_str()
+        };
+        let author_short = truncate_chars(author, 16);
+        let date = if entry.date.is_empty() {
+            "----------"
+        } else {
+            entry.date.as_str()
+        };
+        let code_bounded = truncate_long_line(&code_line, 240);
+        out_lines.push(format!(
+            "L{final_line:>5} {short_oid} {date} {author_short:<16} | {code_bounded}"
+        ));
+        if !is_uncommitted && legend_seen.insert(oid.to_string()) {
+            legend.push(format!(
+                "{short_oid} {date} {}: {}",
+                author, entry.summary
+            ));
+        }
+    }
+
+    (out_lines, legend)
 }
 
 fn push_optional_repo_path(

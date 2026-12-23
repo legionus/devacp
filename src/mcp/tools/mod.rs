@@ -9,7 +9,8 @@ mod sandbox;
 mod store;
 
 pub use git::{
-    RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitShowArgs, RepoGitStatusArgs,
+    RepoGitBlameArgs, RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitRefsArgs,
+    RepoGitShowArgs, RepoGitStatusArgs,
 };
 pub use repo::{
     RepoOverviewArgs, RepoReadBatchArgs, RepoReadContextArgs, RepoRefsListArgs,
@@ -210,6 +211,8 @@ pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_git_diff",
     "repo_git_show",
     "repo_git_log",
+    "repo_git_blame",
+    "repo_git_refs",
     "repo_related_files",
     "repo_refs_list",
     "repo_session_search",
@@ -250,6 +253,8 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
     "repo_git_diff",
     "repo_git_show",
     "repo_git_log",
+    "repo_git_blame",
+    "repo_git_refs",
     "repo_related_files",
     "repo_refs_list",
     "repo_session_search",
@@ -553,7 +558,7 @@ impl ToolRegistry {
             "orient with repo_overview or repo_tree before any code change".to_string(),
             "locate code with repo_search and repo_symbols".to_string(),
             "read only targeted sections via repo_read_context or repo_read_batch".to_string(),
-            "inspect git state and history with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, and repo_related_files".to_string(),
+            "inspect git state and history with repo_git_status, repo_git_diff, repo_git_show, repo_git_log, repo_git_blame, repo_git_refs, and repo_related_files".to_string(),
         ];
         if !self.refs.is_empty() {
             steps.push(
@@ -652,8 +657,20 @@ impl ToolRegistry {
             },
             ToolDescriptor {
                 name: "repo_git_log",
-                description: "Show recent git commit history, optionally filtered by file path or commit message.",
+                description: "Show recent git commit history, optionally filtered by revision range, author, pickaxe text/regex (-S/-G), file path, or commit message.",
                 input_schema: schema_json::<RepoGitLogArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            },
+            ToolDescriptor {
+                name: "repo_git_blame",
+                description: "Show compact per-line git blame attribution (commit, date, author) with a deduplicated commit summary legend for a bounded line range (max 100 lines).",
+                input_schema: schema_json::<RepoGitBlameArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            },
+            ToolDescriptor {
+                name: "repo_git_refs",
+                description: "List HEAD, local branches with tracking info, remotes, and recent tags.",
+                input_schema: schema_json::<RepoGitRefsArgs>(),
                 annotations: ToolAnnotations::read_only(),
             },
             ToolDescriptor {
@@ -845,6 +862,8 @@ impl ToolRegistry {
                     | "repo_git_diff"
                     | "repo_git_show"
                     | "repo_git_log"
+                    | "repo_git_blame"
+                    | "repo_git_refs"
                     | "repo_related_files"
             )
         {
@@ -876,6 +895,8 @@ impl ToolRegistry {
             "repo_git_diff" => parse_args(normalized_args).and_then(|p| self.repo_git_diff(p)),
             "repo_git_show" => parse_args(normalized_args).and_then(|p| self.repo_git_show(p)),
             "repo_git_log" => parse_args(normalized_args).and_then(|p| self.repo_git_log(p)),
+            "repo_git_blame" => parse_args(normalized_args).and_then(|p| self.repo_git_blame(p)),
+            "repo_git_refs" => parse_args(normalized_args).and_then(|p| self.repo_git_refs(p)),
             "repo_related_files" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_related_files(p)))
             }

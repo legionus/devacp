@@ -442,7 +442,9 @@ Read-only tools (available in both `readonly` and `edit` modes; accept optional
 | `repo_git_status` | Branch tracking summary, staged/unstaged/untracked lists, and diff stat |
 | `repo_git_diff` | Unified diff (`--no-ext-diff --no-textconv`) with validated base revision and path filter |
 | `repo_git_show` | Specific commit metadata, `--stat`, and unified diff (`--no-ext-diff --no-textconv`) |
-| `repo_git_log` | Recent commits with optional path, `--grep`, and `--stat` filters |
+| `repo_git_log` | Recent commits with optional `rev`, `author`, `pickaxe` (`-S`/`-G`), `path`, `--grep`, and `--stat` filters |
+| `repo_git_blame` | Bounded per-line `git blame` attribution with deduplicated commit legend |
+| `repo_git_refs` | List `HEAD`, local branches, remotes, and recent tags |
 | `repo_related_files` | Local imports/`mod` references, reverse repo mentions, and git co-change history |
 | `repo_session_search` | FTS5/tag search over past `devacp` sessions (primary repository only) |
 | `repo_session_read` | Read bounded `User`/`Assistant` turns from a past session (primary repository only) |
