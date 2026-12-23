@@ -224,13 +224,18 @@ impl ToolRegistry {
         .unwrap();
 
         if args.include_stat {
-            if let Ok(stat) = repo.run_git(&["diff", "--stat"])
+            if let Ok(stat) = repo.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat"])
                 && !stat.trim().is_empty()
             {
                 writeln!(out, "\nUnstaged diff stat:\n{}", stat.trim_end()).unwrap();
             }
-            if let Ok(stat) = repo.run_git(&["diff", "--cached", "--stat"])
-                && !stat.trim().is_empty()
+            if let Ok(stat) = repo.run_git(&[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--cached",
+                "--stat",
+            ]) && !stat.trim().is_empty()
             {
                 writeln!(out, "\nStaged diff stat:\n{}", stat.trim_end()).unwrap();
             }
