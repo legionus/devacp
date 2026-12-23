@@ -70,3 +70,59 @@ fn extracts_markdown_headings_ignoring_code_blocks() {
     assert_eq!(syms[0].name, "Title");
     assert_eq!(syms[1].name, "Section");
 }
+
+#[test]
+fn extracts_c_header_symbols_rust_macros_and_multiline_signatures() {
+    let hdr = r#"
+#define MAX_ITEMS 64
+#define CLAMP(x, lo, hi) \
+    ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
+union Value {
+    int i;
+    double d;
+};
+typedef struct Node {
+    int id;
+} Node;
+extern int process_items(
+    const Node *items,
+    int count
+);
+"#;
+    let syms = extract_file_symbols(Path::new("include/api.h"), hdr);
+    let pairs: Vec<(&str, &str)> = syms
+        .iter()
+        .map(|s| (s.kind.as_str(), s.name.as_str()))
+        .collect();
+    assert!(pairs.contains(&("macro", "MAX_ITEMS")), "got: {pairs:?}");
+    assert!(pairs.contains(&("macro", "CLAMP")), "got: {pairs:?}");
+    assert!(pairs.contains(&("union", "Value")), "got: {pairs:?}");
+    assert!(pairs.contains(&("typedef", "Node")), "got: {pairs:?}");
+    assert!(pairs.contains(&("decl", "process_items")), "got: {pairs:?}");
+    let decl = syms.iter().find(|s| s.name == "process_items").unwrap();
+    assert!(
+        decl.signature.contains("const Node *items, int count"),
+        "expected collapsed signature, got: {}",
+        decl.signature
+    );
+
+    let rs = r#"
+macro_rules! my_vec {
+    ($($x:expr),*) => { vec![$($x),*] };
+}
+pub fn compute(
+    alpha: usize,
+    beta: &str,
+) -> Option<usize> {
+    Some(alpha + beta.len())
+}
+"#;
+    let rs_syms = extract_file_symbols(Path::new("src/lib.rs"), rs);
+    assert!(rs_syms.iter().any(|s| s.kind == "macro" && s.name == "my_vec"));
+    let func = rs_syms.iter().find(|s| s.name == "compute").unwrap();
+    assert!(
+        func.signature.contains("alpha: usize, beta: &str, ) -> Option<usize>"),
+        "got: {}",
+        func.signature
+    );
+}

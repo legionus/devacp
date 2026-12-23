@@ -111,13 +111,26 @@ pub struct RepoSymbolsArgs {
     /// Optional case-insensitive filter for symbol names.
     #[serde(default)]
     pub query: Option<String>,
+    /// Optional glob filter when `path` is a directory (e.g. "*.rs", "*.h").
+    #[serde(default)]
+    pub glob: Option<String>,
+    /// Optional case-insensitive symbol kind filter (e.g. "fn", "struct", "union", "typedef", "decl", "macro").
+    #[serde(default)]
+    pub kind: Option<String>,
     /// Maximum symbol nesting depth to print (default: 2).
     #[serde(default = "default_symbol_depth")]
     pub max_depth: usize,
+    /// Maximum number of files to scan when `path` is a directory (default: 25, max: 100).
+    #[serde(default = "default_symbol_max_files")]
+    pub max_files: usize,
 }
 
 fn default_symbol_depth() -> usize {
     2
+}
+
+fn default_symbol_max_files() -> usize {
+    25
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -603,12 +616,23 @@ impl ToolRegistry {
         }
 
         let max_depth = args.max_depth.clamp(1, 6);
+        let max_files = args.max_files.clamp(1, 100);
         let query_lower = args
             .query
             .as_deref()
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
+        let kind_lower = args
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_lowercase);
+        let filter = SymbolFilter {
+            query: query_lower.as_deref(),
+            kind: kind_lower.as_deref(),
+        };
 
         if target.is_file() {
             let content = read_bounded_file(repo, &target)?;
@@ -616,23 +640,31 @@ impl ToolRegistry {
             let rel = repo.relative_display(&target);
             return Ok(format_symbols_output(
                 &[(rel, syms)],
-                query_lower.as_deref(),
+                filter,
                 max_depth,
-                false,
+                None,
             ));
+        }
+
+        let mut walker = WalkBuilder::new(&target);
+        walker
+            .hidden(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .filter_entry(|e| e.file_name() != ".git");
+        if let Some(g) = args.glob.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut ov = OverrideBuilder::new(&target);
+            ov.add(g)
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            let built = ov
+                .build()
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            walker.overrides(built);
         }
 
         let mut results: Vec<(String, Vec<SymbolInfo>)> = Vec::new();
         let mut truncated = false;
-        let max_files = 25usize;
 
-        for entry in WalkBuilder::new(&target)
-            .hidden(false)
-            .sort_by_file_name(|a, b| a.cmp(b))
-            .filter_entry(|e| e.file_name() != ".git")
-            .build()
-            .flatten()
-        {
+        for entry in walker.build().flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
@@ -646,9 +678,7 @@ impl ToolRegistry {
             if syms.is_empty() {
                 continue;
             }
-            if let Some(q) = query_lower.as_deref()
-                && !symbols_match_query(&syms, q)
-            {
+            if !filter.is_empty() && !symbols_match_filter(&syms, filter) {
                 continue;
             }
             if results.len() >= max_files {
@@ -660,9 +690,9 @@ impl ToolRegistry {
 
         Ok(format_symbols_output(
             &results,
-            query_lower.as_deref(),
+            filter,
             max_depth,
-            truncated,
+            truncated.then_some(max_files),
         ))
     }
 
@@ -1080,18 +1110,38 @@ impl Sink for MatchCollector {
     }
 }
 
-fn symbols_match_query(syms: &[SymbolInfo], query_lower: &str) -> bool {
-    syms.iter().any(|s| {
-        s.name.to_lowercase().contains(query_lower)
-            || symbols_match_query(&s.children, query_lower)
-    })
+#[derive(Debug, Clone, Copy)]
+struct SymbolFilter<'a> {
+    query: Option<&'a str>,
+    kind: Option<&'a str>,
+}
+
+impl SymbolFilter<'_> {
+    fn is_empty(self) -> bool {
+        self.query.is_none() && self.kind.is_none()
+    }
+
+    fn matches(self, sym: &SymbolInfo) -> bool {
+        let q_ok = self
+            .query
+            .is_none_or(|q| sym.name.to_lowercase().contains(q));
+        let k_ok = self
+            .kind
+            .is_none_or(|k| sym.kind.eq_ignore_ascii_case(k));
+        q_ok && k_ok
+    }
+}
+
+fn symbols_match_filter(syms: &[SymbolInfo], filter: SymbolFilter<'_>) -> bool {
+    syms.iter()
+        .any(|s| filter.matches(s) || symbols_match_filter(&s.children, filter))
 }
 
 fn format_symbols_output(
     files: &[(String, Vec<SymbolInfo>)],
-    query_lower: Option<&str>,
+    filter: SymbolFilter<'_>,
     max_depth: usize,
-    truncated: bool,
+    truncated_at: Option<usize>,
 ) -> String {
     if files.is_empty() || files.iter().all(|(_, syms)| syms.is_empty()) {
         return "(no symbols found)".to_string();
@@ -1099,19 +1149,19 @@ fn format_symbols_output(
     let mut out = String::new();
     for (file, syms) in files {
         let mut file_buf = String::new();
-        format_symbol_list(syms, query_lower, 0, max_depth, &mut file_buf);
+        format_symbol_list(syms, filter, 0, max_depth, &mut file_buf);
         if !file_buf.is_empty() {
             writeln!(out, "=== {file} ===").unwrap();
             out.push_str(&file_buf);
         }
     }
     if out.is_empty() {
-        return "(no symbols matched query)".to_string();
+        return "(no symbols matched filter)".to_string();
     }
-    if truncated {
+    if let Some(limit) = truncated_at {
         writeln!(
             out,
-            "... truncated at 25 files (narrow `path` or provide `query`)"
+            "... truncated at {limit} files (narrow `path`, `glob`, `kind`, or `query`)"
         )
         .unwrap();
     }
@@ -1120,7 +1170,7 @@ fn format_symbols_output(
 
 fn format_symbol_list(
     syms: &[SymbolInfo],
-    query_lower: Option<&str>,
+    filter: SymbolFilter<'_>,
     depth: usize,
     max_depth: usize,
     out: &mut String,
@@ -1130,12 +1180,8 @@ fn format_symbol_list(
     }
     let indent = "  ".repeat(depth);
     for sym in syms {
-        let self_matches = query_lower
-            .map(|q| sym.name.to_lowercase().contains(q))
-            .unwrap_or(true);
-        let child_matches = query_lower
-            .map(|q| symbols_match_query(&sym.children, q))
-            .unwrap_or(false);
+        let self_matches = filter.matches(sym);
+        let child_matches = !filter.is_empty() && symbols_match_filter(&sym.children, filter);
         if !self_matches && !child_matches {
             continue;
         }
@@ -1150,7 +1196,7 @@ fn format_symbol_list(
         )
         .unwrap();
         if !sym.children.is_empty() {
-            format_symbol_list(&sym.children, query_lower, depth + 1, max_depth, out);
+            format_symbol_list(&sym.children, filter, depth + 1, max_depth, out);
         }
     }
 }

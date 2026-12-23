@@ -1105,3 +1105,37 @@ fn repo_memory_search_enforces_byte_budget() {
     assert!(out.contains("more memory note(s) omitted"), "got len={}", out.len());
     assert!(out.len() <= 34 * 1024);
 }
+
+#[test]
+fn repo_symbols_supports_glob_and_kind_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("api.h"),
+        "#define API_VER 1\nint open_api(int fd);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "pub struct Svc;\npub fn start() {}\nmacro_rules! ping { () => {}; }\n",
+    )
+    .unwrap();
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let only_h = reg
+        .call_tool("repo_symbols", json!({ "path": ".", "glob": "*.h" }))
+        .unwrap();
+    assert!(only_h.contains("api.h"), "got:\n{only_h}");
+    assert!(only_h.contains("API_VER"), "got:\n{only_h}");
+    assert!(only_h.contains("open_api"), "got:\n{only_h}");
+    assert!(!only_h.contains("lib.rs"), "got:\n{only_h}");
+
+    let only_macros = reg
+        .call_tool("repo_symbols", json!({ "path": ".", "kind": "macro" }))
+        .unwrap();
+    assert!(only_macros.contains("API_VER"), "got:\n{only_macros}");
+    assert!(only_macros.contains("ping"), "got:\n{only_macros}");
+    assert!(!only_macros.contains("start"), "got:\n{only_macros}");
+    assert!(!only_macros.contains("Svc"), "got:\n{only_macros}");
+}

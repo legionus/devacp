@@ -235,6 +235,11 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
                     out.push(make_symbol(node, name, "fn", bytes, Vec::new()));
                 }
             }
+            "macro_definition" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "macro", bytes, Vec::new()));
+                }
+            }
             _ => {}
         },
         LangKind::Python => match kind {
@@ -367,12 +372,13 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
                     out.push(make_symbol(node, name, "fn", bytes, Vec::new()));
                 }
             }
-            "struct_specifier" | "class_specifier" | "enum_specifier" => {
+            "struct_specifier" | "union_specifier" | "class_specifier" | "enum_specifier" => {
                 if node.child_by_field_name("body").is_some()
                     && let Some(name) = field_text(node, "name", bytes)
                 {
                     let k = match kind {
                         "struct_specifier" => "struct",
+                        "union_specifier" => "union",
                         "class_specifier" => "class",
                         _ => "enum",
                     };
@@ -381,6 +387,29 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
                         .map(|b| collect_ts_children(lang, b, bytes))
                         .unwrap_or_default();
                     out.push(make_symbol(node, name, k, bytes, children));
+                }
+            }
+            "type_definition" => {
+                let children = node
+                    .child_by_field_name("type")
+                    .filter(|t| {
+                        matches!(
+                            t.kind(),
+                            "struct_specifier" | "union_specifier" | "enum_specifier"
+                        ) && t.child_by_field_name("body").is_some()
+                    })
+                    .and_then(|t| t.child_by_field_name("body"))
+                    .map(|b| collect_ts_children(lang, b, bytes))
+                    .unwrap_or_default();
+                if let Some(decl) = node.child_by_field_name("declarator")
+                    && let Some(name) = extract_c_declarator_name(decl, bytes)
+                {
+                    out.push(make_symbol(node, name, "typedef", bytes, children));
+                }
+            }
+            "preproc_def" | "preproc_function_def" => {
+                if let Some(name) = field_text(node, "name", bytes) {
+                    out.push(make_symbol(node, name, "macro", bytes, Vec::new()));
                 }
             }
             "namespace_definition" => {
@@ -393,13 +422,26 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
             }
             "declaration" => {
                 let mut cursor = node.walk();
+                let mut found_nested = false;
                 for child in node.named_children(&mut cursor) {
                     if matches!(
                         child.kind(),
-                        "struct_specifier" | "class_specifier" | "enum_specifier"
-                    ) {
+                        "struct_specifier"
+                            | "union_specifier"
+                            | "class_specifier"
+                            | "enum_specifier"
+                    ) && child.child_by_field_name("body").is_some()
+                    {
                         collect_ts_node(lang, child, bytes, out);
+                        found_nested = true;
                     }
+                }
+                if !found_nested
+                    && let Some(decl) = node.child_by_field_name("declarator")
+                    && contains_function_declarator(decl)
+                    && let Some(name) = extract_c_declarator_name(decl, bytes)
+                {
+                    out.push(make_symbol(node, name, "decl", bytes, Vec::new()));
                 }
             }
             "field_declaration" => {
@@ -418,8 +460,8 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
 
 fn extract_c_declarator_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     match node.kind() {
-        "identifier" | "field_identifier" | "qualified_identifier" | "destructor_name"
-        | "operator_name" => node
+        "identifier" | "type_identifier" | "field_identifier" | "qualified_identifier"
+        | "destructor_name" | "operator_name" => node
             .utf8_text(bytes)
             .ok()
             .map(|s| s.trim().to_string())
@@ -449,6 +491,36 @@ fn field_text(node: Node<'_>, field: &str, bytes: &[u8]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn contains_function_declarator(node: Node<'_>) -> bool {
+    if node.kind() == "function_declarator" {
+        return true;
+    }
+    if matches!(
+        node.kind(),
+        "pointer_declarator" | "reference_declarator" | "parenthesized_declarator"
+    ) && let Some(inner) = node.child_by_field_name("declarator")
+    {
+        return contains_function_declarator(inner);
+    }
+    false
+}
+
+fn format_symbol_signature(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('#') {
+        let first_line = trimmed.lines().next().unwrap_or("").trim();
+        return truncate_chars(first_line, 160);
+    }
+    let header = match (trimmed.find('{'), trimmed.find(';')) {
+        (Some(b), Some(s)) if s < b => &trimmed[..s],
+        (Some(b), _) => &trimmed[..b],
+        (None, Some(s)) => &trimmed[..s],
+        (None, None) => trimmed.lines().next().unwrap_or(""),
+    };
+    let collapsed = header.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, 160)
+}
+
 fn make_symbol(
     node: Node<'_>,
     name: String,
@@ -459,8 +531,7 @@ fn make_symbol(
     let start_line = node.start_position().row + 1;
     let end_line = node.end_position().row + 1;
     let raw = node.utf8_text(bytes).unwrap_or("");
-    let first_line = raw.lines().next().unwrap_or("").trim();
-    let signature = truncate_chars(first_line, 120);
+    let signature = format_symbol_signature(raw);
     SymbolInfo {
         name,
         kind: kind.to_string(),
