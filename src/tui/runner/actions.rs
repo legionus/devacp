@@ -974,6 +974,9 @@ async fn apply_initial_mode(
     let Some(mode_id) = initial_mode else {
         return;
     };
+    if mode_id.is_empty() || mode_id == app.current_mode {
+        return;
+    }
     let mode_config_id = app.config_option_id("mode").map(str::to_string);
     if let Ok(res) = apply_mode_selection(
         client,
@@ -995,6 +998,9 @@ async fn apply_initial_model(
     let Some(model_id) = initial_model else {
         return;
     };
+    if model_id.is_empty() || model_id == app.current_model {
+        return;
+    }
     let model_config_id = app.config_option_id("model").map(str::to_string);
     match request_model_selection(
         client,
@@ -1009,7 +1015,6 @@ async fn apply_initial_model(
         }
         Err(e) => {
             tracing::warn!("Failed to apply initial model '{}': {}", model_id, e);
-            app.apply_model_result(model_id, None);
             app.items.push(ChatItem::SystemNotice(format!(
                 "Failed to restore model '{}': {}",
                 sanitize_single_line(model_id),
