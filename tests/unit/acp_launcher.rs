@@ -44,6 +44,7 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
         ],
         network: Some("bridge".into()),
         message_format: None,
+        acp_version: None,
         ollama: crate::config::OllamaAgentConfig::default(),
     };
 
@@ -111,6 +112,7 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        acp_version: None,
         ollama: crate::config::OllamaAgentConfig::default(),
     };
 
@@ -137,6 +139,7 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        acp_version: None,
         ollama: crate::config::OllamaAgentConfig::default(),
     };
 
@@ -189,6 +192,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         ],
         network: None,
         message_format: None,
+        acp_version: None,
         ollama: crate::config::OllamaAgentConfig::default(),
     };
     let podman_spec =
@@ -230,6 +234,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        acp_version: None,
         ollama: crate::config::OllamaAgentConfig::default(),
     };
     let ssh_spec = build_agent_login_spec("agy_ssh", &ssh_preset).unwrap();

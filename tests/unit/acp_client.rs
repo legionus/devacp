@@ -16,8 +16,8 @@ async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() 
     let tmp = tempfile::tempdir().unwrap();
     let script = write_mock_acp_script(
         tmp.path(),
-        "mock-v2-agent.sh",
-        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":2,\"agentInfo\":{\"name\":\"future\",\"title\":\"Future Agent\"}}}'\nIFS= read -r _hold || true\n",
+        "mock-v99-agent.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":99,\"info\":{\"name\":\"future\",\"title\":\"Future Agent\"}}}'\nIFS= read -r _hold || true\n",
     );
     let spec = AgentLaunchSpec {
         program: "/bin/sh".to_string(),
@@ -25,12 +25,13 @@ async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() 
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
     let err = client.initialize().await.unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("Unsupported ACP protocol version 2"), "got: {msg}");
+    assert!(msg.contains("Unsupported ACP protocol version 99"), "got: {msg}");
 
     let exited = client.try_wait_exited().await.unwrap();
     assert!(exited, "expected agent process to be shut down");
@@ -53,6 +54,7 @@ async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -102,6 +104,7 @@ async fn session_load_tolerates_grouped_boolean_and_broken_config_options() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -134,6 +137,7 @@ async fn session_load_tolerates_grouped_boolean_and_broken_config_options() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
     let (bad_client, _rx) = AcpClient::spawn_spec(&bad_spec).unwrap();
     let bad_sess = bad_client
@@ -177,6 +181,7 @@ async fn set_config_option_decodes_typed_response_and_set_model_sends_params() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     use crate::acp::types::ConfigOptionValue;
@@ -260,6 +265,7 @@ async fn handshake_session_new_prompt_and_cancel_lifecycle() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -384,6 +390,7 @@ async fn incoming_permission_request_and_unknown_method_handling() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -454,6 +461,7 @@ async fn authenticate_and_authenticate_async_emit_auth_finished() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -522,6 +530,7 @@ async fn session_close_sends_rpc_and_close_or_delete_respects_capability() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -581,6 +590,7 @@ async fn session_resume_sends_rpc_and_decodes_state() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -628,6 +638,7 @@ async fn session_set_title_sends_rpc_with_params() {
         env: HashMap::new(),
         cwd: tmp.path().to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
@@ -646,4 +657,142 @@ async fn session_set_title_sends_rpc_with_params() {
     assert_eq!(reqs[0]["method"], "session/set_title");
     assert_eq!(reqs[0]["params"]["sessionId"], "ses-77");
     assert_eq!(reqs[0]["params"]["title"], "Fix parser edge case");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initialize_negotiates_v2_and_downgrades_to_v1() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Case 1: v2 -> v2
+    let v2_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-ok.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":2,\"info\":{\"name\":\"v2\",\"title\":\"Agent V2\"},\"capabilities\":{\"session\":{\"mcp\":{\"http\":{}}}}}}'\nIFS= read -r _hold || true\n",
+    );
+    let v2_spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![v2_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: None,
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&v2_spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V2);
+    assert_eq!(init.protocol_version, 2);
+    assert!(init.supports_http_mcp());
+    assert!(init.supports_session_close());
+    client.shutdown().await;
+
+    // Case 2: v2 -> v1 downgrade via response
+    let down_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-down.sh",
+        "IFS= read -r _req\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"v1\"},\"agentCapabilities\":{\"loadSession\":true}}}'\nIFS= read -r _hold || true\n",
+    );
+    let down_spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![down_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: None,
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&down_spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V1);
+    assert_eq!(init.protocol_version, 1);
+    assert!(init.supports_load_session());
+    client.shutdown().await;
+
+    // Case 3: v2 rejected with -32022 -> retries v1
+    let log = tmp.path().join("retry-v1.jsonl");
+    let retry_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-retry.sh",
+        &format!(
+            concat!(
+                "IFS= read -r req1\n",
+                "printf '%s\\n' \"$req1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":-32022,\"message\":\"unsupported\"}}}}'\n",
+                "IFS= read -r req2\n",
+                "printf '%s\\n' \"$req2\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"strict-v1\"}}}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let retry_spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![retry_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: None,
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&retry_spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V1);
+    assert_eq!(init.protocol_version, 1);
+    client.shutdown().await;
+    let reqs: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["params"]["protocolVersion"], 2);
+    assert_eq!(reqs[1]["params"]["protocolVersion"], 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initialize_respects_forced_acp_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("forced.jsonl");
+    let v1_script = write_mock_acp_script(
+        tmp.path(),
+        "mock-forced-v1.sh",
+        &format!(
+            concat!(
+                "IFS= read -r req1\n",
+                "printf '%s\\n' \"$req1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"v1\"}}}}}}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+        ),
+    );
+    let forced_v1 = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![v1_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V1),
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&forced_v1).unwrap();
+    client.initialize().await.unwrap();
+    assert_eq!(client.version(), AcpVersion::V1);
+    client.shutdown().await;
+    let req: serde_json::Value =
+        serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+    assert_eq!(req["params"]["protocolVersion"], 1);
+
+    let forced_v2 = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![v1_script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, _rx) = AcpClient::spawn_spec(&forced_v2).unwrap();
+    let err = client.initialize().await.unwrap_err().to_string();
+    assert!(err.contains("requires version 2"), "got: {err}");
+    assert!(client.try_wait_exited().await.unwrap());
 }

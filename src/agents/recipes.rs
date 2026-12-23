@@ -296,6 +296,7 @@ impl AgentRecipe {
                 .collect(),
             network: None,
             message_format: None,
+            acp_version: None,
             ollama: crate::config::OllamaAgentConfig::default(),
         }
     }

@@ -213,3 +213,37 @@ sandbox s_rv {
         ))
     );
 }
+
+#[test]
+fn parses_and_validates_agent_acp_version() {
+    let cfg = eval(
+        r#"
+agent v2_agent {
+    set command = "my-agent"
+    set acp_version = 2
+}
+agent reset_agent {
+    set command = "my-agent"
+    set acp_version = 1
+    unset acp_version
+}
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.agents["v2_agent"].acp_version, Some(2));
+    assert_eq!(cfg.agents["reset_agent"].acp_version, None);
+
+    let err = eval(
+        r#"
+agent bad_agent {
+    set command = "my-agent"
+    set acp_version = 9
+}
+"#,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("Invalid acp_version '9'"), "got: {err}");
+}

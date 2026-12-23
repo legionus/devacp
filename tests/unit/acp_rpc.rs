@@ -12,6 +12,7 @@ fn mock_spec(dir: &std::path::Path, name: &str, body: &str) -> AgentLaunchSpec {
         env: HashMap::new(),
         cwd: dir.to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     }
 }
 

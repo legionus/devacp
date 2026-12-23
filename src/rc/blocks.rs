@@ -349,6 +349,15 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 "message_format" => {
                     preset.message_format = Some(MessageFormat::parse(&val)?);
                 }
+                "acp_version" => {
+                    let ver = parse_u32_val(&val, "acp_version")?;
+                    if crate::acp::AcpVersion::from_u32(ver).is_none() {
+                        return Err(anyhow!(
+                            "Invalid acp_version '{ver}': expected 1 or 2"
+                        ));
+                    }
+                    preset.acp_version = Some(ver);
+                }
                 "url" => preset.ollama.url = parse_opt_string("url", &val)?,
                 "model" => preset.ollama.model = parse_opt_string("model", &val)?,
                 "num_ctx" => preset.ollama.num_ctx = Some(parse_u32_val(&val, "num_ctx")?),
@@ -370,6 +379,7 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
             "host" => preset.host = None,
             "network" => preset.network = None,
             "message_format" => preset.message_format = None,
+            "acp_version" => preset.acp_version = None,
             "url" => preset.ollama.url = None,
             "model" => preset.ollama.model = None,
             "num_ctx" => preset.ollama.num_ctx = None,

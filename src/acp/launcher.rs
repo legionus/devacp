@@ -2,6 +2,7 @@
 
 //! Launch specification builders for host, Podman, and SSH ACP agent processes.
 
+use crate::acp::AcpVersion;
 use crate::config::{AgentPreset, AgentRuntime};
 use crate::sandbox::ssh::posix_shell_quote;
 use crate::validate::validate_host_bind_path;
@@ -30,6 +31,11 @@ pub struct AgentLaunchSpec {
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
     pub podman_container_name: Option<String>,
+    pub preferred_acp_version: Option<AcpVersion>,
+}
+
+fn preferred_acp_version_for(preset: &AgentPreset) -> Option<AcpVersion> {
+    preset.acp_version.and_then(AcpVersion::from_u32)
 }
 
 pub(crate) fn home_dir_from_env() -> Option<PathBuf> {
@@ -121,6 +127,7 @@ pub(crate) fn build_ollama_launch_spec_with_program(
         env: preset.env.clone(),
         cwd: repo_root.to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: preferred_acp_version_for(preset),
     }
 }
 
@@ -142,6 +149,7 @@ pub fn build_agent_launch_spec(
             env: preset.env.clone(),
             cwd: repo_root.to_path_buf(),
             podman_container_name: None,
+            preferred_acp_version: preferred_acp_version_for(preset),
         }),
         AgentRuntime::Podman => {
             let home_dir = home_dir_from_env();
@@ -202,6 +210,7 @@ pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result
             env: preset.env.clone(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             podman_container_name: None,
+            preferred_acp_version: None,
         }),
         AgentRuntime::Podman => {
             let home_dir = home_dir_from_env();
@@ -323,6 +332,7 @@ pub(crate) fn build_podman_launch_spec(
         env: HashMap::new(),
         cwd: repo_root.to_path_buf(),
         podman_container_name: Some(container_name),
+        preferred_acp_version: preferred_acp_version_for(preset),
     })
 }
 
@@ -359,6 +369,7 @@ pub(crate) fn build_podman_login_spec(
         env: HashMap::new(),
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         podman_container_name: None,
+        preferred_acp_version: None,
     })
 }
 
@@ -417,6 +428,7 @@ pub(crate) fn build_ssh_launch_spec(
         env: HashMap::new(),
         cwd: repo_root.to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: preferred_acp_version_for(preset),
     })
 }
 
@@ -439,6 +451,7 @@ pub(crate) fn build_ssh_login_spec(preset: &AgentPreset) -> Result<AgentLaunchSp
         env: HashMap::new(),
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
         podman_container_name: None,
+        preferred_acp_version: None,
     })
 }
 

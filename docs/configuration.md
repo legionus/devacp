@@ -138,6 +138,10 @@ Security guards on agent presets:
   any preset regardless of `runtime`; fields not applicable to the selected
   runtime are ignored with a warning rather than rejected, so presets can be
   shared across runtimes without duplication.
+- Optional `set acp_version = 1` or `set acp_version = 2` pins the ACP
+  protocol version for an agent preset. When unset (the default), `devacp`
+  attempts ACP v2 negotiation and automatically downgrades to v1 if the agent
+  responds with `protocolVersion: 1` or rejects v2 initialize parameters.
 - `default_agent` is optional (unset by default). When no agent preset is
   configured — or a configured `default_agent` / last-session agent is missing —
   the TUI opens directly in `Idle` state with the `AgentPicker` (`Ctrl+G` /

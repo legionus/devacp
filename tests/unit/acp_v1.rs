@@ -602,11 +602,11 @@ fn validates_supported_protocol_version_and_rejects_incompatible() {
     assert_eq!(ver, AcpVersion::V1);
     assert_eq!(v1.protocol_version, 1);
 
-    for bad_ver in [0_u32, 2_u32] {
+    for bad_ver in [0_u32, 99_u32] {
         let err = decode_initialize(json!({"protocolVersion": bad_ver})).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(&bad_ver.to_string()), "got: {msg}");
-        assert!(msg.contains("supported: [1]"), "got: {msg}");
+        assert!(msg.contains("supported: [1, 2]"), "got: {msg}");
     }
 }
 

@@ -9,6 +9,8 @@ use tokio::sync::oneshot;
 pub const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
 /// ACP JSON-RPC error code: requested resource (e.g. session) was not found.
 pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
+/// ACP JSON-RPC error code: unsupported protocol version during `initialize`.
+pub const ACP_ERROR_UNSUPPORTED_VERSION: i64 = -32022;
 /// Standard JSON-RPC error code: requested method does not exist / is not supported.
 pub const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 

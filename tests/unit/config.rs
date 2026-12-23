@@ -615,3 +615,15 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
         Some("riscv64")
     );
 }
+
+#[test]
+fn agent_preset_validates_acp_version() {
+    let mut preset = AgentPreset::host("opencode", vec!["acp".to_string()]);
+    preset.acp_version = Some(1);
+    assert!(preset.validate("opencode").is_ok());
+    preset.acp_version = Some(2);
+    assert!(preset.validate("opencode").is_ok());
+    preset.acp_version = Some(3);
+    let err = preset.validate("opencode").unwrap_err().to_string();
+    assert!(err.contains("Invalid acp_version '3'"), "got: {err}");
+}

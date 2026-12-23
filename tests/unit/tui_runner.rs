@@ -1310,6 +1310,7 @@ fn spawn_mock_acp_client(
         env: HashMap::new(),
         cwd: dir.to_path_buf(),
         podman_container_name: None,
+        preferred_acp_version: None,
     };
     crate::acp::client::AcpClient::spawn_spec(&spec).unwrap()
 }

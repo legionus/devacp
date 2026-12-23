@@ -7,8 +7,8 @@ use crate::acp::launcher::build_agent_launch_spec;
 use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, TransportEvent};
 pub use crate::acp::types::AcpEvent;
 use crate::acp::types::{
-    ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PromptBlock,
-    SessionInitState, SetSessionConfigOptionResult,
+    ACP_ERROR_UNSUPPORTED_VERSION, ConfigOptionValue, InitializeResult, JsonRpcError,
+    McpServerSpec, PermissionOutcome, PromptBlock, SessionInitState, SetSessionConfigOptionResult,
 };
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 #[cfg(test)]
@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 pub struct AcpClient {
     transport: Arc<JsonRpcTransport>,
     dialect: Arc<RwLock<AcpDialect>>,
+    forced_version: Option<AcpVersion>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
 
@@ -40,7 +41,11 @@ impl AcpClient {
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
         let (transport, mut transport_rx) = JsonRpcTransport::spawn_spec(spec)?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AcpEvent>();
-        let dialect = Arc::new(RwLock::new(AcpDialect::V1));
+        let forced_version = spec.preferred_acp_version;
+        let initial_dialect = forced_version
+            .map(AcpDialect::from_version)
+            .unwrap_or(AcpDialect::V2);
+        let dialect = Arc::new(RwLock::new(initial_dialect));
 
         let dispatch_transport = Arc::clone(&transport);
         let dispatch_dialect = Arc::clone(&dialect);
@@ -66,6 +71,7 @@ impl AcpClient {
         let client = Arc::new(Self {
             transport,
             dialect,
+            forced_version,
             event_tx,
         });
 
@@ -81,11 +87,45 @@ impl AcpClient {
     }
 
     pub async fn initialize(&self) -> Result<InitializeResult> {
-        let dialect = self.dialect();
-        let (method, params) = dialect.encode_initialize();
-        let val: Value = self.transport.request(method, params).await?;
-        match dialect.decode_initialize(val) {
+        let mut attempt_dialect = self.dialect();
+        let (method, params) = attempt_dialect.encode_initialize();
+        let val: Value = match self.transport.request(method, params).await {
+            Ok(v) => v,
+            Err(err) => {
+                let should_retry_v1 = self.forced_version.is_none()
+                    && attempt_dialect == AcpDialect::V2
+                    && is_v2_init_fallback_error(&err);
+                if should_retry_v1 {
+                    tracing::debug!(
+                        "ACP v2 initialize rejected ({err}); retrying with protocolVersion 1"
+                    );
+                    attempt_dialect = AcpDialect::V1;
+                    let (v1_method, v1_params) = attempt_dialect.encode_initialize();
+                    match self.transport.request(v1_method, v1_params).await {
+                        Ok(v) => v,
+                        Err(retry_err) => {
+                            self.shutdown().await;
+                            return Err(retry_err);
+                        }
+                    }
+                } else {
+                    self.shutdown().await;
+                    return Err(err);
+                }
+            }
+        };
+        match attempt_dialect.decode_initialize(val) {
             Ok((version, init)) => {
+                if let Some(expected) = self.forced_version
+                    && version != expected
+                {
+                    self.shutdown().await;
+                    return Err(anyhow!(
+                        "Agent negotiated ACP protocol version {} but agent preset requires version {}",
+                        version.as_u32(),
+                        expected.as_u32()
+                    ));
+                }
                 *self.dialect.write().unwrap_or_else(|e| e.into_inner()) =
                     AcpDialect::from_version(version);
                 Ok(init)
@@ -250,6 +290,17 @@ impl AcpClient {
     pub async fn try_wait_exited(&self) -> Result<bool> {
         self.transport.try_wait_exited().await
     }
+}
+
+fn is_v2_init_fallback_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
+        .is_some_and(|rpc| {
+            matches!(
+                rpc.code,
+                ACP_ERROR_UNSUPPORTED_VERSION | -32602 | -32600
+            )
+        })
 }
 
 fn handle_incoming_rpc(

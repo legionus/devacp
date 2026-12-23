@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! ACP v2 wire codec.
+//!
+//! Shares JSON-RPC payload helpers with `v1` via `super::common` while implementing
+//! v2-specific handshake negotiation (`info` / `capabilities`, no `fs`/`terminal`),
+//! capability parsing, and protocol changes.
+
+use crate::acp::AcpVersion;
+use crate::acp::types::{
+    AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities,
+    PromptCapabilities, SessionCapabilities,
+};
+use crate::acp::wire::common::{
+    cap_present, to_value_unchecked, unsupported_protocol_version_error,
+};
+use crate::acp::wire::v1;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParamsV2 {
+    protocol_version: u32,
+    capabilities: Value,
+    info: ClientInfoV2,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientInfoV2 {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    version: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireInitializeResultV2 {
+    protocol_version: u32,
+    #[serde(default, alias = "agentInfo")]
+    info: Option<AgentInfo>,
+    #[serde(default, alias = "agentCapabilities")]
+    capabilities: Value,
+    #[serde(default)]
+    auth_methods: Vec<AuthMethod>,
+}
+
+fn cap_default_true(v: Option<&Value>) -> bool {
+    !matches!(v, Some(Value::Bool(false)))
+}
+
+pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
+    let mcp = raw
+        .pointer("/session/mcp")
+        .or_else(|| raw.get("mcp"))
+        .or_else(|| raw.get("mcpCapabilities"));
+    let prompt = raw
+        .pointer("/session/prompt")
+        .or_else(|| raw.get("prompt"))
+        .or_else(|| raw.get("promptCapabilities"));
+    let session = raw
+        .get("session")
+        .or_else(|| raw.get("sessionCapabilities"));
+    AgentCapabilities {
+        // v1 `session/load` was removed in ACP v2; history replay lives on `session/resume`.
+        load_session: false,
+        mcp: McpCapabilities {
+            http: cap_present(mcp.and_then(|m| m.get("http"))),
+            sse: cap_present(mcp.and_then(|m| m.get("sse"))),
+        },
+        prompt: PromptCapabilities {
+            image: cap_present(prompt.and_then(|p| p.get("image"))),
+            audio: cap_present(prompt.and_then(|p| p.get("audio"))),
+            embedded_context: cap_present(prompt.and_then(|p| p.get("embeddedContext"))),
+        },
+        session: SessionCapabilities {
+            list: cap_present(session.and_then(|s| s.get("list"))),
+            fork: cap_present(session.and_then(|s| s.get("fork"))),
+            resume: cap_present(session.and_then(|s| s.get("resume"))),
+            // `session/close` and `session/delete` are baseline in ACP v2 unless explicitly false.
+            close: cap_default_true(session.and_then(|s| s.get("close"))),
+            delete: cap_default_true(session.and_then(|s| s.get("delete"))),
+            title: cap_present(session.and_then(|s| s.get("title"))),
+        },
+    }
+}
+
+pub fn encode_initialize() -> (&'static str, Value) {
+    let params = InitializeParamsV2 {
+        protocol_version: AcpVersion::V2.as_u32(),
+        capabilities: json!({}),
+        info: ClientInfoV2 {
+            name: "devacp".to_string(),
+            title: Some("devacp".to_string()),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+    };
+    ("initialize", to_value_unchecked(params))
+}
+
+pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
+    if let Some(ver) = val
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        && ver == AcpVersion::V1.as_u32()
+    {
+        return v1::decode_initialize(val);
+    }
+
+    let wire: WireInitializeResultV2 =
+        serde_json::from_value(val).context("Failed to decode response for 'initialize'")?;
+    let Some(version) = AcpVersion::from_u32(wire.protocol_version) else {
+        return Err(unsupported_protocol_version_error(wire.protocol_version));
+    };
+    let capabilities = parse_agent_capabilities(&wire.capabilities);
+    Ok((
+        version,
+        InitializeResult {
+            protocol_version: wire.protocol_version,
+            agent_info: wire.info,
+            agent_capabilities: capabilities,
+            auth_methods: wire.auth_methods,
+        },
+    ))
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/acp_v2.rs"]
+mod tests;

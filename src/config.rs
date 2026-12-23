@@ -375,6 +375,8 @@ pub struct AgentPreset {
     #[serde(default)]
     pub message_format: Option<MessageFormat>,
     #[serde(default)]
+    pub acp_version: Option<u32>,
+    #[serde(default)]
     pub ollama: OllamaAgentConfig,
 }
 
@@ -392,12 +394,20 @@ impl AgentPreset {
             dirs: Vec::new(),
             network: None,
             message_format: None,
+            acp_version: None,
             ollama: OllamaAgentConfig::default(),
         }
     }
 
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_no_control_chars(&self.command, &format!("command of agent '{name}'"))?;
+        if let Some(ver) = self.acp_version
+            && crate::acp::AcpVersion::from_u32(ver).is_none()
+        {
+            return Err(anyhow!(
+                "Invalid acp_version '{ver}' for agent '{name}': expected 1 or 2"
+            ));
+        }
         for arg in &self.args {
             validate_no_control_chars(arg, &format!("argument of agent '{name}'"))?;
         }
