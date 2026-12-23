@@ -3079,3 +3079,91 @@ async fn attach_existing_preserves_active_model_on_restore_failure_and_skips_mat
     assert_eq!(reqs2.len(), 1);
     assert_eq!(reqs2[0]["method"], "session/new");
 }
+
+#[test]
+fn handle_mouse_event_isolates_scroll_inside_open_modals() {
+    use crate::acp::types::{PermissionRequest, PermissionToolCall};
+    use crate::tui::app::ActiveModal;
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+    let (_tmp, store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.max_scroll = 20;
+    app.scroll_offset = 20;
+    app.auto_scroll = true;
+
+    let scroll_up = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    let scroll_down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    // Permission modal swallows wheel scroll so background chat stays pinned.
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: None,
+            tool_call: PermissionToolCall {
+                tool_call_id: None,
+                title: Some("sandbox_exec".into()),
+                kind: None,
+                status: None,
+                raw_input: None,
+                locations: Vec::new(),
+                text_content: None,
+                diffs: Vec::new(),
+            },
+            options: Vec::new(),
+        },
+        reply: None,
+        selected: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    super::handle_mouse_event(&mut app, scroll_up, &store);
+    assert_eq!(app.scroll_offset, 20);
+    assert!(app.auto_scroll);
+
+    // Help modal scrolls help_scroll without touching the chat transcript.
+    app.modal = Some(ActiveModal::Help);
+    app.help_scroll.offset = 0;
+    super::handle_mouse_event(&mut app, scroll_down, &store);
+    assert_eq!(app.help_scroll.offset, 3);
+    super::handle_mouse_event(&mut app, scroll_up, &store);
+    assert_eq!(app.help_scroll.offset, 0);
+    assert_eq!(app.scroll_offset, 20);
+    assert!(app.auto_scroll);
+
+    // DetailViewer scrolls its own offset without touching the chat transcript.
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Details".into(),
+        subtitle: String::new(),
+        body: "line".into(),
+        scroll: 0,
+    });
+    super::handle_mouse_event(&mut app, scroll_down, &store);
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::DetailViewer { scroll: 3, .. })
+    ));
+    super::handle_mouse_event(&mut app, scroll_up, &store);
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::DetailViewer { scroll: 0, .. })
+    ));
+    assert_eq!(app.scroll_offset, 20);
+    assert!(app.auto_scroll);
+
+    // With no modal open, scrolling up scrolls the chat transcript and disables auto_scroll.
+    app.modal = None;
+    super::handle_mouse_event(&mut app, scroll_up, &store);
+    assert_eq!(app.scroll_offset, 17);
+    assert!(!app.auto_scroll);
+}
