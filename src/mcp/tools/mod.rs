@@ -911,19 +911,72 @@ impl ToolRegistry {
     }
 }
 
-fn truncate_output_lines(output: String, max_lines: usize, label: &str, hint: &str) -> String {
-    let lines: Vec<&str> = output.lines().collect();
-    if lines.len() <= max_lines {
-        return output;
+pub(super) const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+pub(super) const MAX_OUTPUT_LINE_CHARS: usize = 500;
+
+pub(super) fn truncate_long_line(line: &str, max_chars: usize) -> String {
+    let char_count = line.chars().count();
+    if char_count <= max_chars {
+        return line.to_string();
     }
-    let mut out = lines[..max_lines].join("\n");
-    writeln!(
-        out,
-        "\n\n... {label} truncated at {max_lines} of {} lines ({hint})",
-        lines.len()
-    )
-    .unwrap();
-    out
+    let omitted = char_count - max_chars;
+    let prefix: String = line.chars().take(max_chars).collect();
+    format!("{prefix}… [truncated {omitted} chars]")
+}
+
+fn truncate_output_with_flag(
+    output: String,
+    max_lines: usize,
+    max_bytes: usize,
+    label: &str,
+    hint: &str,
+) -> (String, bool) {
+    let all_lines: Vec<&str> = output.lines().collect();
+    let total_lines = all_lines.len();
+    let mut out = String::new();
+    let mut kept_lines = 0usize;
+    let mut truncated_by_bytes = false;
+    let mut truncated_by_lines = false;
+    let mut line_chars_trimmed = false;
+
+    for raw in &all_lines {
+        if kept_lines >= max_lines {
+            truncated_by_lines = true;
+            break;
+        }
+        let line = truncate_long_line(raw, MAX_OUTPUT_LINE_CHARS);
+        if line.len() != raw.len() {
+            line_chars_trimmed = true;
+        }
+        let needed = line.len() + usize::from(!out.is_empty());
+        if kept_lines > 0 && out.len() + needed > max_bytes {
+            truncated_by_bytes = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        kept_lines += 1;
+    }
+
+    if truncated_by_lines || truncated_by_bytes {
+        let reason = if truncated_by_bytes {
+            format!("byte limit {max_bytes} B after {kept_lines} of {total_lines} lines")
+        } else {
+            format!("{max_lines} of {total_lines} lines")
+        };
+        writeln!(out, "\n\n... {label} truncated at {reason} ({hint})").unwrap();
+        (out, true)
+    } else if line_chars_trimmed {
+        (out, false)
+    } else {
+        (output, false)
+    }
+}
+
+fn truncate_output_lines(output: String, max_lines: usize, label: &str, hint: &str) -> String {
+    truncate_output_with_flag(output, max_lines, MAX_TOOL_OUTPUT_BYTES, label, hint).0
 }
 
 pub(crate) fn resolve_public_repo_path(

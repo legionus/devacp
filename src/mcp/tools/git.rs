@@ -41,6 +41,15 @@ pub struct RepoGitDiffArgs {
     /// Optional relative path filter.
     #[serde(default)]
     pub path: Option<String>,
+    /// Return only `--stat` summary instead of the full patch (default: false).
+    #[serde(default)]
+    pub stat_only: bool,
+    /// Number of unified diff context lines (`-U`; 0..=20).
+    #[serde(default)]
+    pub context_lines: Option<usize>,
+    /// Ignore all whitespace changes (`-w`; default: false).
+    #[serde(default)]
+    pub ignore_whitespace: bool,
     /// Maximum diff lines to return before truncating (default: 300).
     #[serde(default = "default_diff_lines")]
     pub max_lines: usize,
@@ -316,20 +325,31 @@ impl ToolRegistry {
 
     pub(super) fn repo_git_diff(&self, args: RepoGitDiffArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
+        let mut filter_args: Vec<String> = Vec::new();
+        if args.staged {
+            filter_args.push("--cached".into());
+        }
+        if args.ignore_whitespace {
+            filter_args.push("-w".into());
+        }
+        if let Some(base) = args.base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            RepoContext::validate_git_rev(base)
+                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            filter_args.push(base.to_string());
+        }
+        push_optional_repo_path(repo, &mut filter_args, args.path.as_deref(), true)?;
+
         let mut cmd_args: Vec<String> = vec![
             "diff".into(),
             "--no-ext-diff".into(),
             "--no-textconv".into(),
         ];
-        if args.staged {
-            cmd_args.push("--cached".into());
+        if args.stat_only {
+            cmd_args.push("--stat".into());
+        } else if let Some(u) = args.context_lines {
+            cmd_args.push(format!("-U{}", u.min(20)));
         }
-        if let Some(base) = args.base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            RepoContext::validate_git_rev(base)
-                .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
-            cmd_args.push(base.to_string());
-        }
-        push_optional_repo_path(repo, &mut cmd_args, args.path.as_deref(), true)?;
+        cmd_args.extend(filter_args.iter().cloned());
 
         let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
         let diff = repo
@@ -346,12 +366,83 @@ impl ToolRegistry {
             ));
         }
 
-        let text = truncate_output_lines(
+        if args.stat_only {
+            let text = truncate_output_lines(
+                diff,
+                args.max_lines.clamp(20, 2000),
+                "diff stat",
+                "narrow with `path` or increase `max_lines`",
+            );
+            let mut files_changed = None;
+            let mut insertions = None;
+            let mut deletions = None;
+            let mut stat_rows = Vec::new();
+            for line in text.lines() {
+                parse_stat_line_into(
+                    line,
+                    &mut files_changed,
+                    &mut insertions,
+                    &mut deletions,
+                    &mut stat_rows,
+                );
+            }
+            let stats = (insertions.is_some() || deletions.is_some())
+                .then(|| format!("(+{}/-{})", insertions.unwrap_or(0), deletions.unwrap_or(0)));
+            let badge = files_changed.map(|fc| {
+                let word = if fc == 1 { "file" } else { "files" };
+                ToolBadge::new(format!("{fc} {word}"), DisplayTone::Muted)
+            });
+            let body = if stat_rows.is_empty() {
+                ToolDisplayBody::None
+            } else {
+                let total = files_changed.unwrap_or(stat_rows.len()).max(stat_rows.len());
+                ToolDisplayBody::Lines {
+                    rows: stat_rows,
+                    total,
+                    unit: "files".to_string(),
+                    use_search_cap: false,
+                }
+            };
+            return Ok(ToolExecOutput::simple(
+                text,
+                ToolDisplay {
+                    tool: "repo_git_diff".to_string(),
+                    summary: None,
+                    stats,
+                    badge,
+                    body,
+                },
+            ));
+        }
+
+        let (mut text, was_truncated) = truncate_output_with_flag(
             diff,
             args.max_lines.clamp(20, 2000),
+            MAX_TOOL_OUTPUT_BYTES,
             "diff",
-            "narrow with `path` or increase `max_lines`",
+            "narrow with `path`, set `stat_only: true`, or increase `max_lines`",
         );
+        if was_truncated {
+            let mut stat_args: Vec<String> = vec![
+                "diff".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                "--stat".into(),
+            ];
+            stat_args.extend(filter_args);
+            let stat_refs: Vec<&str> = stat_args.iter().map(String::as_str).collect();
+            if let Ok(stat) = repo.run_git(&stat_refs)
+                && !stat.trim().is_empty()
+            {
+                let stat_capped = truncate_output_lines(
+                    stat.trim_end().to_string(),
+                    60,
+                    "diff stat",
+                    "narrow with `path`",
+                );
+                text = format!("Diff summary (--stat):\n{stat_capped}\n\n{text}");
+            }
+        }
         let (file_count, added, removed, diff_lines) = build_unified_diff(&text);
         let badge = (file_count > 0).then(|| {
             let word = if file_count == 1 { "file" } else { "files" };

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::mcp::symbols::{
-    SymbolInfo, extract_file_symbols, find_symbol_in_file, is_supported_symbol_file,
+    SymbolInfo, extract_file_symbols, find_symbols_in_file, is_supported_symbol_file,
 };
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
@@ -65,18 +65,30 @@ pub struct RepoSearchArgs {
     /// Case-sensitive matching (default: false).
     #[serde(default)]
     pub case_sensitive: bool,
+    /// Match whole words only (default: false).
+    #[serde(default)]
+    pub whole_word: bool,
     /// Subdirectory or file relative to repository root.
     #[serde(default)]
     pub path: Option<String>,
     /// Optional glob filter (e.g. "*.rs", "src/**").
     #[serde(default)]
     pub glob: Option<String>,
+    /// Optional glob pattern to exclude (e.g. "*.lock", "tests/**").
+    #[serde(default)]
+    pub exclude_glob: Option<String>,
     /// Number of context lines around each match (default: 2).
     #[serde(default = "default_context_lines")]
     pub context_lines: usize,
-    /// Maximum number of matching lines to return (default: 50).
+    /// Maximum number of matching lines to return (or files when files_only=true; default: 50).
     #[serde(default = "default_max_matches")]
     pub max_matches: usize,
+    /// Optional limit on matching lines collected per file in content mode (1..=500).
+    #[serde(default)]
+    pub max_per_file: Option<usize>,
+    /// Number of matching lines (or files when files_only=true) to skip for pagination (default: 0).
+    #[serde(default)]
+    pub offset: usize,
     /// Only return matching file paths instead of matching lines (default: false).
     #[serde(default)]
     pub files_only: bool,
@@ -339,6 +351,7 @@ impl ToolRegistry {
         };
         let matcher = RegexMatcherBuilder::new()
             .case_insensitive(!args.case_sensitive)
+            .word(args.whole_word)
             .build(&pattern)
             .map_err(|e| ToolError::InvalidArgs(format!("Invalid search pattern: {e}")))?;
 
@@ -348,17 +361,36 @@ impl ToolRegistry {
             .sort_by_file_name(|a, b| a.cmp(b))
             .filter_entry(|e| e.file_name() != ".git");
 
-        if let Some(g) = args.glob.as_deref() {
+        let glob_opt = args.glob.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let exclude_opt = args
+            .exclude_glob
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if glob_opt.is_some() || exclude_opt.is_some() {
             let mut ov = OverrideBuilder::new(&target);
-            ov.add(g)
-                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            if let Some(g) = glob_opt {
+                ov.add(g)
+                    .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+            }
+            if let Some(ex) = exclude_opt {
+                let negated = if ex.starts_with('!') {
+                    ex.to_string()
+                } else {
+                    format!("!{ex}")
+                };
+                ov.add(&negated).map_err(|e| {
+                    ToolError::InvalidArgs(format!("Invalid exclude_glob '{ex}': {e}"))
+                })?;
+            }
             let built = ov
                 .build()
-                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
+                .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob override: {e}")))?;
             walker.overrides(built);
         }
 
         let max_matches = args.max_matches.clamp(1, 500);
+        let max_per_file = args.max_per_file.map(|v| v.clamp(1, 500));
         let context_lines = if args.files_only {
             0
         } else {
@@ -373,25 +405,46 @@ impl ToolRegistry {
             .build();
 
         let mut total_matches = 0usize;
+        let mut skipped_files = 0usize;
+        let mut skipped_matches = 0usize;
         let mut matched_files: Vec<(String, usize)> = Vec::new();
         let mut output_blocks: Vec<String> = Vec::new();
+        let mut output_bytes = 0usize;
         let mut display_rows: Vec<Vec<ToolDisplaySpan>> = Vec::new();
         let mut truncated = false;
+        let mut truncated_by_bytes = false;
+
+        const MAX_FILES_ONLY_PER_FILE_COUNT: usize = 10_000;
 
         for entry in walker.build().flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
-            if total_matches >= max_matches {
+            if args.files_only {
+                if matched_files.len() >= max_matches {
+                    truncated = true;
+                    break;
+                }
+            } else if total_matches >= max_matches {
                 truncated = true;
                 break;
             }
             let rel = repo.relative_display(entry.path());
-            let remaining = max_matches - total_matches;
+            let (file_limit, file_skip) = if args.files_only {
+                (MAX_FILES_ONLY_PER_FILE_COUNT, 0)
+            } else {
+                let remaining = max_matches - total_matches;
+                let skip_rem = args.offset.saturating_sub(skipped_matches);
+                let lim = max_per_file.map_or(remaining, |mpf| mpf.min(remaining));
+                (lim, skip_rem)
+            };
             let mut collector = MatchCollector {
                 files_only: args.files_only,
-                remaining,
+                limit: file_limit,
+                skip_remaining: file_skip,
+                skipped: 0,
                 match_count: 0,
+                hit_file_cap: false,
                 lines: Vec::new(),
                 display_hits: Vec::new(),
             };
@@ -399,20 +452,38 @@ impl ToolRegistry {
                 tracing::debug!("Skipping {}: {}", rel, err);
                 continue;
             }
+            if args.files_only {
+                if collector.match_count > 0 {
+                    if skipped_files < args.offset {
+                        skipped_files += 1;
+                        continue;
+                    }
+                    total_matches += collector.match_count;
+                    matched_files.push((rel, collector.match_count));
+                }
+                continue;
+            }
+            skipped_matches += collector.skipped;
             if collector.match_count > 0 {
+                let block = format!("=== {rel} ===\n{}", collector.lines.join("\n"));
+                let block_cost = block.len() + 2;
+                if !output_blocks.is_empty() && output_bytes + block_cost > MAX_TOOL_OUTPUT_BYTES {
+                    truncated = true;
+                    truncated_by_bytes = true;
+                    break;
+                }
+                output_bytes += block_cost;
                 total_matches += collector.match_count;
                 matched_files.push((rel.clone(), collector.match_count));
-                if !args.files_only {
-                    output_blocks.push(format!("=== {rel} ===\n{}", collector.lines.join("\n")));
-                    for (line_no, hit_text) in collector.display_hits {
-                        if display_rows.len() >= MAX_DISPLAY_ROWS {
-                            break;
-                        }
-                        display_rows.push(vec![
-                            ToolDisplaySpan::new(format!("{rel}:{line_no}: "), DisplayTone::Accent),
-                            ToolDisplaySpan::new(hit_text, DisplayTone::Text),
-                        ]);
+                output_blocks.push(block);
+                for (line_no, hit_text) in collector.display_hits {
+                    if display_rows.len() >= MAX_DISPLAY_ROWS {
+                        break;
                     }
+                    display_rows.push(vec![
+                        ToolDisplaySpan::new(format!("{rel}:{line_no}: "), DisplayTone::Accent),
+                        ToolDisplaySpan::new(hit_text, DisplayTone::Text),
+                    ]);
                 }
             }
         }
@@ -458,11 +529,25 @@ impl ToolRegistry {
         }
 
         if truncated {
-            writeln!(
-                out,
-                "\n... truncated at {max_matches} matches (narrow with path or glob)"
-            )
-            .unwrap();
+            if truncated_by_bytes {
+                writeln!(
+                    out,
+                    "\n... truncated at byte limit ({MAX_TOOL_OUTPUT_BYTES} B; narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
+                )
+                .unwrap();
+            } else if args.files_only {
+                writeln!(
+                    out,
+                    "\n... truncated at {max_matches} files (narrow with path, glob, or exclude_glob, or paginate with offset)"
+                )
+                .unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "\n... truncated at {max_matches} matches (narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
+                )
+                .unwrap();
+            }
         }
         let hit_word = if total_matches == 1 { "hit" } else { "hits" };
         let file_word = if matched_files.len() == 1 {
@@ -617,20 +702,34 @@ impl ToolRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let sym = find_symbol_in_file(&target, &content, sym_name).ok_or_else(|| {
-                ToolError::Execution(format!("Symbol '{sym_name}' not found in {rel}"))
-            })?;
+            let matches = find_symbols_in_file(&target, &content, sym_name);
+            let Some((_, sym)) = matches.first() else {
+                return Err(ToolError::Execution(format!(
+                    "Symbol '{sym_name}' not found in {rel}"
+                )));
+            };
             let s = sym.start_line.saturating_sub(ctx).max(1);
             let e = (sym.end_line + ctx).min(total_lines);
             let clamped_e = e.min(s + max_lines - 1);
-            (
-                s,
-                clamped_e,
-                format!(
-                    "symbol {} ({}, lines {}-{})",
-                    sym.name, sym.kind, sym.start_line, sym.end_line
-                ),
-            )
+            let mut note = format!(
+                "symbol {} ({}, lines {}-{})",
+                sym.name, sym.kind, sym.start_line, sym.end_line
+            );
+            if matches.len() > 1 {
+                let extras: Vec<String> = matches[1..]
+                    .iter()
+                    .take(5)
+                    .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
+                    .collect();
+                let more = matches.len().saturating_sub(6);
+                let suffix = if more > 0 {
+                    format!(", +{more} more")
+                } else {
+                    String::new()
+                };
+                write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
+            }
+            (s, clamped_e, note)
         } else {
             let s = args.start_line.unwrap_or(1).max(1).min(total_lines);
             let raw_end = args.end_line.unwrap_or(s + max_lines - 1).max(s);
@@ -640,11 +739,27 @@ impl ToolRegistry {
 
         let mut out = String::new();
         writeln!(out, "{rel} [{note} | total {total_lines} lines]:").unwrap();
+        let mut last_emitted = start_1.saturating_sub(1);
+        let mut byte_capped = false;
         for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
             let line_no = idx + 1;
-            writeln!(out, "{line_no:>5} | {text}").unwrap();
+            let trimmed = truncate_long_line(text, MAX_OUTPUT_LINE_CHARS);
+            let formatted = format!("{line_no:>5} | {trimmed}\n");
+            if last_emitted >= start_1 && out.len() + formatted.len() > MAX_TOOL_OUTPUT_BYTES {
+                byte_capped = true;
+                break;
+            }
+            out.push_str(&formatted);
+            last_emitted = line_no;
         }
-        if end_1 < total_lines && args.symbol.is_none() && args.end_line.is_none() {
+        if byte_capped {
+            writeln!(
+                out,
+                "... (output byte limit reached at line {last_emitted}; continue with start_line={})",
+                last_emitted + 1
+            )
+            .unwrap();
+        } else if end_1 < total_lines && args.symbol.is_none() && args.end_line.is_none() {
             writeln!(
                 out,
                 "... ({} more lines; specify start_line/end_line to continue)",
@@ -656,7 +771,7 @@ impl ToolRegistry {
         let badge_text = if explicit_range {
             format!("{} lines / {total_lines}", end_1.saturating_sub(start_1) + 1)
         } else {
-            format!("L{start_1}-{end_1} / {total_lines}")
+            format!("L{start_1}-{last_emitted} / {total_lines}")
         };
         Ok(ToolExecOutput::simple(
             out,
@@ -905,8 +1020,11 @@ impl Sink for CountSink {
 
 struct MatchCollector {
     files_only: bool,
-    remaining: usize,
+    limit: usize,
+    skip_remaining: usize,
+    skipped: usize,
     match_count: usize,
+    hit_file_cap: bool,
     lines: Vec<String>,
     display_hits: Vec<(u64, String)>,
 }
@@ -915,18 +1033,28 @@ impl Sink for MatchCollector {
     type Error = std::io::Error;
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        if !self.files_only && self.skip_remaining > 0 {
+            self.skip_remaining -= 1;
+            self.skipped += 1;
+            return Ok(true);
+        }
         self.match_count += 1;
         if !self.files_only {
             let line_no = mat.line_number().unwrap_or(0);
             let raw = String::from_utf8_lossy(mat.bytes());
             let text = raw.trim_end_matches(&['\r', '\n'][..]);
-            self.lines.push(format!("{line_no:>5}: {text}"));
+            let bounded = truncate_long_line(text, 400);
+            self.lines.push(format!("{line_no:>5}: {bounded}"));
             if self.display_hits.len() < MAX_DISPLAY_ROWS {
                 self.display_hits
-                    .push((line_no, sanitize_single_line(text.trim())));
+                    .push((line_no, sanitize_single_line(bounded.trim())));
             }
         }
-        Ok(self.match_count < self.remaining)
+        if self.match_count >= self.limit {
+            self.hit_file_cap = true;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn context(
@@ -934,11 +1062,12 @@ impl Sink for MatchCollector {
         _searcher: &Searcher,
         context: &SinkContext<'_>,
     ) -> Result<bool, Self::Error> {
-        if !self.files_only {
+        if !self.files_only && self.skip_remaining == 0 && !self.hit_file_cap {
             let line_no = context.line_number().unwrap_or(0);
             let raw = String::from_utf8_lossy(context.bytes());
             let text = raw.trim_end_matches(&['\r', '\n'][..]);
-            self.lines.push(format!("{line_no:>5}- {text}"));
+            let bounded = truncate_long_line(text, 400);
+            self.lines.push(format!("{line_no:>5}- {bounded}"));
         }
         Ok(true)
     }
@@ -1077,12 +1206,10 @@ pub(super) fn build_tree(
         }
         let rel = repo.relative_display(entry.path());
         let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-        let indent = "  ".repeat(entry.depth().saturating_sub(1));
-        let name = entry.file_name().to_string_lossy();
         if is_dir {
-            lines.push(format!("{indent}{name}/  ({rel})"));
+            lines.push(format!("{rel}/"));
         } else {
-            lines.push(format!("{indent}{name}  ({rel})"));
+            lines.push(rel);
         }
     }
 

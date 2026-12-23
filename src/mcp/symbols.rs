@@ -83,28 +83,43 @@ pub fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
     extract_with_regex(lang, content)
 }
 
-/// Find a symbol by exact or partial (case-insensitive) name match.
-pub fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
+/// Find all symbols matching a query (exact matches if any exist, otherwise
+/// case-insensitive matches), returning `(qualified_name, SymbolInfo)`.
+pub fn find_symbols_in_file(path: &Path, content: &str, symbol: &str) -> Vec<(String, SymbolInfo)> {
     let symbols = extract_file_symbols(path, content);
     let query = symbol.trim();
     if query.is_empty() {
-        return None;
+        return Vec::new();
     }
 
-    // 1. Exact match (including qualified parent::child or Parent.child)
-    if let Some(found) = search_symbol_tree(&symbols, query, "", true) {
-        return Some(found);
+    // 1. Exact matches (including qualified parent::child or Parent.child)
+    let mut exact = Vec::new();
+    collect_matching_symbols(&symbols, query, "", true, &mut exact);
+    if !exact.is_empty() {
+        return exact;
     }
-    // 2. Case-insensitive match
-    search_symbol_tree(&symbols, &query.to_lowercase(), "", false)
+    // 2. Case-insensitive matches
+    let mut fuzzy = Vec::new();
+    collect_matching_symbols(&symbols, &query.to_lowercase(), "", false, &mut fuzzy);
+    fuzzy
 }
 
-fn search_symbol_tree(
+/// Find a symbol by exact or partial (case-insensitive) name match.
+#[cfg(test)]
+pub fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
+    find_symbols_in_file(path, content, symbol)
+        .into_iter()
+        .next()
+        .map(|(_, sym)| sym)
+}
+
+fn collect_matching_symbols(
     symbols: &[SymbolInfo],
     query: &str,
     prefix: &str,
     exact: bool,
-) -> Option<SymbolInfo> {
+    out: &mut Vec<(String, SymbolInfo)>,
+) {
     for sym in symbols {
         let qualified = if prefix.is_empty() {
             sym.name.clone()
@@ -126,13 +141,10 @@ fn search_symbol_tree(
             n == query || q == query || dq == query || n.contains(query) || q.contains(query)
         };
         if matched {
-            return Some(sym.clone());
+            out.push((qualified.clone(), sym.clone()));
         }
-        if let Some(child) = search_symbol_tree(&sym.children, query, &qualified, exact) {
-            return Some(child);
-        }
+        collect_matching_symbols(&sym.children, query, &qualified, exact, out);
     }
-    None
 }
 
 fn extract_with_tree_sitter(lang: LangKind, ts_lang: Language, content: &str) -> Vec<SymbolInfo> {

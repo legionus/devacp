@@ -880,3 +880,228 @@ async fn registry_emits_structured_tool_display_events() {
         other => panic!("expected Command display body, got {other:?}"),
     }
 }
+
+#[test]
+fn repo_tree_uses_compact_flat_relative_paths() {
+    let (_dir, repo) = setup_sample_git_repo();
+    let reg = ToolRegistry::new(repo);
+    let tree = reg.call_tool("repo_tree", json!({ "max_depth": 3 })).unwrap();
+    assert!(tree.lines().any(|l| l == "src/"), "got:\n{tree}");
+    assert!(tree.lines().any(|l| l == "src/main.rs"), "got:\n{tree}");
+    assert!(!tree.contains("(src/main.rs)"), "old duplicated format:\n{tree}");
+}
+
+#[test]
+fn repo_search_files_only_budget_filters_offset_and_long_line_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut noisy = String::new();
+    for i in 0..80 {
+        noisy.push_str(&format!("needle item {i}\n"));
+    }
+    std::fs::write(dir.path().join("a_noisy.txt"), noisy).unwrap();
+    std::fs::write(dir.path().join("b_second.txt"), "needle here\nneedlework\n").unwrap();
+    std::fs::write(dir.path().join("c_skip.log"), "needle in log\n").unwrap();
+    let long_line = format!("needle {}", "z".repeat(1200));
+    std::fs::write(dir.path().join("d_long.txt"), long_line).unwrap();
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // files_only must count files, not total matches (a_noisy.txt has 80 > default 50).
+    let files = reg
+        .call_tool("repo_search", json!({ "query": "needle", "files_only": true }))
+        .unwrap();
+    assert!(files.contains("a_noisy.txt (80)"), "got:\n{files}");
+    assert!(files.contains("b_second.txt (2)"), "got:\n{files}");
+    assert!(files.contains("c_skip.log (1)"), "got:\n{files}");
+
+    // files_only respects offset and exclude_glob.
+    let files_page = reg
+        .call_tool(
+            "repo_search",
+            json!({
+                "query": "needle",
+                "files_only": true,
+                "exclude_glob": "*.log",
+                "offset": 1,
+                "max_matches": 1
+            }),
+        )
+        .unwrap();
+    assert!(!files_page.contains("a_noisy.txt"), "got:\n{files_page}");
+    assert!(files_page.contains("b_second.txt"), "got:\n{files_page}");
+    assert!(!files_page.contains("c_skip.log"), "got:\n{files_page}");
+
+    // whole_word excludes "needlework" and max_per_file caps noisy file.
+    let filtered = reg
+        .call_tool(
+            "repo_search",
+            json!({
+                "query": "needle",
+                "whole_word": true,
+                "exclude_glob": "*.log",
+                "max_per_file": 2,
+                "context_lines": 0
+            }),
+        )
+        .unwrap();
+    assert!(filtered.contains("a_noisy.txt"), "got:\n{filtered}");
+    assert!(filtered.contains("needle item 1"), "got:\n{filtered}");
+    assert!(!filtered.contains("needle item 2"), "got:\n{filtered}");
+    assert!(filtered.contains("needle here"), "got:\n{filtered}");
+    assert!(!filtered.contains("needlework"), "got:\n{filtered}");
+    assert!(!filtered.contains("c_skip.log"), "got:\n{filtered}");
+
+    // Long lines are truncated.
+    let long_hit = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "needle", "path": "d_long.txt", "context_lines": 0 }),
+        )
+        .unwrap();
+    assert!(long_hit.contains("[truncated "), "got:\n{long_hit}");
+    assert!(long_hit.len() < 800, "unexpectedly huge: {}", long_hit.len());
+}
+
+#[test]
+fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut big = String::new();
+    for i in 0..200 {
+        big.push_str(&format!("line-{i:03} {}\n", "x".repeat(400)));
+    }
+    std::fs::write(dir.path().join("big.txt"), big).unwrap();
+    std::fs::write(
+        dir.path().join("dup.rs"),
+        "struct A;\nimpl A { pub fn new() -> u8 { 1 } }\nstruct B;\nimpl B { pub fn new() -> u8 { 2 } }\n",
+    )
+    .unwrap();
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let read_big = reg
+        .call_tool("repo_read_context", json!({ "path": "big.txt", "max_lines": 200 }))
+        .unwrap();
+    assert!(
+        read_big.contains("output byte limit reached at line "),
+        "got tail:\n{}",
+        &read_big[read_big.len().saturating_sub(200)..]
+    );
+    assert!(read_big.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
+
+    let single_long = format!("{}\n", "y".repeat(1200));
+    std::fs::write(dir.path().join("long.txt"), single_long).unwrap();
+    let read_long = reg
+        .call_tool("repo_read_context", json!({ "path": "long.txt" }))
+        .unwrap();
+    assert!(read_long.contains("… [truncated "), "got:\n{read_long}");
+
+    let read_dup = reg
+        .call_tool("repo_read_context", json!({ "path": "dup.rs", "symbol": "new" }))
+        .unwrap();
+    assert!(read_dup.contains("also matched: B::new"), "got:\n{read_dup}");
+}
+
+#[test]
+fn repo_git_diff_options_and_auto_stat_on_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test User"]);
+
+    let base_a = (0..60).map(|i| format!("a{i}\n")).collect::<String>();
+    let base_b = "hello world\n".to_string();
+    std::fs::write(dir.path().join("a.txt"), &base_a).unwrap();
+    std::fs::write(dir.path().join("b.txt"), &base_b).unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+
+    let mod_a = (0..60).map(|i| format!("A{i}\n")).collect::<String>();
+    std::fs::write(dir.path().join("a.txt"), mod_a).unwrap();
+    std::fs::write(dir.path().join("b.txt"), "hello   world\n").unwrap();
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let stat_only = reg
+        .call_tool("repo_git_diff", json!({ "stat_only": true }))
+        .unwrap();
+    assert!(stat_only.contains("a.txt"));
+    assert!(stat_only.contains("b.txt"));
+    assert!(!stat_only.contains("diff --git"));
+
+    let no_ws = reg
+        .call_tool(
+            "repo_git_diff",
+            json!({ "path": "b.txt", "ignore_whitespace": true }),
+        )
+        .unwrap();
+    assert_eq!(no_ws, "(no diff)");
+
+    let ctx0 = reg
+        .call_tool(
+            "repo_git_diff",
+            json!({ "path": "b.txt", "context_lines": 0 }),
+        )
+        .unwrap();
+    assert!(ctx0.contains("-hello world"));
+    assert!(ctx0.contains("+hello   world"));
+
+    let trunc = reg
+        .call_tool("repo_git_diff", json!({ "max_lines": 20 }))
+        .unwrap();
+    assert!(trunc.starts_with("Diff summary (--stat):"), "got:\n{trunc}");
+    assert!(trunc.contains("b.txt"), "stat header should list b.txt:\n{trunc}");
+    assert!(trunc.contains("truncated at 20 of"), "got:\n{trunc}");
+}
+
+#[test]
+fn repo_memory_search_enforces_byte_budget() {
+    let (_dir, repo) = setup_sample_git_repo();
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+    let reg = ToolRegistry::with_context(
+        repo,
+        Some(McpStoreContext::with_agent_label(
+            store,
+            false,
+            MemoryConfig {
+                enabled: true,
+                allow_agent_write: true,
+                max_memory_bytes: 32 * 1024,
+                ..Default::default()
+            },
+            "test",
+        )),
+    );
+
+    let body = format!("alpha {}", "m".repeat(12_000));
+    for i in 0..5 {
+        reg.call_tool(
+            "repo_memory_save",
+            json!({
+                "key": format!("note-{i}"),
+                "title": format!("Note {i}"),
+                "content": body
+            }),
+        )
+        .unwrap();
+    }
+
+    let out = reg
+        .call_tool("repo_memory_search", json!({ "query": "alpha", "limit": 10 }))
+        .unwrap();
+    assert!(out.contains("more memory note(s) omitted"), "got len={}", out.len());
+    assert!(out.len() <= 34 * 1024);
+}

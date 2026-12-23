@@ -278,6 +278,12 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             if let Some(glob) = str_field(map, "glob") {
                 filters.push(glob.to_string());
             }
+            if let Some(excl) = str_field(map, "exclude_glob") {
+                filters.push(format!("!{excl}"));
+            }
+            if map.get("whole_word").and_then(Value::as_bool) == Some(true) {
+                filters.push("word".to_string());
+            }
             if case_sensitive {
                 filters.push("case".to_string());
             }
@@ -317,6 +323,12 @@ pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
             let mut parts = Vec::new();
             if map.get("staged").and_then(Value::as_bool) == Some(true) {
                 parts.push("--staged".to_string());
+            }
+            if map.get("stat_only").and_then(Value::as_bool) == Some(true) {
+                parts.push("--stat".to_string());
+            }
+            if map.get("ignore_whitespace").and_then(Value::as_bool) == Some(true) {
+                parts.push("-w".to_string());
             }
             if let Some(repo) = str_field(map, "repo") {
                 parts.push(format!("repo:{repo}"));
