@@ -292,9 +292,44 @@ agent podman_default_entrypoint {
         "agent bad { set runtime = \"ssh\"\n set command = \"opencode\"\n }\n",
         "agent bad { set runtime = \"ssh\"\n set host = \"-oProxyCommand=evil\"\n set command = \"opencode\"\n }\n",
         "agent bad { set command = \"agy\"\n login-args \"acp\\n--login\"\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set url = \"ftp://127.0.0.1:11434\"\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set num_ctx = 0\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set max_steps = 0\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set thinking = \"turbo\"\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set temperature = \"3.0\"\n }\n",
+        "agent bad { set runtime = \"ollama\"\n set api_key_env = \"BAD-NAME\"\n }\n",
     ] {
         assert!(AppConfig::from_rc_str(bad, None).is_err(), "expected error for:\n{bad}");
     }
+
+    let ollama_cfg = AppConfig::from_rc_str(
+        r#"
+agent local_ollama {
+    set description = "Local Ollama"
+    set runtime = "ollama"
+    set url = "http://127.0.0.1:11434"
+    set model = "qwen4:35b-a3b"
+    set num_ctx = 65536
+    set thinking = "high"
+    set keep_alive = "10m"
+    set temperature = "0.2"
+    set max_steps = 30
+    set api_key_env = "OLLAMA_API_KEY"
+}
+"#,
+        None,
+    )
+    .unwrap();
+    let ol = &ollama_cfg.agents["local_ollama"];
+    assert_eq!(ol.runtime, AgentRuntime::Ollama);
+    assert_eq!(ol.ollama.url.as_deref(), Some("http://127.0.0.1:11434"));
+    assert_eq!(ol.ollama.model.as_deref(), Some("qwen4:35b-a3b"));
+    assert_eq!(ol.ollama.num_ctx, Some(65_536));
+    assert_eq!(ol.ollama.thinking.as_deref(), Some("high"));
+    assert_eq!(ol.ollama.keep_alive.as_deref(), Some("10m"));
+    assert_eq!(ol.ollama.temperature.as_deref(), Some("0.2"));
+    assert_eq!(ol.ollama.max_steps, Some(30));
+    assert_eq!(ol.ollama.api_key_env.as_deref(), Some("OLLAMA_API_KEY"));
 }
 
 #[test]

@@ -279,7 +279,7 @@ pub async fn boot_agent_reusing_mcp(
                     attached: attached_from_http(srv),
                 });
             }
-            AgentRuntime::Host => {}
+            AgentRuntime::Host | AgentRuntime::Ollama => {}
         }
     }
 

@@ -44,6 +44,7 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
         ],
         network: Some("bridge".into()),
         message_format: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
     };
 
     let spec = build_podman_launch_spec(
@@ -110,6 +111,7 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
     };
 
     let spec =
@@ -135,6 +137,7 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
     };
 
     let spec = build_ssh_launch_spec(&preset, Path::new("/srv/repo"), Some(41234)).unwrap();
@@ -186,6 +189,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         ],
         network: None,
         message_format: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
     };
     let podman_spec =
         build_podman_login_spec("agy_podman", &podman_preset, Some(Path::new("/home/alice")))
@@ -226,12 +230,59 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
         dirs: Vec::new(),
         network: None,
         message_format: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
     };
     let ssh_spec = build_agent_login_spec("agy_ssh", &ssh_preset).unwrap();
     assert_eq!(ssh_spec.program, "ssh");
     assert!(ssh_spec.args.contains(&"-t".to_string()));
     assert!(!ssh_spec.args.contains(&"-R".to_string()));
     assert!(ssh_spec.args.last().unwrap().contains("exec 'agy' 'acp' '--login'"));
+}
+
+#[test]
+fn ollama_launcher_builds_typed_cli_flags() {
+    let mut preset = AgentPreset::host("", vec!["--extra".into()]);
+    preset.runtime = AgentRuntime::Ollama;
+    preset.ollama.url = Some("http://127.0.0.1:11434".into());
+    preset.ollama.model = Some("qwen4:35b-a3b".into());
+    preset.ollama.num_ctx = Some(65_536);
+    preset.ollama.thinking = Some("high".into());
+    preset.ollama.keep_alive = Some("10m".into());
+    preset.ollama.temperature = Some("0.2".into());
+    preset.ollama.max_steps = Some(25);
+    preset.ollama.api_key_env = Some("OLLAMA_API_KEY".into());
+
+    let spec = build_ollama_launch_spec_with_program(
+        "/usr/bin/devacp-provider-ollama".into(),
+        &preset,
+        Path::new("/work/repo"),
+    );
+    assert_eq!(spec.program, "/usr/bin/devacp-provider-ollama");
+    assert_eq!(
+        spec.args,
+        vec![
+            "--url",
+            "http://127.0.0.1:11434",
+            "--model",
+            "qwen4:35b-a3b",
+            "--num-ctx",
+            "65536",
+            "--thinking",
+            "high",
+            "--keep-alive",
+            "10m",
+            "--temperature",
+            "0.2",
+            "--max-steps",
+            "25",
+            "--api-key-env",
+            "OLLAMA_API_KEY",
+            "--extra",
+        ]
+    );
+    assert_eq!(spec.cwd, Path::new("/work/repo"));
+    assert!(spec.podman_container_name.is_none());
+    assert!(build_agent_login_spec("ollama", &preset).is_err());
 }
 
 #[test]

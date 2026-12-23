@@ -101,14 +101,16 @@ the TUI show live sandbox state while a build runs.
 
 | Path | Responsibility |
 |---|---|
+| `src/lib.rs` | Shared library crate exporting `io_util`, `sanitize`, and `validate` |
 | `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `sessions`, `memory`, `ws`), signal handling |
+| `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (`provider-ollama` feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
 | `src/config.rs` | `devacprc` loading, `agent`/`sandbox`/`project` validation, `ref`, `mcp` |
 | `src/rc/` | Mutt-style lexer, parser (with glob `source` and named blocks), typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
 | `src/keybindings.rs` | Context-aware `KeyMap` (`chat`, `transcript`, `index`, `memories`, `global`) and `ChordMatcher` |
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/refs.rs` | Read-only reference repository registry (`ref add`, `--ref`) |
 | `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, session lifecycle, container watcher, background job registry |
-| `src/acp/` | ACP client, agent launcher (host/podman/ssh), protocol types |
+| `src/acp/` | ACP client, agent launcher (host/podman/ssh/ollama), protocol types |
 | `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, tool registry, edit tools, approval gate, symbol extraction |
 | `src/sessions.rs` | SQLite session store, FTS5 search, repo memories, replay context, workspace hints, handoff briefs |
 | `src/checkpoint.rs` | Git `write-tree` working-tree checkpoints and conflict-aware rollback |

@@ -85,7 +85,32 @@ agent opencode_ssh {
     set command = "opencode"
     args "acp"
 }
+
+agent ollama {
+    set description = "Local Ollama (native API)"
+    set runtime = "ollama"
+    set url = "http://127.0.0.1:11434"
+    set model = "qwen4:35b-a3b"
+    set num_ctx = 65536
+    set thinking = "high"
+    set keep_alive = "10m"
+    set temperature = "0.2"
+    set max_steps = 40
+    # set api_key_env = "OLLAMA_API_KEY"
+}
 ```
+
+Native Ollama (`runtime = "ollama"`) presets spawn the companion
+`devacp-provider-ollama` binary (built by default via the `provider-ollama`
+Cargo feature) over stdio ACP and attach the embedded Streamable HTTP MCP
+server. Optional fields: `url` (default `http://127.0.0.1:11434`), `model`
+(otherwise the first tool-capable model from `/api/tags`), `num_ctx` (defaults
+to at least `32768` or the model's `serving_context_length` when higher),
+`thinking` (`off|false|true|on|low|medium|high|xhigh`, validated against
+`/api/show`), `keep_alive`, `temperature` (`0.0..=2.0`), `max_steps` (default
+`40`), and `api_key_env` (name of an environment variable holding a Bearer
+token for remote/proxied Ollama servers — raw secrets are never placed in
+`devacprc`).
 
 Security guards on agent presets:
 - Containerized (`podman`) agents default to `network = "host"` so the embedded

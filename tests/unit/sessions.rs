@@ -1101,6 +1101,7 @@ fn builds_structured_handoff_context_and_respects_budget() {
 fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
     assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::ReadOnly, false, false).is_none());
     assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::Edit, true, true).is_none());
+    assert!(build_isolated_workspace_hint(AgentRuntime::Ollama, McpAccessMode::Edit, true, true).is_none());
 
     let podman_ro = build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::ReadOnly, false, true).unwrap();
     assert!(podman_ro.contains("<workspace_environment>"));

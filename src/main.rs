@@ -2,26 +2,25 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) use devacp::{io_util, sanitize, validate};
+
 mod acp;
 mod agents;
 mod checkpoint;
 mod config;
 mod sandbox;
-mod io_util;
 mod keybindings;
 mod loop_guard;
 mod mcp;
 mod rc;
 mod refs;
 mod repo;
-mod sanitize;
 mod sessions;
 mod status_bar;
 mod theme;
 mod tool_display;
 mod tui;
 mod util;
-mod validate;
 mod worktree;
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_with_mcp};

@@ -110,6 +110,7 @@ project kbd {
     let cfg2 = eval(
         r#"
 agent tmp { set command = "echo"; set description = "hi"; unset description }
+agent ol { set runtime = "ollama"; set url = "http://127.0.0.1:11434"; set model = "qwen4:35b-a3b"; set num_ctx = 65536; unset num_ctx; set thinking = "low"; unset thinking }
 sandbox s1 { set driver = "local"; set description = "d"; unset description }
 project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_changes; unset commit_changes }
 "#,
@@ -117,6 +118,10 @@ project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_ch
     )
     .unwrap();
     assert_eq!(cfg2.agents["tmp"].description, None);
+    assert_eq!(cfg2.agents["ol"].runtime, AgentRuntime::Ollama);
+    assert_eq!(cfg2.agents["ol"].ollama.url.as_deref(), Some("http://127.0.0.1:11434"));
+    assert_eq!(cfg2.agents["ol"].ollama.num_ctx, None);
+    assert_eq!(cfg2.agents["ol"].ollama.thinking, None);
     assert_eq!(cfg2.sandboxes["s1"].description, None);
     assert_eq!(cfg2.projects["p1"].sandbox, None);
     assert_eq!(cfg2.projects["p1"].commit_changes, None);

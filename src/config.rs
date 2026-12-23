@@ -16,8 +16,9 @@ use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
 use crate::validate::{
-    expand_tilde_path, validate_env_map, validate_identifier,
-    validate_no_control_chars, validate_safe_token,
+    expand_tilde_path, is_valid_env_var_name, normalize_http_url, validate_env_map,
+    validate_identifier, validate_no_control_chars, validate_safe_token, validate_temperature,
+    validate_thinking_level,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -62,6 +63,7 @@ pub enum AgentRuntime {
     Host,
     Podman,
     Ssh,
+    Ollama,
 }
 
 impl AgentRuntime {
@@ -70,7 +72,74 @@ impl AgentRuntime {
             Self::Host => "host",
             Self::Podman => "podman",
             Self::Ssh => "ssh",
+            Self::Ollama => "ollama",
         }
+    }
+}
+
+/// Configuration options specific to `runtime = "ollama"` agents launched via
+/// the native `devacp-provider-ollama` ACP provider binary.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OllamaAgentConfig {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub num_ctx: Option<u32>,
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub keep_alive: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<String>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+impl OllamaAgentConfig {
+    pub fn validate(&self, agent_name: &str) -> Result<()> {
+        if let Some(url) = self.url.as_deref() {
+            normalize_http_url(url, &format!("url of agent '{agent_name}'"))?;
+        }
+        if let Some(model) = self.model.as_deref() {
+            if model.trim().is_empty() {
+                return Err(anyhow!("model of agent '{agent_name}' cannot be empty"));
+            }
+            validate_no_control_chars(model, &format!("model of agent '{agent_name}'"))?;
+        }
+        if let Some(ctx) = self.num_ctx
+            && ctx == 0
+        {
+            return Err(anyhow!("num_ctx of agent '{agent_name}' must be > 0"));
+        }
+        if let Some(steps) = self.max_steps
+            && steps == 0
+        {
+            return Err(anyhow!("max_steps of agent '{agent_name}' must be > 0"));
+        }
+        if let Some(thinking) = self.thinking.as_deref() {
+            validate_thinking_level(thinking)?;
+        }
+        if let Some(keep_alive) = self.keep_alive.as_deref() {
+            validate_safe_token(keep_alive, &format!("keep_alive of agent '{agent_name}'"))?;
+        }
+        if let Some(temp_raw) = self.temperature.as_deref() {
+            let parsed = temp_raw.trim().parse::<f32>().map_err(|_| {
+                anyhow!("Invalid temperature '{temp_raw}' in agent '{agent_name}'")
+            })?;
+            validate_temperature(parsed, &format!("temperature of agent '{agent_name}'"))?;
+        }
+        if let Some(var_name) = self.api_key_env.as_deref()
+            && !is_valid_env_var_name(var_name)
+        {
+            return Err(anyhow!(
+                "Invalid api_key_env variable name '{var_name}' in agent '{agent_name}'"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -305,6 +374,8 @@ pub struct AgentPreset {
     pub network: Option<String>,
     #[serde(default)]
     pub message_format: Option<MessageFormat>,
+    #[serde(default)]
+    pub ollama: OllamaAgentConfig,
 }
 
 impl AgentPreset {
@@ -321,6 +392,7 @@ impl AgentPreset {
             dirs: Vec::new(),
             network: None,
             message_format: None,
+            ollama: OllamaAgentConfig::default(),
         }
     }
 
@@ -376,6 +448,18 @@ impl AgentPreset {
                 if self.image.is_some() || self.network.is_some() || self.host.is_some() {
                     tracing::warn!(
                         "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, network, host)"
+                    );
+                }
+            }
+            AgentRuntime::Ollama => {
+                self.ollama.validate(name)?;
+                if self.image.is_some()
+                    || self.network.is_some()
+                    || self.host.is_some()
+                    || !self.dirs.is_empty()
+                {
+                    tracing::warn!(
+                        "Agent '{name}' with runtime = \"ollama\" ignores podman/ssh fields (image, network, host, dirs)"
                     );
                 }
             }

@@ -57,3 +57,21 @@ fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
         assert!(pair[0].status <= pair[1].status, "unsorted: {:?} vs {:?}", pair[0], pair[1]);
     }
 }
+
+#[test]
+fn ollama_preset_summary_and_missing_command_status() {
+    let mut preset = AgentPreset::host("definitely-missing-devacp-provider-ollama", Vec::new());
+    preset.runtime = AgentRuntime::Ollama;
+    preset.ollama.url = Some("http://127.0.0.1:11434".into());
+    preset.ollama.model = Some("qwen4:35b-a3b".into());
+
+    assert_eq!(
+        preset_summary(&preset),
+        "http://127.0.0.1:11434 · qwen4:35b-a3b"
+    );
+    let snap = ProbeSnapshot::default();
+    assert_eq!(
+        check_preset_availability(&preset, &snap),
+        AgentAvailability::Missing
+    );
+}

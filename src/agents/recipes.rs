@@ -275,6 +275,7 @@ impl AgentRecipe {
             AgentRuntime::Podman => format!("{} (podman)", self.description),
             AgentRuntime::Host => format!("{} (host)", self.description),
             AgentRuntime::Ssh => format!("{} (ssh)", self.description),
+            AgentRuntime::Ollama => format!("{} (ollama)", self.description),
         };
         AgentPreset {
             description: Some(description),
@@ -295,6 +296,7 @@ impl AgentRecipe {
                 .collect(),
             network: None,
             message_format: None,
+            ollama: crate::config::OllamaAgentConfig::default(),
         }
     }
 

@@ -62,15 +62,19 @@ pub fn validate_identifier(name: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check whether `name` is a valid POSIX environment variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+pub fn is_valid_env_var_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let valid_first = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    valid_first && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Validate environment variable names (`[A-Za-z_][A-Za-z0-9_]*`) and values.
 pub fn validate_env_map(env: &HashMap<String, String>, label: &str) -> Result<()> {
     for (k, v) in env {
-        let mut bytes = k.bytes();
-        let valid_first = bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
-        let valid_rest = bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !valid_first || !valid_rest {
+        if !is_valid_env_var_name(k) {
             return Err(anyhow!(
                 "Invalid environment variable name '{k}' in {label}"
             ));
@@ -78,6 +82,53 @@ pub fn validate_env_map(env: &HashMap<String, String>, label: &str) -> Result<()
         validate_no_control_chars(v, &format!("environment variable '{k}' in {label}"))?;
     }
     Ok(())
+}
+
+/// Validate and normalize an `http://` or `https://` endpoint URL (stripping trailing slashes).
+pub fn normalize_http_url(raw: &str, label: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    validate_no_control_chars(trimmed, label)?;
+    if trimmed.is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(anyhow!("{label} must not contain whitespace"));
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(anyhow!(
+            "Invalid {label} '{trimmed}': must start with http:// or https://"
+        ));
+    }
+    let normalized = trimmed.trim_end_matches('/').to_string();
+    let after_scheme = normalized
+        .strip_prefix("http://")
+        .or_else(|| normalized.strip_prefix("https://"))
+        .unwrap_or("");
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return Err(anyhow!("Invalid {label} '{trimmed}': missing host"));
+    }
+    Ok(normalized)
+}
+
+/// Validate a thinking/reasoning level keyword.
+pub fn validate_thinking_level(raw: &str) -> Result<String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "off" | "false" | "true" | "on" | "low" | "medium" | "high" | "xhigh" => Ok(norm),
+        other => Err(anyhow!(
+            "Invalid thinking level '{other}': expected one of off, false, true, on, low, medium, high, xhigh"
+        )),
+    }
+}
+
+/// Validate a finite sampling temperature in `0.0..=2.0`.
+pub fn validate_temperature(temp: f32, label: &str) -> Result<f32> {
+    if !temp.is_finite() || !(0.0..=2.0).contains(&temp) {
+        return Err(anyhow!(
+            "{label} must be a finite value between 0.0 and 2.0"
+        ));
+    }
+    Ok(temp)
 }
 
 /// Expand a leading `~` or `~/` path prefix using `$HOME`.

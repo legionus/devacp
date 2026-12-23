@@ -334,9 +334,10 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                         "host" => AgentRuntime::Host,
                         "podman" => AgentRuntime::Podman,
                         "ssh" => AgentRuntime::Ssh,
+                        "ollama" => AgentRuntime::Ollama,
                         other => {
                             return Err(anyhow!(
-                                "Invalid runtime '{other}': expected 'host', 'podman', or 'ssh'"
+                                "Invalid runtime '{other}': expected 'host', 'podman', 'ssh', or 'ollama'"
                             ));
                         }
                     };
@@ -348,6 +349,18 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 "message_format" => {
                     preset.message_format = Some(MessageFormat::parse(&val)?);
                 }
+                "url" => preset.ollama.url = parse_opt_string("url", &val)?,
+                "model" => preset.ollama.model = parse_opt_string("model", &val)?,
+                "num_ctx" => preset.ollama.num_ctx = Some(parse_u32_val(&val, "num_ctx")?),
+                "thinking" => preset.ollama.thinking = parse_opt_string("thinking", &val)?,
+                "keep_alive" => preset.ollama.keep_alive = parse_opt_string("keep_alive", &val)?,
+                "temperature" => {
+                    preset.ollama.temperature = parse_opt_string("temperature", &val)?
+                }
+                "max_steps" => preset.ollama.max_steps = Some(parse_u32_val(&val, "max_steps")?),
+                "api_key_env" => {
+                    preset.ollama.api_key_env = parse_opt_string("api_key_env", &val)?
+                }
                 other => return Err(anyhow!("unknown agent option '{other}'")),
             },
         },
@@ -357,6 +370,14 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
             "host" => preset.host = None,
             "network" => preset.network = None,
             "message_format" => preset.message_format = None,
+            "url" => preset.ollama.url = None,
+            "model" => preset.ollama.model = None,
+            "num_ctx" => preset.ollama.num_ctx = None,
+            "thinking" => preset.ollama.thinking = None,
+            "keep_alive" => preset.ollama.keep_alive = None,
+            "temperature" => preset.ollama.temperature = None,
+            "max_steps" => preset.ollama.max_steps = None,
+            "api_key_env" => preset.ollama.api_key_env = None,
             other => return Err(anyhow!("agent option '{other}' cannot be unset")),
         },
         "args" => {

@@ -72,7 +72,7 @@ pub fn build_isolated_workspace_hint(
     has_env: bool,
 ) -> Option<String> {
     let runtime_desc = match runtime {
-        AgentRuntime::Host => return None,
+        AgentRuntime::Host | AgentRuntime::Ollama => return None,
         AgentRuntime::Podman => "an isolated container",
         AgentRuntime::Ssh => "a remote SSH host",
     };

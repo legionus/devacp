@@ -1,0 +1,12 @@
+agent ollama {
+    set description = "Local Ollama (native API)"
+    set runtime = "ollama"
+    set url = "http://127.0.0.1:11434"
+    # set model = "qwen4:35b-a3b"
+    # set num_ctx = 65536
+    # set thinking = "high"
+    # set keep_alive = "10m"
+    # set temperature = "0.2"
+    # set max_steps = 40
+    # set api_key_env = "OLLAMA_API_KEY"
+}

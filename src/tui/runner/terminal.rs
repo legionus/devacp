@@ -30,7 +30,7 @@ pub(crate) enum TerminalExternalAction {
     OpenSandboxShell(crate::sandbox::inspect::SandboxEndpoint),
     AgentLogin {
         agent_label: String,
-        preset: crate::config::AgentPreset,
+        preset: Box<crate::config::AgentPreset>,
     },
 }
 

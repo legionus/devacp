@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// Name of the native Ollama ACP provider binary built with `--features provider-ollama`.
+pub const OLLAMA_PROVIDER_BIN: &str = "devacp-provider-ollama";
+
 /// Default Podman network mode for containerized ACP agents (`host` allows
 /// loopback HTTP MCP on `127.0.0.1` and OAuth loopback callbacks during
 /// `authenticate` with the host browser).
@@ -33,6 +36,92 @@ pub(crate) fn home_dir_from_env() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// Locate the `devacp-provider-ollama` executable for an Ollama preset:
+/// explicit `preset.command`, sibling of the running `devacp` binary, then `$PATH`.
+pub fn resolve_ollama_provider_binary(preset: &AgentPreset) -> Option<PathBuf> {
+    if !preset.command.trim().is_empty() {
+        return crate::agents::probe::find_in_path(&preset.command);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(OLLAMA_PROVIDER_BIN);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    crate::agents::probe::find_in_path(OLLAMA_PROVIDER_BIN)
+}
+
+/// Build an `AgentLaunchSpec` for `AgentRuntime::Ollama` invoking
+/// `devacp-provider-ollama` with typed CLI flags.
+pub fn build_ollama_launch_spec(
+    agent_label: &str,
+    preset: &AgentPreset,
+    repo_root: &Path,
+) -> Result<AgentLaunchSpec> {
+    let program = resolve_ollama_provider_binary(preset).ok_or_else(|| {
+        anyhow!(
+            "Ollama provider binary '{OLLAMA_PROVIDER_BIN}' for agent '{agent_label}' was not found; build with '--features provider-ollama' (enabled by default) or set 'command'"
+        )
+    })?;
+    Ok(build_ollama_launch_spec_with_program(
+        program.to_string_lossy().into_owned(),
+        preset,
+        repo_root,
+    ))
+}
+
+pub(crate) fn build_ollama_launch_spec_with_program(
+    program: String,
+    preset: &AgentPreset,
+    repo_root: &Path,
+) -> AgentLaunchSpec {
+    let mut args = Vec::new();
+    let cfg = &preset.ollama;
+    if let Some(ref url) = cfg.url {
+        args.push("--url".to_string());
+        args.push(url.clone());
+    }
+    if let Some(ref model) = cfg.model {
+        args.push("--model".to_string());
+        args.push(model.clone());
+    }
+    if let Some(num_ctx) = cfg.num_ctx {
+        args.push("--num-ctx".to_string());
+        args.push(num_ctx.to_string());
+    }
+    if let Some(ref thinking) = cfg.thinking {
+        args.push("--thinking".to_string());
+        args.push(thinking.clone());
+    }
+    if let Some(ref keep_alive) = cfg.keep_alive {
+        args.push("--keep-alive".to_string());
+        args.push(keep_alive.clone());
+    }
+    if let Some(ref temperature) = cfg.temperature {
+        args.push("--temperature".to_string());
+        args.push(temperature.clone());
+    }
+    if let Some(max_steps) = cfg.max_steps {
+        args.push("--max-steps".to_string());
+        args.push(max_steps.to_string());
+    }
+    if let Some(ref api_key_env) = cfg.api_key_env {
+        args.push("--api-key-env".to_string());
+        args.push(api_key_env.clone());
+    }
+    args.extend(preset.args.iter().cloned());
+
+    AgentLaunchSpec {
+        program,
+        args,
+        env: preset.env.clone(),
+        cwd: repo_root.to_path_buf(),
+        podman_container_name: None,
+    }
 }
 
 /// Build an `AgentLaunchSpec` for `preset` targeting `repo_root`.
@@ -59,6 +148,7 @@ pub fn build_agent_launch_spec(
             build_podman_launch_spec(agent_label, preset, repo_root, home_dir.as_deref())
         }
         AgentRuntime::Ssh => build_ssh_launch_spec(preset, repo_root, ssh_mcp_forward_port),
+        AgentRuntime::Ollama => build_ollama_launch_spec(agent_label, preset, repo_root),
     }
 }
 
@@ -74,7 +164,9 @@ pub(crate) fn ensure_agent_dirs_exist_in(
     preset: &AgentPreset,
     home_dir: Option<&Path>,
 ) -> Result<()> {
-    if preset.runtime == AgentRuntime::Ssh || preset.dirs.is_empty() {
+    if matches!(preset.runtime, AgentRuntime::Ssh | AgentRuntime::Ollama)
+        || preset.dirs.is_empty()
+    {
         return Ok(());
     }
     let home = home_dir.ok_or_else(|| {
@@ -116,6 +208,9 @@ pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result
             build_podman_login_spec(agent_label, preset, home_dir.as_deref())
         }
         AgentRuntime::Ssh => build_ssh_login_spec(preset),
+        AgentRuntime::Ollama => Err(anyhow!(
+            "Agent '{agent_label}' uses runtime = \"ollama\" and does not support interactive login"
+        )),
     }
 }
 

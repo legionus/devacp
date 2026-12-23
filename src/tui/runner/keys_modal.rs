@@ -795,7 +795,7 @@ async fn handle_modal_key_inner(
                 if let Some(preset) = runtime_mgr.active_preset() {
                     let action = TerminalExternalAction::AgentLogin {
                         agent_label: runtime_mgr.agent_label.clone(),
-                        preset: preset.clone(),
+                        preset: Box::new(preset.clone()),
                     };
                     app.modal = Some(modal);
                     return Some(action);
@@ -844,7 +844,7 @@ async fn handle_modal_key_inner(
                     {
                         let action = TerminalExternalAction::AgentLogin {
                             agent_label: runtime_mgr.agent_label.clone(),
-                            preset: preset.clone(),
+                            preset: Box::new(preset.clone()),
                         };
                         app.modal = Some(modal);
                         return Some(action);
@@ -1184,6 +1184,21 @@ async fn activate_agent_picker_entry(
             body: format!(
                 "The Podman image for '{}' ({}) is not present locally and has no built-in recipe.",
                 agent.name, agent.command_summary
+            ),
+            scroll: 0,
+        });
+        return;
+    }
+
+    if agent.runtime == AgentRuntime::Ollama && agent.status == AgentAvailability::Missing {
+        app.modal = Some(ActiveModal::DetailViewer {
+            title: format!(" Ollama Provider Missing ({}) ", agent.name),
+            subtitle: "devacp-provider-ollama not found".to_string(),
+            body: format!(
+                "The native Ollama ACP provider binary `{}` was not found next to `devacp` or in $PATH.\n\n\
+                 Rebuild with the default `provider-ollama` feature enabled:\n\n  cargo build --release --features provider-ollama\n\n\
+                 Or set `set command = \"/path/to/devacp-provider-ollama\"` in the preset.",
+                crate::acp::launcher::OLLAMA_PROVIDER_BIN
             ),
             scroll: 0,
         });

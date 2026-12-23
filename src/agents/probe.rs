@@ -188,6 +188,13 @@ pub fn check_preset_availability(
             }
         }
         AgentRuntime::Ssh => AgentAvailability::Remote,
+        AgentRuntime::Ollama => {
+            if crate::acp::launcher::resolve_ollama_provider_binary(preset).is_some() {
+                AgentAvailability::Available
+            } else {
+                AgentAvailability::Missing
+            }
+        }
     }
 }
 
@@ -207,6 +214,17 @@ fn preset_summary(preset: &AgentPreset) -> String {
                 preset.command.clone()
             } else {
                 format!("{} {}", preset.command, preset.args.join(" "))
+            }
+        }
+        AgentRuntime::Ollama => {
+            let url = preset
+                .ollama
+                .url
+                .as_deref()
+                .unwrap_or("http://127.0.0.1:11434");
+            match preset.ollama.model.as_deref() {
+                Some(model) => format!("{url} · {model}"),
+                None => url.to_string(),
             }
         }
     }
@@ -263,6 +281,13 @@ pub fn build_unified_agent_catalog(
             }
             (AgentRuntime::Podman, Some(s)) => check_preset_availability(preset, s),
             (AgentRuntime::Podman, None) => AgentAvailability::Checking,
+            (AgentRuntime::Ollama, _) => {
+                if crate::acp::launcher::resolve_ollama_provider_binary(preset).is_some() {
+                    AgentAvailability::Available
+                } else {
+                    AgentAvailability::Missing
+                }
+            }
         };
         entries.push(CatalogEntry {
             name: name.clone(),
