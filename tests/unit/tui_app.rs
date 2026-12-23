@@ -2846,3 +2846,67 @@ fn exit_transcript_focus_and_scroll_up_at_zero_preserve_auto_scroll() {
     assert!(app.auto_scroll);
     assert!(!app.selection_pinned);
 }
+
+#[test]
+fn flushed_item_count_stays_aligned_on_cap_prepend_and_plan_removal() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // 55 already-flushed ephemeral notices followed by 1 unflushed assistant reply.
+    for i in 0..55 {
+        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+    }
+    app.flushed_item_count = app.items.len();
+    app.items.push(ChatItem::assistant("unflushed reply".into()));
+
+    assert_eq!(app.cap_ephemeral_items(), 5);
+    assert_eq!(app.flushed_item_count, 50);
+    assert!(matches!(
+        &app.items[app.flushed_item_count..],
+        [ChatItem::AssistantMessage { text, .. }] if text == "unflushed reply"
+    ));
+
+    // Prepending 2 already-persisted history items shifts the watermark forward by 2.
+    app.prepend_window_items(vec![
+        ChatItem::UserMessage {
+            seq: Some(1),
+            excluded: false,
+            ts: None,
+            text: "old 1".into(),
+        },
+        ChatItem::UserMessage {
+            seq: Some(2),
+            excluded: false,
+            ts: None,
+            text: "old 2".into(),
+        },
+    ]);
+    assert_eq!(app.flushed_item_count, 52);
+    assert!(matches!(
+        &app.items[app.flushed_item_count..],
+        [ChatItem::AssistantMessage { text, .. }] if text == "unflushed reply"
+    ));
+
+    // Removing a flushed PlanBlock decrements flushed_item_count by 1.
+    app.items.push(ChatItem::user("turn".into()));
+    app.apply_session_update(SessionUpdate::Plan(vec![crate::acp::types::PlanEntry {
+        content: "step 1".into(),
+        status: Some("pending".into()),
+        priority: None,
+    }]));
+    app.flushed_item_count = app.items.len();
+    app.items.push(ChatItem::assistant("tail".into()));
+
+    app.apply_session_update(SessionUpdate::Plan(Vec::new()));
+    assert!(matches!(
+        &app.items[app.flushed_item_count..],
+        [ChatItem::AssistantMessage { text, .. }] if text == "tail"
+    ));
+}
