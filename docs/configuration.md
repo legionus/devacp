@@ -58,6 +58,54 @@ source "<path_or_glob>"
 - Comments start with `#` outside quotes (quote hex colors like `"#45475a"`).
 - Long lines can be continued with a trailing `\`.
 
+## General Options Reference
+
+Top-level `set`/`unset`/`reset` options (defaults shown; unknown options are
+rejected at config load time):
+
+| Option | Default | Purpose |
+|---|---|---|
+| `default_agent` | unset | Agent preset launched automatically; unset/missing opens the Agent Picker (`Ctrl+G` / `/agent`) |
+| `default_sandbox` | unset | Sandbox preset selected on repo attach (overridden by `--sandbox`) |
+| `interactive_shell` | guest `$SHELL`, then `/bin/sh` | Shell for the TUI `/shell` command and `devacp sandbox shell`; may include arguments, validated at load time |
+| `message_format` | `"markdown"` | `"markdown"` or `"raw"` transcript rendering (toggle via `%message-format`) |
+| `edit_preview_lines` | `8` | Maximum inline diff lines rendered for `repo_edit`/`repo_write_file`/`repo_apply_patch` previews (`0` = show all) |
+| `search_preview_lines` | `6` | Maximum inline match lines rendered per file for `repo_search` (`0` = show all) |
+| `clipboard_command` | unset (OSC 52 escape) | External clipboard helper for `%copy`, e.g. `set clipboard_command = "wl-copy"` |
+| `chord_timeout_ms` | `1000` | Chord matching window for space-separated binds (e.g. `"g g"`) |
+| `show_thoughts` | true | Render agent thinking/reasoning blocks in the transcript (toggle via `Ctrl+T`) |
+| `chat_format` / `index_format` | see [Status Bar](status-bar.md) | tmux-style status bar templates |
+| `mcp_*`, `loop_guard_*` | see below | Embedded MCP server and read-only loop guard settings |
+| `container_*`, `containerfiles_dir` | see below | Generated agent `Containerfile` recipe |
+
+## Session History Options (`set sessions_*`)
+
+```text
+set sessions_enabled = true
+set sessions_delete_agent_session_on_exit = true
+set sessions_max_replay_bytes = 16384
+# set sessions_db_path = "/path/to/sessions.db"
+```
+
+- `sessions_enabled` (default `true`) — record chat history, FTS5 search, and handoff briefs in SQLite.
+- `sessions_db_path` — database location; defaults to `$XDG_DATA_HOME/devacp/sessions.db` (`~/.local/share/devacp/sessions.db`); relative paths resolve from the declaring rc file.
+- `sessions_delete_agent_session_on_exit` (default `true`) — remove the remote agent's own session on exit so the next launch starts fresh.
+- `sessions_max_replay_bytes` (default `16384`) — bounded amount of persisted transcript replayed as context when resuming a session.
+
+## Memory Notes Options (`set memory_*`)
+
+```text
+set memory_enabled = true
+set memory_allow_agent_write = true
+set memory_max_memories_per_repo = 500
+set memory_max_memory_bytes = 16384
+```
+
+- `memory_enabled` (default `true`) — repository-scoped persistent memory notes (`devacp memory ...`, `repo_memory_*` MCP tools).
+- `memory_allow_agent_write` (default `true`) — expose `repo_memory_save` / `repo_memory_delete` to agents; set `false` to keep memory notes human-managed only.
+- `memory_max_memories_per_repo` (default `500`) — maximum stored notes per repository.
+- `memory_max_memory_bytes` (default `16384`) — per-note body size bound; saves exceeding it are rejected.
+
 ## Agent Presets (`agent <name> { ... }`)
 
 Define agent presets inline in `devacprc` or in standalone files included via
