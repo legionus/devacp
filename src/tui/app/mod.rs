@@ -1987,6 +1987,10 @@ impl AppState {
             return 0;
         }
         self.items.splice(0..0, older);
+        self.flushed_item_count = self
+            .flushed_item_count
+            .saturating_add(n)
+            .min(self.items.len());
         n
     }
 
@@ -2015,6 +2019,7 @@ impl AppState {
             return 0;
         }
         let mut to_remove = ephemeral_count - MAX_EPHEMERAL_ITEMS;
+        let flushed = self.flushed_item_count;
         let selected_idx = self.selected_message_key.and_then(|k| {
             if k < 0 {
                 Some((-k - 1) as usize)
@@ -2024,6 +2029,7 @@ impl AppState {
         });
         let mut removed = 0usize;
         let mut removed_before = 0usize;
+        let mut removed_before_flushed = 0usize;
         let mut selected_dropped = false;
         let mut idx = 0usize;
         self.items.retain(|item| {
@@ -2032,6 +2038,9 @@ impl AppState {
             if to_remove > 0 && matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
                 to_remove -= 1;
                 removed += 1;
+                if cur_idx < flushed {
+                    removed_before_flushed += 1;
+                }
                 if let Some(sel) = selected_idx {
                     if cur_idx < sel {
                         removed_before += 1;
@@ -2043,6 +2052,10 @@ impl AppState {
             }
             true
         });
+        self.flushed_item_count = self
+            .flushed_item_count
+            .saturating_sub(removed_before_flushed)
+            .min(self.items.len());
         if selected_dropped {
             self.selected_message_key = None;
             if self.chat_focus == ChatFocus::Transcript {
@@ -2643,6 +2656,9 @@ impl AppState {
                 if let Some(idx) = existing_idx {
                     if lines.is_empty() {
                         self.items.remove(idx);
+                        if idx < self.flushed_item_count {
+                            self.flushed_item_count -= 1;
+                        }
                         self.transcript_cache.invalidate_all();
                     } else {
                         self.items[idx] = ChatItem::PlanBlock(lines);
