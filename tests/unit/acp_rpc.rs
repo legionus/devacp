@@ -275,3 +275,82 @@ async fn rpc_ignores_null_id_and_batch_arrays_safely() {
 
     transport.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_event_request_preserves_stdout_order_and_fails_before_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = concat!(
+        "IFS= read -r _r1\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"ev/before\",\"params\":{}}'\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}'\n",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"ev/after\",\"params\":{}}'\n",
+        "IFS= read -r _r2\n",
+        "exit 0\n",
+    );
+    let spec = mock_spec(tmp.path(), "rpc-event-order.sh", script);
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let id1 = transport.next_request_id();
+    assert_eq!(id1, 1);
+    transport
+        .send_event_request(id1, "op1", json!({}))
+        .unwrap();
+
+    let ev1 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev1,
+        TransportEvent::Incoming(IncomingRpc::Notification { method, .. }) if method == "ev/before"
+    ));
+
+    let ev2 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev2,
+        TransportEvent::Response { id: 1, result: Ok(val) } if val == json!({"ok": true})
+    ));
+
+    let ev3 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev3,
+        TransportEvent::Incoming(IncomingRpc::Notification { method, .. }) if method == "ev/after"
+    ));
+
+    let id2 = transport.next_request_id();
+    assert_eq!(id2, 2);
+    transport
+        .send_event_request(id2, "op2", json!({}))
+        .unwrap();
+
+    let ev4 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match ev4 {
+        TransportEvent::Response {
+            id: 2,
+            result: Err(err),
+        } => {
+            assert!(
+                err.message.contains("ACP agent closed connection"),
+                "got: {}",
+                err.message
+            );
+        }
+        other => panic!("expected EOF Response Err for id 2, got {other:?}"),
+    }
+
+    let ev5 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev5, TransportEvent::Closed));
+}

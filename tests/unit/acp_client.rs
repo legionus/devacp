@@ -1068,6 +1068,120 @@ async fn v2_non_blocking_prompt_finishes_on_state_update_and_handles_errors() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn v2_prompt_ignores_idle_state_update_sent_before_prompt_ack() {
+    use crate::acp::types::SessionUpdate;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-v2-stale-idle.sh",
+        concat!(
+            "IFS= read -r _init\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":2,\"info\":{\"name\":\"v2\"}}}'\n",
+            // Turn 1: stale idle arrives on stdout BEFORE the prompt ACK.
+            "IFS= read -r _p1\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"end_turn\"}}}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"messageId\":\"m-1\"}}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"After ACK\"}}}}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":99}}}}'\n",
+            // Turn 2: invalid ACK followed by unsolicited idle; only the ACK error may fire.
+            "IFS= read -r _p2\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":123}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"end_turn\"}}}'\n",
+            // Turn 3 sentinel to verify no duplicate TurnFinished arrived from Turn 2.
+            "IFS= read -r _p3\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"messageId\":\"m-3\"}}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Turn 3\"}}}}'\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"state_update\",\"state\":\"idle\",\"stopReason\":\"end_turn\",\"usage\":{\"totalTokens\":12}}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+
+    // Turn 1
+    client.prompt_async("s-1".into(), vec![PromptBlock::text("first")]);
+    let mut got_chunk = false;
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            AcpEvent::SessionUpdate {
+                update: SessionUpdate::AgentMessageChunk(t),
+                ..
+            } => {
+                assert_eq!(t, "After ACK");
+                got_chunk = true;
+            }
+            AcpEvent::TurnFinished { session_id, result } => {
+                assert_eq!(session_id, "s-1");
+                let out = result.unwrap();
+                assert_eq!(out.stop_reason, "end_turn");
+                assert_eq!(out.usage.unwrap().total_tokens, Some(99));
+                break;
+            }
+            other => panic!("unexpected event in turn 1: {other:?}"),
+        }
+    }
+    assert!(got_chunk);
+
+    // Turn 2
+    client.prompt_async("s-1".into(), vec![PromptBlock::text("second")]);
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::TurnFinished { session_id, result } => {
+            assert_eq!(session_id, "s-1");
+            let err = result.unwrap_err();
+            assert!(err.contains("Invalid ACP v2 session/prompt response"), "got: {err}");
+        }
+        other => panic!("expected TurnFinished Err in turn 2, got {other:?}"),
+    }
+
+    // Turn 3 proves the unsolicited idle after Turn 2's invalid ACK did not emit a second TurnFinished.
+    client.prompt_async("s-1".into(), vec![PromptBlock::text("third")]);
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::SessionUpdate {
+            update: SessionUpdate::AgentMessageChunk(t),
+            ..
+        } => {
+            assert_eq!(t, "Turn 3");
+        }
+        other => panic!("expected Turn 3 chunk first, got {other:?}"),
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::TurnFinished { session_id, result } => {
+            assert_eq!(session_id, "s-1");
+            assert_eq!(result.unwrap().usage.unwrap().total_tokens, Some(12));
+        }
+        other => panic!("expected Turn 3 TurnFinished, got {other:?}"),
+    }
+
+    client.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn v2_cancel_request_closes_permission_reply_and_sends_32800() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("cancel-v2.jsonl");
