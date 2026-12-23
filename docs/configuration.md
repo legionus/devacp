@@ -415,6 +415,8 @@ TUI flags (apply to `devacp` and `devacp new`):
 
 Subcommands:
 
+- `devacp login --agent <NAME> [--repo <PATH>] [--config <PATH>]` — Run an agent preset's interactive terminal login command (`login-args`) in a detached `podman run -it` container or on the host.
+- `devacp sandbox shell [NAME]` / `devacp sandbox logs [NAME] [--follow] [--source all|prepare|console|qemu]` / `devacp sandbox list` — Open an interactive shell inside a running sandbox, inspect sandbox logs, and list sandboxes with live status.
 - `devacp new [TUI_ARGS]` — Start a new interactive chat session directly in the repository cockpit.
 - `devacp mcp-serve --repo <PATH> [--ref NAME=PATH...] [--mcp-access readonly|edit] [--config <PATH>] [--log-file <PATH>]` — Run standalone `stdio` JSON-RPC 2.0 MCP (`stdout` reserved strictly for JSON-RPC frames).
 - `devacp check ...` — Non-interactive ACP handshake, MCP attachment, `refs`, and sandbox validation check.

@@ -89,7 +89,7 @@ popups consume keys before chords and bindings.
   `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent`, `%model`,
   `%mode`, `%sandbox`, `%refs`, `%config`, `%folder`, `%login`, `%set`,
   `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
-  `%color`, `%source`
+  `%color`, `%source`, `%logout`
 - **Chat & session:**
   `%submit`, `%newline`, `%external-editor`, `%focus-transcript`,
   `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,

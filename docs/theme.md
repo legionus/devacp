@@ -36,7 +36,7 @@ source "theme.rc" # relative paths resolve against the current rc file's directo
 ```
 
 See [`config/theme.rc`](../config/theme.rc) for a complete annotated example
-with all 62 color keys:
+with all 64 color keys:
 
 ```text
 # theme.rc (quote hex values so '#' does not start a comment)

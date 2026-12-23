@@ -7,7 +7,7 @@ Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
 ## Features
 
 - **Zero-config startup & container provisioning:** Start `devacp` without a pre-existing config — the Agent Picker (`Ctrl+G` / `/agent`) shows configured presets alongside built-in ACP recipes with `available`/`missing` status, builds isolated Ubuntu-based Podman agent images on demand, and persists `<name>-<runtime>.rc` presets without overwriting user edits.
-- **Isolation:** ACP agents (`agy`, `opencode`, `gemini`, `claude-agent-acp`, `codex-acp`, `goose`, `qwen`, `kimi`, `copilot`, `vibe-acp`) run locally or inside project-agnostic Podman containers / SSH hosts and reach the repository only through the embedded MCP server — your source tree is never mounted into the agent runtime, while host tools (`vim`, `git diff`, GPG/SSH keys) stay on the host where agents cannot touch them.
+- **Isolation:** ACP agents (`opencode`, `agy`, `claude`, `codex`, `gemini`, `goose`, `qwen`, `kimi`, `copilot`, `vibe`) run locally or inside project-agnostic Podman containers / SSH hosts and reach the repository only through the embedded MCP server — your source tree is never mounted into the agent runtime, while host tools (`vim`, `git diff`, GPG/SSH keys) stay on the host where agents cannot touch them.
 - **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); browse and search all past sessions and memory notes in the built-in Sessions & Memories Index (`Ctrl+B` or `--index`).
 - **Reproducible build sandboxes (`sandbox { ... }`):** Route optional `sandbox_exec` build/test commands into separate `podman` (`--network=none`), `qemu`, `ssh`, or `local` sandboxes as background jobs with `sandbox_job_status` polling, live status-bar state, automatic dead-container recovery, per-`git worktree` `build_dir` isolation, and `devacp ws new/list`.
 - **Read-only reference repositories (`ref add` / `--ref`):** Expose secondary source trees (e.g. Linux kernel headers alongside `strace`) strictly read-only through `repo_refs_list` and the `repo` selector across MCP search/navigation tools.
@@ -56,7 +56,7 @@ cargo build --release --locked
 | [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
 | [Configuration & CLI](docs/configuration.md) | Unified `devacprc` syntax, `agent`/`sandbox`/`project` blocks, glob `source`, Podman/SSH/HTTP MCP, CLI & MCP tools |
 | [Keybindings & Commands](docs/keybindings.md) | Context-aware `bind`, `command <name>`, `:` command minibuffer, `%`-commands, dynamic `F1` help |
-| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 62 color keys |
+| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 64 color keys |
 | [Status Bar Format](docs/status-bar.md) | `chat_format` / `index_format` cockpit variables, conditionals, `%=` alignment |
 | [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
 | [config/devacprc](config/devacprc) | Ready-to-run example configuration loading `agents/*.rc`, `sandboxes/*.rc`, and `theme.rc` |
