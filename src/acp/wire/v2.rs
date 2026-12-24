@@ -325,18 +325,27 @@ fn parse_notice_severity(raw: Option<&str>) -> NoticeSeverity {
 }
 
 fn parse_plan_update_entries(update: &Value) -> Vec<PlanEntry> {
-    let plan_type = update.get("type").and_then(Value::as_str);
+    let plan = update.get("plan").filter(|v| v.is_object()).unwrap_or(update);
+    let plan_type = plan
+        .get("type")
+        .or_else(|| update.get("type"))
+        .and_then(Value::as_str);
     if plan_type == Some("markdown") {
         let mut entries = Vec::new();
-        if let Some(path) = str_field(update, "path").filter(|s| !s.trim().is_empty()) {
+        if let Some(path) = str_field(plan, "path")
+            .or_else(|| str_field(update, "path"))
+            .filter(|s| !s.trim().is_empty())
+        {
             entries.push(PlanEntry {
                 content: format!("[plan: {}]", path.trim()),
                 status: None,
                 priority: None,
             });
         }
-        let body = update
+        let body = plan
             .get("content")
+            .or_else(|| plan.get("markdown"))
+            .or_else(|| update.get("content"))
             .or_else(|| update.get("markdown"))
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -353,8 +362,9 @@ fn parse_plan_update_entries(update: &Value) -> Vec<PlanEntry> {
         return entries;
     }
 
-    update
-        .get("entries")
+    plan.get("entries")
+        .or_else(|| plan.get("items"))
+        .or_else(|| update.get("entries"))
         .or_else(|| update.get("items"))
         .and_then(|v| serde_json::from_value::<Vec<PlanEntry>>(v.clone()).ok())
         .unwrap_or_default()
