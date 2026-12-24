@@ -241,10 +241,8 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
 }
 
 /// Returns `true` if this cell should be skipped during diffing.
-#[allow(deprecated)]
 pub(crate) const fn is_skip(cell: &Cell) -> bool {
     matches!(cell.diff_option, CellDiffOption::Skip)
-        || (cell.skip && matches!(cell.diff_option, CellDiffOption::None))
 }
 
 /// Returns `true` if the previous cell's style would be visible on a blank cell.
