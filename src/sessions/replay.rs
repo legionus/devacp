@@ -267,7 +267,7 @@ pub(crate) fn build_handoff_context(
     if !p.recent_turns.is_empty() {
         let mut s = String::from("## Recent Steps\n");
         let start = p.recent_turns.len().saturating_sub(6);
-        for turn in &p.recent_turns[start..] {
+        for turn in p.recent_turns.iter().skip(start) {
             let role = match turn.role {
                 ReplayRole::User => "User",
                 ReplayRole::Assistant => "Assistant",

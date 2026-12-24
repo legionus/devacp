@@ -1085,7 +1085,7 @@ impl SandboxSession {
 
     /// Execute a command inside the configured environment, lazily starting it if needed.
     pub(crate) async fn exec(&mut self, req: ExecRequest<'_>) -> Result<ExecOutput> {
-        if req.argv.is_empty() || req.argv[0].trim().is_empty() {
+        if req.argv.first().is_none_or(|arg| arg.trim().is_empty()) {
             return Err(anyhow!("Command argv cannot be empty"));
         }
         for arg in req.argv {

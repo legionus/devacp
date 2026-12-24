@@ -1119,7 +1119,7 @@ impl SessionStore {
         query: Option<&str>,
     ) -> Result<String> {
         let list = self.list_sessions(repo_root, "")?;
-        if list.is_empty() {
+        let Some(first) = list.first() else {
             return match repo_root {
                 Some(r) => Err(anyhow!(
                     "No saved devacp sessions found for {}",
@@ -1127,13 +1127,13 @@ impl SessionStore {
                 )),
                 None => Err(anyhow!("No saved devacp sessions found")),
             };
-        }
+        };
         match query {
-            None => Ok(list[0].id.clone()),
+            None => Ok(first.id.clone()),
             Some(q) => {
                 let q = q.trim();
                 if q.is_empty() {
-                    return Ok(list[0].id.clone());
+                    return Ok(first.id.clone());
                 }
                 if let Some(exact) = list.iter().find(|s| s.id == q) {
                     return Ok(exact.id.clone());

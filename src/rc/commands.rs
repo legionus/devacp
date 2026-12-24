@@ -467,10 +467,9 @@ pub(crate) struct CommandSeq(pub Vec<CommandCall>);
 
 impl CommandSeq {
     pub(crate) fn single_id(&self) -> Option<CommandId> {
-        if self.0.len() == 1 {
-            Some(self.0[0].id)
-        } else {
-            None
+        match self.0.as_slice() {
+            [only] => Some(only.id),
+            _ => None,
         }
     }
 }
@@ -600,12 +599,12 @@ pub(crate) fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<C
         if head == "set"
             && !rest.contains('=')
             && let Ok(words) = crate::rc::lexer::split_words(rest)
-            && words.len() == 2
+            && let [key, val] = words.as_slice()
         {
             return Ok(CommandLineAction::EvalRc(format!(
                 "set {} = {}",
-                quote_rc_arg(&words[0]),
-                quote_rc_arg(&words[1])
+                quote_rc_arg(key),
+                quote_rc_arg(val)
             )));
         }
         return Ok(CommandLineAction::EvalRc(trimmed.to_string()));

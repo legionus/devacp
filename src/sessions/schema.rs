@@ -411,43 +411,38 @@ pub(super) fn parse_filter_query(raw: &str) -> ParsedFilter {
         source_terms: Vec::new(),
         free_terms: Vec::new(),
     };
-    let tokens: Vec<&str> = raw.split_whitespace().collect();
-    let mut i = 0usize;
-    while i < tokens.len() {
-        let tok = tokens[i];
+    let mut iter = raw.split_whitespace();
+    while let Some(tok) = iter.next() {
         match tok {
-            "~a" if i + 1 < tokens.len() => {
-                out.agent_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~r" if i + 1 < tokens.len() => {
-                out.repo_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~m" if i + 1 < tokens.len() => {
-                out.model_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~b" if i + 1 < tokens.len() => {
-                out.body_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~t" if i + 1 < tokens.len() => {
-                out.tag_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~k" if i + 1 < tokens.len() => {
-                out.key_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            "~s" if i + 1 < tokens.len() => {
-                out.source_terms.push(tokens[i + 1].to_string());
-                i += 2;
-            }
-            other => {
-                out.free_terms.push(other.to_string());
-                i += 1;
-            }
+            "~a" => match iter.next() {
+                Some(val) => out.agent_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~r" => match iter.next() {
+                Some(val) => out.repo_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~m" => match iter.next() {
+                Some(val) => out.model_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~b" => match iter.next() {
+                Some(val) => out.body_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~t" => match iter.next() {
+                Some(val) => out.tag_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~k" => match iter.next() {
+                Some(val) => out.key_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            "~s" => match iter.next() {
+                Some(val) => out.source_terms.push(val.to_string()),
+                None => out.free_terms.push(tok.to_string()),
+            },
+            other => out.free_terms.push(other.to_string()),
         }
     }
     out

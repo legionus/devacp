@@ -137,9 +137,11 @@ impl ActiveBlock {
         line_no: usize,
         base_dir: Option<&Path>,
     ) -> Result<()> {
-        let head = expect_word(&tokens[0], source_name, line_no, "block directive")?;
-        let args = &tokens[1..];
-        let loc = || format!("{source_name}:{line_no}:{}", tokens[0].span.col);
+        let Some((head_tok, args)) = tokens.split_first() else {
+            return Ok(());
+        };
+        let head = expect_word(head_tok, source_name, line_no, "block directive")?;
+        let loc = || format!("{source_name}:{line_no}:{}", head_tok.span.col);
         let ctx = StmtCtx {
             head: &head,
             args,
@@ -285,14 +287,14 @@ fn parse_word_list(
     line_no: usize,
     key: &str,
 ) -> Result<Vec<String>> {
-    if args.is_empty() {
+    let Some((first, rest)) = args.split_first() else {
         return Err(anyhow!("usage: {key} <arg> [arg ...]"));
-    }
-    let slice = if args[0].kind == TokenKind::Equals {
-        if args.len() != 2 {
+    };
+    let slice = if first.kind == TokenKind::Equals {
+        if rest.len() != 1 {
             return Err(anyhow!("usage: {key} = <arg>"));
         }
-        &args[1..]
+        rest
     } else {
         args
     };
@@ -400,11 +402,13 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
             preset.login_args = parse_word_list(args, source_name, line_no, "login-args")?;
         }
         "dir" => {
-            if args.is_empty() || args.len() > 2 {
-                return Err(anyhow!("usage: dir <path> [--ro]"));
-            }
-            let raw_path = expect_word(&args[0], source_name, line_no, "dir path")?;
-            let read_only = match args.get(1) {
+            let (path_tok, flag_tok) = match args {
+                [p] => (p, None),
+                [p, f] => (p, Some(f)),
+                _ => return Err(anyhow!("usage: dir <path> [--ro]")),
+            };
+            let raw_path = expect_word(path_tok, source_name, line_no, "dir path")?;
+            let read_only = match flag_tok {
                 None => false,
                 Some(tok) => {
                     let flag = expect_word(tok, source_name, line_no, "flag")?;
@@ -541,12 +545,15 @@ fn eval_sandbox_stmt(
             other => return Err(anyhow!("sandbox option '{other}' cannot be unset")),
         },
         "cache-dir" | "cache_dir" => {
-            if args.len() < 2 || args.len() > 3 {
-                return Err(anyhow!("usage: cache-dir <host> <container> [--ro]"));
-            }
-            let host = expect_word(&args[0], source_name, line_no, "host cache path")?;
-            let container = expect_word(&args[1], source_name, line_no, "container cache path")?;
-            let read_only = match args.get(2) {
+            let (host_tok, container_tok, flag_tok) = match args {
+                [h, c] => (h, c, None),
+                [h, c, f] => (h, c, Some(f)),
+                _ => return Err(anyhow!("usage: cache-dir <host> <container> [--ro]")),
+            };
+            let host = expect_word(host_tok, source_name, line_no, "host cache path")?;
+            let container =
+                expect_word(container_tok, source_name, line_no, "container cache path")?;
+            let read_only = match flag_tok {
                 None => false,
                 Some(tok) => {
                     let flag = expect_word(tok, source_name, line_no, "flag")?;
@@ -652,7 +659,12 @@ fn eval_project_stmt(
                     "unknown ref subcommand '{sub}' inside project block"
                 ));
             }
-            let (rname, rcfg) = parse_ref_add_args(&args[1..], source_name, line_no, base_dir)?;
+            let (rname, rcfg) = parse_ref_add_args(
+                args.get(1..).unwrap_or_default(),
+                source_name,
+                line_no,
+                base_dir,
+            )?;
             proj.refs.insert(rname, rcfg);
         }
         _ => return Err(unknown_block_stmt("project", ctx)),

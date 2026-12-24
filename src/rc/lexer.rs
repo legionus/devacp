@@ -97,8 +97,7 @@ fn scan_word_token(
     let mut saw_quote = false;
     let mut start_col = *col;
 
-    while *idx < chars.len() {
-        let ch = chars[*idx];
+    while let Some(&ch) = chars.get(*idx) {
         let ch_col = *col;
 
         if !escape && !in_single && !in_double {
@@ -229,15 +228,15 @@ pub fn tokenize_line(
     let mut tokens = Vec::new();
 
     while idx < chars.len() {
-        while idx < chars.len() && chars[idx].is_whitespace() {
+        while chars.get(idx).is_some_and(|c| c.is_whitespace()) {
             idx += 1;
             col += 1;
         }
-        if idx >= chars.len() {
+        let Some(&ch) = chars.get(idx) else {
             break;
-        }
+        };
         if split_operators {
-            match chars[idx] {
+            match ch {
                 '#' => break,
                 '=' => {
                     tokens.push(Token {

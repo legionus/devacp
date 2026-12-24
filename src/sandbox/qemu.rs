@@ -774,7 +774,9 @@ fn detect_compression_from_file(path: &Path) -> Result<ImageCompression> {
     let n = file
         .read(&mut header)
         .with_context(|| format!("Failed to read header of QEMU image '{}'", path.display()))?;
-    Ok(detect_compression_from_magic(&header[..n]))
+    Ok(detect_compression_from_magic(
+        header.get(..n).unwrap_or(&header),
+    ))
 }
 
 pub(crate) fn build_decompress_command(
@@ -1227,7 +1229,7 @@ fn read_console_tail(path: &Path, max_bytes: usize) -> String {
         return String::new();
     };
     let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
+        bytes.get(bytes.len() - max_bytes..).unwrap_or(&bytes)
     } else {
         &bytes
     };
@@ -1478,11 +1480,11 @@ impl QemuInstance {
                         ready = true;
                         break;
                     }
-                    if matches!(virtiofsd_children[idx].try_wait(), Ok(Some(_))) {
-                        let log = read_console_tail(
-                            &run_dir.join(format!("vfs-{}.log", mounts[idx].tag)),
-                            1024,
-                        );
+                    if let Some(child) = virtiofsd_children.get_mut(idx)
+                        && matches!(child.try_wait(), Ok(Some(_)))
+                    {
+                        let tag = mounts.get(idx).map(|m| m.tag.as_str()).unwrap_or("unknown");
+                        let log = read_console_tail(&run_dir.join(format!("vfs-{tag}.log")), 1024);
                         return Err(anyhow!("virtiofsd exited early: {log}"));
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;

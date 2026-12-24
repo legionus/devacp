@@ -122,15 +122,15 @@ pub(crate) fn validate_sandbox_allow_commands(
     context: &str,
 ) -> Result<()> {
     for (idx, entry) in prefixes.iter().enumerate() {
-        if entry.is_empty() || entry[0].trim().is_empty() {
+        let Some(executable) = entry.first().filter(|exe| !exe.trim().is_empty()) else {
             return Err(anyhow!(
                 "{context} entry #{idx} cannot be empty or have an empty executable"
             ));
-        }
+        };
         for token in entry {
             validate_no_control_chars(token, context)?;
         }
-        if is_shell_or_interpreter_bin(&entry[0]) {
+        if is_shell_or_interpreter_bin(executable) {
             return Err(anyhow!(
                 "{context} entry '{}' cannot start with a shell or interpreter wrapper; specify the direct command prefix instead",
                 format_argv_inline(entry)
@@ -379,10 +379,10 @@ impl McpPermissionPolicy {
 }
 
 fn argv_matches_prefix(argv: &[String], prefix: &[String]) -> bool {
-    !prefix.is_empty()
-        && !is_shell_or_interpreter_bin(&prefix[0])
-        && argv.len() >= prefix.len()
-        && argv[..prefix.len()] == prefix[..]
+    prefix
+        .first()
+        .is_some_and(|exe| !is_shell_or_interpreter_bin(exe))
+        && argv.starts_with(prefix)
 }
 
 pub(crate) trait McpPermissionGate: Send + Sync {

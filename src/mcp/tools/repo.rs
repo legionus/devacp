@@ -1397,8 +1397,9 @@ fn read_context_section(
                 sym.name, sym.kind, sym.start_line, sym.end_line
             );
             if matches.len() > 1 {
-                let extras: Vec<String> = matches[1..]
+                let extras: Vec<String> = matches
                     .iter()
+                    .skip(1)
                     .take(5)
                     .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
                     .collect();

@@ -228,15 +228,17 @@ fn compute_edit_line_summary(original: &str, updated: &str) -> String {
     let old_lines: Vec<&str> = original.lines().collect();
     let new_lines: Vec<&str> = updated.lines().collect();
     let mut prefix = 0usize;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
+    while let (Some(old), Some(new)) = (old_lines.get(prefix), new_lines.get(prefix))
+        && old == new
     {
         prefix += 1;
     }
     let mut old_end = old_lines.len();
     let mut new_end = new_lines.len();
-    while old_end > prefix && new_end > prefix && old_lines[old_end - 1] == new_lines[new_end - 1] {
+    while old_end > prefix
+        && new_end > prefix
+        && old_lines.get(old_end - 1) == new_lines.get(new_end - 1)
+    {
         old_end -= 1;
         new_end -= 1;
     }
@@ -368,11 +370,10 @@ pub(crate) fn prepare_edit(
         }
     }
 
-    let (stats, diff_lines) = if is_multi {
-        build_lcs_edit_diff(&original, &updated, false)
-    } else {
-        let only = &ops_to_apply[0];
+    let (stats, diff_lines) = if let (false, Some(only)) = (is_multi, ops_to_apply.first()) {
         build_lcs_edit_diff(&only.old_text, &only.new_text, only.replace_all)
+    } else {
+        build_lcs_edit_diff(&original, &updated, false)
     };
     let summary_note = compute_edit_line_summary(&original, &updated);
     let display = ToolDisplay {
@@ -811,8 +812,7 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, ToolError> {
     let mut idx = 0usize;
     let mut files = Vec::new();
 
-    while idx < lines.len() {
-        let line = lines[idx];
+    while let Some(&line) = lines.get(idx) {
         if let Some(old_raw) = line.strip_prefix("--- ") {
             let old_path = strip_diff_prefix(old_raw);
             idx += 1;
@@ -825,16 +825,19 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, ToolError> {
             idx += 1;
 
             let mut hunks = Vec::new();
-            while idx < lines.len() && lines[idx].starts_with("@@ ") {
-                let (old_start, old_count, new_count) = parse_hunk_header(lines[idx])?;
+            while let Some(&hdr) = lines.get(idx)
+                && hdr.starts_with("@@ ")
+            {
+                let (old_start, old_count, new_count) = parse_hunk_header(hdr)?;
                 idx += 1;
 
                 let mut hunk_lines = Vec::new();
                 let mut seen_old = 0usize;
                 let mut seen_new = 0usize;
 
-                while idx < lines.len() && (seen_old < old_count || seen_new < new_count) {
-                    let hl = lines[idx];
+                while (seen_old < old_count || seen_new < new_count)
+                    && let Some(&hl) = lines.get(idx)
+                {
                     if hl.starts_with("\\ No newline at end of file") {
                         idx += 1;
                         continue;
@@ -856,7 +859,10 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, ToolError> {
                     }
                     idx += 1;
                 }
-                if idx < lines.len() && lines[idx].starts_with("\\ No newline at end of file") {
+                if lines
+                    .get(idx)
+                    .is_some_and(|l| l.starts_with("\\ No newline at end of file"))
+                {
                     idx += 1;
                 }
                 if seen_old != old_count || seen_new != new_count {
@@ -909,8 +915,10 @@ fn apply_hunks_in_memory(
                 hunk.old_start
             )));
         }
-        while cursor < target_idx {
-            out_lines.push(orig_lines[cursor].to_string());
+        while cursor < target_idx
+            && let Some(&line) = orig_lines.get(cursor)
+        {
+            out_lines.push(line.to_string());
             cursor += 1;
         }
         for hl in &hunk.lines {
@@ -957,8 +965,8 @@ fn apply_hunks_in_memory(
         let _ = (hunk.old_count, hunk.new_count);
     }
 
-    while cursor < orig_lines.len() {
-        out_lines.push(orig_lines[cursor].to_string());
+    while let Some(&line) = orig_lines.get(cursor) {
+        out_lines.push(line.to_string());
         cursor += 1;
         last_hunk_added = false;
     }

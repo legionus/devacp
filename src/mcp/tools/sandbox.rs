@@ -62,20 +62,16 @@ fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, Stri
         .first()
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str());
-    let shell_script = if argv.len() == 3 && is_shell_binary(&argv[0]) && is_shell_c_flag(&argv[1])
-    {
-        Some((format!("{} {}", argv[0], argv[1]), argv[2].trim()))
-    } else if argv.len() == 4
-        && env_base == Some("env")
-        && is_shell_binary(&argv[1])
-        && is_shell_c_flag(&argv[2])
-    {
-        Some((
-            format!("{} {} {}", argv[0], argv[1], argv[2]),
-            argv[3].trim(),
-        ))
-    } else {
-        None
+    let shell_script = match argv {
+        [shell, flag, script] if is_shell_binary(shell) && is_shell_c_flag(flag) => {
+            Some((format!("{shell} {flag}"), script.trim()))
+        }
+        [env, shell, flag, script]
+            if env_base == Some("env") && is_shell_binary(shell) && is_shell_c_flag(flag) =>
+        {
+            Some((format!("{env} {shell} {flag}"), script.trim()))
+        }
+        _ => None,
     };
 
     if let Some((shell_label, script)) = shell_script {
@@ -438,7 +434,7 @@ impl ToolRegistry {
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let normalized = if args.is_null() { json!({}) } else { args };
         let parsed: SandboxExecArgs = parse_args(normalized)?;
-        if parsed.argv.is_empty() || parsed.argv[0].trim().is_empty() {
+        if parsed.argv.first().is_none_or(|arg| arg.trim().is_empty()) {
             return Err(ToolError::InvalidArgs("argv cannot be empty".into()));
         }
         for arg in &parsed.argv {

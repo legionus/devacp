@@ -215,13 +215,12 @@ impl ToolRegistry {
                 branch_line = rest.to_string();
                 continue;
             }
-            if line.len() < 4 {
+            let Some(&[bx, by, _, ..]) = (line.len() >= 4).then_some(line.as_bytes()) else {
                 continue;
-            }
-            let bytes = line.as_bytes();
-            let x = bytes[0] as char;
-            let y = bytes[1] as char;
-            let file = &line[3..];
+            };
+            let x = bx as char;
+            let y = by as char;
+            let file = line.get(3..).unwrap_or_default();
             if x == '?' && y == '?' {
                 untracked.push(file.to_string());
                 continue;
@@ -1110,12 +1109,11 @@ fn prepare_git_commit(
             .run_git(&["status", "--porcelain=v1"])
             .map_err(|e| ToolError::Execution(e.to_string()))?;
         for line in raw.lines() {
-            if line.len() < 4 {
+            let Some(&[bx, by, _, ..]) = (line.len() >= 4).then_some(line.as_bytes()) else {
                 continue;
-            }
-            let bytes = line.as_bytes();
-            let x = bytes[0] as char;
-            let y = bytes[1] as char;
+            };
+            let x = bx as char;
+            let y = by as char;
             if x == '?' && y == '?' {
                 skipped_untracked += 1;
                 continue;
@@ -1338,9 +1336,9 @@ fn execute_git_commit(
 
 fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
+    matches!(b.get(4), Some(b'-'))
+        && matches!(b.get(7), Some(b'-'))
+        && b.len() == 10
         && b.iter()
             .enumerate()
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())

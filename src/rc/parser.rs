@@ -91,21 +91,16 @@ pub(crate) fn eval_rc_str(
                             tok.span.col
                         ));
                     }
-                    if statement.len() != 2 {
+                    let [kind_tok, name_tok] = statement.as_slice() else {
                         return Err(anyhow!(
                             "{source_name}:{line_no}:{}: usage: agent|sandbox|project <name> {{ ... }}",
                             tok.span.col
                         ));
-                    }
-                    let kind = expect_word(&statement[0], source_name, line_no, "block kind")?;
-                    let name = expect_word(&statement[1], source_name, line_no, "block name")?;
-                    let block = ActiveBlock::open(
-                        &kind,
-                        name,
-                        source_name,
-                        line_no,
-                        statement[0].span.col,
-                    )?;
+                    };
+                    let kind = expect_word(kind_tok, source_name, line_no, "block kind")?;
+                    let name = expect_word(name_tok, source_name, line_no, "block name")?;
+                    let block =
+                        ActiveBlock::open(&kind, name, source_name, line_no, kind_tok.span.col)?;
                     active_block = Some(block);
                     statement.clear();
                 }
@@ -196,45 +191,47 @@ fn eval_statement(
     base_dir: Option<&Path>,
     include_stack: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    let head = expect_word(&tokens[0], source_name, line_no, "directive")?;
-    let args = &tokens[1..];
-    let loc = || format!("{source_name}:{line_no}:{}", tokens[0].span.col);
+    let Some((head_tok, args)) = tokens.split_first() else {
+        return Ok(());
+    };
+    let head = expect_word(head_tok, source_name, line_no, "directive")?;
+    let loc = || format!("{source_name}:{line_no}:{}", head_tok.span.col);
 
     match head.as_str() {
         "set" => eval_set(cfg, args, source_name, line_no, base_dir),
         "unset" => {
-            if args.len() != 1 {
+            let [name_tok] = args else {
                 return Err(anyhow!("{}: usage: unset <option>", loc()));
-            }
-            let name = expect_word(&args[0], source_name, line_no, "option name")?;
+            };
+            let name = expect_word(name_tok, source_name, line_no, "option name")?;
             unset_option(cfg, &name).map_err(|e| anyhow!("{}: {e}", loc()))
         }
         "reset" => {
-            if args.len() != 1 {
+            let [name_tok] = args else {
                 return Err(anyhow!("{}: usage: reset <option>", loc()));
-            }
-            let name = expect_word(&args[0], source_name, line_no, "option name")?;
+            };
+            let name = expect_word(name_tok, source_name, line_no, "option name")?;
             reset_option(cfg, &name).map_err(|e| anyhow!("{}: {e}", loc()))
         }
         "bind" => eval_bind(cfg, args, source_name, line_no),
         "unbind" => eval_unbind(cfg, args, source_name, line_no),
         "command" => eval_command(cfg, args, source_name, line_no),
         "uncommand" => {
-            if args.len() != 1 {
+            let [name_tok] = args else {
                 return Err(anyhow!("{}: usage: uncommand <name>", loc()));
-            }
-            let name = expect_word(&args[0], source_name, line_no, "command name")?;
+            };
+            let name = expect_word(name_tok, source_name, line_no, "command name")?;
             cfg.commands
                 .unregister(&name)
                 .map_err(|e| anyhow!("{}: {e}", loc()))?;
             Ok(())
         }
         "color" => {
-            if args.len() != 2 {
+            let [key_tok, val_tok] = args else {
                 return Err(anyhow!("{}: usage: color <key> <color_value>", loc()));
-            }
-            let key = expect_word(&args[0], source_name, line_no, "color key")?;
-            let val = expect_word(&args[1], source_name, line_no, "color value")?;
+            };
+            let key = expect_word(key_tok, source_name, line_no, "color key")?;
+            let val = expect_word(val_tok, source_name, line_no, "color value")?;
             let color = ThemeColor::parse(&val).map_err(|e| anyhow!("{}: {e}", loc()))?;
             cfg.theme
                 .set_color(&key, color)
@@ -270,10 +267,10 @@ fn eval_statement(
             Ok(())
         }
         "source" => {
-            if args.len() != 1 {
+            let [path_tok] = args else {
                 return Err(anyhow!("{}: usage: source <path>", loc()));
-            }
-            let raw_path = expect_word(&args[0], source_name, line_no, "file path")?;
+            };
+            let raw_path = expect_word(path_tok, source_name, line_no, "file path")?;
             validate_no_control_chars(&raw_path, "source path")
                 .map_err(|e| anyhow!("{}: {e}", loc()))?;
             eval_source(cfg, &raw_path, base_dir, include_stack)
@@ -307,19 +304,19 @@ fn eval_block_remove(
     line_no: usize,
 ) -> Result<()> {
     let kind_name = kind.as_str();
-    if args.len() != 2 {
+    let [sub_tok, name_tok] = args else {
         return Err(anyhow!(
             "{source_name}:{line_no}: usage: {kind_name} <name> {{ ... }} or {kind_name} remove <name>"
         ));
-    }
-    let sub = expect_word(&args[0], source_name, line_no, "subcommand")?;
+    };
+    let sub = expect_word(sub_tok, source_name, line_no, "subcommand")?;
     if sub != "remove" {
         return Err(anyhow!(
             "{source_name}:{line_no}:{}: expected '{{' block or 'remove <name>' for '{kind_name}'",
-            args[0].span.col
+            sub_tok.span.col
         ));
     }
-    let name = expect_word(&args[1], source_name, line_no, &format!("{kind_name} name"))?;
+    let name = expect_word(name_tok, source_name, line_no, &format!("{kind_name} name"))?;
     match kind {
         BlockKind::Agent => {
             cfg.agents.remove(&name);
@@ -382,21 +379,21 @@ pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let (mut pi, mut ti) = (0usize, 0usize);
     let (mut star_pi, mut star_ti) = (None, 0usize);
 
-    while ti < txt.len() {
-        if pi < pat.len()
-            && (pat[pi] == '?' || pat[pi] == txt[ti])
-            && pat[pi] != '*'
-            && pat[pi] != '['
+    while let Some(&tc) = txt.get(ti) {
+        if let Some(&pc) = pat.get(pi)
+            && (pc == '?' || pc == tc)
+            && pc != '*'
+            && pc != '['
         {
             pi += 1;
             ti += 1;
-        } else if pi < pat.len() && pat[pi] == '*' {
+        } else if pat.get(pi) == Some(&'*') {
             star_pi = Some(pi);
             star_ti = ti;
             pi += 1;
-        } else if pi < pat.len()
-            && pat[pi] == '['
-            && let Some((matched, next_pi)) = match_char_class(&pat[pi + 1..], txt[ti])
+        } else if pat.get(pi) == Some(&'[')
+            && let Some(rest_pat) = pat.get(pi + 1..)
+            && let Some((matched, next_pi)) = match_char_class(rest_pat, tc)
             && matched
         {
             pi = pi + 1 + next_pi;
@@ -409,7 +406,7 @@ pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < pat.len() && pat[pi] == '*' {
+    while pat.get(pi) == Some(&'*') {
         pi += 1;
     }
     pi == pat.len()
@@ -422,17 +419,19 @@ fn match_char_class(pat: &[char], ch: char) -> Option<(bool, usize)> {
     };
     let mut i = start;
     let mut matched = false;
-    while i < pat.len() {
-        if pat[i] == ']' && i > start {
+    while let Some(&cur) = pat.get(i) {
+        if cur == ']' && i > start {
             return Some((if negate { !matched } else { matched }, i + 1));
         }
-        if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
-            if ch >= pat[i] && ch <= pat[i + 2] {
+        if let (Some(&'-'), Some(&end)) = (pat.get(i + 1), pat.get(i + 2))
+            && end != ']'
+        {
+            if ch >= cur && ch <= end {
                 matched = true;
             }
             i += 3;
         } else {
-            if pat[i] == ch {
+            if cur == ch {
                 matched = true;
             }
             i += 1;
@@ -467,15 +466,19 @@ fn eval_set(
 }
 
 fn eval_bind(cfg: &mut AppConfig, args: &[Token], source_name: &str, line_no: usize) -> Result<()> {
-    if args.len() < 3 || args.len() > 4 {
-        return Err(anyhow!(
-            "{source_name}:{line_no}: usage: bind <contexts> <key_or_chord> <commands> [description]"
-        ));
-    }
-    let ctx_raw = expect_word(&args[0], source_name, line_no, "context list")?;
-    let key_raw = expect_word(&args[1], source_name, line_no, "key or chord")?;
-    let cmd_raw = expect_word(&args[2], source_name, line_no, "command sequence")?;
-    let description = if let Some(desc_tok) = args.get(3) {
+    let (ctx_tok, key_tok, cmd_tok, desc_tok) = match args {
+        [c, k, cmd] => (c, k, cmd, None),
+        [c, k, cmd, d] => (c, k, cmd, Some(d)),
+        _ => {
+            return Err(anyhow!(
+                "{source_name}:{line_no}: usage: bind <contexts> <key_or_chord> <commands> [description]"
+            ));
+        }
+    };
+    let ctx_raw = expect_word(ctx_tok, source_name, line_no, "context list")?;
+    let key_raw = expect_word(key_tok, source_name, line_no, "key or chord")?;
+    let cmd_raw = expect_word(cmd_tok, source_name, line_no, "command sequence")?;
+    let description = if let Some(desc_tok) = desc_tok {
         let d = expect_word(desc_tok, source_name, line_no, "description")?;
         validate_no_control_chars(&d, "bind description")?;
         d
@@ -484,9 +487,9 @@ fn eval_bind(cfg: &mut AppConfig, args: &[Token], source_name: &str, line_no: us
     };
 
     let contexts = parse_context_list(&ctx_raw)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", ctx_tok.span.col))?;
     let chord = KeyChord::parse(&key_raw)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[1].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", key_tok.span.col))?;
     let commands = parse_command_seq(&cmd_raw, source_name, line_no)?;
 
     for ctx in contexts {
@@ -502,15 +505,15 @@ fn eval_unbind(
     source_name: &str,
     line_no: usize,
 ) -> Result<()> {
-    if args.len() != 2 {
+    let [ctx_tok, key_tok] = args else {
         return Err(anyhow!(
             "{source_name}:{line_no}: usage: unbind <contexts> <key_or_chord|*>"
         ));
-    }
-    let ctx_raw = expect_word(&args[0], source_name, line_no, "context list")?;
-    let key_raw = expect_word(&args[1], source_name, line_no, "key, chord, or '*'")?;
+    };
+    let ctx_raw = expect_word(ctx_tok, source_name, line_no, "context list")?;
+    let key_raw = expect_word(key_tok, source_name, line_no, "key, chord, or '*'")?;
     let contexts = parse_context_list(&ctx_raw)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", ctx_tok.span.col))?;
     if key_raw == "*" {
         for ctx in contexts {
             cfg.keymap.unbind_all(ctx);
@@ -518,7 +521,7 @@ fn eval_unbind(
         return Ok(());
     }
     let chord = KeyChord::parse(&key_raw)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[1].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", key_tok.span.col))?;
     for ctx in contexts {
         cfg.keymap.unbind(ctx, &chord);
     }
@@ -531,14 +534,18 @@ fn eval_command(
     source_name: &str,
     line_no: usize,
 ) -> Result<()> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(anyhow!(
-            "{source_name}:{line_no}: usage: command <name> <commands> [description]"
-        ));
-    }
-    let name = expect_word(&args[0], source_name, line_no, "command name")?;
-    let cmd_raw = expect_word(&args[1], source_name, line_no, "command sequence")?;
-    let description = if let Some(desc_tok) = args.get(2) {
+    let (name_tok, cmd_tok, desc_tok) = match args {
+        [n, c] => (n, c, None),
+        [n, c, d] => (n, c, Some(d)),
+        _ => {
+            return Err(anyhow!(
+                "{source_name}:{line_no}: usage: command <name> <commands> [description]"
+            ));
+        }
+    };
+    let name = expect_word(name_tok, source_name, line_no, "command name")?;
+    let cmd_raw = expect_word(cmd_tok, source_name, line_no, "command sequence")?;
+    let description = if let Some(desc_tok) = desc_tok {
         let d = expect_word(desc_tok, source_name, line_no, "description")?;
         validate_no_control_chars(&d, "command description")?;
         d
@@ -548,7 +555,7 @@ fn eval_command(
     let commands = parse_command_seq(&cmd_raw, source_name, line_no)?;
     cfg.commands
         .register(&name, commands, description)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", name_tok.span.col))
 }
 
 /// Parse `<name> <path> [--mount-in-sandbox] [--desc <text>]` for `ref add`.
@@ -558,44 +565,42 @@ pub(crate) fn parse_ref_add_args(
     line_no: usize,
     base_dir: Option<&Path>,
 ) -> Result<(String, RefRepoConfig)> {
-    if args.len() < 2 {
+    let [name_tok, path_tok, rest @ ..] = args else {
         return Err(anyhow!(
             "{source_name}:{line_no}: usage: ref add <name> <path> [--mount-in-sandbox] [--desc <text>]"
         ));
-    }
-    let name = expect_word(&args[0], source_name, line_no, "ref name")?;
-    let path_raw = expect_word(&args[1], source_name, line_no, "ref path")?;
+    };
+    let name = expect_word(name_tok, source_name, line_no, "ref name")?;
+    let path_raw = expect_word(path_tok, source_name, line_no, "ref path")?;
     validate_ref_name(&name)
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[0].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", name_tok.span.col))?;
     validate_no_control_chars(&path_raw, "ref path")
-        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", args[1].span.col))?;
+        .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", path_tok.span.col))?;
     let mut mount_in_sandbox = false;
     let mut description = None;
-    let mut i = 2;
-    while i < args.len() {
-        let flag = expect_word(&args[i], source_name, line_no, "flag")?;
+    let mut iter = rest.iter();
+    while let Some(flag_tok) = iter.next() {
+        let flag = expect_word(flag_tok, source_name, line_no, "flag")?;
         match flag.as_str() {
             "--mount-in-sandbox" => {
                 mount_in_sandbox = true;
-                i += 1;
             }
             "--desc" => {
-                let Some(val_tok) = args.get(i + 1) else {
+                let Some(val_tok) = iter.next() else {
                     return Err(anyhow!(
                         "{source_name}:{line_no}:{}: --desc requires a text argument",
-                        args[i].span.col
+                        flag_tok.span.col
                     ));
                 };
                 let desc = expect_word(val_tok, source_name, line_no, "description")?;
                 validate_no_control_chars(&desc, &format!("description of ref '{name}'"))
                     .map_err(|e| anyhow!("{source_name}:{line_no}:{}: {e}", val_tok.span.col))?;
                 description = Some(desc);
-                i += 2;
             }
             other => {
                 return Err(anyhow!(
                     "{source_name}:{line_no}:{}: unknown flag '{other}' for 'ref add'",
-                    args[i].span.col
+                    flag_tok.span.col
                 ));
             }
         }
@@ -617,7 +622,7 @@ fn eval_ref(
     line_no: usize,
     base_dir: Option<&Path>,
 ) -> Result<()> {
-    let Some(sub_tok) = args.first() else {
+    let Some((sub_tok, rest)) = args.split_first() else {
         return Err(anyhow!(
             "{source_name}:{line_no}: usage: ref add <name> <path> [--mount-in-sandbox] [--desc <text>] | ref remove <name>"
         ));
@@ -625,15 +630,15 @@ fn eval_ref(
     let sub = expect_word(sub_tok, source_name, line_no, "ref subcommand")?;
     match sub.as_str() {
         "add" => {
-            let (name, rcfg) = parse_ref_add_args(&args[1..], source_name, line_no, base_dir)?;
+            let (name, rcfg) = parse_ref_add_args(rest, source_name, line_no, base_dir)?;
             cfg.refs.insert(name, rcfg);
             Ok(())
         }
         "remove" => {
-            if args.len() != 2 {
+            let [name_tok] = rest else {
                 return Err(anyhow!("{source_name}:{line_no}: usage: ref remove <name>"));
-            }
-            let name = expect_word(&args[1], source_name, line_no, "ref name")?;
+            };
+            let name = expect_word(name_tok, source_name, line_no, "ref name")?;
             cfg.refs.remove(&name);
             Ok(())
         }
