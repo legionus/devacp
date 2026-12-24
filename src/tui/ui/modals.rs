@@ -36,7 +36,7 @@ fn render_text_viewer_modal(
     spec: TextViewerSpec<'_>,
 ) {
     let theme = &app.theme;
-    let popup = picker_popup_rect(app, spec.size_pct, area);
+    let popup = popup_rect(app, spec.size_pct, area);
     let panel_title = format!(" {} ({}) ", sanitize_single_line(spec.title), spec.controls,);
     let inner = render_panel(frame, popup, theme, &panel_title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
@@ -97,7 +97,7 @@ struct AuthDialogView<'a> {
 
 fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthDialogView<'_>) {
     let theme = &app.theme;
-    let popup = picker_popup_rect(app, (80, 68), area);
+    let popup = popup_rect(app, (80, 68), area);
     let accent = theme.modal_permission.color();
     let inner = render_panel(frame, popup, theme, " ACP Authentication ", accent);
     if inner.width == 0 || inner.height == 0 {
@@ -460,7 +460,7 @@ fn render_permission_modal(
     view: PermissionModalView<'_>,
 ) -> Option<(u16, u16)> {
     let req = view.req;
-    let popup = permission_popup_rect(app, area);
+    let popup = popup_rect(app, (80, 78), area);
     let perm_color = theme.modal_permission.color();
     let modal_title = if !view.is_acp {
         " MCP Permission Request "
@@ -645,7 +645,7 @@ fn render_config_picker_modal(
 ) {
     let theme = &app.theme;
     let accent = theme.modal_mode.color();
-    let popup = picker_popup_rect(app, (68, 62), area);
+    let popup = popup_rect(app, (68, 62), area);
     if app.config_options.is_empty() {
         let inner = render_panel(frame, popup, theme, " Session Config (Esc=close) ", accent);
         frame.render_widget(
@@ -913,7 +913,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (55, 45), area),
+                    popup_rect: popup_rect(app, (55, 45), area),
                     title: " Select Mode (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -943,7 +943,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_picker_modal(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (60, 60), area),
+                    popup_rect: popup_rect(app, (60, 60), area),
                     title: " Select Model (/=filter, Enter=apply, Esc=close) ",
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
@@ -986,7 +986,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (76, 60), area),
+                    popup_rect: popup_rect(app, (76, 60), area),
                     title: " Select Agent (/=filter, Enter=select, u=upgrade, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -1026,7 +1026,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (60, 50), area),
+                    popup_rect: popup_rect(app, (60, 50), area),
                     title: " Select Sandbox (/=filter, Enter=switch, Esc=close) ",
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
@@ -1039,7 +1039,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::RefsPicker { filter } => {
-            let popup = picker_popup_rect(app, (70, 50), area);
+            let popup = popup_rect(app, (70, 50), area);
             // Content width inside the panel: two columns are consumed by the
             // accent bar and its spacer (see `render_panel`).
             let inner_width = popup.width.saturating_sub(2) as usize;
@@ -1157,7 +1157,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_picker_modal(
                 frame,
                 PickerSpec {
-                    popup_rect: picker_popup_rect(app, (65, 60), area),
+                    popup_rect: popup_rect(app, (65, 60), area),
                     title: " Change Repository Folder (/=filter, Enter=select, Esc=close) ",
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
@@ -1169,7 +1169,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::MemoryViewer { entry, scroll } => {
-            let popup = memory_viewer_popup_rect(app, 82, area);
+            let popup = popup_rect(app, (78, 82), area);
             let s = &entry.summary;
             let inner = render_panel(
                 frame,
@@ -1691,7 +1691,7 @@ fn render_elicitation_form_modal(
 ) -> Option<(u16, u16)> {
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
-    let popup = permission_popup_rect(app, area);
+    let popup = popup_rect(app, (80, 78), area);
     let inner = render_panel(
         frame,
         popup,
@@ -1846,7 +1846,7 @@ fn render_elicitation_url_modal(
 ) {
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
-    let popup = picker_popup_rect(app, (80, 58), area);
+    let popup = popup_rect(app, (80, 58), area);
     let inner = render_panel(
         frame,
         popup,
@@ -1954,7 +1954,7 @@ fn render_plan_viewer_modal(
 ) {
     let theme = &app.theme;
     let accent = theme.chat_plan_gutter.color();
-    let popup = picker_popup_rect(app, (84, 80), area);
+    let popup = popup_rect(app, (84, 80), area);
     let controls = if app.plans.is_empty() {
         "Esc/Enter/q=close"
     } else if app.plans.len() > 1 {
@@ -2396,10 +2396,9 @@ fn render_memory_editor(
     ed: &MemoryEditorState,
 ) -> Option<(u16, u16)> {
     let theme = &app.theme;
-    // Match the Memories viewer placement: full screen width with the bottom
-    // edge anchored directly above the divider row (see
-    // `memory_viewer_popup_rect`).
-    let popup = memory_viewer_popup_rect(app, 82, area);
+    // Full-width placement anchored above the divider row, matching every
+    // other popup-style dialog (see `popup_rect`).
+    let popup = popup_rect(app, (78, 82), area);
 
     let action = if ed.original_key.is_some() {
         "Edit"
@@ -2628,92 +2627,47 @@ fn render_editor_field_row(
     }
 }
 
-/// Geometry for picker popups. In the chat view every picker spans the full
-/// width and sits directly above the prompt input zone (like a command
-/// palette), leaving the divider row between the popup and the prompt visible;
-/// in other views (e.g. the index) it falls back to a centered box sized by
-/// `size_pct`. `size_pct.1` drives the height in the chat view too, so each
-/// picker keeps its intended relative height.
-fn picker_popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
-    if app.view == AppView::Chat && app.input_viewport.height > 0 {
-        let input_top = app.input_viewport.y;
-        // Reserve the divider row (directly above the prompt) so it stays
-        // visible as a separator between the popup and the input zone.
-        let available = input_top.saturating_sub(area.y).saturating_sub(1);
-        if available > 0 {
-            let height = ((area.height as u32 * size_pct.1 as u32 / 100) as u16)
-                .min(available)
-                .max(1);
-            return Rect {
-                x: area.x,
-                y: input_top - 1 - height,
-                width: area.width,
-                height,
-            };
-        }
-    }
-    centered_rect(size_pct.0, size_pct.1, area)
-}
-
-/// Geometry for the Memories viewer dialog and the memory editor dialog, both
-/// of which are always opened from the index view. It mirrors the chat-view
-/// picker placement (`picker_popup_rect`): full screen width with the bottom
-/// edge anchored directly above the divider row so the divider stays visible
-/// between the dialog and the prompt band.
-fn memory_viewer_popup_rect(app: &AppState, height_pct: u16, area: Rect) -> Rect {
-    // Index 4-band layout (see `render_index`): content | divider(1) |
-    // input/minibuffer(>=1) | status bar(1). The divider row sits one row
-    // above the input band.
-    let input_height = app
-        .minibuffer
-        .as_ref()
-        .map(|mb| {
-            measure_input_box(
-                area.width,
-                area.height,
-                &mb.buf.text,
-                minibuffer_prefix(mb.kind),
-            )
-            .height
-        })
-        .unwrap_or(1);
-    let divider_y = area.y + area.height.saturating_sub(2 + input_height);
-    let available = divider_y.saturating_sub(area.y);
+/// Shared geometry for every popup-style dialog (pickers, permission and
+/// elicitation modals, memory viewer/editor, auth, build and plan dialogs).
+/// All views stack the same bottom bands:
+/// content | divider(1) | input/minibuffer(>=1) | status bar(1).
+/// The popup spans the full screen width with its bottom edge anchored
+/// directly above the divider row (command-palette style), so the divider
+/// stays visible between the popup and the input band. `size_pct.1` drives
+/// the relative height; `size_pct.0` is only used by the centered fallback
+/// for terminals too small to fit a popup above the divider.
+fn popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
+    let input_height = if app.view == AppView::Chat {
+        app.input_viewport.height.max(1)
+    } else {
+        app.minibuffer
+            .as_ref()
+            .map(|mb| {
+                measure_input_box(
+                    area.width,
+                    area.height,
+                    &mb.buf.text,
+                    minibuffer_prefix(mb.kind),
+                )
+                .height
+            })
+            .unwrap_or(1)
+    };
+    // Rows available for the popup: everything above the divider row, which
+    // sits between the input band and the status bar.
+    let available = area.height.saturating_sub(2).saturating_sub(input_height);
     if available == 0 {
-        return centered_rect(78, height_pct, area);
+        return centered_rect(size_pct.0, size_pct.1, area);
     }
-    let height = ((area.height as u32 * height_pct as u32 / 100) as u16)
+    let height = ((area.height as u32 * size_pct.1 as u32 / 100) as u16)
         .min(available)
         .max(1);
     Rect {
         x: area.x,
-        y: divider_y - height,
+        y: area.y + available - height,
         width: area.width,
         height,
     }
-}
-
-/// Popup rect for the permission modal. In the chat view it mirrors the
-/// pickers: full width, anchored directly above the divider row so the
-/// divider stays visible between the popup and the prompt. In other views
-/// it falls back to a centered box.
-fn permission_popup_rect(app: &AppState, area: Rect) -> Rect {
-    if app.view == AppView::Chat && app.input_viewport.height > 0 {
-        let input_top = app.input_viewport.y;
-        let available = input_top.saturating_sub(area.y).saturating_sub(1);
-        if available > 0 {
-            let height = ((area.height as u32 * 78 / 100) as u16)
-                .min(available)
-                .max(1);
-            return Rect {
-                x: area.x,
-                y: input_top - 1 - height,
-                width: area.width,
-                height,
-            };
-        }
-    }
-    centered_rect(80, 78, area)
 }
 
 struct PickerSpec<'a> {
@@ -2930,7 +2884,7 @@ fn render_agent_build_modal(
     use crate::tui::app::AgentBuildPhase;
 
     let theme = &app.theme;
-    let popup = picker_popup_rect(app, (82, 74), area);
+    let popup = popup_rect(app, (82, 74), area);
     let action_label = if state.upgrade { "Upgrade" } else { "Build" };
     let (title, accent) = match &state.phase {
         AgentBuildPhase::Confirm => (
