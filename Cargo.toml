@@ -67,6 +67,14 @@ tempfile = "3"
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+redundant_lifetimes = "warn"
+unit_bindings = "warn"
+meta_variable_misuse = "warn"
+missing_debug_implementations = "warn"
 
 [lints.clippy]
 # Phase 1 of the lint migration (2026-12): unwrap/expect are enabled as
@@ -80,6 +88,26 @@ panic = "warn"
 # slice patterns, iterators, and Layout::areas; only tight fixed-size
 # algorithmic loops carry narrow #[expect] attributes.
 indexing_slicing = "warn"
+# Zero-violation strictness lints to guard against regressions.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+mem_forget = "warn"
+rc_mutex = "warn"
+mutex_atomic = "warn"
+await_holding_lock = "warn"
+fallible_impl_from = "warn"
+empty_drop = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+lossy_float_literal = "warn"
+fn_to_numeric_cast_any = "warn"
+trivially_copy_pass_by_ref = "warn"
+inefficient_to_string = "warn"
+explicit_iter_loop = "warn"
+flat_map_option = "warn"
+implicit_clone = "warn"
+redundant_else = "warn"
+wildcard_dependencies = "warn"
 
 [profile.release]
 # Catch silent integer wrap-around in local and downstream release builds

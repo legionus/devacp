@@ -1091,7 +1091,7 @@ impl SessionStore {
         let mut stmt = conn.prepare(&sql)?;
         let param_refs: Vec<&dyn rusqlite::ToSql> = sql_params
             .iter()
-            .map(|v| v as &dyn rusqlite::ToSql)
+            .map(|v| -> &dyn rusqlite::ToSql { v })
             .collect();
         let row = stmt
             .query_row(param_refs.as_slice(), |r| {
