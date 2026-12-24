@@ -77,6 +77,31 @@ jobs:
       - name: Check on MSRV
         run: cargo +1.96 check --locked --all-targets
 
+  coverage:
+    name: Test coverage (cargo-llvm-cov)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Ratchet floor: keep coverage from silently regressing. Raise it
+      # when the measured baseline improves (see TODO.md item 4).
+      COVERAGE_FAIL_UNDER_LINES: "70"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked --version 0.9.4
+
+      - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
+        run: cargo llvm-cov --locked --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
+
+      - name: Upload lcov report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: warn
+
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest
