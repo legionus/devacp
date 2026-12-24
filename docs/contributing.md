@@ -67,6 +67,20 @@ mod tests;
 
 ## Running Checks & E2E Tests
 
+Run the repository rule checks (SPDX headers, test placement, forbidden
+lint suppressions, theme key sync, markdown links) before submitting:
+
+```bash
+python3 contrib/check-rules.py
+```
+
+Optionally, install the pre-commit hook that runs the same checks
+automatically before every commit:
+
+```bash
+pip install pre-commit && pre-commit install
+```
+
 Run the unit suite, strict linter, and debug build before submitting changes:
 
 ```bash

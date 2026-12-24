@@ -1,0 +1,10 @@
+# Optional local git hooks — requires `pip install pre-commit`.
+# Install once with: pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: check-rules
+        name: devacp repository rules (AGENTS.md)
+        entry: python3 contrib/check-rules.py
+        language: system
+        pass_filenames: false
