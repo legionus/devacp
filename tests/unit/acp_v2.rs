@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
+use crate::acp::types::PlanPriority;
 use serde_json::json;
 
 #[test]
@@ -395,4 +396,68 @@ fn decodes_cancel_request_notifications_and_ignores_invalid() {
         }),
         DecodedIncoming::Ignored
     ));
+}
+
+#[test]
+fn parses_v2_nested_plan_update_items_and_markdown() {
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "plan": {
+            "type": "items",
+            "planId": "plan-1",
+            "entries": [{ "content": "Analyze codebase", "status": "in_progress", "priority": "high" }]
+        }
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].content, "Analyze codebase");
+            assert_eq!(entries[0].status.as_deref(), Some("in_progress"));
+            assert_eq!(entries[0].priority, Some(PlanPriority::High));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "plan": {
+            "type": "markdown",
+            "planId": "impl-plan",
+            "path": "/repo/PLAN.md",
+            "content": "## Steps\n- [ ] One\n\n- [ ] Two"
+        }
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[0].content, "[plan: /repo/PLAN.md]");
+            assert_eq!(entries[1].content, "## Steps");
+            assert_eq!(entries[2].content, "- [ ] One");
+            assert_eq!(entries[3].content, "- [ ] Two");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "plan": {
+            "type": "markdown",
+            "planId": "impl-plan",
+            "path": null,
+            "content": "## Steps\n- [ ] One"
+        }
+    })) {
+        SessionUpdate::Plan(entries) => {
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].content, "## Steps");
+            assert_eq!(entries[1].content, "- [ ] One");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    match parse_session_update(&json!({
+        "sessionUpdate": "plan_update",
+        "plan": null
+    })) {
+        SessionUpdate::Plan(entries) => assert!(entries.is_empty()),
+        other => panic!("unexpected: {other:?}"),
+    }
 }
