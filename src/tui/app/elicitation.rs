@@ -269,3 +269,7 @@ impl ElicitationModalState {
         Ok(content)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_elicitation.rs"]
+mod tests;

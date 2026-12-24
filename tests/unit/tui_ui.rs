@@ -3523,3 +3523,128 @@ fn renders_plan_banner_modes_and_plan_viewer_modal() {
     assert!(modal_text.contains("Heading"), "{modal_text}");
     assert!(modal_text.contains("Todo"), "{modal_text}");
 }
+
+#[test]
+fn renders_elicitation_form_and_url_modals_cleanly() {
+    use crate::acp::elicitation::{
+        ElicitationField, ElicitationFieldKind, ElicitationMode, ElicitationOption,
+        ElicitationRequest, ElicitationStringFormat,
+    };
+    use crate::tui::app::ElicitationModalState;
+
+    let (_tmp, mut app) = make_test_app();
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    let mut state = ElicitationModalState::from_request(
+        ElicitationRequest {
+            session_id: Some("ses_1".into()),
+            tool_call_id: Some("tc-42".into()),
+            request_id: None,
+            message: "Please provide deployment options.".into(),
+            mode: ElicitationMode::Form {
+                fields: vec![
+                    ElicitationField {
+                        name: "email".into(),
+                        title: "Contact Email".into(),
+                        description: Some("Notifications destination".into()),
+                        required: true,
+                        kind: ElicitationFieldKind::Text {
+                            format: Some(ElicitationStringFormat::Email),
+                            min_length: None,
+                            max_length: None,
+                            default: Some("ops@example.com".into()),
+                        },
+                    },
+                    ElicitationField {
+                        name: "dry_run".into(),
+                        title: "Dry Run".into(),
+                        description: None,
+                        required: false,
+                        kind: ElicitationFieldKind::Boolean {
+                            default: Some(true),
+                        },
+                    },
+                    ElicitationField {
+                        name: "targets".into(),
+                        title: "Targets".into(),
+                        description: None,
+                        required: false,
+                        kind: ElicitationFieldKind::MultiSelect {
+                            options: vec![
+                                ElicitationOption {
+                                    value: "eu".into(),
+                                    label: "Europe".into(),
+                                },
+                                ElicitationOption {
+                                    value: "us".into(),
+                                    label: "US".into(),
+                                },
+                            ],
+                            min_items: Some(1),
+                            max_items: None,
+                            default: vec!["eu".into()],
+                        },
+                    },
+                ],
+            },
+        },
+        tx,
+    );
+    state.error = Some("'Contact Email' must be a valid email address".into());
+    app.modal = Some(ActiveModal::Elicitation(Box::new(state)));
+
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let form_text: String = (0..24)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(form_text.contains("Elicitation Form"), "{form_text}");
+    assert!(form_text.contains("tc-42"), "{form_text}");
+    assert!(form_text.contains("Contact Email"), "{form_text}");
+    assert!(form_text.contains("[email]"), "{form_text}");
+    assert!(form_text.contains("ops@example.com"), "{form_text}");
+    assert!(form_text.contains("[x] true"), "{form_text}");
+    assert!(form_text.contains("[x] Europe"), "{form_text}");
+    assert!(form_text.contains("must be a valid email"), "{form_text}");
+    assert!(form_text.contains("Accept"), "{form_text}");
+    assert!(form_text.contains("Decline"), "{form_text}");
+    assert!(form_text.contains("Cancel"), "{form_text}");
+
+    // URL mode renders warning, host, URL, copied and completed markers.
+    let (tx_u, _rx_u) = tokio::sync::oneshot::channel();
+    let mut url_state = ElicitationModalState::from_request(
+        ElicitationRequest {
+            session_id: Some("ses_1".into()),
+            tool_call_id: Some("tc-99".into()),
+            request_id: None,
+            message: "Complete OAuth login.".into(),
+            mode: ElicitationMode::Url {
+                elicitation_id: "el-99".into(),
+                url: "https://auth.example.com/oauth".into(),
+                host_display: "auth.example.com".into(),
+            },
+        },
+        tx_u,
+    );
+    if let crate::tui::app::ElicitationModalKind::Url(ref mut u) = url_state.kind {
+        u.copied = true;
+        u.completed = true;
+    }
+    app.modal = Some(ActiveModal::Elicitation(Box::new(url_state)));
+    let mut url_term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    url_term.draw(|f| render(f, &mut app)).unwrap();
+    let url_text: String = (0..30)
+        .map(|y| row_text(url_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(url_text.contains("Elicitation URL"), "{url_text}");
+    assert!(url_text.contains("Verify the host"), "{url_text}");
+    assert!(url_text.contains("auth.example.com"), "{url_text}");
+    assert!(url_text.contains("https://auth.example.com/oauth"), "{url_text}");
+    assert!(url_text.contains("Copied URL to clipboard"), "{url_text}");
+    assert!(url_text.contains("External action completed"), "{url_text}");
+
+    // Small terminal does not panic.
+    let mut tiny = Terminal::new(TestBackend::new(20, 8)).unwrap();
+    tiny.draw(|f| render(f, &mut app)).unwrap();
+}

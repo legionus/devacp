@@ -1709,3 +1709,46 @@ fn encodes_session_set_title_params() {
         json!({"sessionId": "ses-title-1", "title": "Refactor auth"})
     );
 }
+
+#[test]
+fn initialize_advertises_elicitation_and_decodes_elicitation_rpcs() {
+    let (_method, params) = encode_initialize();
+    assert_eq!(params["clientCapabilities"]["elicitation"]["form"], json!({}));
+    assert_eq!(params["clientCapabilities"]["elicitation"]["url"], json!({}));
+
+    let decoded = decode_incoming(IncomingRpc::Request {
+        id: json!(11),
+        method: "elicitation/create".into(),
+        params: json!({
+            "mode": "form",
+            "message": "Enter name",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string" } }
+            }
+        }),
+    });
+    assert!(matches!(
+        decoded,
+        DecodedIncoming::ElicitationRequest { rpc_id, .. } if rpc_id == json!(11)
+    ));
+
+    let bad = decode_incoming(IncomingRpc::Request {
+        id: json!(12),
+        method: "elicitation/create".into(),
+        params: json!({ "mode": "bogus", "message": "x" }),
+    });
+    assert!(matches!(
+        bad,
+        DecodedIncoming::InvalidIncomingRequest { code: -32602, .. }
+    ));
+
+    let done = decode_incoming(IncomingRpc::Notification {
+        method: "elicitation/complete".into(),
+        params: json!({ "elicitationId": "el-42" }),
+    });
+    assert!(matches!(
+        done,
+        DecodedIncoming::ElicitationComplete { elicitation_id } if elicitation_id == "el-42"
+    ));
+}

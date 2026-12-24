@@ -1010,3 +1010,7 @@ pub fn validate_multi_select(
     }
     Ok(Some(ElicitationValue::StringArray(values)))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/acp_elicitation.rs"]
+mod tests;

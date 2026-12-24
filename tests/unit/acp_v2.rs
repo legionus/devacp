@@ -16,6 +16,8 @@ fn encode_initialize_v2_uses_info_and_omits_fs_and_terminal() {
     assert!(params.get("clientInfo").is_none());
     assert!(params["capabilities"].get("fs").is_none());
     assert!(params["capabilities"].get("terminal").is_none());
+    assert_eq!(params["capabilities"]["elicitation"]["form"], json!({}));
+    assert_eq!(params["capabilities"]["elicitation"]["url"], json!({}));
 }
 
 #[test]
@@ -483,4 +485,31 @@ fn parses_v2_nested_plan_update_items_and_markdown() {
         }
         other => panic!("unexpected: {other:?}"),
     }
+}
+
+#[test]
+fn decodes_v2_elicitation_request_and_complete_notification() {
+    let req = decode_incoming(IncomingRpc::Request {
+        id: json!(21),
+        method: "elicitation/create".into(),
+        params: json!({
+            "mode": "url",
+            "elicitationId": "el-v2",
+            "url": "https://login.example.com/auth",
+            "message": "Authorize"
+        }),
+    });
+    assert!(matches!(
+        req,
+        DecodedIncoming::ElicitationRequest { rpc_id, .. } if rpc_id == json!(21)
+    ));
+
+    let done = decode_incoming(IncomingRpc::Notification {
+        method: "notifications/elicitation/complete".into(),
+        params: json!({ "elicitationId": "el-v2" }),
+    });
+    assert!(matches!(
+        done,
+        DecodedIncoming::ElicitationComplete { elicitation_id } if elicitation_id == "el-v2"
+    ));
 }

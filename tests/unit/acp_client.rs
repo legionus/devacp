@@ -1384,3 +1384,175 @@ async fn v2_full_lifecycle_against_mock_stdio_agent() {
     assert_eq!(reqs[4]["method"], "session/close");
     assert_eq!(reqs[5]["method"], "auth/logout");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handles_v1_form_elicitation_and_invalid_params_error() {
+    use crate::acp::elicitation::{ElicitationMode, ElicitationOutcome, ElicitationValue};
+    use std::collections::BTreeMap;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("elicit-v1.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-elicit-v1.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"elicitation/create\",\"params\":{{\"mode\":\"invalid\",\"message\":\"nope\"}}}}'\n",
+                "IFS= read -r rep_bad\nprintf '%s\\n' \"$rep_bad\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"elicitation/create\",\"params\":{{\"sessionId\":\"s1\",\"mode\":\"form\",\"message\":\"Need info\",\"requestedSchema\":{{\"type\":\"object\",\"properties\":{{\"name\":{{\"type\":\"string\"}}}}}}}}}}'\n",
+                "IFS= read -r rep_ok\nprintf '%s\\n' \"$rep_ok\" >> '{}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V1),
+    };
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+
+    let (req, reply) = match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::ElicitationRequest { req, reply } => (req, reply),
+        other => panic!("expected ElicitationRequest, got {other:?}"),
+    };
+    assert!(matches!(req.mode, ElicitationMode::Form { ref fields } if fields.len() == 1));
+    let mut content = BTreeMap::new();
+    content.insert("name".into(), ElicitationValue::String("alice".into()));
+    reply
+        .send(ElicitationOutcome::Accept {
+            content: Some(content),
+        })
+        .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while std::fs::read_to_string(&log).unwrap_or_default().lines().count() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.shutdown().await;
+
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["id"], 50);
+    assert_eq!(lines[0]["error"]["code"], -32602);
+    assert_eq!(lines[1]["id"], 51);
+    assert_eq!(lines[1]["result"]["action"], "accept");
+    assert_eq!(lines[1]["result"]["content"]["name"], "alice");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handles_v2_url_elicitation_complete_and_cancel_request() {
+    use crate::acp::elicitation::{ElicitationMode, ElicitationOutcome};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("elicit-v2.jsonl");
+    let script = write_mock_acp_script(
+        tmp.path(),
+        "mock-elicit-v2.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"elicitation/create\",\"params\":{{\"sessionId\":\"s2\",\"mode\":\"url\",\"elicitationId\":\"el-2\",\"url\":\"https://example.com/auth\",\"message\":\"Sign in\"}}}}'\n",
+                "IFS= read -r rep1\nprintf '%s\\n' \"$rep1\" >> '{}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"elicitation/complete\",\"params\":{{\"elicitationId\":\"el-2\"}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"elicitation/create\",\"params\":{{\"sessionId\":\"s2\",\"mode\":\"form\",\"message\":\"Cancel me\",\"requestedSchema\":{{\"type\":\"object\",\"properties\":{{}}}}}}}}'\n",
+                "sleep 0.1\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel_request\",\"params\":{{\"requestId\":61}}}}'\n",
+                "IFS= read -r rep2\nprintf '%s\\n' \"$rep2\" >> '{}'\n",
+                "IFS= read -r _hold || true\n",
+            ),
+            log.display(),
+            log.display(),
+        ),
+    );
+    let spec = AgentLaunchSpec {
+        program: "/bin/sh".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: tmp.path().to_path_buf(),
+        podman_container_name: None,
+        preferred_acp_version: Some(AcpVersion::V2),
+    };
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+
+    let (req, reply) = match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::ElicitationRequest { req, reply } => (req, reply),
+        other => panic!("expected ElicitationRequest, got {other:?}"),
+    };
+    assert!(matches!(req.mode, ElicitationMode::Url { ref elicitation_id, .. } if elicitation_id == "el-2"));
+    reply
+        .send(ElicitationOutcome::Accept { content: None })
+        .unwrap();
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::ElicitationComplete { elicitation_id } => {
+            assert_eq!(elicitation_id, "el-2");
+        }
+        other => panic!("expected ElicitationComplete, got {other:?}"),
+    }
+
+    let cancel_reply = match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::ElicitationRequest { reply, .. } => reply,
+        other => panic!("expected second ElicitationRequest, got {other:?}"),
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !cancel_reply.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while std::fs::read_to_string(&log).unwrap_or_default().lines().count() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.shutdown().await;
+
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["id"], 60);
+    assert_eq!(lines[0]["result"]["action"], "accept");
+    assert_eq!(lines[1]["id"], 61);
+    assert_eq!(lines[1]["error"]["code"], -32800);
+}

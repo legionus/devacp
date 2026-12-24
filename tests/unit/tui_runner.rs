@@ -3346,3 +3346,217 @@ async fn plan_viewer_keys_mouse_isolation_and_event_persistence() {
     .await;
     assert!(app.modal.is_none());
 }
+
+#[tokio::test]
+async fn elicitation_form_and_url_modal_keys_paste_and_expiration() {
+    use crate::acp::elicitation::{
+        ElicitationField, ElicitationFieldKind, ElicitationMode, ElicitationOption,
+        ElicitationOutcome, ElicitationRequest, ElicitationStringFormat, ElicitationValue,
+    };
+    use crate::tui::app::{ActiveModal, ElicitationModalKind, FormFocus};
+    use crate::tui::runner::RunnerEnv;
+    use crate::tui::runner::keys_modal::handle_modal_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.session_id = "s-elicit".into();
+    let sess_cfg = crate::config::SessionsConfig::default();
+    let mem_cfg = crate::config::MemoryConfig::default();
+    let defaults = crate::tui::runner::InitialSessionDefaults::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &defaults,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    // Form modal: validation jump, paste, toggle boolean, multi-select, Ctrl+S submit.
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_acp_elicitation(
+        ElicitationRequest {
+            session_id: Some("s-elicit".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "Configure".into(),
+            mode: ElicitationMode::Form {
+                fields: vec![
+                    ElicitationField {
+                        name: "email".into(),
+                        title: "Email".into(),
+                        description: None,
+                        required: true,
+                        kind: ElicitationFieldKind::Text {
+                            format: Some(ElicitationStringFormat::Email),
+                            min_length: None,
+                            max_length: None,
+                            default: None,
+                        },
+                    },
+                    ElicitationField {
+                        name: "ok".into(),
+                        title: "OK".into(),
+                        description: None,
+                        required: false,
+                        kind: ElicitationFieldKind::Boolean { default: Some(false) },
+                    },
+                    ElicitationField {
+                        name: "tags".into(),
+                        title: "Tags".into(),
+                        description: None,
+                        required: false,
+                        kind: ElicitationFieldKind::MultiSelect {
+                            options: vec![ElicitationOption {
+                                value: "a".into(),
+                                label: "A".into(),
+                            }],
+                            min_items: None,
+                            max_items: None,
+                            default: vec![],
+                        },
+                    },
+                ],
+            },
+        },
+        tx,
+    );
+
+    // Ctrl+S while empty stays open and reports error on field 0.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Elicitation(s)) if s.error.is_some()
+    ));
+
+    // Paste valid email into focused text buffer.
+    super::handle_paste_event(&mut app, "user@example.com");
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Elicitation(s)) if s.error.is_none()
+    ));
+
+    // Tab to boolean, Space to toggle true.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+
+    // Tab to multi-select, Space to check option "a".
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+
+    // Ctrl+S submits and closes modal.
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+    let ElicitationOutcome::Accept {
+        content: Some(content),
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected Accept with content");
+    };
+    assert_eq!(
+        content.get("email"),
+        Some(&ElicitationValue::String("user@example.com".into()))
+    );
+    assert_eq!(content.get("ok"), Some(&ElicitationValue::Bool(true)));
+    assert_eq!(
+        content.get("tags"),
+        Some(&ElicitationValue::StringArray(vec!["a".into()]))
+    );
+
+    // URL modal: Decline sends Decline; expired modal auto-dismisses.
+    let (tx_u, mut rx_u) = tokio::sync::oneshot::channel();
+    app.enqueue_acp_elicitation(
+        ElicitationRequest {
+            session_id: Some("s-elicit".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "Open link".into(),
+            mode: ElicitationMode::Url {
+                elicitation_id: "el-u".into(),
+                url: "https://example.com/auth".into(),
+                host_display: "example.com".into(),
+            },
+        },
+        tx_u,
+    );
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Elicitation(s)) if matches!(&s.kind, ElicitationModalKind::Url(_))
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+    assert_eq!(rx_u.try_recv().unwrap(), ElicitationOutcome::Decline);
+
+    // Expired elicitation modal is dismissed by dismiss_expired_permission_modal.
+    let (tx_exp, rx_exp) = tokio::sync::oneshot::channel();
+    app.enqueue_acp_elicitation(
+        ElicitationRequest {
+            session_id: Some("s-elicit".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "Cancelled".into(),
+            mode: ElicitationMode::Form { fields: vec![] },
+        },
+        tx_exp,
+    );
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::Elicitation(s))
+            if matches!(&s.kind, ElicitationModalKind::Form(f) if f.focus == FormFocus::Action(crate::tui::app::ElicitationAction::Accept))
+    ));
+    drop(rx_exp);
+    assert!(super::dismiss_expired_permission_modal(&mut app));
+    assert!(app.modal.is_none());
+}
