@@ -2396,7 +2396,10 @@ fn render_memory_editor(
     ed: &MemoryEditorState,
 ) -> Option<(u16, u16)> {
     let theme = &app.theme;
-    let popup = centered_rect(80, 82, area);
+    // Match the Memories viewer placement: full screen width with the bottom
+    // edge anchored directly above the divider row (see
+    // `memory_viewer_popup_rect`).
+    let popup = memory_viewer_popup_rect(app, 82, area);
 
     let action = if ed.original_key.is_some() {
         "Edit"
@@ -2652,10 +2655,11 @@ fn picker_popup_rect(app: &AppState, size_pct: (u16, u16), area: Rect) -> Rect {
     centered_rect(size_pct.0, size_pct.1, area)
 }
 
-/// Geometry for the Memories viewer dialog, which is always opened from the
-/// index view. It mirrors the chat-view picker placement (`picker_popup_rect`):
-/// full screen width with the bottom edge anchored directly above the divider
-/// row so the divider stays visible between the dialog and the prompt band.
+/// Geometry for the Memories viewer dialog and the memory editor dialog, both
+/// of which are always opened from the index view. It mirrors the chat-view
+/// picker placement (`picker_popup_rect`): full screen width with the bottom
+/// edge anchored directly above the divider row so the divider stays visible
+/// between the dialog and the prompt band.
 fn memory_viewer_popup_rect(app: &AppState, height_pct: u16, area: Rect) -> Rect {
     // Index 4-band layout (see `render_index`): content | divider(1) |
     // input/minibuffer(>=1) | status bar(1). The divider row sits one row
