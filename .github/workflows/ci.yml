@@ -133,6 +133,19 @@ jobs:
           done < <(git rev-list --no-merges "${base}..${head}")
           exit "$failed"
 
+  supply-chain:
+    name: Supply chain (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.3
+
+      - name: Deny advisories, licenses, bans, and sources
+        run: cargo deny --locked check
+
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest
