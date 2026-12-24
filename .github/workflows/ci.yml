@@ -147,12 +147,12 @@ jobs:
           set -euo pipefail
           cargo llvm-cov clean --workspace
           # 1. Unit tests (src/lib.rs + devacp-provider-ollama) and integration tests (e2e_cli)
-          cargo llvm-cov test --locked --no-clean --no-report
+          cargo llvm-cov test --locked --no-report
           # 2. Ignored Podman sandbox E2E test
-          cargo llvm-cov test --locked --no-clean --no-report --lib \
+          cargo llvm-cov test --locked --no-report --lib \
             podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
           # 3. Ignored Podman OpenCode HTTP MCP E2E test
-          cargo llvm-cov test --locked --no-clean --no-report --test e2e_cli \
+          cargo llvm-cov test --locked --no-report --test e2e_cli \
             podman_opencode_http_e2e_check -- --ignored --nocapture
           # 4. Emit LCOV artifact, JSON summary, GitHub Annotation + Job Summary, and enforce ratchet floor
           cargo llvm-cov report --lcov --output-path lcov.info
