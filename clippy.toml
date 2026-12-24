@@ -2,3 +2,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+disallowed-methods = [
+    { path = "serde_json::from_reader", reason = "reads unbounded input; use bounded readers from io_util instead (AGENTS.md §3.4)" },
+]

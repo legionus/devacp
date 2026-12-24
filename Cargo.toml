@@ -80,3 +80,8 @@ panic = "warn"
 # slice patterns, iterators, and Layout::areas; only tight fixed-size
 # algorithmic loops carry narrow #[expect] attributes.
 indexing_slicing = "warn"
+
+[profile.release]
+# Catch silent integer wrap-around in local and downstream release builds
+# as well as CI (which also sets -C debug-assertions=on).
+overflow-checks = true
