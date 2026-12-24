@@ -235,8 +235,8 @@ impl ToolRegistry {
         }
 
         let mut out = String::new();
-        writeln!(out, "Branch: {branch_line}").unwrap();
-        writeln!(
+        let _ = writeln!(out, "Branch: {branch_line}");
+        let _ = writeln!(
             out,
             "Staged ({}):\n{}",
             staged.len(),
@@ -249,9 +249,8 @@ impl ToolRegistry {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-        )
-        .unwrap();
-        writeln!(
+        );
+        let _ = writeln!(
             out,
             "Unstaged ({}):\n{}",
             unstaged.len(),
@@ -264,9 +263,8 @@ impl ToolRegistry {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-        )
-        .unwrap();
-        writeln!(
+        );
+        let _ = writeln!(
             out,
             "Untracked ({}):\n{}",
             untracked.len(),
@@ -280,14 +278,13 @@ impl ToolRegistry {
                     .collect::<Vec<_>>()
                     .join("\n")
             }
-        )
-        .unwrap();
+        );
 
         if args.include_stat {
             if let Ok(stat) = repo.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat"])
                 && !stat.trim().is_empty()
             {
-                writeln!(out, "\nUnstaged diff stat:\n{}", stat.trim_end()).unwrap();
+                let _ = writeln!(out, "\nUnstaged diff stat:\n{}", stat.trim_end());
             }
             if let Ok(stat) = repo.run_git(&[
                 "diff",
@@ -297,7 +294,7 @@ impl ToolRegistry {
                 "--stat",
             ]) && !stat.trim().is_empty()
             {
-                writeln!(out, "\nStaged diff stat:\n{}", stat.trim_end()).unwrap();
+                let _ = writeln!(out, "\nStaged diff stat:\n{}", stat.trim_end());
             }
         }
 
@@ -837,10 +834,10 @@ impl ToolRegistry {
             .ok()
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "-".to_string());
-        writeln!(out, "HEAD: {head_branch} ({head_oid})").unwrap();
+        let _ = writeln!(out, "HEAD: {head_branch} ({head_oid})");
 
         let mut branch_count = 0usize;
-        writeln!(out, "\nBranches:").unwrap();
+        let _ = writeln!(out, "\nBranches:");
         if let Ok(raw) = repo.run_git(&[
             "branch",
             "--format=%(HEAD)\t%(refname:short)\t%(objectname:short)\t%(upstream:short)",
@@ -848,7 +845,7 @@ impl ToolRegistry {
             let lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
             branch_count = lines.len();
             if lines.is_empty() {
-                writeln!(out, "  (none)").unwrap();
+                let _ = writeln!(out, "  (none)");
             } else {
                 for line in lines.iter().take(limit) {
                     let mut parts = line.split('\t');
@@ -858,40 +855,39 @@ impl ToolRegistry {
                     let upstream = parts.next().unwrap_or("");
                     let prefix = if marker == "*" { "*" } else { " " };
                     if upstream.is_empty() {
-                        writeln!(out, "  {prefix} {name}  {oid}").unwrap();
+                        let _ = writeln!(out, "  {prefix} {name}  {oid}");
                     } else {
-                        writeln!(
+                        let _ = writeln!(
                             out,
                             "  {prefix} {name}  {oid} -> {}",
                             sanitize_single_line(upstream)
-                        )
-                        .unwrap();
+                        );
                     }
                 }
                 if lines.len() > limit {
-                    writeln!(out, "  ... ({} more branches)", lines.len() - limit).unwrap();
+                    let _ = writeln!(out, "  ... ({} more branches)", lines.len() - limit);
                 }
             }
         } else {
-            writeln!(out, "  (unavailable)").unwrap();
+            let _ = writeln!(out, "  (unavailable)");
         }
 
-        writeln!(out, "\nRemotes:").unwrap();
+        let _ = writeln!(out, "\nRemotes:");
         if let Ok(raw) = repo.run_git(&["remote"]) {
             let remotes: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
             if remotes.is_empty() {
-                writeln!(out, "  (none)").unwrap();
+                let _ = writeln!(out, "  (none)");
             } else {
                 for r in remotes.iter().take(limit) {
-                    writeln!(out, "  {}", sanitize_single_line(r.trim())).unwrap();
+                    let _ = writeln!(out, "  {}", sanitize_single_line(r.trim()));
                 }
             }
         } else {
-            writeln!(out, "  (none)").unwrap();
+            let _ = writeln!(out, "  (none)");
         }
 
         let mut tag_count = 0usize;
-        writeln!(out, "\nRecent tags:").unwrap();
+        let _ = writeln!(out, "\nRecent tags:");
         if let Ok(raw) = repo.run_git(&[
             "tag",
             "--sort=-creatordate",
@@ -900,21 +896,21 @@ impl ToolRegistry {
             let tags: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
             tag_count = tags.len();
             if tags.is_empty() {
-                writeln!(out, "  (none)").unwrap();
+                let _ = writeln!(out, "  (none)");
             } else {
                 for line in tags.iter().take(limit) {
                     let mut parts = line.split('\t');
                     let name = sanitize_single_line(parts.next().unwrap_or(""));
                     let oid = parts.next().unwrap_or("");
                     let date = parts.next().unwrap_or("");
-                    writeln!(out, "  {name}  {oid}  {date}").unwrap();
+                    let _ = writeln!(out, "  {name}  {oid}  {date}");
                 }
                 if tags.len() > limit {
-                    writeln!(out, "  ... ({} more tags)", tags.len() - limit).unwrap();
+                    let _ = writeln!(out, "  ... ({} more tags)", tags.len() - limit);
                 }
             }
         } else {
-            writeln!(out, "  (none)").unwrap();
+            let _ = writeln!(out, "  (none)");
         }
 
         let badge = format!(
@@ -1179,16 +1175,16 @@ fn prepare_git_commit(
     };
 
     let mut preview = String::new();
-    writeln!(preview, "Branch: {}", sanitize_single_line(&branch)).unwrap();
+    let _ = writeln!(preview, "Branch: {}", sanitize_single_line(&branch));
     if args.amend
         && let Some(head) = head_summary.as_deref()
     {
-        writeln!(preview, "Amending HEAD: {}", sanitize_single_line(head)).unwrap();
+        let _ = writeln!(preview, "Amending HEAD: {}", sanitize_single_line(head));
     } else if let Some(head) = head_summary.as_deref() {
-        writeln!(preview, "HEAD: {}", sanitize_single_line(head)).unwrap();
+        let _ = writeln!(preview, "HEAD: {}", sanitize_single_line(head));
     }
     if !flags.is_empty() {
-        writeln!(preview, "Options: {}", flags.join(" ")).unwrap();
+        let _ = writeln!(preview, "Options: {}", flags.join(" "));
     }
     if !rel_paths.is_empty() {
         let joined = rel_paths
@@ -1202,58 +1198,55 @@ fn prepare_git_commit(
         } else {
             String::new()
         };
-        writeln!(
+        let _ = writeln!(
             preview,
             "Scope: {} path(s): {joined}{suffix}",
             rel_paths.len()
-        )
-        .unwrap();
+        );
     } else if args.all {
-        writeln!(
+        let _ = writeln!(
             preview,
             "Scope: --all (staged + modified/deleted tracked files)"
-        )
-        .unwrap();
+        );
     } else {
-        writeln!(preview, "Scope: staged index").unwrap();
+        let _ = writeln!(preview, "Scope: staged index");
     }
 
     if let Some(msg) = args.message.as_deref() {
-        writeln!(preview, "\nMessage:").unwrap();
+        let _ = writeln!(preview, "\nMessage:");
         for line in msg.lines().take(24) {
-            writeln!(preview, "  {}", sanitize_single_line(line)).unwrap();
+            let _ = writeln!(preview, "  {}", sanitize_single_line(line));
         }
         let total_msg_lines = msg.lines().count();
         if total_msg_lines > 24 {
-            writeln!(preview, "  ... ({} more lines)", total_msg_lines - 24).unwrap();
+            let _ = writeln!(preview, "  ... ({} more lines)", total_msg_lines - 24);
         }
     } else {
         let existing_msg = repo
             .run_git(&["log", "-1", "--pretty=format:%B"])
             .unwrap_or_default();
-        writeln!(preview, "\nMessage (kept from HEAD via --no-edit):").unwrap();
+        let _ = writeln!(preview, "\nMessage (kept from HEAD via --no-edit):");
         for line in existing_msg.trim_end().lines().take(16) {
-            writeln!(preview, "  {}", sanitize_single_line(line)).unwrap();
+            let _ = writeln!(preview, "  {}", sanitize_single_line(line));
         }
     }
 
-    writeln!(preview, "\nChanges ({}):", change_lines.len()).unwrap();
+    let _ = writeln!(preview, "\nChanges ({}):", change_lines.len());
     if change_lines.is_empty() {
-        writeln!(preview, "  (no working-tree/index changes)").unwrap();
+        let _ = writeln!(preview, "  (no working-tree/index changes)");
     } else {
         for line in change_lines.iter().take(30) {
-            writeln!(preview, "  {}", sanitize_single_line(line)).unwrap();
+            let _ = writeln!(preview, "  {}", sanitize_single_line(line));
         }
         if change_lines.len() > 30 {
-            writeln!(preview, "  ... ({} more entries)", change_lines.len() - 30).unwrap();
+            let _ = writeln!(preview, "  ... ({} more entries)", change_lines.len() - 30);
         }
     }
     if args.all && skipped_untracked > 0 {
-        writeln!(
+        let _ = writeln!(
             preview,
             "\nNote: {skipped_untracked} untracked file(s) will NOT be staged by --all."
-        )
-        .unwrap();
+        );
     }
 
     let approval_preview = truncate_output_lines(

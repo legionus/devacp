@@ -2099,7 +2099,8 @@ impl AppState {
                     .copied()
                     .find(|&idx| idx <= c)
             })
-            .unwrap_or_else(|| *self.transcript_search_matches.last().unwrap());
+            .or_else(|| self.transcript_search_matches.last().copied())
+            .unwrap_or(0);
         self.selected_message_key = self.selection_key_at(target);
         self.selection_pinned = true;
     }
@@ -2126,7 +2127,8 @@ impl AppState {
                     .copied()
                     .find(|&idx| idx < c)
             })
-            .unwrap_or_else(|| *self.transcript_search_matches.last().unwrap())
+            .or_else(|| self.transcript_search_matches.last().copied())
+            .unwrap_or(0)
         };
         self.selected_message_key = self.selection_key_at(target);
         self.selection_pinned = true;

@@ -149,7 +149,7 @@ fn format_sandbox_job_snapshot(
     let status_override;
 
     let mut resp = String::new();
-    writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str()).unwrap();
+    let _ = writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str());
     match snap.state {
         SandboxJobState::PendingApproval => {
             status_override = "pending";
@@ -157,32 +157,29 @@ fn format_sandbox_job_snapshot(
                 "status=pending_approval",
                 DisplayTone::Muted,
             ));
-            writeln!(
+            let _ = writeln!(
                 resp,
                 "argv: {:?} | elapsed={elapsed_str} (awaiting user approval in the TUI; poll again)",
                 snap.argv
-            )
-            .unwrap();
+            );
         }
         SandboxJobState::Running => {
             status_override = "in_progress";
             footer.push(ToolDisplaySpan::new("status=running", DisplayTone::Muted));
-            writeln!(
+            let _ = writeln!(
                 resp,
                 "argv: {:?} | elapsed={elapsed_str} (still running; poll again)",
                 snap.argv
-            )
-            .unwrap();
+            );
         }
         SandboxJobState::Cancelled => {
             status_override = "failed";
             footer.push(ToolDisplaySpan::new("status=cancelled", DisplayTone::Muted));
-            writeln!(
+            let _ = writeln!(
                 resp,
                 "argv: {:?} | elapsed={elapsed_str} (cancelled)",
                 snap.argv
-            )
-            .unwrap();
+            );
         }
         SandboxJobState::Denied => {
             status_override = "failed";
@@ -195,12 +192,11 @@ fn format_sandbox_job_snapshot(
                 sanitize_single_line(&reason)
             );
             error = Some(clean_err.clone());
-            writeln!(
+            let _ = writeln!(
                 resp,
                 "argv: {:?} | elapsed={elapsed_str} | error={clean_err}",
                 snap.argv
-            )
-            .unwrap();
+            );
         }
         SandboxJobState::Finished => match snap.outcome {
             Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
@@ -224,21 +220,20 @@ fn format_sandbox_job_snapshot(
                 if out.truncated {
                     footer.push(ToolDisplaySpan::new("truncated", DisplayTone::Warning));
                 }
-                writeln!(
+                let _ = writeln!(
                     resp,
                     "argv: {:?} | elapsed={elapsed_str} | exit_code={exit_str} | timed_out={} | truncated={}",
                     snap.argv, out.timed_out, out.truncated
-                )
-                .unwrap();
+                );
                 let clean_stdout = sanitize_terminal_text(&out.stdout);
                 let clean_stderr = sanitize_terminal_text(&out.stderr);
                 stdout_lines = bounded_stream_tail(&clean_stdout);
                 stderr_lines = bounded_stream_tail(&clean_stderr);
                 if !clean_stdout.trim().is_empty() {
-                    writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end()).unwrap();
+                    let _ = writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end());
                 }
                 if !clean_stderr.trim().is_empty() {
-                    writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end()).unwrap();
+                    let _ = writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end());
                 }
             }
             Some(
@@ -248,17 +243,16 @@ fn format_sandbox_job_snapshot(
                 status_override = "failed";
                 let clean_msg = sanitize_terminal_text(&msg);
                 error = Some(sanitize_single_line(&clean_msg));
-                writeln!(
+                let _ = writeln!(
                     resp,
                     "argv: {:?} | elapsed={elapsed_str} | error={clean_msg}",
                     snap.argv
-                )
-                .unwrap();
+                );
             }
             None => {
                 status_override = "failed";
                 error = Some("(job record lost)".to_string());
-                writeln!(resp, "(job record lost; treat as failed)").unwrap();
+                let _ = writeln!(resp, "(job record lost; treat as failed)");
             }
         },
     }
@@ -382,23 +376,22 @@ impl ToolRegistry {
             .format_label()
             .unwrap_or_else(|| "unknown".to_string());
         let mut out = String::new();
-        writeln!(
+        let _ = writeln!(
             out,
             "Sandbox: {name} | driver={} | state={} | platform={plat_label}",
             driver.as_str(),
             live_state.as_str()
-        )
-        .unwrap();
+        );
         if mounted_refs.is_empty() {
-            writeln!(out, "Mounted refs (RO): (none)").unwrap();
+            let _ = writeln!(out, "Mounted refs (RO): (none)");
         } else {
-            writeln!(out, "Mounted refs (RO): {}", mounted_refs.join(", ")).unwrap();
+            let _ = writeln!(out, "Mounted refs (RO): {}", mounted_refs.join(", "));
         }
 
         let snapshots = jobs.list_snapshots().await;
-        writeln!(out, "Jobs ({}):", snapshots.len()).unwrap();
+        let _ = writeln!(out, "Jobs ({}):", snapshots.len());
         if snapshots.is_empty() {
-            writeln!(out, "  (none)").unwrap();
+            let _ = writeln!(out, "  (none)");
         } else {
             for (job_id, snap) in &snapshots {
                 let (_, _, cmd_preview) = format_sandbox_exec_preview(&snap.argv);
@@ -413,13 +406,12 @@ impl ToolRegistry {
                     }
                     _ => String::new(),
                 };
-                writeln!(
+                let _ = writeln!(
                     out,
                     "  - {job_id} | {}{exit_part} | {} | {cmd_line}",
                     snap.state.as_str(),
                     format_duration_compact(snap.elapsed)
-                )
-                .unwrap();
+                );
             }
         }
 
@@ -580,16 +572,14 @@ impl ToolRegistry {
                 }
 
                 let mut resp = String::new();
-                writeln!(
+                let _ = writeln!(
                     resp,
                     "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
-                )
-                .unwrap();
-                writeln!(
+                );
+                let _ = writeln!(
                     resp,
                     "Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
-                )
-                .unwrap();
+                );
                 Ok(ToolExecOutput {
                     text: resp,
                     display: build_launch_display(Some("running")),
@@ -606,16 +596,14 @@ impl ToolRegistry {
             )),
             Err(_) => {
                 let mut resp = String::new();
-                writeln!(
+                let _ = writeln!(
                     resp,
                     "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
-                )
-                .unwrap();
-                writeln!(
+                );
+                let _ = writeln!(
                     resp,
                     "Waiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
-                )
-                .unwrap();
+                );
                 Ok(ToolExecOutput {
                     text: resp,
                     display: build_launch_display(Some("pending_approval")),

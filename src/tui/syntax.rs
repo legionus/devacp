@@ -74,7 +74,11 @@ struct ScopeRules {
     heading: Scope,
 }
 
-fn scope(s: &str) -> Scope {
+fn scope(s: &'static str) -> Scope {
+    #[expect(
+        clippy::expect_used,
+        reason = "callers pass statically known TextMate scope-name literals"
+    )]
     Scope::from_str(s).expect("valid static TextMate scope")
 }
 

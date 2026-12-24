@@ -3,6 +3,7 @@
 //! Read-only repository navigation, search, symbol extraction, and cross-reference tools.
 
 use super::*;
+use crate::mcp::constant_re;
 use crate::mcp::symbols::{
     SymbolInfo, extract_file_symbols, find_symbols_in_file, is_supported_symbol_file,
 };
@@ -15,6 +16,7 @@ use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use regex::Regex;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct RepoRefsListArgs {}
@@ -227,12 +229,11 @@ impl ToolRegistry {
             return Ok("(no reference repositories attached)".to_string());
         }
         let mut out = String::new();
-        writeln!(
+        let _ = writeln!(
             out,
             "Reference repositories ({}; read-only — pass `repo: \"<name>\"` to repo_* tools):",
             self.refs.len()
-        )
-        .unwrap();
+        );
         for (_, entry) in self.refs.iter() {
             let ctx = entry.context();
             let git_summary = if ctx.is_git {
@@ -251,7 +252,7 @@ impl ToolRegistry {
                 .filter(|s| !s.is_empty())
                 .map(|s| format!(" | {s}"))
                 .unwrap_or_default();
-            writeln!(
+            let _ = writeln!(
                 out,
                 "  - {} [ro={} | {} | env_mount={}]{}",
                 entry.name,
@@ -263,8 +264,7 @@ impl ToolRegistry {
                     "no".to_string()
                 },
                 desc
-            )
-            .unwrap();
+            );
         }
         Ok(out)
     }
@@ -272,8 +272,8 @@ impl ToolRegistry {
     pub(super) fn repo_overview(&self, args: RepoOverviewArgs) -> Result<String, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let mut out = String::new();
-        writeln!(out, "Repository: {}", repo.root.display()).unwrap();
-        writeln!(out, "Git repo: {}", repo.is_git).unwrap();
+        let _ = writeln!(out, "Repository: {}", repo.root.display());
+        let _ = writeln!(out, "Git repo: {}", repo.is_git);
         if repo.is_git {
             let branch = repo
                 .run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
@@ -289,11 +289,10 @@ impl ToolRegistry {
                 .run_git(&["status", "--porcelain=v1"])
                 .unwrap_or_default();
             let dirty_count = porcelain.lines().filter(|l| !l.is_empty()).count();
-            writeln!(
+            let _ = writeln!(
                 out,
                 "Branch: {branch} | HEAD: {head} | Dirty entries: {dirty_count}"
-            )
-            .unwrap();
+            );
         }
 
         let mut ext_counts: HashMap<String, usize> = HashMap::new();
@@ -344,21 +343,21 @@ impl ToolRegistry {
         let mut sorted_exts: Vec<(String, usize)> = ext_counts.into_iter().collect();
         sorted_exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        writeln!(out, "Indexed files: {total_files}").unwrap();
+        let _ = writeln!(out, "Indexed files: {total_files}");
         if !sorted_exts.is_empty() {
             let top_exts: Vec<String> = sorted_exts
                 .into_iter()
                 .take(10)
                 .map(|(ext, cnt)| format!("{ext}: {cnt}"))
                 .collect();
-            writeln!(out, "Top extensions: {}", top_exts.join(", ")).unwrap();
+            let _ = writeln!(out, "Top extensions: {}", top_exts.join(", "));
         }
         manifests.sort();
         if !manifests.is_empty() {
-            writeln!(out, "Key files: {}", manifests.join(", ")).unwrap();
+            let _ = writeln!(out, "Key files: {}", manifests.join(", "));
         }
 
-        writeln!(out, "\nTop-level structure (depth <= 2):").unwrap();
+        let _ = writeln!(out, "\nTop-level structure (depth <= 2):");
         let tree = build_tree(repo, &repo.root, 2, None, 80)?;
         out.push_str(&tree);
         Ok(out)
@@ -557,15 +556,14 @@ impl ToolRegistry {
 
         let mut out = String::new();
         if args.files_only {
-            writeln!(
+            let _ = writeln!(
                 out,
                 "Matching files ({} files, {} matches):",
                 matched_files.len(),
                 total_matches
-            )
-            .unwrap();
+            );
             for (file, count) in &matched_files {
-                writeln!(out, "  {file} ({count})").unwrap();
+                let _ = writeln!(out, "  {file} ({count})");
                 if display_rows.len() < MAX_DISPLAY_ROWS {
                     let word = if *count == 1 { "match" } else { "matches" };
                     display_rows.push(vec![
@@ -575,35 +573,31 @@ impl ToolRegistry {
                 }
             }
         } else {
-            writeln!(
+            let _ = writeln!(
                 out,
                 "Found {total_matches} matches across {} files:",
                 matched_files.len()
-            )
-            .unwrap();
+            );
             out.push_str(&output_blocks.join("\n\n"));
             out.push('\n');
         }
 
         if truncated {
             if truncated_by_bytes {
-                writeln!(
+                let _ = writeln!(
                     out,
                     "\n... truncated at byte limit ({MAX_TOOL_OUTPUT_BYTES} B; narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
-                )
-                .unwrap();
+                );
             } else if args.files_only {
-                writeln!(
+                let _ = writeln!(
                     out,
                     "\n... truncated at {max_matches} files (narrow with path, glob, or exclude_glob, or paginate with offset)"
-                )
-                .unwrap();
+                );
             } else {
-                writeln!(
+                let _ = writeln!(
                     out,
                     "\n... truncated at {max_matches} matches (narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
-                )
-                .unwrap();
+                );
             }
         }
         let hit_word = if total_matches == 1 { "hit" } else { "hits" };
@@ -897,12 +891,11 @@ impl ToolRegistry {
         let mut out = blocks.join("\n\n");
         out.push('\n');
         if truncated && sections < args.items.len() {
-            writeln!(
+            let _ = writeln!(
                 out,
                 "\n... batch truncated after {sections} of {} items (budget: {max_total_lines} lines / {MAX_TOOL_OUTPUT_BYTES} B)",
                 args.items.len()
-            )
-            .unwrap();
+            );
         }
         let sec_word = if sections == 1 { "section" } else { "sections" };
         let badge_text = format!("{sections} {sec_word} · {lines_emitted} lines");
@@ -936,32 +929,32 @@ impl ToolRegistry {
         let cochanged = find_git_cochanged(repo, &rel, max_results);
 
         let mut out = String::new();
-        writeln!(out, "Related files for {rel}:").unwrap();
+        let _ = writeln!(out, "Related files for {rel}:");
 
-        writeln!(out, "\nLocal imports / referenced files:").unwrap();
+        let _ = writeln!(out, "\nLocal imports / referenced files:");
         if outbound.is_empty() {
-            writeln!(out, "  (none detected)").unwrap();
+            let _ = writeln!(out, "  (none detected)");
         } else {
             for p in outbound.iter().take(max_results) {
-                writeln!(out, "  {p}").unwrap();
+                let _ = writeln!(out, "  {p}");
             }
         }
 
-        writeln!(out, "\nReverse references (files mentioning this module):").unwrap();
+        let _ = writeln!(out, "\nReverse references (files mentioning this module):");
         if inbound.is_empty() {
-            writeln!(out, "  (none detected)").unwrap();
+            let _ = writeln!(out, "  (none detected)");
         } else {
             for (p, cnt) in inbound.iter().take(max_results) {
-                writeln!(out, "  {p} ({cnt} hits)").unwrap();
+                let _ = writeln!(out, "  {p} ({cnt} hits)");
             }
         }
 
-        writeln!(out, "\nGit co-changed files (recent history):").unwrap();
+        let _ = writeln!(out, "\nGit co-changed files (recent history):");
         if cochanged.is_empty() {
-            writeln!(out, "  (none detected)").unwrap();
+            let _ = writeln!(out, "  (none detected)");
         } else {
             for (p, cnt) in cochanged.iter().take(max_results) {
-                writeln!(out, "  {p} ({cnt} shared commits)").unwrap();
+                let _ = writeln!(out, "  {p} ({cnt} shared commits)");
             }
         }
 
@@ -974,12 +967,15 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
     let mut seen = HashSet::new();
     let parent = target.parent().unwrap_or(&repo.root);
 
-    let quote_re = Regex::new(r#"["'](\.\.?/[^"'\s]+|[^"'\s]+\.[A-Za-z0-9]{1,5})["']"#).unwrap();
-    let rust_mod_re = Regex::new(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;").unwrap();
-    let py_rel_re = Regex::new(r"^\s*from\s+(\.+[A-Za-z0-9_.]*)\s+import").unwrap();
+    static QUOTE_RE: LazyLock<Regex> =
+        LazyLock::new(|| constant_re(r#"["'](\.\.?/[^"'\s]+|[^"'\s]+\.[A-Za-z0-9]{1,5})["']"#));
+    static RUST_MOD_RE: LazyLock<Regex> =
+        LazyLock::new(|| constant_re(r"^\s*(?:pub\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"));
+    static PY_REL_RE: LazyLock<Regex> =
+        LazyLock::new(|| constant_re(r"^\s*from\s+(\.+[A-Za-z0-9_.]*)\s+import"));
 
     for line in content.lines().take(300) {
-        if let Some(caps) = rust_mod_re.captures(line) {
+        if let Some(caps) = RUST_MOD_RE.captures(line) {
             let m = &caps[1];
             for cand in [
                 parent.join(format!("{m}.rs")),
@@ -993,7 +989,7 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
                 }
             }
         }
-        if let Some(caps) = py_rel_re.captures(line) {
+        if let Some(caps) = PY_REL_RE.captures(line) {
             let mod_spec = &caps[1];
             let dots = mod_spec.chars().take_while(|&c| c == '.').count();
             let rest = &mod_spec[dots..];
@@ -1018,7 +1014,7 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
                 }
             }
         }
-        for caps in quote_re.captures_iter(line) {
+        for caps in QUOTE_RE.captures_iter(line) {
             let spec = &caps[1];
             for base in [parent, &repo.root] {
                 for cand in resolve_candidate_variants(base, spec) {
@@ -1262,7 +1258,7 @@ fn format_symbols_output(
         let mut file_buf = String::new();
         format_symbol_list(syms, filter, 0, max_depth, &mut file_buf);
         if !file_buf.is_empty() {
-            writeln!(out, "=== {file} ===").unwrap();
+            let _ = writeln!(out, "=== {file} ===");
             out.push_str(&file_buf);
         }
     }
@@ -1270,11 +1266,10 @@ fn format_symbols_output(
         return "(no symbols matched filter)".to_string();
     }
     if let Some(limit) = truncated_at {
-        writeln!(
+        let _ = writeln!(
             out,
             "... truncated at {limit} files (narrow `path`, `glob`, `kind`, or `query`)"
-        )
-        .unwrap();
+        );
     }
     out
 }
@@ -1296,7 +1291,7 @@ fn format_symbol_list(
         if !self_matches && !child_matches {
             continue;
         }
-        writeln!(
+        let _ = writeln!(
             out,
             "{indent}[{kind}] {name} (L{start}-L{end}): {sig}",
             kind = sym.kind,
@@ -1304,8 +1299,7 @@ fn format_symbol_list(
             start = sym.start_line,
             end = sym.end_line,
             sig = sym.signature
-        )
-        .unwrap();
+        );
         if !sym.children.is_empty() {
             format_symbol_list(&sym.children, filter, depth + 1, max_depth, out);
         }
@@ -1414,7 +1408,7 @@ fn read_context_section(
                 } else {
                     String::new()
                 };
-                write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
+                let _ = write!(note, " | also matched: {}{suffix}", extras.join(", "));
             }
             (s, clamped_e, note)
         } else {
@@ -1425,7 +1419,7 @@ fn read_context_section(
         };
 
     let mut out = String::new();
-    writeln!(out, "{display_label} [{note} | total {total_lines} lines]:").unwrap();
+    let _ = writeln!(out, "{display_label} [{note} | total {total_lines} lines]:");
     let mut last_emitted = start_1.saturating_sub(1);
     let mut byte_capped = false;
     for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
@@ -1440,23 +1434,21 @@ fn read_context_section(
         last_emitted = line_no;
     }
     if byte_capped {
-        writeln!(
+        let _ = writeln!(
             out,
             "... (output byte limit reached at line {last_emitted}; continue with start_line={})",
             last_emitted + 1
-        )
-        .unwrap();
+        );
     } else if params.explicit_continuation_hint
         && end_1 < total_lines
         && params.symbol.is_none()
         && params.end_line.is_none()
     {
-        writeln!(
+        let _ = writeln!(
             out,
             "... ({} more lines; specify start_line/end_line to continue)",
             total_lines - end_1
-        )
-        .unwrap();
+        );
     }
     Ok(ReadSectionResult {
         text: out,
@@ -1533,11 +1525,10 @@ pub(super) fn build_tree(
     let mut out = lines.join("\n");
     out.push('\n');
     if truncated {
-        writeln!(
+        let _ = writeln!(
             out,
             "... truncated at {max_entries} entries (pass path/glob/max_depth to narrow)"
-        )
-        .unwrap();
+        );
     }
     Ok(out)
 }

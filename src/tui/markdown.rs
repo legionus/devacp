@@ -713,7 +713,8 @@ fn wrap_styled_spans(
 ) -> Vec<Vec<Span<'static>>> {
     let max_w = width.max(1);
     let tokens = tokenize_for_wrap(spans);
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
     let mut cur_w = 0usize;
     let mut pending_space = false;
 
@@ -729,45 +730,36 @@ fn wrap_styled_spans(
                 if cur_w > 0 && cur_w + space_w + word_w <= max_w {
                     if pending_space {
                         append_merged_span(
-                            lines.last_mut().expect("non-empty"),
+                            &mut current,
                             Span::styled(" ".to_string(), space_style),
                         );
                         cur_w += 1;
                     }
                     for (txt, st) in pieces {
-                        append_merged_span(
-                            lines.last_mut().expect("non-empty"),
-                            Span::styled(txt, st),
-                        );
+                        append_merged_span(&mut current, Span::styled(txt, st));
                     }
                     cur_w += word_w;
                 } else if word_w <= max_w {
                     if cur_w > 0 {
-                        lines.push(Vec::new());
+                        lines.push(std::mem::take(&mut current));
                     }
                     for (txt, st) in pieces {
-                        append_merged_span(
-                            lines.last_mut().expect("non-empty"),
-                            Span::styled(txt, st),
-                        );
+                        append_merged_span(&mut current, Span::styled(txt, st));
                     }
                     cur_w = word_w;
                 } else {
                     if cur_w > 0 {
-                        lines.push(Vec::new());
+                        lines.push(std::mem::take(&mut current));
                         cur_w = 0;
                     }
                     for (txt, st) in pieces {
                         for g in txt.graphemes(true) {
                             let gw = grapheme_width(g);
                             if cur_w + gw > max_w && cur_w > 0 {
-                                lines.push(Vec::new());
+                                lines.push(std::mem::take(&mut current));
                                 cur_w = 0;
                             }
-                            append_merged_span(
-                                lines.last_mut().expect("non-empty"),
-                                Span::styled(g.to_string(), st),
-                            );
+                            append_merged_span(&mut current, Span::styled(g.to_string(), st));
                             cur_w += gw;
                         }
                     }
@@ -777,15 +769,16 @@ fn wrap_styled_spans(
         }
     }
 
-    if lines.len() > 1 && lines.last().is_some_and(Vec::is_empty) {
-        lines.pop();
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
     }
     lines
 }
 
 fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<Span<'static>>> {
     let max_w = width.max(1);
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
     let mut cur_w = 0usize;
 
     for (text, style) in segments {
@@ -793,30 +786,25 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
             if g == "\t" {
                 for _ in 0..4 {
                     if cur_w + 1 > max_w && cur_w > 0 {
-                        lines.push(Vec::new());
+                        lines.push(std::mem::take(&mut current));
                         cur_w = 0;
                     }
-                    append_merged_span(
-                        lines.last_mut().expect("non-empty"),
-                        Span::styled(" ".to_string(), *style),
-                    );
+                    append_merged_span(&mut current, Span::styled(" ".to_string(), *style));
                     cur_w += 1;
                 }
                 continue;
             }
             let gw = grapheme_width(g);
             if cur_w + gw > max_w && cur_w > 0 {
-                lines.push(Vec::new());
+                lines.push(std::mem::take(&mut current));
                 cur_w = 0;
             }
-            append_merged_span(
-                lines.last_mut().expect("non-empty"),
-                Span::styled(g.to_string(), *style),
-            );
+            append_merged_span(&mut current, Span::styled(g.to_string(), *style));
             cur_w += gw;
         }
     }
 
+    lines.push(current);
     lines
 }
 

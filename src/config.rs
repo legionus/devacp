@@ -727,6 +727,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         let mut cfg = Self::empty_defaults();
         let mut stack = Vec::new();
+        #[expect(
+            clippy::expect_used,
+            reason = "DEFAULT_RC is a checked-in static config kept valid by config tests"
+        )]
         eval_rc_str(&mut cfg, DEFAULT_RC, "<default.rc>", None, &mut stack)
             .expect("built-in default.rc must be valid");
         cfg

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::mcp::constant_re;
 use crate::util::truncate_chars;
 use regex::Regex;
 use std::path::Path;
+use std::sync::LazyLock;
 use tree_sitter::{Language, Node, Parser};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,7 +557,7 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
     let lines: Vec<&str> = content.lines().collect();
     match lang {
         LangKind::Markdown => {
-            let re = Regex::new(r"^(#{1,6})\s+(.+?)\s*$").unwrap();
+            static RE: LazyLock<Regex> = LazyLock::new(|| constant_re(r"^(#{1,6})\s+(.+?)\s*$"));
             let mut in_fence = false;
             for (idx, line) in lines.iter().enumerate() {
                 let trimmed = line.trim_start();
@@ -566,7 +568,7 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
                 if in_fence {
                     continue;
                 }
-                if let Some(caps) = re.captures(line) {
+                if let Some(caps) = RE.captures(line) {
                     let level = caps[1].len();
                     let title = caps[2].to_string();
                     out.push(SymbolInfo {
@@ -581,9 +583,9 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
             }
         }
         LangKind::Toml => {
-            let re = Regex::new(r"^\[+([^\[\]]+)\]+").unwrap();
+            static RE: LazyLock<Regex> = LazyLock::new(|| constant_re(r"^\[+([^\[\]]+)\]+"));
             for (idx, line) in lines.iter().enumerate() {
-                if let Some(caps) = re.captures(line.trim()) {
+                if let Some(caps) = RE.captures(line.trim()) {
                     out.push(SymbolInfo {
                         name: caps[1].trim().to_string(),
                         kind: "section".to_string(),
@@ -596,9 +598,10 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
             }
         }
         LangKind::Yaml => {
-            let re = Regex::new(r"^([A-Za-z0-9_.-]+):(?:\s|$)").unwrap();
+            static RE: LazyLock<Regex> =
+                LazyLock::new(|| constant_re(r"^([A-Za-z0-9_.-]+):(?:\s|$)"));
             for (idx, line) in lines.iter().enumerate() {
-                if let Some(caps) = re.captures(line) {
+                if let Some(caps) = RE.captures(line) {
                     out.push(SymbolInfo {
                         name: caps[1].to_string(),
                         kind: "key".to_string(),
@@ -611,9 +614,11 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
             }
         }
         LangKind::Shell => {
-            let re = Regex::new(r"^(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)").unwrap();
+            static RE: LazyLock<Regex> = LazyLock::new(|| {
+                constant_re(r"^(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)")
+            });
             for (idx, line) in lines.iter().enumerate() {
-                if let Some(caps) = re.captures(line.trim()) {
+                if let Some(caps) = RE.captures(line.trim()) {
                     out.push(SymbolInfo {
                         name: caps[1].to_string(),
                         kind: "fn".to_string(),
@@ -626,16 +631,18 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
             }
         }
         LangKind::JavaLike => {
-            let re = Regex::new(
-                r"^\s*(?:public|private|protected|internal|abstract|final|open|data|sealed|static|\s)*\b(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)",
-            )
-            .unwrap();
-            let fn_re = Regex::new(
-                r"^\s*(?:public|private|protected|internal|override|suspend|static|final|\s)*\bfun\s+([A-Za-z_][A-Za-z0-9_]*)",
-            )
-            .unwrap();
+            static RE: LazyLock<Regex> = LazyLock::new(|| {
+                constant_re(
+                    r"^\s*(?:public|private|protected|internal|abstract|final|open|data|sealed|static|\s)*\b(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                )
+            });
+            static FN_RE: LazyLock<Regex> = LazyLock::new(|| {
+                constant_re(
+                    r"^\s*(?:public|private|protected|internal|override|suspend|static|final|\s)*\bfun\s+([A-Za-z_][A-Za-z0-9_]*)",
+                )
+            });
             for (idx, line) in lines.iter().enumerate() {
-                if let Some(caps) = re.captures(line) {
+                if let Some(caps) = RE.captures(line) {
                     out.push(SymbolInfo {
                         name: caps[2].to_string(),
                         kind: caps[1].to_string(),
@@ -644,7 +651,7 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
                         signature: truncate_chars(line.trim(), 120),
                         children: Vec::new(),
                     });
-                } else if let Some(caps) = fn_re.captures(line) {
+                } else if let Some(caps) = FN_RE.captures(line) {
                     out.push(SymbolInfo {
                         name: caps[1].to_string(),
                         kind: "fun".to_string(),
@@ -657,9 +664,10 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
             }
         }
         LangKind::Ruby => {
-            let re = Regex::new(r"^\s*(class|module|def)\s+([A-Za-z0-9_:!?=.]+)").unwrap();
+            static RE: LazyLock<Regex> =
+                LazyLock::new(|| constant_re(r"^\s*(class|module|def)\s+([A-Za-z0-9_:!?=.]+)"));
             for (idx, line) in lines.iter().enumerate() {
-                if let Some(caps) = re.captures(line) {
+                if let Some(caps) = RE.captures(line) {
                     out.push(SymbolInfo {
                         name: caps[2].to_string(),
                         kind: caps[1].to_string(),

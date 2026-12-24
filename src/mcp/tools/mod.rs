@@ -1062,7 +1062,7 @@ fn truncate_output_with_flag(
         } else {
             format!("{max_lines} of {total_lines} lines")
         };
-        writeln!(out, "\n\n... {label} truncated at {reason} ({hint})").unwrap();
+        let _ = writeln!(out, "\n\n... {label} truncated at {reason} ({hint})");
         (out, true)
     } else if line_chars_trimmed {
         (out, false)

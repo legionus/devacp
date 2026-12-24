@@ -1532,10 +1532,12 @@ impl SessionLogger {
     }
 
     pub fn append(&mut self, record: &SessionRecord) -> Result<Option<i64>> {
-        if let Some(pending) = self.pending_create.as_mut() {
-            match record {
-                SessionRecord::UserMessage { .. } | SessionRecord::AssistantMessage { .. } => {
-                    let mut params = self.pending_create.take().expect("checked Some");
+        if self.pending_create.is_some() {
+            if matches!(
+                record,
+                SessionRecord::UserMessage { .. } | SessionRecord::AssistantMessage { .. }
+            ) {
+                if let Some(mut params) = self.pending_create.take() {
                     params.ts = record.ts();
                     if let Err(err) = self.store.create_session(&params) {
                         self.pending_create = Some(params);
@@ -1547,26 +1549,31 @@ impl SessionLogger {
                     }
                     return self.store.append_event(&self.session_id, record).map(Some);
                 }
-                SessionRecord::ModeChange { mode, .. } => {
-                    pending.mode = sanitize_single_line(mode);
-                    return Ok(None);
-                }
-                SessionRecord::ModelChange { model, .. } => {
-                    pending.model = sanitize_single_line(model);
-                    return Ok(None);
-                }
-                SessionRecord::TitleChange { title, .. } => {
-                    pending.title = truncate_chars(&sanitize_single_line(title), 200);
-                    return Ok(None);
-                }
-                SessionRecord::Meta { .. }
-                | SessionRecord::Thought { .. }
-                | SessionRecord::ToolCall { .. }
-                | SessionRecord::PlanUpdate { .. }
-                | SessionRecord::PlanRemoved { .. }
-                | SessionRecord::PermissionDecision { .. }
-                | SessionRecord::SessionEnd { .. } => {
-                    return Ok(None);
+            } else if let Some(pending) = self.pending_create.as_mut() {
+                match record {
+                    SessionRecord::ModeChange { mode, .. } => {
+                        pending.mode = sanitize_single_line(mode);
+                        return Ok(None);
+                    }
+                    SessionRecord::ModelChange { model, .. } => {
+                        pending.model = sanitize_single_line(model);
+                        return Ok(None);
+                    }
+                    SessionRecord::TitleChange { title, .. } => {
+                        pending.title = truncate_chars(&sanitize_single_line(title), 200);
+                        return Ok(None);
+                    }
+                    SessionRecord::UserMessage { .. }
+                    | SessionRecord::AssistantMessage { .. }
+                    | SessionRecord::Meta { .. }
+                    | SessionRecord::Thought { .. }
+                    | SessionRecord::ToolCall { .. }
+                    | SessionRecord::PlanUpdate { .. }
+                    | SessionRecord::PlanRemoved { .. }
+                    | SessionRecord::PermissionDecision { .. }
+                    | SessionRecord::SessionEnd { .. } => {
+                        return Ok(None);
+                    }
                 }
             }
         }

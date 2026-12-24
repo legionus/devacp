@@ -158,7 +158,7 @@ pub(crate) fn prepare_write_file(
         args.content.len()
     );
     for line in args.content.lines().take(MAX_PREVIEW_LINES - 2) {
-        writeln!(preview, "+ {line}").unwrap();
+        let _ = writeln!(preview, "+ {line}");
     }
 
     let (stats, diff_lines) = build_write_file_diff(&args.content);
@@ -361,10 +361,10 @@ pub(crate) fn prepare_edit(
     let per_op_budget = (MAX_PREVIEW_LINES / ops_to_apply.len().max(1)).max(4);
     for op in &ops_to_apply {
         for line in op.old_text.lines().take(per_op_budget / 2) {
-            writeln!(preview, "-{line}").unwrap();
+            let _ = writeln!(preview, "-{line}");
         }
         for line in op.new_text.lines().take(per_op_budget / 2) {
-            writeln!(preview, "+{line}").unwrap();
+            let _ = writeln!(preview, "+{line}");
         }
     }
 

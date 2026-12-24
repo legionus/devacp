@@ -490,26 +490,26 @@ pub(crate) fn render_cloud_init_user_data(
     let mut out = String::from(
         "#cloud-config\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
     );
-    writeln!(out, "  - name: {}", yaml_quote(ssh_user)).unwrap();
+    let _ = writeln!(out, "  - name: {}", yaml_quote(ssh_user));
     if allow_sudo {
         out.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
     } else {
         out.push_str("    sudo: false\n");
     }
     out.push_str("    ssh_authorized_keys:\n");
-    writeln!(out, "      - {}", yaml_quote(client_pubkey.trim())).unwrap();
+    let _ = writeln!(out, "      - {}", yaml_quote(client_pubkey.trim()));
 
     out.push_str("ssh_keys:\n");
     out.push_str("  ed25519_private: |\n");
     for line in host_privkey_pem.lines() {
-        writeln!(out, "    {line}").unwrap();
+        let _ = writeln!(out, "    {line}");
     }
-    writeln!(out, "  ed25519_public: {}", yaml_quote(host_pubkey.trim())).unwrap();
+    let _ = writeln!(out, "  ed25519_public: {}", yaml_quote(host_pubkey.trim()));
 
     if !mounts.is_empty() {
         out.push_str("bootcmd:\n");
         for m in mounts {
-            writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path)).unwrap();
+            let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
         }
         out.push_str("mounts:\n");
         for m in mounts {
@@ -518,14 +518,13 @@ pub(crate) fn render_cloud_init_user_data(
             } else {
                 "rw,nofail"
             };
-            writeln!(
+            let _ = writeln!(
                 out,
                 "  - [ {}, {}, virtiofs, {}, '0', '0' ]",
                 yaml_quote(&m.tag),
                 yaml_quote(&m.guest_path),
                 yaml_quote(opts)
-            )
-            .unwrap();
+            );
         }
     }
     out

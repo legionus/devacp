@@ -222,6 +222,10 @@ impl IndexStatusBarFormat {
 
 impl<V: FormatVar> Default for FormatTemplate<V> {
     fn default() -> Self {
+        #[expect(
+            clippy::expect_used,
+            reason = "V::DEFAULT_FORMAT is a statically valid template constant"
+        )]
         Self::parse(V::DEFAULT_FORMAT).expect("valid default status bar format")
     }
 }
