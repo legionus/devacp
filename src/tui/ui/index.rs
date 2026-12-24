@@ -317,20 +317,39 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     } else {
         14
     };
-    let key_w = if narrow {
-        15
-    } else if width < 105 {
-        18
-    } else {
-        24
-    };
-    let tags_w = if narrow {
-        10
-    } else if width < 105 {
-        13
-    } else {
-        16
-    };
+    // Window the rows so only the visible slice (plus the header row) is built.
+    let visible_rows = area.height.saturating_sub(1) as usize;
+    if visible_rows > 0 && !app.index.memory_rows.is_empty() {
+        adjust_scroll_window(
+            app.index.selected_memory_row,
+            &mut app.index.memory_scroll_offset,
+            visible_rows,
+        );
+    }
+
+    // Size the Key and Tags columns to the widest visible row content so
+    // they never reserve width they do not use; the Tags column is hidden
+    // entirely when no visible row carries tags. Freed width goes to Title.
+    let mut key_w = 0usize;
+    let mut tags_w = 0usize;
+    for m in app
+        .index
+        .memory_rows
+        .iter()
+        .skip(app.index.memory_scroll_offset)
+        .take(visible_rows)
+    {
+        key_w = key_w.max(m.key.chars().count());
+        tags_w = tags_w.max(
+            m.tags
+                .iter()
+                .map(|t| t.chars().count() + 1)
+                .sum::<usize>()
+                .saturating_sub(1),
+        );
+    }
+    let key_w = key_w.clamp(1, 24);
+    let tags_w = tags_w.min(16);
 
     let mut widths: Vec<Constraint> = vec![
         Constraint::Length(3), // #
@@ -341,7 +360,9 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         widths.push(Constraint::Length(repo_w as u16));
     }
     widths.push(Constraint::Length(key_w as u16));
-    widths.push(Constraint::Length(tags_w as u16));
+    if tags_w > 0 {
+        widths.push(Constraint::Length(tags_w as u16));
+    }
     widths.push(Constraint::Min(0)); // Title
 
     let header_style = fg_style(theme.ui_text.color())
@@ -356,67 +377,62 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
         header_cells.push(Cell::from("Repo"));
     }
     header_cells.push(Cell::from("Key"));
-    header_cells.push(Cell::from("Tags"));
+    if tags_w > 0 {
+        header_cells.push(Cell::from("Tags"));
+    }
     header_cells.push(Cell::from("Title"));
     let header = Row::new(header_cells).style(header_style);
 
-    // Window the rows so only the visible slice (plus the header row) is built.
-    let visible_rows = area.height.saturating_sub(1) as usize;
     let mut rows: Vec<Row> = Vec::with_capacity(visible_rows.min(app.index.memory_rows.len()));
-    if visible_rows > 0 && !app.index.memory_rows.is_empty() {
-        adjust_scroll_window(
-            app.index.selected_memory_row,
-            &mut app.index.memory_scroll_offset,
-            visible_rows,
-        );
-        for (row_idx, m) in app
-            .index
-            .memory_rows
-            .iter()
-            .enumerate()
-            .skip(app.index.memory_scroll_offset)
-            .take(visible_rows)
-        {
-            let is_selected = row_idx == app.index.selected_memory_row;
-            let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
-            let repo_missing = !Path::new(&m.repo_root).exists();
+    for (row_idx, m) in app
+        .index
+        .memory_rows
+        .iter()
+        .enumerate()
+        .skip(app.index.memory_scroll_offset)
+        .take(visible_rows)
+    {
+        let is_selected = row_idx == app.index.selected_memory_row;
+        let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
+        let repo_missing = !Path::new(&m.repo_root).exists();
 
-            let f0 = if is_marked_del { 'D' } else { ' ' };
-            let f1 = if repo_missing {
-                '!'
-            } else {
-                match m.source {
-                    crate::sessions::MemorySource::User => 'U',
-                    crate::sessions::MemorySource::Agent => 'A',
-                }
-            };
-            let flags = format!("{f0}{f1}");
-
-            let dt_full = format_unix_datetime(m.updated_ts);
-            let dt_str = if narrow {
-                dt_full
-                    .get(5..16)
-                    .map_or_else(|| dt_full.clone(), str::to_string)
-            } else {
-                dt_full
-            };
-
-            let tags_joined = m.tags.join(",");
-
-            let style = index_row_style(is_selected, is_marked_del, false, theme);
-            let mut cells: Vec<Cell> = vec![
-                Cell::from(Line::from(format!("{}", row_idx + 1)).alignment(Alignment::Right)),
-                Cell::from(flags),
-                Cell::from(dt_str),
-            ];
-            if show_repo {
-                cells.push(Cell::from(m.repo_name.clone()));
+        let f0 = if is_marked_del { 'D' } else { ' ' };
+        let f1 = if repo_missing {
+            '!'
+        } else {
+            match m.source {
+                crate::sessions::MemorySource::User => 'U',
+                crate::sessions::MemorySource::Agent => 'A',
             }
-            cells.push(Cell::from(m.key.clone()));
-            cells.push(Cell::from(tags_joined));
-            cells.push(Cell::from(m.display_title()));
-            rows.push(Row::new(cells).style(style));
+        };
+        let flags = format!("{f0}{f1}");
+
+        let dt_full = format_unix_datetime(m.updated_ts);
+        let dt_str = if narrow {
+            dt_full
+                .get(5..16)
+                .map_or_else(|| dt_full.clone(), str::to_string)
+        } else {
+            dt_full
+        };
+
+        let tags_joined = m.tags.join(",");
+
+        let style = index_row_style(is_selected, is_marked_del, false, theme);
+        let mut cells: Vec<Cell> = vec![
+            Cell::from(Line::from(format!("{}", row_idx + 1)).alignment(Alignment::Right)),
+            Cell::from(flags),
+            Cell::from(dt_str),
+        ];
+        if show_repo {
+            cells.push(Cell::from(m.repo_name.clone()));
         }
+        cells.push(Cell::from(m.key.clone()));
+        if tags_w > 0 {
+            cells.push(Cell::from(tags_joined));
+        }
+        cells.push(Cell::from(m.display_title()));
+        rows.push(Row::new(cells).style(style));
     }
 
     let table = Table::new(rows, widths).column_spacing(1).header(header);
