@@ -139,3 +139,21 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 
 - **Do not commit new tests in the same commit as production code changes.** New unit or integration tests must be added in their own dedicated commit(s), separate from the production code commit.
 - **Exception for updating existing tests:** If a production code change breaks or requires adjusting existing tests so the test suite remains green, those updates to existing tests may be included in the same commit as the production code change.
+
+---
+
+## 12. Fix Warnings — Do Not Silence Checks (`#[allow]` / `#[expect]`)
+
+- **Fix the root cause, never paper over warnings.** When `rustc`, Clippy, tests, or `contrib/check-rules.py` report an issue, refactor the code (e.g., slice patterns, `.get()` / `.get_mut()`, `Layout::areas`, typed enums, proper error handling, `LazyLock`) instead of suppressing the check. Mass-adding `#[allow]` or `#[expect]` attributes to enable a lint is forbidden.
+- **Forbidden `#[allow(...)]` in `src/`.** Do not use `#[allow(...)]` or `#![allow(...)]` in `src/` for `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `unreachable_pub`, `dead_code`, `clippy::too_many_arguments`, or `unsafe_code`. File- or module-level inner lint suppressions (`#![allow(...)]` / `#![expect(...)]`) are forbidden in `src/`.
+- **Narrow `#[expect(..., reason = "...")]` only as a last resort:**
+  - Permitted in `src/` only for genuinely unavoidable invariants enforced by construction (such as compile-time static literals or fixed-size cryptographic / DP loops), never for `dead_code`, `clippy::too_many_arguments`, or `unsafe_code`.
+  - Always use `#[expect(<lint>, reason = "<specific invariant>")]` — never `#[allow(...)]` — so `unfulfilled_lint_expectations` catches stale suppressions.
+  - Scope the attribute to the **narrowest statement, expression, or loop**, never an entire non-trivial function.
+  - Write a specific, verified `reason` describing the exact invariant for that site (no generic boilerplate).
+- **Test exemptions and check integrity:**
+  - Unit test exemptions live centrally in [`clippy.toml`](clippy.toml) (`allow-*-in-tests`), not copy-pasted across `tests/unit/*.rs`. Only integration test crates directly in `tests/*.rs` may carry a file-level `#![allow(...)]` for test-idiomatic lints.
+  - Never weaken `Cargo.toml` lints, [`contrib/check-rules.py`](contrib/check-rules.py), or CI jobs, and never mark failing tests `#[ignore]` to bypass a failure.
+- **Pre-commit verification and honest commit messages:**
+  - Run `python3 contrib/check-rules.py`, `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked` before every commit.
+  - Commit messages must accurately reflect the actual diff — never claim to "migrate" or "eliminate" violations if the diff suppresses them.

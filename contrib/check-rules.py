@@ -13,7 +13,15 @@ Rules enforced (all checks are filesystem-based, no git required):
   1. Every .rs file under src/ and tests/ starts with the SPDX header.
   2. Production sources under src/ contain no inline `mod tests {` bodies.
   3. No orphan unit test files: tests/unit/*.rs linked from src/ via #[path].
-  4. No forbidden lint suppressions: allow(dead_code|too_many_arguments|unsafe_code).
+  4. Lint suppression policy (single-line and multi-line attributes):
+     - No allow/expect for dead_code, clippy::too_many_arguments, or
+       unsafe_code anywhere under src/ or tests/.
+     - In src/: no inner #![allow(...)] or #![expect(...)], no #[allow(...)]
+       for unreachable_pub or clippy::{unwrap_used,expect_used,panic,indexing_slicing},
+       and every #[expect(...)] must specify a non-empty reason = "...".
+     - In tests/unit/*.rs: no inner #![allow(...)] or #![expect(...)] for
+       clippy::{unwrap_used,expect_used,panic,indexing_slicing} (configured
+       centrally in clippy.toml).
   5. No hardcoded ratatui Color::* literals outside src/theme.rs.
   6. Theme palette keys stay in sync across src/theme.rs, config/theme.rc,
      and docs/theme.md.
@@ -39,25 +47,59 @@ def err(location: str, message: str) -> None:
 src_rs = sorted((ROOT / "src").rglob("*.rs"))
 test_rs = sorted((ROOT / "tests").rglob("*.rs"))
 
-# 1. SPDX header; 2. inline mod tests; 4. forbidden lint suppressions.
-mod_tests_re = re.compile(r"mod tests[[:space:]]*\{".replace("[[:space:]]", r"\s"))
-allow_re = re.compile(r"#!?\[allow\([^]]*\b(dead_code|clippy::too_many_arguments|unsafe_code)\b")
+# 1. SPDX header; 2. inline mod tests; 4. lint suppression policy.
+mod_tests_re = re.compile(r"mod tests\s*\{")
+attr_re = re.compile(r'#(!?)\[\s*(allow|expect)\s*\(((?:[^\]"]|"(?:\\.|[^"\\])*")*)\)\s*\]', re.S)
+always_forbidden_lint_re = re.compile(r"\b(dead_code|clippy::too_many_arguments|unsafe_code)\b")
+prod_forbidden_allow_re = re.compile(
+    r"\b(unreachable_pub|clippy::unwrap_used|clippy::expect_used|clippy::panic|clippy::indexing_slicing)\b"
+)
+test_unit_lint_re = re.compile(
+    r"\bclippy::(unwrap_used|expect_used|panic|indexing_slicing)\b"
+)
+reason_re = re.compile(r'\breason\s*=\s*"([^"]+)"')
+
+
+def check_lint_attrs(text_no_line_comments: str, rel: Path, is_src: bool, is_unit_test: bool) -> None:
+    for m in attr_re.finditer(text_no_line_comments):
+        bang, kind, body = m.group(1), m.group(2), m.group(3)
+        lineno = text_no_line_comments.count("\n", 0, m.start()) + 1
+        summary = " ".join(m.group(0).split())
+        if always_forbidden_lint_re.search(body):
+            err(f"{rel}:{lineno}", f"forbidden {kind} attribute: {summary}")
+        if is_src:
+            if bang == "!":
+                err(f"{rel}:{lineno}", f"forbidden inner #![{kind}(...)] in src/: {summary}")
+            if kind == "allow" and prod_forbidden_allow_re.search(body):
+                err(f"{rel}:{lineno}", f"forbidden #[allow(...)] in src/: {summary}")
+            if kind == "expect":
+                rm = reason_re.search(body)
+                if not rm or not rm.group(1).strip():
+                    err(
+                        f"{rel}:{lineno}",
+                        f"#[expect(...)] in src/ must include a non-empty reason = \"...\": {summary}",
+                    )
+        if is_unit_test and bang == "!" and test_unit_lint_re.search(body):
+            err(
+                f"{rel}:{lineno}",
+                f"redundant inner #![{kind}(...)] in tests/unit/ (configured in clippy.toml): {summary}",
+            )
+
+
+unit_dir = ROOT / "tests" / "unit"
 for p in src_rs + test_rs:
     lines = p.read_text(encoding="utf-8").splitlines()
     rel = p.relative_to(ROOT)
     if not lines or lines[0] != SPDX:
         err(rel, "missing SPDX license header on first line")
+    is_src = p.is_relative_to(ROOT / "src")
+    is_unit_test = p.is_relative_to(unit_dir)
     if p.parent != ROOT / "tests":
         for lineno, line in enumerate(lines, 1):
             if mod_tests_re.search(line):
                 err(f"{rel}:{lineno}", "inline 'mod tests {' inside src/ (move test body to tests/unit/)")
-    for lineno, line in enumerate(lines, 1):
-        stripped = line.lstrip()
-        if stripped.startswith("//"):
-            continue
-        m = allow_re.search(line)
-        if m:
-            err(f"{rel}:{lineno}", f"forbidden allow attribute: {stripped}")
+    stripped_text = "\n".join("" if line.lstrip().startswith("//") else line for line in lines)
+    check_lint_attrs(stripped_text, rel, is_src, is_unit_test)
 
 # 3. Orphan unit test files must be referenced from src/ via #[path].
 src_text = "\n".join(p.read_text(encoding="utf-8") for p in src_rs)
