@@ -120,7 +120,10 @@ jobs:
         run: cargo install cargo-llvm-cov --locked --version 0.9.4
 
       - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
-        run: cargo llvm-cov --locked --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
+        run: |
+          cargo llvm-cov --locked --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
 
       - name: Upload lcov report
         if: always()
