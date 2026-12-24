@@ -134,7 +134,6 @@ impl TextBuffer {
     }
 }
 
-
 pub(super) fn char_to_byte(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)

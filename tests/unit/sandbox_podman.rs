@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::sandbox::{SandboxConfig, SandboxDriverKind};
 
 #[test]
 fn start_args_keep_detached_run_and_sleep_infinity() {
@@ -15,8 +15,14 @@ fn start_args_keep_detached_run_and_sleep_infinity() {
         ..Default::default()
     };
 
-    let args = build_start_args("devacp-env-test", &cfg, &repo, &RefRepoRegistry::default(), None)
-        .unwrap();
+    let args = build_start_args(
+        "devacp-env-test",
+        &cfg,
+        &repo,
+        &RefRepoRegistry::default(),
+        None,
+    )
+    .unwrap();
     // The container must stay detached (`-d`) so `start_container` can check
     // startup errors immediately; liveness is tracked by the `podman wait`
     // watcher instead of a foreground child.
@@ -46,7 +52,10 @@ async fn spawn_waiter_fails_for_missing_podman_binary() {
             let _ = child.wait().await;
         }
         Err(err) => {
-            assert!(err.to_string().contains("Failed to spawn Podman container waiter"));
+            assert!(
+                err.to_string()
+                    .contains("Failed to spawn Podman container waiter")
+            );
         }
     }
 }
@@ -61,8 +70,12 @@ fn missing_container_error_detection() {
     assert!(is_missing_container_error("no such container"));
 
     // Unrelated errors must not trigger recreation.
-    assert!(!is_missing_container_error("permission denied while connecting to podman socket"));
-    assert!(!is_missing_container_error("command terminated with non-zero exit code"));
+    assert!(!is_missing_container_error(
+        "permission denied while connecting to podman socket"
+    ));
+    assert!(!is_missing_container_error(
+        "command terminated with non-zero exit code"
+    ));
 }
 
 #[test]
@@ -107,7 +120,8 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
         network: Some("none".into()),
         ..Default::default()
     };
-    let args = build_start_args("c1", &cfg, &repo, &RefRepoRegistry::default(), Some(&tag1)).unwrap();
+    let args =
+        build_start_args("c1", &cfg, &repo, &RefRepoRegistry::default(), Some(&tag1)).unwrap();
     assert!(args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(args.contains(&tag1));
     assert!(!args.contains(&"fedora:41".to_string()));
@@ -141,7 +155,10 @@ fn platform_arg_inspect_parsing_and_start_args() {
         arch: Some("arm64".into()),
         ..base.clone()
     };
-    assert_eq!(podman_platform_arg(&arch_only).as_deref(), Some("linux/arm64"));
+    assert_eq!(
+        podman_platform_arg(&arch_only).as_deref(),
+        Some("linux/arm64")
+    );
 
     let os_only = SandboxConfig {
         os: Some("freebsd".into()),
@@ -171,8 +188,12 @@ fn platform_arg_inspect_parsing_and_start_args() {
 
     let dir = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(dir.path())).unwrap();
-    let args = build_start_args("c-riscv", &full, &repo, &RefRepoRegistry::default(), None).unwrap();
-    assert!(args.windows(2).any(|w| w == ["--platform", "linux/riscv64"]));
+    let args =
+        build_start_args("c-riscv", &full, &repo, &RefRepoRegistry::default(), None).unwrap();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--platform", "linux/riscv64"])
+    );
 
     // image_override omits --platform because the prepared image is already built for it.
     let override_args = build_start_args(
@@ -253,8 +274,16 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .unwrap();
     assert!(!out1.timed_out);
     assert_eq!(out1.exit_code, Some(0), "stderr: {}", out1.stderr);
-    assert!(out1.stdout.contains("prepared-ok"), "stdout: {}", out1.stdout);
-    assert!(out1.stdout.contains("hello-work"), "stdout: {}", out1.stdout);
+    assert!(
+        out1.stdout.contains("prepared-ok"),
+        "stdout: {}",
+        out1.stdout
+    );
+    assert!(
+        out1.stdout.contains("hello-work"),
+        "stdout: {}",
+        out1.stdout
+    );
     assert_eq!(session.state_handle().load(), SandboxLiveState::Active);
     assert_eq!(
         session.platform_handle().load().os.as_deref(),
@@ -291,7 +320,11 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         })
         .await
         .unwrap();
-    assert_ne!(out2_ro.exit_code, Some(0), "expected /refs/kref to be read-only");
+    assert_ne!(
+        out2_ro.exit_code,
+        Some(0),
+        "expected /refs/kref to be read-only"
+    );
 
     // 3. Relative cwd resolves inside /work.
     let argv3 = vec!["pwd".to_string()];

@@ -330,11 +330,7 @@ impl McpPermissionPolicy {
                             driver: d,
                             rel_cwd: c,
                             argv: a,
-                        } if s == sandbox_name
-                            && d == driver
-                            && c == rel_cwd
-                            && a == argv =>
-                        {
+                        } if s == sandbox_name && d == driver && c == rel_cwd && a == argv => {
                             return Some(rule.describe());
                         }
                         SessionPermissionRule::SandboxPrefix {

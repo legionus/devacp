@@ -293,9 +293,7 @@ async fn rpc_event_request_preserves_stdout_order_and_fails_before_closed() {
 
     let id1 = transport.next_request_id();
     assert_eq!(id1, 1);
-    transport
-        .send_event_request(id1, "op1", json!({}))
-        .unwrap();
+    transport.send_event_request(id1, "op1", json!({})).unwrap();
 
     let ev1 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
         .await
@@ -326,9 +324,7 @@ async fn rpc_event_request_preserves_stdout_order_and_fails_before_closed() {
 
     let id2 = transport.next_request_id();
     assert_eq!(id2, 2);
-    transport
-        .send_event_request(id2, "op2", json!({}))
-        .unwrap();
+    transport.send_event_request(id2, "op2", json!({})).unwrap();
 
     let ev4 = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
         .await

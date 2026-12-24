@@ -91,16 +91,20 @@ async fn mcp_stdio_returns_is_error_on_third_identical_read_only_call() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.len(), 4);
-    assert!(lines[0]["result"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("Do not repeat identical read-only tool calls"));
+    assert!(
+        lines[0]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Do not repeat identical read-only tool calls")
+    );
     assert_eq!(lines[1]["result"]["isError"], false);
     assert_eq!(lines[2]["result"]["isError"], false);
-    assert!(lines[2]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .starts_with(LOOP_WARN_PREFIX));
+    assert!(
+        lines[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(LOOP_WARN_PREFIX)
+    );
     assert_eq!(lines[3]["result"]["isError"], true);
     let err_txt = lines[3]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(err_txt.starts_with(LOOP_ERROR_PREFIX), "got: {err_txt}");
@@ -125,9 +129,13 @@ async fn mcp_exposes_annotations_and_dynamic_instructions() {
     );
 
     let mut out_ro: Vec<u8> = Vec::new();
-    run_mcp_io(repo_ro, BufReader::new(init_and_list.as_bytes()), &mut out_ro)
-        .await
-        .unwrap();
+    run_mcp_io(
+        repo_ro,
+        BufReader::new(init_and_list.as_bytes()),
+        &mut out_ro,
+    )
+    .await
+    .unwrap();
     let lines_ro: Vec<Value> = String::from_utf8(out_ro)
         .unwrap()
         .lines()
@@ -203,12 +211,33 @@ async fn mcp_exposes_annotations_and_dynamic_instructions() {
 
     let tools_full = lines_full[1]["result"]["tools"].as_array().unwrap();
     let find_tool = |n: &str| tools_full.iter().find(|t| t["name"] == n).unwrap();
-    assert_eq!(find_tool("repo_search")["annotations"]["readOnlyHint"], true);
-    assert_eq!(find_tool("sandbox_job_status")["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        find_tool("repo_search")["annotations"]["readOnlyHint"],
+        true
+    );
+    assert_eq!(
+        find_tool("sandbox_job_status")["annotations"]["readOnlyHint"],
+        true
+    );
     assert_eq!(find_tool("repo_edit")["annotations"]["readOnlyHint"], false);
-    assert_eq!(find_tool("repo_edit")["annotations"]["destructiveHint"], true);
-    assert_eq!(find_tool("repo_memory_save")["annotations"]["readOnlyHint"], false);
-    assert_eq!(find_tool("repo_memory_save")["annotations"]["idempotentHint"], true);
-    assert_eq!(find_tool("repo_memory_save")["annotations"]["destructiveHint"], false);
-    assert_eq!(find_tool("sandbox_exec")["annotations"]["openWorldHint"], true);
+    assert_eq!(
+        find_tool("repo_edit")["annotations"]["destructiveHint"],
+        true
+    );
+    assert_eq!(
+        find_tool("repo_memory_save")["annotations"]["readOnlyHint"],
+        false
+    );
+    assert_eq!(
+        find_tool("repo_memory_save")["annotations"]["idempotentHint"],
+        true
+    );
+    assert_eq!(
+        find_tool("repo_memory_save")["annotations"]["destructiveHint"],
+        false
+    );
+    assert_eq!(
+        find_tool("sandbox_exec")["annotations"]["openWorldHint"],
+        true
+    );
 }

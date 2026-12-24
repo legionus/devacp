@@ -3,28 +3,28 @@
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
     AuthMethod, ConfigOptionValue, EmbeddedResourceContent, InitializeResult, PromptAnnotations,
-    PromptBlock, PromptCapabilities, SessionInitState, SessionUpdate,
-    SetSessionConfigOptionResult, filter_prompt_blocks_for_capabilities, is_auth_required_error,
-    is_method_not_found_error, is_resource_not_found_error,
+    PromptBlock, PromptCapabilities, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
+    is_resource_not_found_error,
 };
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::probe::{ProbeSnapshot, build_unified_agent_catalog};
 use crate::config::{AgentPreset, AgentRuntime, SessionsConfig};
 use crate::repo::RepoContext;
-use crate::sanitize::sanitize_single_line;
 use crate::sandbox::SandboxConfig;
+use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     CreateSessionParams, ForkSessionParams, HandoffContextParams, ResumeMetaParams, SessionLogger,
     SessionRecord, SessionStore, build_handoff_context, build_replay_context, generate_session_id,
     unix_now,
 };
 use crate::tui::app::{AgentOption, AppState, ChatItem, PendingAttachment, SandboxOption};
+use crate::tui::index::AppView;
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::runtime::{
-    RuntimeManager, RuntimeState, populate_app_from_loaded, resolve_saved_session_agent,
-    SavedAgentResolution,
+    RuntimeManager, RuntimeState, SavedAgentResolution, populate_app_from_loaded,
+    resolve_saved_session_agent,
 };
-use crate::tui::index::AppView;
 use crate::util::{encode_base64, format_unix_iso8601, truncate_chars};
 use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
@@ -64,7 +64,9 @@ pub(crate) fn agent_options_from_catalog(
 }
 
 #[cfg(test)]
-pub(crate) fn agent_options_from_presets(presets: &BTreeMap<String, AgentPreset>) -> Vec<AgentOption> {
+pub(crate) fn agent_options_from_presets(
+    presets: &BTreeMap<String, AgentPreset>,
+) -> Vec<AgentOption> {
     let mut out: Vec<AgentOption> = presets
         .iter()
         .map(|(name, preset)| {
@@ -312,8 +314,9 @@ pub(crate) async fn run_pending_chat_action(
         }
         PendingChatAction::AttachExisting { loaded } => {
             let same_agent = loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
-            let can_native_attach =
-                !sess_cfg.delete_agent_session_on_exit && !loaded.agent_session_deleted && same_agent;
+            let can_native_attach = !sess_cfg.delete_agent_session_on_exit
+                && !loaded.agent_session_deleted
+                && same_agent;
 
             let mut load_meta_updates: Vec<SessionUpdate> = Vec::new();
             let mut native_how: Option<&'static str> = None;
@@ -616,10 +619,7 @@ pub(crate) async fn run_pending_chat_action(
                         agent: app.agent_label.clone(),
                         model: app.current_model.clone(),
                         mode: app.current_mode.clone(),
-                        sandbox: app
-                            .sandbox_name
-                            .clone()
-                            .unwrap_or_default(),
+                        sandbox: app.sandbox_name.clone().unwrap_or_default(),
                         acp_session_id: sess.session_id.clone(),
                         title: app.session_title.clone().unwrap_or_default(),
                         ts: unix_now(),
@@ -753,11 +753,7 @@ pub(crate) async fn open_existing_session(
 
     let Ok(repo_ctx) = repo_ctx_res else {
         runtime_mgr
-            .close_active_session_and_shutdown(
-                app,
-                logger,
-                sess_cfg.delete_agent_session_on_exit,
-            )
+            .close_active_session_and_shutdown(app, logger, sess_cfg.delete_agent_session_on_exit)
             .await;
         app.read_only = true;
         app.agent_status = "read-only".to_string();
@@ -783,12 +779,7 @@ pub(crate) async fn open_existing_session(
         app.flushed_item_count = app.items.len();
         runtime_mgr.pending_action = Some(action);
         runtime_mgr
-            .ensure_repo_connected(
-                repo_ctx,
-                app,
-                logger,
-                sess_cfg.delete_agent_session_on_exit,
-            )
+            .ensure_repo_connected(repo_ctx, app, logger, sess_cfg.delete_agent_session_on_exit)
             .await;
     }
 }
@@ -815,7 +806,8 @@ pub(crate) async fn fork_session_and_attach(
             source.repo_root
         ));
     }
-    let new_id = generate_session_id().map_err(|e| format!("Failed to allocate session id: {e}"))?;
+    let new_id =
+        generate_session_id().map_err(|e| format!("Failed to allocate session id: {e}"))?;
     let title = if source.title.is_empty() {
         String::new()
     } else {
@@ -1323,7 +1315,10 @@ pub(crate) fn build_attachment_from_path(
         return Err(anyhow!("Access to .git/ internals is forbidden"));
     }
     if !resolved.is_file() {
-        return Err(anyhow!("Not a regular file: {}", repo.relative_display(&resolved)));
+        return Err(anyhow!(
+            "Not a regular file: {}",
+            repo.relative_display(&resolved)
+        ));
     }
     let rel = repo.relative_display(&resolved);
     let uri = format!("file://{}", resolved.display());

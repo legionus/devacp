@@ -5,10 +5,9 @@ use crate::config::ClipboardCommand;
 use crate::keybindings::BindContext;
 use crate::mcp::gate::{McpPermissionPolicy, format_argv_inline};
 use crate::rc::commands::CommandId;
-use crate::sessions::{
-    SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt,
-};
+use crate::sessions::{SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt};
 use crate::tui::app::{AppState, ChatItem, PermissionsCommand, TextBuffer};
+use crate::tui::clipboard;
 use crate::tui::index::IndexMode;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
@@ -17,7 +16,6 @@ use crate::tui::runner::actions::{
 use crate::tui::runner::events::flush_unlogged_items;
 use crate::tui::runner::runtime::{RuntimeManager, RuntimeState};
 use crate::tui::runner::terminal::TerminalExternalAction;
-use crate::tui::clipboard;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::{Arc, RwLock};
 
@@ -127,7 +125,8 @@ pub(crate) fn apply_permissions_command(
             }
             if !session_lines.is_empty() {
                 lines.push(
-                    "Session MCP rules (/permissions remove <N> or /permissions reset):".to_string(),
+                    "Session MCP rules (/permissions remove <N> or /permissions reset):"
+                        .to_string(),
                 );
                 lines.extend(session_lines);
             }
@@ -243,8 +242,7 @@ pub(crate) async fn forward_prompt_to_agent(
         return;
     }
     if app.needs_acp_rebuild
-        && let Err(e) =
-            rebuild_acp_session_for_context(app, runtime_mgr, store, env.sess_cfg).await
+        && let Err(e) = rebuild_acp_session_for_context(app, runtime_mgr, store, env.sess_cfg).await
     {
         app.input = prompt_text;
         app.cursor_chars = app.input.chars().count();
@@ -282,13 +280,8 @@ pub(crate) async fn forward_prompt_to_agent(
         app.pending_replay_context.take(),
         prompt_text.clone(),
     );
-    let (prompt_blocks, dropped) = build_prompt_blocks_for_submit(
-        app,
-        &prompt_text,
-        wire_prompt,
-        runtime_kind,
-        &prompt_caps,
-    );
+    let (prompt_blocks, dropped) =
+        build_prompt_blocks_for_submit(app, &prompt_text, wire_prompt, runtime_kind, &prompt_caps);
     for reason in dropped {
         app.items.push(ChatItem::SystemNotice(reason));
     }

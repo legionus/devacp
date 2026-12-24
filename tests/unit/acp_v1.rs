@@ -617,14 +617,20 @@ fn json_rpc_error_formats_sanitized_bounded_data_and_detects_acp_codes() {
         message: "Method not found".into(),
         data: None,
     };
-    assert_eq!(no_data.to_string(), "JSON-RPC error -32601: Method not found");
+    assert_eq!(
+        no_data.to_string(),
+        "JSON-RPC error -32601: Method not found"
+    );
 
     let null_data = JsonRpcError {
         code: -32601,
         message: "Method not found".into(),
         data: Some(Value::Null),
     };
-    assert_eq!(null_data.to_string(), "JSON-RPC error -32601: Method not found");
+    assert_eq!(
+        null_data.to_string(),
+        "JSON-RPC error -32601: Method not found"
+    );
 
     let long_str = format!("\x1b[31m{}\x1b[0m", "x".repeat(300));
     let str_data = JsonRpcError {
@@ -765,7 +771,9 @@ fn parses_flat_grouped_and_boolean_session_config_options() {
     assert_eq!(mode.name, "Mode");
     assert!(!mode.is_boolean());
     assert_eq!(
-        mode.current_value.as_ref().and_then(ConfigOptionValue::as_str),
+        mode.current_value
+            .as_ref()
+            .and_then(ConfigOptionValue::as_str),
         Some("build")
     );
     assert_eq!(
@@ -913,7 +921,9 @@ fn tolerates_null_and_non_scalar_config_option_fields() {
 
     let opt3 = &sess.config_options[3];
     assert_eq!(
-        opt3.current_value.as_ref().and_then(ConfigOptionValue::as_str),
+        opt3.current_value
+            .as_ref()
+            .and_then(ConfigOptionValue::as_str),
         Some("42")
     );
 }
@@ -1003,7 +1013,10 @@ fn keeps_flat_options_with_group_field_and_groups_with_broken_options() {
     assert_eq!(opt.options.len(), 3);
     assert!(matches!(opt.options[0], SessionConfigOptionEntry::Group(_)));
     assert!(matches!(opt.options[1], SessionConfigOptionEntry::Group(_)));
-    assert!(matches!(opt.options[2], SessionConfigOptionEntry::Option(_)));
+    assert!(matches!(
+        opt.options[2],
+        SessionConfigOptionEntry::Option(_)
+    ));
 
     let values: Vec<&str> = opt.select_options().map(|o| o.value.as_str()).collect();
     assert_eq!(values, ["low", "flat"]);
@@ -1066,7 +1079,10 @@ fn resolves_custom_config_ids_by_category_before_id_fallback() {
         select_config_option_id(&sess.config_options, "model"),
         Some("llm_model")
     );
-    assert_eq!(select_config_option_id(&sess.config_options, "missing"), None);
+    assert_eq!(
+        select_config_option_id(&sess.config_options, "missing"),
+        None
+    );
 
     assert_eq!(sess.current_mode, "architect");
     assert_eq!(
@@ -1105,7 +1121,10 @@ fn resolves_custom_config_ids_by_category_before_id_fallback() {
         ]"#,
     )
     .unwrap();
-    assert_eq!(select_config_option_id(&fallback_opts, "mode"), Some("mode"));
+    assert_eq!(
+        select_config_option_id(&fallback_opts, "mode"),
+        Some("mode")
+    );
     assert_eq!(
         select_config_option_id(&fallback_opts, "model"),
         Some("model")
@@ -1418,7 +1437,10 @@ fn decodes_rich_permission_request_with_kinds_locations_and_diffs() {
             assert_eq!(req.options[0].kind, Some(PermissionOptionKind::AllowOnce));
             assert_eq!(req.options[1].kind, Some(PermissionOptionKind::AllowAlways));
             assert_eq!(req.options[2].kind, Some(PermissionOptionKind::RejectOnce));
-            assert_eq!(req.options[3].kind, Some(PermissionOptionKind::RejectAlways));
+            assert_eq!(
+                req.options[3].kind,
+                Some(PermissionOptionKind::RejectAlways)
+            );
             assert_eq!(
                 req.options[4].kind,
                 Some(PermissionOptionKind::Unknown("custom_kind".into()))
@@ -1461,10 +1483,22 @@ fn parses_lossless_session_updates_diffs_terminal_plan_chunks_cost_and_info() {
 
     // 2. Non-text chunks produce sanitized placeholders.
     for (payload, expected) in [
-        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png"}}), "[image: image/png]"),
-        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "audio", "mimeType": "audio/ogg"}}), "[audio: audio/ogg]"),
-        (json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "resource", "resource": {"uri": "file:///a.rs"}}}), "[resource: file:///a.rs]"),
-        (json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "spec\x1b[0m.md"}}), "[resource_link: spec.md]"),
+        (
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png"}}),
+            "[image: image/png]",
+        ),
+        (
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "audio", "mimeType": "audio/ogg"}}),
+            "[audio: audio/ogg]",
+        ),
+        (
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "resource", "resource": {"uri": "file:///a.rs"}}}),
+            "[resource: file:///a.rs]",
+        ),
+        (
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "spec\x1b[0m.md"}}),
+            "[resource_link: spec.md]",
+        ),
     ] {
         match parse_session_update(&payload) {
             SessionUpdate::AgentMessageChunk(s) | SessionUpdate::AgentThoughtChunk(s) => {
@@ -1504,7 +1538,10 @@ fn parses_lossless_session_updates_diffs_terminal_plan_chunks_cost_and_info() {
     })) {
         SessionUpdate::AvailableCommandsUpdate(cmds) => {
             assert_eq!(cmds.len(), 1);
-            assert_eq!(cmds[0].input.as_ref().map(|i| i.hint.as_str()), Some("<scope>"));
+            assert_eq!(
+                cmds[0].input.as_ref().map(|i| i.hint.as_str()),
+                Some("<scope>")
+            );
         }
         other => panic!("Expected AvailableCommandsUpdate, got {other:?}"),
     }
@@ -1713,8 +1750,14 @@ fn encodes_session_set_title_params() {
 #[test]
 fn initialize_advertises_elicitation_and_decodes_elicitation_rpcs() {
     let (_method, params) = encode_initialize();
-    assert_eq!(params["clientCapabilities"]["elicitation"]["form"], json!({}));
-    assert_eq!(params["clientCapabilities"]["elicitation"]["url"], json!({}));
+    assert_eq!(
+        params["clientCapabilities"]["elicitation"]["form"],
+        json!({})
+    );
+    assert_eq!(
+        params["clientCapabilities"]["elicitation"]["url"],
+        json!({})
+    );
 
     let decoded = decode_incoming(IncomingRpc::Request {
         id: json!(11),

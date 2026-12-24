@@ -35,9 +35,7 @@ impl ThemeColor {
             return parse_hex_color(raw, hex).map(Self);
         }
 
-        let normalized = trimmed
-            .to_ascii_lowercase()
-            .replace(['-', ' '], "_");
+        let normalized = trimmed.to_ascii_lowercase().replace(['-', ' '], "_");
         let named = match normalized.as_str() {
             "reset" | "default" | "none" => Some(Color::Reset),
             "black" => Some(Color::Black),
@@ -66,14 +64,11 @@ impl ThemeColor {
             return Ok(Self(c));
         }
 
-        if let Some(idx_str) = normalized
-            .strip_prefix("color")
-            .or_else(|| {
-                normalized
-                    .strip_prefix("indexed(")
-                    .and_then(|s| s.strip_suffix(')'))
-            })
-        {
+        if let Some(idx_str) = normalized.strip_prefix("color").or_else(|| {
+            normalized
+                .strip_prefix("indexed(")
+                .and_then(|s| s.strip_suffix(')'))
+        }) {
             if let Ok(idx) = idx_str.trim().parse::<u8>() {
                 return Ok(Self(Color::Indexed(idx)));
             }
@@ -154,7 +149,8 @@ impl<'de> Deserialize<'de> for ThemeColor {
             type Value = ThemeColor;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a color name, #RRGGBB/#RGB hex string, or 0..255 palette index")
+                formatter
+                    .write_str("a color name, #RRGGBB/#RGB hex string, or 0..255 palette index")
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {

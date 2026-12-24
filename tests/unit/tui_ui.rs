@@ -168,7 +168,10 @@ fn renders_slash_popup_above_input_with_selected_row_highlight() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(!full_closed.contains("Switch agent mode"), "popup still visible:\n{full_closed}");
+    assert!(
+        !full_closed.contains("Switch agent mode"),
+        "popup still visible:\n{full_closed}"
+    );
 }
 
 #[test]
@@ -266,7 +269,10 @@ fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
     }
     assert!(app.slash_popup.is_some());
     let m_matches = app.slash_popup.as_ref().unwrap().matches.len();
-    assert!(m_matches >= 4, "Expected at least 4 matches for 'm', got {m_matches}");
+    assert!(
+        m_matches >= 4,
+        "Expected at least 4 matches for 'm', got {m_matches}"
+    );
 
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
@@ -274,8 +280,14 @@ fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
         .map(|y| row_text(buf, y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(full_m.contains("/mode"), "Popup for '/m' missing /mode:\n{full_m}");
-    assert!(full_m.contains("/model"), "Popup for '/m' missing /model:\n{full_m}");
+    assert!(
+        full_m.contains("/mode"),
+        "Popup for '/m' missing /mode:\n{full_m}"
+    );
+    assert!(
+        full_m.contains("/model"),
+        "Popup for '/m' missing /model:\n{full_m}"
+    );
 
     app.insert_char('o');
     assert!(app.slash_popup.is_some());
@@ -288,8 +300,14 @@ fn slash_popup_narrows_from_m_to_mo_with_agent_commands() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full_mo.contains("/mode"), "Popup for '/mo' missing /mode:\n{full_mo}");
-    assert!(full_mo.contains("/model"), "Popup for '/mo' missing /model:\n{full_mo}");
+    assert!(
+        full_mo.contains("/mode"),
+        "Popup for '/mo' missing /mode:\n{full_mo}"
+    );
+    assert!(
+        full_mo.contains("/model"),
+        "Popup for '/mo' missing /model:\n{full_mo}"
+    );
 }
 
 #[test]
@@ -333,7 +351,10 @@ fn slash_popup_keeps_content_when_selection_beyond_row_cap() {
     // window was computed, so `skip(scroll)` dropped every row and the popup
     // rendered as an empty frame. Content must stay visible around the
     // selected row.
-    assert!(full.contains("/mcmd-"), "popup empty with selection past cap:\n{full}");
+    assert!(
+        full.contains("/mcmd-"),
+        "popup empty with selection past cap:\n{full}"
+    );
 
     // Regression: the scroll window was `[sel-h, sel-1]`, so once the
     // selection reached the bottom edge the highlighted row itself fell out
@@ -373,8 +394,14 @@ fn slash_popup_single_match_renders_content_inside_border() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full.contains("/review"), "single-row popup missing /review:\n{full}");
-    assert!(full.contains("Review changes"), "popup missing description:\n{full}");
+    assert!(
+        full.contains("/review"),
+        "single-row popup missing /review:\n{full}"
+    );
+    assert!(
+        full.contains("Review changes"),
+        "popup missing description:\n{full}"
+    );
 }
 
 #[test]
@@ -402,7 +429,10 @@ fn hides_thought_block_when_disabled_and_renders_f1_help_modal() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("Keybindings (chat):"), "got:\n{help_full}");
+    assert!(
+        help_full.contains("Keybindings (chat):"),
+        "got:\n{help_full}"
+    );
     assert!(help_full.contains("Esc"));
 
     // The help content overflows a 24-row viewport, so later sections are
@@ -437,12 +467,18 @@ fn renders_live_mcp_call_counter_and_transport_variants() {
 
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let status0 = row_text(terminal.backend().buffer(), 11);
-    assert!(status0.contains("MCP:devacp-repo(http:0)"), "got: {status0}");
+    assert!(
+        status0.contains("MCP:devacp-repo(http:0)"),
+        "got: {status0}"
+    );
 
     counter.fetch_add(3, Ordering::Relaxed);
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let status3 = row_text(terminal.backend().buffer(), 11);
-    assert!(status3.contains("MCP:devacp-repo(http:3)"), "got: {status3}");
+    assert!(
+        status3.contains("MCP:devacp-repo(http:3)"),
+        "got: {status3}"
+    );
 
     app.mcp_call_count = None;
     app.mcp_mode = "stdio".into();
@@ -553,7 +589,10 @@ command zap "%clear"
         .join("\n");
     assert!(help_full.contains("Ctrl+Y"), "got:\n{help_full}");
     assert!(help_full.contains(":zap"), "got:\n{help_full}");
-    assert!(help_full.contains("without description"), "got:\n{help_full}");
+    assert!(
+        help_full.contains("without description"),
+        "got:\n{help_full}"
+    );
 }
 
 #[test]
@@ -578,8 +617,7 @@ color status_bar_bg "#05050c"
     app.items.clear();
     app.items.push(ChatItem::user("hello user".into()));
     app.items.push(ChatItem::thought("thinking step".into()));
-    app.items
-        .push(ChatItem::assistant("see `code`".into()));
+    app.items.push(ChatItem::assistant("see `code`".into()));
 
     let backend = TestBackend::new(100, 14);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -623,7 +661,10 @@ set chat_format = " #{?busy,RUN,IDLE} #{agent}#{?git_branch, [#{git_branch}],}%=
     app.is_generating = true;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let row_busy = row_text(terminal.backend().buffer(), 9);
-    assert!(row_busy.starts_with(" RUN OpenCode [main]"), "got: {row_busy}");
+    assert!(
+        row_busy.starts_with(" RUN OpenCode [main]"),
+        "got: {row_busy}"
+    );
 }
 
 #[test]
@@ -698,12 +739,24 @@ fn renders_mutt_style_sessions_index_threads_and_limit_bar() {
 
     // The Folders sidebar was removed; repository filtering now lives in the
     // Folder Picker modal (opened with `c`).
-    assert!(!full.contains("Folders (Tab)"), "sidebar should be gone: {full}");
+    assert!(
+        !full.contains("Folders (Tab)"),
+        "sidebar should be gone: {full}"
+    );
     assert!(full.contains("Subject"), "missing table header: {full}");
     assert!(full.contains("Root thread"), "missing root subject: {full}");
-    assert!(full.contains("└─> Child branch"), "missing tree branch: {full}");
-    assert!(full.contains("Limit: ~b Hello"), "missing limit bar: {full}");
-    assert!(full.contains("sort:threads"), "missing index status bar: {full}");
+    assert!(
+        full.contains("└─> Child branch"),
+        "missing tree branch: {full}"
+    );
+    assert!(
+        full.contains("Limit: ~b Hello"),
+        "missing limit bar: {full}"
+    );
+    assert!(
+        full.contains("sort:threads"),
+        "missing index status bar: {full}"
+    );
 }
 
 #[test]
@@ -795,7 +848,9 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
     app_narrow.index.refresh(&store).unwrap();
     let backend_narrow = TestBackend::new(80, 8);
     let mut terminal_narrow = Terminal::new(backend_narrow).unwrap();
-    terminal_narrow.draw(|f| render(f, &mut app_narrow)).unwrap();
+    terminal_narrow
+        .draw(|f| render(f, &mut app_narrow))
+        .unwrap();
     let narrow: String = (0..8)
         .map(|y| row_text(terminal_narrow.backend().buffer(), y))
         .collect::<Vec<_>>()
@@ -820,7 +875,9 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
     app_filtered.index.refresh(&store).unwrap();
     let backend_filtered = TestBackend::new(120, 8);
     let mut terminal_filtered = Terminal::new(backend_filtered).unwrap();
-    terminal_filtered.draw(|f| render(f, &mut app_filtered)).unwrap();
+    terminal_filtered
+        .draw(|f| render(f, &mut app_filtered))
+        .unwrap();
     let filtered: String = (0..8)
         .map(|y| row_text(terminal_filtered.backend().buffer(), y))
         .collect::<Vec<_>>()
@@ -978,7 +1035,10 @@ set index_format = " #{mode} (#{folder}): #{?messages,#{messages},empty}%=#{help
     .status_bar;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let custom_status = row_text(terminal.backend().buffer(), 9);
-    assert!(custom_status.starts_with(" Memories (All): empty"), "got: {custom_status}");
+    assert!(
+        custom_status.starts_with(" Memories (All): empty"),
+        "got: {custom_status}"
+    );
     assert!(custom_status.ends_with("F1"), "got: {custom_status}");
 }
 
@@ -1042,9 +1102,15 @@ fn renders_memory_editor_modal_new_edit_and_error() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(edit_full.contains("Edit Memory — devacp"), "got: {edit_full}");
+    assert!(
+        edit_full.contains("Edit Memory — devacp"),
+        "got: {edit_full}"
+    );
     assert!(edit_full.contains("conventions"), "got: {edit_full}");
-    assert!(edit_full.contains("Keep functions small."), "got: {edit_full}");
+    assert!(
+        edit_full.contains("Keep functions small."),
+        "got: {edit_full}"
+    );
 }
 
 #[test]
@@ -1126,12 +1192,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
 
     // Custom ui_selected_bg theme override applies to the selection highlight
     // (gutter cell keeps its own color, so check column 1).
-    app.theme = crate::config::AppConfig::from_rc_str(
-        "color ui_selected_bg \"magenta\"\n",
-        None,
-    )
-    .unwrap()
-    .theme;
+    app.theme = crate::config::AppConfig::from_rc_str("color ui_selected_bg \"magenta\"\n", None)
+        .unwrap()
+        .theme;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf2 = terminal.backend().buffer();
     assert_eq!(buf2[(1, 2)].bg, Color::Magenta);
@@ -1173,7 +1236,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     let tool_rows: Vec<u16> = (0..11)
         .filter(|&y| {
             let line = row_text(buf4, y);
-            line.contains("repo_search") || line.contains("in: q=alpha") || line.contains("out: 1 hit")
+            line.contains("repo_search")
+                || line.contains("in: q=alpha")
+                || line.contains("out: 1 hit")
         })
         .collect();
     assert_eq!(tool_rows.len(), 3);
@@ -1201,7 +1266,10 @@ fn transcript_has_no_divider_rows_and_keeps_scrollbar_column_clear() {
     let sep_rows: Vec<u16> = (0..8)
         .filter(|&y| (0..79).all(|x| buf[(x, y)].symbol() == "─"))
         .collect();
-    assert!(sep_rows.is_empty(), "unexpected separator rows: {sep_rows:?}");
+    assert!(
+        sep_rows.is_empty(),
+        "unexpected separator rows: {sep_rows:?}"
+    );
 
     // The scrollbar column stays clear of message content.
     for y in 0..8 {
@@ -1224,7 +1292,8 @@ fn transcript_scroll_into_block_middle_does_not_panic() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
     for i in 0..6 {
-        app.items.push(ChatItem::user(format!("question number {i}")));
+        app.items
+            .push(ChatItem::user(format!("question number {i}")));
         app.items.push(ChatItem::AssistantMessage {
             seq: Some(i as i64 + 1),
             excluded: false,
@@ -1262,7 +1331,10 @@ fn manual_scroll_releases_selection_pin_and_moving_selection_repins() {
     // Raw format keeps each source line on its own rendered line; Markdown
     // would collapse soft-wrapped paragraphs.
     app.message_format = crate::config::MessageFormat::Raw;
-    let tall_text: String = (0..20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let tall_text: String = (0..20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     app.items.push(ChatItem::assistant(tall_text));
     app.items.push(ChatItem::user("short question".to_string()));
     app.chat_focus = ChatFocus::Transcript;
@@ -1402,42 +1474,55 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         "got:\n{picker_full}"
     );
 
-    app.modal = Some(ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
-        recipe_id: "opencode",
-        preset_name: "opencode-podman".into(),
-        image: "localhost/devacp-agent-opencode:latest".into(),
-        containerfile_source: "generated from recipe".into(),
-        upgrade: false,
-        phase: crate::tui::app::AgentBuildPhase::Confirm,
-        log_path: std::path::PathBuf::from("/tmp/opencode.log"),
-        output_lines: Vec::new(),
-        scroll: 0,
-    }));
+    app.modal = Some(ActiveModal::AgentBuild(
+        crate::tui::app::AgentBuildModalState {
+            recipe_id: "opencode",
+            preset_name: "opencode-podman".into(),
+            image: "localhost/devacp-agent-opencode:latest".into(),
+            containerfile_source: "generated from recipe".into(),
+            upgrade: false,
+            phase: crate::tui::app::AgentBuildPhase::Confirm,
+            log_path: std::path::PathBuf::from("/tmp/opencode.log"),
+            output_lines: Vec::new(),
+            scroll: 0,
+        },
+    ));
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let build_full: String = (0..24)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(build_full.contains("Build Agent Container: opencode-podman"), "got:\n{build_full}");
-    assert!(build_full.contains("localhost/devacp-agent-opencode:latest"), "got:\n{build_full}");
-    assert!(build_full.contains("generated from recipe"), "got:\n{build_full}");
+    assert!(
+        build_full.contains("Build Agent Container: opencode-podman"),
+        "got:\n{build_full}"
+    );
+    assert!(
+        build_full.contains("localhost/devacp-agent-opencode:latest"),
+        "got:\n{build_full}"
+    );
+    assert!(
+        build_full.contains("generated from recipe"),
+        "got:\n{build_full}"
+    );
     // In Chat view, AgentBuild and DetailViewer anchor full-width above the input divider.
     app.view = AppView::Chat;
     app.modal = None;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let input_top = app.input_viewport.y;
     assert!(input_top > 0);
-    app.modal = Some(ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
-        recipe_id: "opencode",
-        preset_name: "opencode-podman".into(),
-        image: "localhost/devacp-agent-opencode:latest".into(),
-        containerfile_source: "generated from recipe".into(),
-        upgrade: false,
-        phase: crate::tui::app::AgentBuildPhase::Confirm,
-        log_path: std::path::PathBuf::from("/tmp/opencode.log"),
-        output_lines: Vec::new(),
-        scroll: 0,
-    }));
+    app.modal = Some(ActiveModal::AgentBuild(
+        crate::tui::app::AgentBuildModalState {
+            recipe_id: "opencode",
+            preset_name: "opencode-podman".into(),
+            image: "localhost/devacp-agent-opencode:latest".into(),
+            containerfile_source: "generated from recipe".into(),
+            upgrade: false,
+            phase: crate::tui::app::AgentBuildPhase::Confirm,
+            log_path: std::path::PathBuf::from("/tmp/opencode.log"),
+            output_lines: Vec::new(),
+            scroll: 0,
+        },
+    ));
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
     let build_title_row = (0..24)
@@ -1447,7 +1532,10 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         buf.cell((0, build_title_row)).unwrap().bg,
         app.theme.modal_mode.color()
     );
-    assert!(build_title_row < input_top, "modal must sit above input divider");
+    assert!(
+        build_title_row < input_top,
+        "modal must sit above input divider"
+    );
 
     app.modal = Some(ActiveModal::DetailViewer {
         title: "Host Installation Required".into(),
@@ -1473,8 +1561,14 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("Keybindings (index):"), "got:\n{help_full}");
-    assert!(help_full.contains("Open ACP agent selector"), "got:\n{help_full}");
+    assert!(
+        help_full.contains("Keybindings (index):"),
+        "got:\n{help_full}"
+    );
+    assert!(
+        help_full.contains("Open ACP agent selector"),
+        "got:\n{help_full}"
+    );
 }
 
 #[test]
@@ -1565,7 +1659,10 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
         .join("\n");
     assert!(picker_full.contains("Select Model"), "got:\n{picker_full}");
     // Selected row visible, rows far above the window scrolled away.
-    assert!(picker_full.contains("* Model 25 (model-25)"), "got:\n{picker_full}");
+    assert!(
+        picker_full.contains("* Model 25 (model-25)"),
+        "got:\n{picker_full}"
+    );
     assert!(!picker_full.contains("Model 00"), "got:\n{picker_full}");
 
     // Help modal scrolls with j/k and clamps at the top. (new_standalone
@@ -1650,9 +1747,7 @@ fn model_picker_in_chat_view_spans_full_width_above_prompt() {
     // between them: the input zone (chat_input_bg) stays uncovered, and the
     // row directly above it is the divider (ui_divider background).
     let input_row = (title_row + 1..12)
-        .find(|&y| {
-            (0..80).any(|x| buf[(x, y)].style().bg == Some(theme.chat_input_bg.color()))
-        })
+        .find(|&y| (0..80).any(|x| buf[(x, y)].style().bg == Some(theme.chat_input_bg.color())))
         .expect("input zone not visible below the picker");
     assert!(
         (0..80).any(|x| buf[(x, input_row - 1)].style().bg == Some(theme.ui_divider.color())),
@@ -1844,7 +1939,10 @@ fn scroll_with_wide_emoji_headings_keeps_geometry_stable() {
             break;
         }
     }
-    assert!(found_warning, "bottom of transcript should show warning section");
+    assert!(
+        found_warning,
+        "bottom of transcript should show warning section"
+    );
 }
 
 #[test]
@@ -2096,7 +2194,10 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
     assert!(full.contains("sandbox: fedora (podman)"), "got:\n{full}");
     assert!(full.contains("shell: /bin/sh -c"), "got:\n{full}");
     assert!(lines.iter().any(|l| l.contains("make -j4")), "got:\n{full}");
-    assert!(lines.iter().any(|l| l.contains("cargo test")), "got:\n{full}");
+    assert!(
+        lines.iter().any(|l| l.contains("cargo test")),
+        "got:\n{full}"
+    );
     assert!(full.contains("1. Allow once [+]"), "got:\n{full}");
     assert!(full.contains("2. Reject [x]"), "got:\n{full}");
 
@@ -2164,14 +2265,29 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         .map(|y| row_text(rich_term.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(rich_full.contains("ACP Permission Request"), "got:\n{rich_full}");
+    assert!(
+        rich_full.contains("ACP Permission Request"),
+        "got:\n{rich_full}"
+    );
     assert!(rich_full.contains("#tc-42"), "got:\n{rich_full}");
-    assert!(rich_full.contains("Files: src/main.rs:15"), "got:\n{rich_full}");
-    assert!(rich_full.contains("--- src/main.rs (+1/-1) ---"), "got:\n{rich_full}");
+    assert!(
+        rich_full.contains("Files: src/main.rs:15"),
+        "got:\n{rich_full}"
+    );
+    assert!(
+        rich_full.contains("--- src/main.rs (+1/-1) ---"),
+        "got:\n{rich_full}"
+    );
     assert!(rich_full.contains("- let a = 1;"), "got:\n{rich_full}");
     assert!(rich_full.contains("+ let a = 2;"), "got:\n{rich_full}");
-    assert!(rich_full.contains("y=allow once, n=reject"), "got:\n{rich_full}");
-    assert!(rich_full.contains("2. Allow always [++]"), "got:\n{rich_full}");
+    assert!(
+        rich_full.contains("y=allow once, n=reject"),
+        "got:\n{rich_full}"
+    );
+    assert!(
+        rich_full.contains("2. Allow always [++]"),
+        "got:\n{rich_full}"
+    );
 }
 
 #[test]
@@ -2219,11 +2335,17 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
     assert!(!header_line.contains("Running build"), "got: {header_line}");
     assert!(!header_line.contains("[other]"), "got: {header_line}");
     assert!(header_line.contains("(in_progress)"), "got: {header_line}");
-    assert!(header_line.trim_end().ends_with("45ms"), "got: {header_line}");
+    assert!(
+        header_line.trim_end().ends_with("45ms"),
+        "got: {header_line}"
+    );
     let byte_idx = header_line.rfind("45ms").unwrap();
     let col = header_line[..byte_idx].chars().count();
     // Transcript gutter = 2 cols, content width = 77 -> ends at column 2 + 77 = 79 ("45ms" starts at 75).
-    assert_eq!(col, 75, "expected right-aligned 45ms at col 75 in: {header_line:?}");
+    assert_eq!(
+        col, 75,
+        "expected right-aligned 45ms at col 75 in: {header_line:?}"
+    );
 }
 
 #[test]
@@ -2256,7 +2378,10 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(full.contains("repo_read_context src/main.rs:10-40"), "got:\n{full}");
+    assert!(
+        full.contains("repo_read_context src/main.rs:10-40"),
+        "got:\n{full}"
+    );
     assert!(full.contains("31 lines / 100"), "got:\n{full}");
     assert!(!full.contains("Custom agent title"), "got:\n{full}");
     assert!(!full.contains("in: "), "got:\n{full}");
@@ -2272,10 +2397,22 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(modal_text.contains("repo_read_context"), "got:\n{modal_text}");
-    assert!(modal_text.contains("status: completed"), "got:\n{modal_text}");
-    assert!(modal_text.contains("line 10: fn main()"), "got:\n{modal_text}");
-    assert!(modal_text.contains("line 11: let x = 1;"), "got:\n{modal_text}");
+    assert!(
+        modal_text.contains("repo_read_context"),
+        "got:\n{modal_text}"
+    );
+    assert!(
+        modal_text.contains("status: completed"),
+        "got:\n{modal_text}"
+    );
+    assert!(
+        modal_text.contains("line 10: fn main()"),
+        "got:\n{modal_text}"
+    );
+    assert!(
+        modal_text.contains("line 11: let x = 1;"),
+        "got:\n{modal_text}"
+    );
 }
 
 #[test]
@@ -2320,7 +2457,8 @@ fn renders_transcript_search_prompt_and_match_counter() {
 fn renders_command_minibuffer_soft_wrapped_with_popup_and_index_echo_bar() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    app.items.push(ChatItem::assistant("transcript stays visible".into()));
+    app.items
+        .push(ChatItem::assistant("transcript stays visible".into()));
 
     // In Chat: opening ':' command minibuffer swaps zone 3 to pink gutter,
     // wraps long commands across multiple lines, keeps status bar on last row,
@@ -2328,8 +2466,7 @@ fn renders_command_minibuffer_soft_wrapped_with_popup_and_index_echo_bar() {
     app.open_command_minibuffer();
     if let Some(mb) = app.minibuffer.as_mut() {
         mb.buf.set_text(
-            "bind index \"X\" \"%mark-delete; %expunge\" \"Delete and expunge selected\""
-                .into(),
+            "bind index \"X\" \"%mark-delete; %expunge\" \"Delete and expunge selected\"".into(),
         );
         mb.buf.cursor_chars = 4;
     }
@@ -2374,7 +2511,10 @@ fn renders_command_minibuffer_soft_wrapped_with_popup_and_index_echo_bar() {
     app.refresh_command_popup();
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let ibuf2 = terminal.backend().buffer();
-    let full: String = (0..16).map(|y| row_text(ibuf2, y)).collect::<Vec<_>>().join("\n");
+    let full: String = (0..16)
+        .map(|y| row_text(ibuf2, y))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(full.contains("memories"), "missing popup entry:\n{full}");
     assert_eq!(ibuf2[(0, 14)].bg, app.theme.ui_command_gutter.color());
     assert!(row_text(ibuf2, 15).contains("Sessions | "));
@@ -2405,10 +2545,8 @@ fn renders_at_file_autocomplete_popup_above_input() {
 fn renders_user_message_timestamp_right_aligned() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();
-    app.items.push(ChatItem::user_with_ts(
-        "short prompt".into(),
-        1_796_657_040,
-    ));
+    app.items
+        .push(ChatItem::user_with_ts("short prompt".into(), 1_796_657_040));
 
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).unwrap();
@@ -2430,7 +2568,10 @@ fn renders_user_message_timestamp_right_aligned() {
     let buf2 = terminal.backend().buffer();
     let header = row_text(buf2, 0);
     let body = row_text(buf2, 1);
-    assert!(header.trim_end().ends_with("2026-12-07 15:24"), "got: {header}");
+    assert!(
+        header.trim_end().ends_with("2026-12-07 15:24"),
+        "got: {header}"
+    );
     assert!(body.contains("this is a much longer prompt"), "got: {body}");
 }
 
@@ -2499,7 +2640,10 @@ fn renders_loop_warning_badge_in_divider_with_status_warning_color() {
     let warn_x = (0..90u16)
         .find(|&x| buf[(x, divider_y)].symbol() == "⚠")
         .expect("warning symbol cell");
-    assert_eq!(buf[(warn_x, divider_y)].fg, app.theme.status_warning.color());
+    assert_eq!(
+        buf[(warn_x, divider_y)].fg,
+        app.theme.status_warning.color()
+    );
 
     // Even when scrolled up with unseen output, loop warning remains visible alongside it.
     app.scroll_up(10);
@@ -2532,10 +2676,16 @@ fn renders_sandbox_error_modal_with_retry_hint_and_scrollable_details() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(top_text.contains("Sandbox 'qemu' failed to start"), "{top_text}");
+    assert!(
+        top_text.contains("Sandbox 'qemu' failed to start"),
+        "{top_text}"
+    );
     assert!(top_text.contains("r=retry"), "{top_text}");
     assert!(top_text.contains("y=copy"), "{top_text}");
-    assert!(top_text.contains("Press 'r' to retry starting the sandbox"), "{top_text}");
+    assert!(
+        top_text.contains("Press 'r' to retry starting the sandbox"),
+        "{top_text}"
+    );
     assert!(top_text.contains("prepare stderr line 1"), "{top_text}");
 
     if let Some(ActiveModal::SandboxError { scroll, .. }) = app.modal.as_mut() {
@@ -2576,8 +2726,7 @@ fn prompt_expands_up_to_seven_lines_with_aligned_word_wrap_cursor() {
     // Width 24 -> text_width 22 (gutter + spacer = 2 cols).
     // Word-wrapping this Cyrillic sentence produces 6 visual rows, expanding the
     // input zone past the old 5-line cap without clipping or desyncing the cursor.
-    let sentence =
-        "Это довольно длинная фраза для проверки переноса слов и позиции курсора при вводе длинного текста ещё раз!";
+    let sentence = "Это довольно длинная фраза для проверки переноса слов и позиции курсора при вводе длинного текста ещё раз!";
     for ch in sentence.chars() {
         app.insert_char(ch);
     }
@@ -2594,7 +2743,10 @@ fn prompt_expands_up_to_seven_lines_with_aligned_word_wrap_cursor() {
     assert_eq!(app.input_viewport.y, 9);
     // Row 14 (last prompt row) must show the end of the sentence, with cursor right after '!'.
     let last_prompt_row = row_text(buf, 14);
-    assert!(last_prompt_row.contains("ещё раз!"), "got: {last_prompt_row}");
+    assert!(
+        last_prompt_row.contains("ещё раз!"),
+        "got: {last_prompt_row}"
+    );
     let excl_x = last_prompt_row
         .chars()
         .position(|c| c == '!')
@@ -2749,13 +2901,22 @@ fn renders_tool_display_diff_with_configurable_line_cap_and_zero_unlimited() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(screen_capped.contains("repo_edit src/sandbox/mod.rs (+10/-10)"), "{screen_capped}");
+    assert!(
+        screen_capped.contains("repo_edit src/sandbox/mod.rs (+10/-10)"),
+        "{screen_capped}"
+    );
     assert!(screen_capped.contains("- old_stmt_1();"), "{screen_capped}");
     assert!(screen_capped.contains("- old_stmt_8();"), "{screen_capped}");
     assert!(!screen_capped.contains("new_stmt_10();"), "{screen_capped}");
-    assert!(screen_capped.contains("… (+12 more lines)"), "{screen_capped}");
+    assert!(
+        screen_capped.contains("… (+12 more lines)"),
+        "{screen_capped}"
+    );
     assert!(screen_capped.contains("checkpoint #2"), "{screen_capped}");
-    assert!(!screen_capped.contains("Wrote: src/sandbox/mod.rs"), "{screen_capped}");
+    assert!(
+        !screen_capped.contains("Wrote: src/sandbox/mod.rs"),
+        "{screen_capped}"
+    );
 
     // edit_preview_lines = 0 renders all 20 diff lines without collapsing.
     app.edit_preview_lines = 0;
@@ -2823,7 +2984,10 @@ fn renders_tool_display_command_output_tail_and_footer_below_output() {
         .iter()
         .position(|r| r.contains("exit=0 · 10.4s · job-1-f957aff6"))
         .expect("metadata footer");
-    assert!(meta_y > last_out_y, "metadata footer must sit below output:\n{full}");
+    assert!(
+        meta_y > last_out_y,
+        "metadata footer must sit below output:\n{full}"
+    );
 }
 
 #[test]
@@ -2893,18 +3057,30 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         .join("\n");
     assert!(capped.contains("repo_search \"hit_\" (src)"), "{capped}");
     assert!(capped.contains("8 hits · 2 files"), "{capped}");
-    assert!(capped.contains("src/a.rs:10: let hit_1 = true;"), "{capped}");
-    assert!(capped.contains("src/a.rs:60: let hit_6 = true;"), "{capped}");
+    assert!(
+        capped.contains("src/a.rs:10: let hit_1 = true;"),
+        "{capped}"
+    );
+    assert!(
+        capped.contains("src/a.rs:60: let hit_6 = true;"),
+        "{capped}"
+    );
     assert!(!capped.contains("hit_7"), "{capped}");
     assert!(capped.contains("… (+2 more matches)"), "{capped}");
-    assert!(capped.contains("repo_search \"nope\"") && capped.contains("no hits"), "{capped}");
+    assert!(
+        capped.contains("repo_search \"nope\"") && capped.contains("no hits"),
+        "{capped}"
+    );
     assert!(
         capped.contains("repo_read_context src/missing.rs (failed)")
             && capped.contains("File does not exist: src/missing.rs"),
         "{capped}"
     );
     for icon in ['✓', '✗', '⚙', '⏳'] {
-        assert!(!capped.contains(icon), "unexpected status icon {icon} in:\n{capped}");
+        assert!(
+            !capped.contains(icon),
+            "unexpected status icon {icon} in:\n{capped}"
+        );
     }
 
     // search_preview_lines = 0 expands all 8 matches.
@@ -2914,7 +3090,10 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(all_text.contains("src/a.rs:80: let hit_8 = true;"), "{all_text}");
+    assert!(
+        all_text.contains("src/a.rs:80: let hit_8 = true;"),
+        "{all_text}"
+    );
     assert!(!all_text.contains("more matches"), "{all_text}");
 
     // 2. Git Tools using unified ToolDisplay (`Lines` & `Diff`)
@@ -2929,7 +3108,10 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
             tool: "repo_git_status".into(),
             summary: Some("repo=linux · v6.12".into()),
             stats: None,
-            badge: Some(ToolBadge::new("1 staged · 1 unstaged", DisplayTone::Warning)),
+            badge: Some(ToolBadge::new(
+                "1 staged · 1 unstaged",
+                DisplayTone::Warning,
+            )),
             body: ToolDisplayBody::Lines {
                 rows: vec![
                     vec![
@@ -2999,14 +3181,26 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         .map(|y| row_text(terminal2.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(git_text.contains("repo_git_status repo=linux · v6.12"), "{git_text}");
+    assert!(
+        git_text.contains("repo_git_status repo=linux · v6.12"),
+        "{git_text}"
+    );
     assert!(git_text.contains("1 staged · 1 unstaged"), "{git_text}");
     assert!(git_text.contains("staged    A mm/slab.c"), "{git_text}");
-    assert!(git_text.contains("repo_git_diff --staged src/lib.rs (+1/-1)"), "{git_text}");
+    assert!(
+        git_text.contains("repo_git_diff --staged src/lib.rs (+1/-1)"),
+        "{git_text}"
+    );
     assert!(git_text.contains("- old_line();"), "{git_text}");
     assert!(git_text.contains("+ new_line();"), "{git_text}");
-    assert!(git_text.contains("repo_git_commit --signoff \"tui: format\" (+7/-3)"), "{git_text}");
-    assert!(git_text.contains("src/tui/ui/chat.rs | 10 +++++++---"), "{git_text}");
+    assert!(
+        git_text.contains("repo_git_commit --signoff \"tui: format\" (+7/-3)"),
+        "{git_text}"
+    );
+    assert!(
+        git_text.contains("src/tui/ui/chat.rs | 10 +++++++---"),
+        "{git_text}"
+    );
 }
 
 #[test]
@@ -3038,14 +3232,18 @@ fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(select_text.contains("ACP Authentication"), "{select_text}");
-    assert!(select_text.contains("Log in with Google (oauth-personal)"), "{select_text}");
+    assert!(
+        select_text.contains("Log in with Google (oauth-personal)"),
+        "{select_text}"
+    );
     assert!(select_text.contains("t=terminal login"), "{select_text}");
-    assert!(select_text.contains("Previous attempt timed out"), "{select_text}");
+    assert!(
+        select_text.contains("Previous attempt timed out"),
+        "{select_text}"
+    );
 
     if let Some(ActiveModal::AuthDialog {
-        in_progress,
-        error,
-        ..
+        in_progress, error, ..
     }) = app.modal.as_mut()
     {
         *in_progress = Some("oauth-personal".into());
@@ -3057,9 +3255,18 @@ fn renders_auth_dialog_method_picker_and_in_progress_url_view() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(wait_text.contains("Authenticating with 'oauth-personal'..."), "{wait_text}");
-    assert!(wait_text.contains("https://accounts.google.com/auth?code=123"), "{wait_text}");
-    assert!(wait_text.contains("press 'c' to copy to clipboard"), "{wait_text}");
+    assert!(
+        wait_text.contains("Authenticating with 'oauth-personal'..."),
+        "{wait_text}"
+    );
+    assert!(
+        wait_text.contains("https://accounts.google.com/auth?code=123"),
+        "{wait_text}"
+    );
+    assert!(
+        wait_text.contains("press 'c' to copy to clipboard"),
+        "{wait_text}"
+    );
 }
 
 #[test]
@@ -3118,7 +3325,10 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    assert!(full.contains("File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"), "{full}");
+    assert!(
+        full.contains("File home/legion/.gemini/antigravity-cli/mcp/devacp-repo/repo_git_log.json"),
+        "{full}"
+    );
     assert!(!full.contains("parameters"), "{full}");
     assert!(!full.contains("in: "), "{full}");
 
@@ -3151,7 +3361,10 @@ fn renders_auth_dialog_terminal_method_badge_and_hint() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(rendered.contains("CLI Login (cli-login) [terminal]"), "{rendered}");
+    assert!(
+        rendered.contains("CLI Login (cli-login) [terminal]"),
+        "{rendered}"
+    );
     assert!(
         rendered.contains("Selected method requires terminal login"),
         "{rendered}"
@@ -3212,7 +3425,10 @@ fn renders_config_picker_modal_top_level_and_grouped_values() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(top.contains("Session Config"), "{top}");
-    assert!(top.contains("Thinking Level [thought_level]: Medium"), "{top}");
+    assert!(
+        top.contains("Thinking Level [thought_level]: Medium"),
+        "{top}"
+    );
     assert!(top.contains("Verbose Output: [on]"), "{top}");
     assert!(top.contains("Controls depth of agent reasoning"), "{top}");
 
@@ -3268,7 +3484,10 @@ fn renders_plan_priorities_uncapped_agent_help_and_agent_slash_badge() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(chat_text.contains("[x] [high] Inspect parser"), "{chat_text}");
+    assert!(
+        chat_text.contains("[x] [high] Inspect parser"),
+        "{chat_text}"
+    );
     assert!(chat_text.contains("[~] [low] Write tests"), "{chat_text}");
 
     // Verify slash popup shows `[agent]` and hint for dynamic commands.
@@ -3289,7 +3508,10 @@ fn renders_plan_priorities_uncapped_agent_help_and_agent_slash_badge() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(popup_text.contains("/cmd12 [<arg>]"), "{popup_text}");
-    assert!(popup_text.contains("Agent action 12 [agent]"), "{popup_text}");
+    assert!(
+        popup_text.contains("Agent action 12 [agent]"),
+        "{popup_text}"
+    );
 
     // Verify `/help` is NOT capped at 10 agent commands (cmd11 and cmd12 appear when scrolled down).
     app.modal = Some(ActiveModal::Help);
@@ -3415,7 +3637,10 @@ fn evicted_transcript_block_rerenders_when_scrolled_to_top() {
     app.scroll_offset = 0;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let row0 = row_text(terminal.backend().buffer(), 0);
-    assert!(row0.contains("msg-0"), "row 0 should show msg-0, got: {row0}");
+    assert!(
+        row0.contains("msg-0"),
+        "row 0 should show msg-0, got: {row0}"
+    );
 }
 
 #[test]
@@ -3484,7 +3709,10 @@ fn renders_plan_banner_modes_and_plan_viewer_modal() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(expanded_text.contains("earlier"), "{expanded_text}");
-    assert!(expanded_text.contains("[~] [high] Step 5"), "{expanded_text}");
+    assert!(
+        expanded_text.contains("[~] [high] Step 5"),
+        "{expanded_text}"
+    );
     assert!(expanded_text.contains("more"), "{expanded_text}");
 
     // Hidden mode removes the banner completely.
@@ -3640,7 +3868,10 @@ fn renders_elicitation_form_and_url_modals_cleanly() {
     assert!(url_text.contains("Elicitation URL"), "{url_text}");
     assert!(url_text.contains("Verify the host"), "{url_text}");
     assert!(url_text.contains("auth.example.com"), "{url_text}");
-    assert!(url_text.contains("https://auth.example.com/oauth"), "{url_text}");
+    assert!(
+        url_text.contains("https://auth.example.com/oauth"),
+        "{url_text}"
+    );
     assert!(url_text.contains("Copied URL to clipboard"), "{url_text}");
     assert!(url_text.contains("External action completed"), "{url_text}");
 

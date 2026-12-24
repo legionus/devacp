@@ -5,14 +5,13 @@ use crate::sandbox::SandboxDriverKind;
 
 #[test]
 fn validates_and_rejects_shell_and_interpreter_allow_prefixes() {
-    assert!(validate_sandbox_allow_commands(
-        &[
-            vec!["cargo".into(), "test".into()],
-            vec!["make".into()],
-        ],
-        "test",
-    )
-    .is_ok());
+    assert!(
+        validate_sandbox_allow_commands(
+            &[vec!["cargo".into(), "test".into()], vec!["make".into()],],
+            "test",
+        )
+        .is_ok()
+    );
 
     for bad in [
         vec![],

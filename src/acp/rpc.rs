@@ -175,7 +175,9 @@ impl JsonRpcTransport {
                 let line = match read_bounded_line(&mut reader, max_stdout_line_bytes).await {
                     Ok(None) => break,
                     Err(BoundedReadError::TooLong { max_bytes }) => {
-                        tracing::warn!("ACP stdout JSON-RPC line exceeded {max_bytes} bytes; dropped");
+                        tracing::warn!(
+                            "ACP stdout JSON-RPC line exceeded {max_bytes} bytes; dropped"
+                        );
                         continue;
                     }
                     Err(BoundedReadError::Io(_)) => break,
@@ -204,10 +206,8 @@ impl JsonRpcTransport {
                             .remove(&req_id);
                         if let Some(reply) = reply {
                             let resp = if let Some(err) = msg.get("error") {
-                                let code = err
-                                    .get("code")
-                                    .and_then(|c| c.as_i64())
-                                    .unwrap_or(-32000);
+                                let code =
+                                    err.get("code").and_then(|c| c.as_i64()).unwrap_or(-32000);
                                 let message = err
                                     .get("message")
                                     .and_then(|m| m.as_str())
@@ -260,11 +260,12 @@ impl JsonRpcTransport {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(key);
-                        let _ = stdout_event_tx.send(TransportEvent::Incoming(IncomingRpc::Request {
-                            id: rpc_id,
-                            method,
-                            params,
-                        }));
+                        let _ =
+                            stdout_event_tx.send(TransportEvent::Incoming(IncomingRpc::Request {
+                                id: rpc_id,
+                                method,
+                                params,
+                            }));
                     } else {
                         let _ = stdout_event_tx.send(TransportEvent::Incoming(
                             IncomingRpc::Notification { method, params },
@@ -355,7 +356,11 @@ impl JsonRpcTransport {
         self.enqueue_request(id, method, params, PendingReply::Event)
     }
 
-    pub async fn request<P: Serialize, R: DeserializeOwned>(&self, method: &str, params: P) -> Result<R> {
+    pub async fn request<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+    ) -> Result<R> {
         let id = self.next_request_id();
         let (tx, rx) = oneshot::channel();
         self.enqueue_request(id, method, params, PendingReply::Oneshot(tx))?;

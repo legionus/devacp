@@ -10,16 +10,16 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities, McpServerSpec,
-    NoticeSeverity, PlanContent, PlanEntry, PlanUpdate, PromptBlock, PromptCapabilities, PromptUsage,
-    SessionCapabilities,
-    SessionInitState, SessionReplayFrom, SessionUpdate, V2SessionState,
+    NoticeSeverity, PlanContent, PlanEntry, PlanUpdate, PromptBlock, PromptCapabilities,
+    PromptUsage, SessionCapabilities, SessionInitState, SessionReplayFrom, SessionUpdate,
+    V2SessionState,
 };
 use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
     SessionIdParams, WireMcpServerHttp, WirePromptContentBlock, cap_present,
-    decode_elicitation_complete, decode_incoming_request, decode_session_attach_result, encode_mcp_http, encode_prompt_block,
-    extract_chunk_text, extract_content_blocks_text, parse_json_rpc_error_value, str_field,
-    to_value_unchecked, unsupported_protocol_version_error,
+    decode_elicitation_complete, decode_incoming_request, decode_session_attach_result,
+    encode_mcp_http, encode_prompt_block, extract_chunk_text, extract_content_blocks_text,
+    parse_json_rpc_error_value, str_field, to_value_unchecked, unsupported_protocol_version_error,
 };
 use crate::acp::wire::v1;
 use anyhow::{Context, Result, anyhow};
@@ -153,11 +153,9 @@ pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfigV2 {
             args,
             env: Vec::new(),
         }),
-        McpServerSpec::Http {
-            name,
-            url,
-            headers,
-        } => WireMcpServerConfigV2::Http(encode_mcp_http(name, url, headers)),
+        McpServerSpec::Http { name, url, headers } => {
+            WireMcpServerConfigV2::Http(encode_mcp_http(name, url, headers))
+        }
     }
 }
 
@@ -331,7 +329,10 @@ fn parse_notice_severity(raw: Option<&str>) -> NoticeSeverity {
 }
 
 fn parse_plan_update(update: &Value) -> PlanUpdate {
-    let plan = update.get("plan").filter(|v| v.is_object()).unwrap_or(update);
+    let plan = update
+        .get("plan")
+        .filter(|v| v.is_object())
+        .unwrap_or(update);
     let plan_id = str_field(plan, "planId")
         .or_else(|| str_field(update, "planId"))
         .filter(|s| !s.trim().is_empty())
@@ -378,9 +379,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
 
-    let non_empty_id = |key: &str| {
-        str_field(update, key).filter(|s| !s.trim().is_empty())
-    };
+    let non_empty_id = |key: &str| str_field(update, key).filter(|s| !s.trim().is_empty());
 
     match kind {
         "agent_message_chunk" => {
@@ -443,9 +442,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
 
 pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     match rpc {
-        IncomingRpc::Request { id, method, params } => {
-            decode_incoming_request(id, method, params)
-        }
+        IncomingRpc::Request { id, method, params } => decode_incoming_request(id, method, params),
         IncomingRpc::Notification { method, params } => {
             if method == "$/cancel_request" {
                 let request_id = params

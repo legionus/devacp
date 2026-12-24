@@ -67,16 +67,21 @@ async fn bounded_stream_preserves_head_and_tail_and_tees_full_log() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     let log_file = std::sync::Arc::new(std::sync::Mutex::new(tmp.reopen().unwrap()));
 
-    let (bytes, truncated) =
-        read_bounded_stream_to_log(&mut raw.as_bytes(), 512, Some(log_file))
-            .await
-            .unwrap();
+    let (bytes, truncated) = read_bounded_stream_to_log(&mut raw.as_bytes(), 512, Some(log_file))
+        .await
+        .unwrap();
     assert!(truncated);
     assert!(bytes.len() <= 512, "len={}", bytes.len());
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("line-0000-payload-content"), "missing head: {text}");
+    assert!(
+        text.contains("line-0000-payload-content"),
+        "missing head: {text}"
+    );
     assert!(text.contains("... [omitted "), "missing marker: {text}");
-    assert!(text.contains("line-0199-payload-content"), "missing tail: {text}");
+    assert!(
+        text.contains("line-0199-payload-content"),
+        "missing tail: {text}"
+    );
 
     let logged = std::fs::read_to_string(tmp.path()).unwrap();
     assert_eq!(logged, raw);
@@ -85,12 +90,16 @@ async fn bounded_stream_preserves_head_and_tail_and_tees_full_log() {
 #[tokio::test]
 async fn bounded_stream_head_tail_handles_exact_and_single_huge_chunk() {
     let exact = "a".repeat(256);
-    let (bytes, truncated) = read_bounded_stream(&mut exact.as_bytes(), 256).await.unwrap();
+    let (bytes, truncated) = read_bounded_stream(&mut exact.as_bytes(), 256)
+        .await
+        .unwrap();
     assert!(!truncated);
     assert_eq!(bytes.len(), 256);
 
     let huge = format!("HEAD-{}-TAIL", "m".repeat(10_000));
-    let (bytes, truncated) = read_bounded_stream(&mut huge.as_bytes(), 512).await.unwrap();
+    let (bytes, truncated) = read_bounded_stream(&mut huge.as_bytes(), 512)
+        .await
+        .unwrap();
     assert!(truncated);
     assert!(bytes.len() <= 512, "len={}", bytes.len());
     let text = String::from_utf8(bytes).unwrap();

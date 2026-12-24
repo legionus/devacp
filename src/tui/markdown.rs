@@ -3,18 +3,23 @@
 use crate::status_bar::fg_style;
 use crate::theme::Theme;
 use crate::tui::syntax::{highlight_code_block, style_for_token};
-use crate::tui::text_width::{display_width, grapheme_width, is_whitespace_grapheme, wrap_plain_lines};
-use crate::tui::ui::gutter_line;
-use pulldown_cmark::{
-    Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+use crate::tui::text_width::{
+    display_width, grapheme_width, is_whitespace_grapheme, wrap_plain_lines,
 };
+use crate::tui::ui::gutter_line;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Render GFM Markdown `text` into left-guttered terminal `Line`s wrapped to `width`.
-pub fn render_markdown_lines(text: &str, width: usize, theme: &Theme, out: &mut Vec<Line<'static>>) {
+pub fn render_markdown_lines(
+    text: &str,
+    width: usize,
+    theme: &Theme,
+    out: &mut Vec<Line<'static>>,
+) {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(text, options);
@@ -170,7 +175,8 @@ impl<'a> MdRenderer<'a> {
                 prefix_spans.push(Span::raw(" ".repeat(cont_indent_w)));
             }
             prefix_spans.append(&mut line_spans);
-            self.lines.push(gutter_line(Some(self.gutter), prefix_spans));
+            self.lines
+                .push(gutter_line(Some(self.gutter), prefix_spans));
         }
     }
 
@@ -621,11 +627,7 @@ impl<'a> MdRenderer<'a> {
     fn finish(mut self, out: &mut Vec<Line<'static>>) {
         self.flush_pending_spans();
         while let Some(last) = self.lines.last() {
-            let content_empty = last
-                .spans
-                .iter()
-                .skip(2)
-                .all(|s| s.content.is_empty());
+            let content_empty = last.spans.iter().skip(2).all(|s| s.content.is_empty());
             if content_empty {
                 self.lines.pop();
             } else {
@@ -667,13 +669,14 @@ fn tokenize_for_wrap(spans: &[Span<'static>]) -> Vec<WrapToken> {
     let mut cur_word: Vec<(String, Style)> = Vec::new();
     let mut cur_word_w = 0usize;
 
-    let flush_word =
-        |tokens: &mut Vec<WrapToken>, cur_word: &mut Vec<(String, Style)>, cur_word_w: &mut usize| {
-            if !cur_word.is_empty() {
-                tokens.push(WrapToken::Word(std::mem::take(cur_word), *cur_word_w));
-                *cur_word_w = 0;
-            }
-        };
+    let flush_word = |tokens: &mut Vec<WrapToken>,
+                      cur_word: &mut Vec<(String, Style)>,
+                      cur_word_w: &mut usize| {
+        if !cur_word.is_empty() {
+            tokens.push(WrapToken::Word(std::mem::take(cur_word), *cur_word_w));
+            *cur_word_w = 0;
+        }
+    };
 
     for span in spans {
         let mut piece = String::new();

@@ -6,9 +6,7 @@
 use crate::io_util::read_bounded_stream_to_log;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::sandbox::inspect::{
-    self, RuntimeInfoGuard, SandboxEndpoint, SandboxRuntimeInfo,
-};
+use crate::sandbox::inspect::{self, RuntimeInfoGuard, SandboxEndpoint, SandboxRuntimeInfo};
 use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
@@ -116,9 +114,7 @@ impl QemuArch {
     pub(crate) fn from_config(cfg: &SandboxConfig) -> Result<Self> {
         let arch = cfg.effective_arch().unwrap_or(host_arch());
         Self::parse(arch).ok_or_else(|| {
-            anyhow!(
-                "Unsupported QEMU arch '{arch}': expected 'amd64', 'arm64', or 'riscv64'"
-            )
+            anyhow!("Unsupported QEMU arch '{arch}': expected 'amd64', 'arm64', or 'riscv64'")
         })
     }
 
@@ -513,16 +509,15 @@ pub(crate) fn render_cloud_init_user_data(
     if !mounts.is_empty() {
         out.push_str("bootcmd:\n");
         for m in mounts {
-            writeln!(
-                out,
-                "  - [ mkdir, -p, {} ]",
-                yaml_quote(&m.guest_path)
-            )
-            .unwrap();
+            writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path)).unwrap();
         }
         out.push_str("mounts:\n");
         for m in mounts {
-            let opts = if m.read_only { "ro,nofail" } else { "rw,nofail" };
+            let opts = if m.read_only {
+                "ro,nofail"
+            } else {
+                "rw,nofail"
+            };
             writeln!(
                 out,
                 "  - [ {}, {}, virtiofs, {}, '0', '0' ]",
@@ -715,9 +710,8 @@ pub(crate) fn base_image_fingerprint(path: &Path, cfg: &SandboxConfig) -> Result
     if let Some(sha) = cfg.image_sha256.as_deref() {
         return Ok(sha.to_ascii_lowercase());
     }
-    let meta = std::fs::metadata(path).with_context(|| {
-        format!("Failed to stat QEMU base image '{}'", path.display())
-    })?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("Failed to stat QEMU base image '{}'", path.display()))?;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (secs, nanos) = meta
         .modified()
@@ -771,12 +765,16 @@ pub(crate) fn detect_compression_from_magic(header: &[u8]) -> ImageCompression {
 }
 
 fn detect_compression_from_file(path: &Path) -> Result<ImageCompression> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("Failed to open QEMU image '{}' to inspect compression", path.display()))?;
-    let mut header = [0u8; 8];
-    let n = file.read(&mut header).with_context(|| {
-        format!("Failed to read header of QEMU image '{}'", path.display())
+    let mut file = std::fs::File::open(path).with_context(|| {
+        format!(
+            "Failed to open QEMU image '{}' to inspect compression",
+            path.display()
+        )
     })?;
+    let mut header = [0u8; 8];
+    let n = file
+        .read(&mut header)
+        .with_context(|| format!("Failed to read header of QEMU image '{}'", path.display()))?;
     Ok(detect_compression_from_magic(&header[..n]))
 }
 
@@ -810,14 +808,13 @@ pub(crate) async fn decompress_image_file(
     timeout: Duration,
 ) -> Result<()> {
     let Some((bin, args)) = build_decompress_command(kind, src) else {
-        return Err(anyhow!("Cannot decompress uncompressed image '{}'", src.display()));
+        return Err(anyhow!(
+            "Cannot decompress uncompressed image '{}'",
+            src.display()
+        ));
     };
-    let out_file = std::fs::File::create(dest).with_context(|| {
-        format!(
-            "Failed to create unpacked QEMU image '{}'",
-            dest.display()
-        )
-    })?;
+    let out_file = std::fs::File::create(dest)
+        .with_context(|| format!("Failed to create unpacked QEMU image '{}'", dest.display()))?;
     let mut cmd = Command::new(bin);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -835,9 +832,8 @@ pub(crate) async fn decompress_image_file(
         .stderr
         .take()
         .ok_or_else(|| anyhow!("'{bin}' stderr pipe unavailable"))?;
-    let stderr_task = tokio::spawn(async move {
-        read_bounded_stream_to_log(&mut stderr, 16 * 1024, None).await
-    });
+    let stderr_task =
+        tokio::spawn(async move { read_bounded_stream_to_log(&mut stderr, 16 * 1024, None).await });
 
     let exit_code = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(res) => res
@@ -1083,8 +1079,8 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
 }
 
 pub(crate) fn parse_qemu_img_virtual_size(json: &str) -> Result<u64> {
-    let val: serde_json::Value = serde_json::from_str(json)
-        .context("Failed to parse JSON output from qemu-img info")?;
+    let val: serde_json::Value =
+        serde_json::from_str(json).context("Failed to parse JSON output from qemu-img info")?;
     val.get("virtual-size")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| anyhow!("Missing 'virtual-size' in qemu-img info output"))
@@ -1437,7 +1433,10 @@ impl QemuInstance {
         );
         let iso_bytes = build_nocloud_iso(
             "cidata",
-            &[("meta-data", meta.as_bytes()), ("user-data", user.as_bytes())],
+            &[
+                ("meta-data", meta.as_bytes()),
+                ("user-data", user.as_bytes()),
+            ],
         )?;
         let seed_iso_path = run_dir.join("seed.iso");
         std::fs::write(&seed_iso_path, iso_bytes)?;
@@ -1481,7 +1480,10 @@ impl QemuInstance {
                         break;
                     }
                     if matches!(virtiofsd_children[idx].try_wait(), Ok(Some(_))) {
-                        let log = read_console_tail(&run_dir.join(format!("vfs-{}.log", mounts[idx].tag)), 1024);
+                        let log = read_console_tail(
+                            &run_dir.join(format!("vfs-{}.log", mounts[idx].tag)),
+                            1024,
+                        );
                         return Err(anyhow!("virtiofsd exited early: {log}"));
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1869,10 +1871,14 @@ async fn ensure_prepared_qcow2(
     )?;
     let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
     let meta = render_cloud_init_meta_data(&format!("devacp-prep-{env_name}"), env_name);
-    let user = render_cloud_init_user_data(&ssh_user, &client_pub, &host_priv, &host_pub, true, &[]);
+    let user =
+        render_cloud_init_user_data(&ssh_user, &client_pub, &host_priv, &host_pub, true, &[]);
     let iso_bytes = build_nocloud_iso(
         "cidata",
-        &[("meta-data", meta.as_bytes()), ("user-data", user.as_bytes())],
+        &[
+            ("meta-data", meta.as_bytes()),
+            ("user-data", user.as_bytes()),
+        ],
     )?;
     let seed_iso_path = run_dir.join("seed.iso");
     std::fs::write(&seed_iso_path, iso_bytes)?;

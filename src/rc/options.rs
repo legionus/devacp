@@ -2,7 +2,10 @@
 
 //! Typed registry for `set`, `unset`, and `reset` configuration options.
 
-use crate::config::{AppConfig, ClipboardCommand, MessageFormat, McpAccessMode, McpTransportMode, parse_command_words};
+use crate::config::{
+    AppConfig, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
+    parse_command_words,
+};
 use crate::loop_guard::LoopGuardMode;
 use crate::status_bar::{
     DEFAULT_CHAT_STATUS_BAR_FORMAT, DEFAULT_INDEX_STATUS_BAR_FORMAT, FormatTemplate,
@@ -42,7 +45,11 @@ pub(crate) fn parse_opt_string(name: &str, raw: &str) -> Result<Option<String>> 
     }
 }
 
-pub(crate) fn parse_opt_path(name: &str, raw: &str, base_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+pub(crate) fn parse_opt_path(
+    name: &str,
+    raw: &str,
+    base_dir: Option<&Path>,
+) -> Result<Option<PathBuf>> {
     validate_no_control_chars(raw, name)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {

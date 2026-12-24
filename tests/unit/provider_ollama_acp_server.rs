@@ -91,8 +91,14 @@ async fn acp_server_handles_init_session_new_model_and_config_updates() {
     .await;
     let init = recv_json(&mut r).await;
     assert_eq!(init["result"]["protocolVersion"], 1);
-    assert_eq!(init["result"]["agentCapabilities"]["mcpCapabilities"]["http"], true);
-    assert_eq!(init["result"]["agentCapabilities"]["promptCapabilities"]["embeddedContext"], true);
+    assert_eq!(
+        init["result"]["agentCapabilities"]["mcpCapabilities"]["http"],
+        true
+    );
+    assert_eq!(
+        init["result"]["agentCapabilities"]["promptCapabilities"]["embeddedContext"],
+        true
+    );
 
     send_line(
         &mut w,
@@ -101,10 +107,17 @@ async fn acp_server_handles_init_session_new_model_and_config_updates() {
     .await;
     let created = recv_json(&mut r).await;
     let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
-    assert_eq!(created["result"]["models"]["currentModelId"], "qwen4:35b-a3b");
+    assert_eq!(
+        created["result"]["models"]["currentModelId"],
+        "qwen4:35b-a3b"
+    );
     let cfg_opts = created["result"]["configOptions"].as_array().unwrap();
     assert!(cfg_opts.iter().any(|o| o["id"] == "thinking"));
-    assert!(cfg_opts.iter().any(|o| o["id"] == "num_ctx" && o["currentValue"] == "65536"));
+    assert!(
+        cfg_opts
+            .iter()
+            .any(|o| o["id"] == "num_ctx" && o["currentValue"] == "65536")
+    );
 
     // Set thinking level.
     send_line(
@@ -141,7 +154,10 @@ async fn acp_server_handles_init_session_new_model_and_config_updates() {
     .await;
     let upd = recv_json(&mut r).await;
     assert_eq!(upd["method"], "session/update");
-    assert_eq!(upd["params"]["update"]["sessionUpdate"], "config_option_update");
+    assert_eq!(
+        upd["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
     assert!(
         !upd["params"]["update"]["configOptions"]
             .as_array()

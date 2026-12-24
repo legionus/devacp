@@ -130,7 +130,11 @@ fn build_interactive_shell_command_uses_configured_shell() {
 
     // A shell with arguments is quoted as a single command word.
     let (_, args_zsh) = build_interactive_shell_command(&qemu, Some("/usr/bin/zsh -f"));
-    assert!(args_zsh.iter().any(|a| a.contains("exec '/usr/bin/zsh -f' -l")));
+    assert!(
+        args_zsh
+            .iter()
+            .any(|a| a.contains("exec '/usr/bin/zsh -f' -l"))
+    );
 
     // Blank/whitespace-only shells fall back to the guest $SHELL default.
     let (_, args_blank) = build_interactive_shell_command(&qemu, Some("   "));

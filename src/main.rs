@@ -8,13 +8,13 @@ mod acp;
 mod agents;
 mod checkpoint;
 mod config;
-mod sandbox;
 mod keybindings;
 mod loop_guard;
 mod mcp;
 mod rc;
 mod refs;
 mod repo;
+mod sandbox;
 mod sessions;
 mod status_bar;
 mod theme;
@@ -498,8 +498,7 @@ async fn main() -> Result<()> {
             let cli_refs = parse_cli_refs(&refs)?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
-            let store_ctx =
-                build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
+            let store_ctx = build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
             let tool_ctx = McpToolContext {
                 store: store_ctx,
                 refs: ref_registry,
@@ -516,11 +515,7 @@ async fn main() -> Result<()> {
             init_logging(None, false)?;
             run_check(common, authenticate.as_deref()).await
         }
-        Some(Commands::Login {
-            agent,
-            config,
-            ..
-        }) => {
+        Some(Commands::Login { agent, config, .. }) => {
             init_logging(None, false)?;
             run_login(agent.as_deref(), config.as_deref())
         }
@@ -754,11 +749,15 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     if let Some((sandbox_name, sandbox_cfg)) = &resolved_sandbox {
         let mut os = sandbox_cfg.effective_os().map(str::to_string);
         let mut arch = sandbox_cfg.effective_arch().map(str::to_string);
-        if sandbox_cfg.driver == sandbox::SandboxDriverKind::Podman && (os.is_none() || arch.is_none()) {
+        if sandbox_cfg.driver == sandbox::SandboxDriverKind::Podman
+            && (os.is_none() || arch.is_none())
+        {
             let inspected = if let Some(image) = sandbox_cfg.image.as_deref() {
                 sandbox::podman::inspect_image_platform(image).await.ok()
             } else if let Some(container) = sandbox_cfg.container.as_deref() {
-                sandbox::podman::inspect_container_platform(container).await.ok()
+                sandbox::podman::inspect_container_platform(container)
+                    .await
+                    .ok()
             } else {
                 None
             };
@@ -861,9 +860,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     );
     println!(
         "ACP initialized : {} {} (protocol v{})",
-        agent_name,
-        agent_version,
-        init.protocol_version
+        agent_name, agent_version, init.protocol_version
     );
 
     let cap_labels = init.agent_capabilities.summary_labels();
@@ -934,12 +931,12 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                     }
                 }
             }
-            Ok(acp::types::AuthSelectionAction::NeedsTerminalLoginInstruction {
-                method_id,
-            }) => Err(anyhow!(acp::types::format_terminal_login_instruction(
-                &method_id,
-                &agent_label
-            ))),
+            Ok(acp::types::AuthSelectionAction::NeedsTerminalLoginInstruction { method_id }) => {
+                Err(anyhow!(acp::types::format_terminal_login_instruction(
+                    &method_id,
+                    &agent_label
+                )))
+            }
             Err(e) => Err(e),
         };
         if let Err(err) = auth_res {
@@ -995,7 +992,10 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
             return Err(anyhow!("Interrupted by signal during ACP check"));
         }
     };
-    println!("Session created : {}", sanitize::sanitize_single_line(&sess.session_id));
+    println!(
+        "Session created : {}",
+        sanitize::sanitize_single_line(&sess.session_id)
+    );
     if !sess.available_modes.is_empty() {
         let mode_ids: Vec<String> = sess
             .available_modes
@@ -1212,9 +1212,12 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             let cfg = AppConfig::load(config.as_deref())?;
             let store = SessionStore::from_config(&cfg.sessions)?;
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
-            let entry = store
-                .get_memory(&repo_ctx.root, &key)?
-                .ok_or_else(|| anyhow!("Memory note '{key}' not found for {}", repo_ctx.root.display()))?;
+            let entry = store.get_memory(&repo_ctx.root, &key)?.ok_or_else(|| {
+                anyhow!(
+                    "Memory note '{key}' not found for {}",
+                    repo_ctx.root.display()
+                )
+            })?;
             let s = &entry.summary;
             println!("Key     : {}", s.key);
             println!("Repo    : {} ({})", s.repo_name, s.repo_root);
@@ -1222,7 +1225,11 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             println!("Updated : {}", format_unix_datetime(s.updated_ts));
             println!(
                 "Tags    : {}",
-                if s.tags.is_empty() { "-".into() } else { s.tags.join(", ") }
+                if s.tags.is_empty() {
+                    "-".into()
+                } else {
+                    s.tags.join(", ")
+                }
             );
             if !s.title.is_empty() {
                 println!("Title   : {}", s.title);
@@ -1298,26 +1305,30 @@ fn run_ws_cli(action: WsCommands) -> Result<()> {
                 return Ok(());
             }
             if format.is_some() {
-                return cli_format::print_rows(&entries, format.as_deref(), WS_FORMAT_VARS, |name, e| {
-                    let current = if std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone())
-                        == repo_ctx.root
-                    {
-                        "yes"
-                    } else {
-                        "no"
-                    };
-                    match name {
-                        "path" => e.path.display().to_string(),
-                        "head" => e.head.clone().unwrap_or_default(),
-                        "branch" => e.branch.clone().unwrap_or_default(),
-                        "bare" => if e.is_bare { "yes" } else { "no" }.to_string(),
-                        "detached" => {
-                            if e.is_detached { "yes" } else { "no" }.to_string()
+                return cli_format::print_rows(
+                    &entries,
+                    format.as_deref(),
+                    WS_FORMAT_VARS,
+                    |name, e| {
+                        let current = if std::fs::canonicalize(&e.path)
+                            .unwrap_or_else(|_| e.path.clone())
+                            == repo_ctx.root
+                        {
+                            "yes"
+                        } else {
+                            "no"
+                        };
+                        match name {
+                            "path" => e.path.display().to_string(),
+                            "head" => e.head.clone().unwrap_or_default(),
+                            "branch" => e.branch.clone().unwrap_or_default(),
+                            "bare" => if e.is_bare { "yes" } else { "no" }.to_string(),
+                            "detached" => if e.is_detached { "yes" } else { "no" }.to_string(),
+                            "current" => current.to_string(),
+                            _ => String::new(),
                         }
-                        "current" => current.to_string(),
-                        _ => String::new(),
-                    }
-                });
+                    },
+                );
             }
             for e in &entries {
                 let canon_entry = std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone());
@@ -1353,7 +1364,10 @@ fn run_ws_cli(action: WsCommands) -> Result<()> {
             let repo_ctx = RepoContext::discover(repo.as_deref())?;
             let created =
                 worktree::create_worktree(&repo_ctx, &name, base.as_deref(), path.as_deref())?;
-            println!("Created worktree on branch '{name}' at {}", created.display());
+            println!(
+                "Created worktree on branch '{name}' at {}",
+                created.display()
+            );
             Ok(())
         }
     }
@@ -1594,30 +1608,35 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
                 return Ok(());
             }
             if format.is_some() {
-                return cli_format::print_rows(&entries, format.as_deref(), SANDBOX_FORMAT_VARS, |name, entry| {
-                    let (sb_name, dir, live) = entry;
-                    match name {
-                        "name" => sb_name.clone(),
-                        "status" => live
-                            .as_ref()
-                            .map(|info| info.phase.clone())
-                            .unwrap_or_else(|| "stopped".to_string()),
-                        "driver" => live
-                            .as_ref()
-                            .map(|info| sandbox_driver_name(info).to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                        "repo" => live
-                            .as_ref()
-                            .map(|info| info.repo_root.display().to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                        "pid" => live
-                            .as_ref()
-                            .map(|info| info.pid.to_string())
-                            .unwrap_or_default(),
-                        "logs" => dir.display().to_string(),
-                        _ => String::new(),
-                    }
-                });
+                return cli_format::print_rows(
+                    &entries,
+                    format.as_deref(),
+                    SANDBOX_FORMAT_VARS,
+                    |name, entry| {
+                        let (sb_name, dir, live) = entry;
+                        match name {
+                            "name" => sb_name.clone(),
+                            "status" => live
+                                .as_ref()
+                                .map(|info| info.phase.clone())
+                                .unwrap_or_else(|| "stopped".to_string()),
+                            "driver" => live
+                                .as_ref()
+                                .map(|info| sandbox_driver_name(info).to_string())
+                                .unwrap_or_else(|| "-".to_string()),
+                            "repo" => live
+                                .as_ref()
+                                .map(|info| info.repo_root.display().to_string())
+                                .unwrap_or_else(|| "-".to_string()),
+                            "pid" => live
+                                .as_ref()
+                                .map(|info| info.pid.to_string())
+                                .unwrap_or_default(),
+                            "logs" => dir.display().to_string(),
+                            _ => String::new(),
+                        }
+                    },
+                );
             }
             println!(
                 "{:<18} {:<12} {:<8} {:<24} LOGS",
@@ -1634,7 +1653,14 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
                         dir.display()
                     );
                 } else {
-                    println!("{:<18} {:<12} {:<8} {:<24} {}", name, "stopped", "-", "-", dir.display());
+                    println!(
+                        "{:<18} {:<12} {:<8} {:<24} {}",
+                        name,
+                        "stopped",
+                        "-",
+                        "-",
+                        dir.display()
+                    );
                 }
             }
             Ok(())
@@ -1666,8 +1692,10 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
         } => {
             let (sb_name, state_dir) = resolve_sandbox_log_dir(name.as_deref())?;
             let targets = sandbox_log_targets(&state_dir, source);
-            let mut offsets: Vec<(&'static str, PathBuf, u64)> =
-                targets.into_iter().map(|(label, p)| (label, p, 0)).collect();
+            let mut offsets: Vec<(&'static str, PathBuf, u64)> = targets
+                .into_iter()
+                .map(|(label, p)| (label, p, 0))
+                .collect();
             let multiple_logs = offsets.len() > 1;
             let mut last_printed_label: Option<&'static str> = None;
 
@@ -1759,29 +1787,26 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                 Some(&snap),
             );
             if format.is_some() {
-                return cli_format::print_rows(&catalog, format.as_deref(), AGENT_FORMAT_VARS, |name, entry| {
-                    match name {
+                return cli_format::print_rows(
+                    &catalog,
+                    format.as_deref(),
+                    AGENT_FORMAT_VARS,
+                    |name, entry| match name {
                         "name" => entry.name.clone(),
                         "runtime" => entry.runtime.as_str().to_string(),
                         "status" => entry.status.as_str().to_string(),
-                        "source" => {
-                            if entry.configured { "config" } else { "recipe" }.to_string()
-                        }
+                        "source" => if entry.configured { "config" } else { "recipe" }.to_string(),
                         "command" => entry.command_summary.clone(),
                         _ => String::new(),
-                    }
-                });
+                    },
+                );
             }
             println!(
                 "{:<20} {:<8} {:<10} {:<10} COMMAND / IMAGE",
                 "NAME", "RUNTIME", "STATUS", "SOURCE"
             );
             for entry in catalog {
-                let source = if entry.configured {
-                    "config"
-                } else {
-                    "recipe"
-                };
+                let source = if entry.configured { "config" } else { "recipe" };
                 println!(
                     "{:<20} {:<8} {:<10} {:<10} {}",
                     entry.name,
@@ -1806,11 +1831,8 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                 )
             })?;
             let config_dir = cfg.loaded_config_path.as_deref().and_then(|p| p.parent());
-            let rendered = agents::builder::resolve_containerfile(
-                recipe,
-                &cfg.container_build,
-                config_dir,
-            )?;
+            let rendered =
+                agents::builder::resolve_containerfile(recipe, &cfg.container_build, config_dir)?;
             println!("Recipe:        {}", recipe.id);
             println!("Description:   {}", recipe.description);
             println!("Install:       {}", recipe.install.as_str());
@@ -1856,9 +1878,7 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                     ids.join(", ")
                 )
             })?;
-            let effective_cfg_path = config
-                .as_deref()
-                .or(cfg.loaded_config_path.as_deref());
+            let effective_cfg_path = config.as_deref().or(cfg.loaded_config_path.as_deref());
             let config_dir = effective_cfg_path
                 .and_then(|p| p.parent())
                 .map(PathBuf::from);

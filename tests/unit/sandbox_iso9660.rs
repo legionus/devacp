@@ -26,7 +26,8 @@ fn builds_valid_cidata_iso_with_rock_ridge_names_and_exact_payloads() {
     assert_eq!(&term[1..6], b"CD001");
 
     // Walk root directory entries at sector 20 and verify SUSP SP + Rock Ridge NM + data extents.
-    let dir_sec = &iso[ROOT_DIR_SECTOR as usize * SECTOR_SIZE..(ROOT_DIR_SECTOR as usize + 1) * SECTOR_SIZE];
+    let dir_sec =
+        &iso[ROOT_DIR_SECTOR as usize * SECTOR_SIZE..(ROOT_DIR_SECTOR as usize + 1) * SECTOR_SIZE];
     let mut off = 0usize;
     let mut saw_sp = false;
     let mut extracted: Vec<(String, Vec<u8>)> = Vec::new();

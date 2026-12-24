@@ -56,7 +56,9 @@ fn creates_lists_and_validates_worktree_names_and_refs() {
     assert_eq!(initial.len(), 1);
 
     // Rejects invalid branch names and base refs.
-    for bad in ["", "  ", "-flag", "/lead", "trail/", "a..b", "a b", "bad.lock", "x@{1}"] {
+    for bad in [
+        "", "  ", "-flag", "/lead", "trail/", "a..b", "a b", "bad.lock", "x@{1}",
+    ] {
         assert!(
             create_worktree(&repo, bad, None, None).is_err(),
             "expected error for branch name {bad:?}"
@@ -75,7 +77,11 @@ fn creates_lists_and_validates_worktree_names_and_refs() {
 
     let listed = list_worktrees(&repo).unwrap();
     assert_eq!(listed.len(), 2);
-    assert!(listed.iter().any(|e| e.branch.as_deref() == Some("feat/patch-1")));
+    assert!(
+        listed
+            .iter()
+            .any(|e| e.branch.as_deref() == Some("feat/patch-1"))
+    );
 
     // Existing destination must be rejected cleanly.
     assert!(create_worktree(&repo, "feat/patch-2", None, Some(&dest)).is_err());

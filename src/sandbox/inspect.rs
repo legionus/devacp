@@ -42,8 +42,12 @@ pub struct SandboxRuntimeInfo {
 
 /// Root directory storing persistent per-sandbox logs and active `runtime.json`.
 pub fn sandboxes_state_root() -> PathBuf {
-    xdg_path("XDG_STATE_HOME", &[".local", "state"], &["devacp", "sandboxes"])
-        .unwrap_or_else(|| std::env::temp_dir().join("devacp-sandboxes"))
+    xdg_path(
+        "XDG_STATE_HOME",
+        &[".local", "state"],
+        &["devacp", "sandboxes"],
+    )
+    .unwrap_or_else(|| std::env::temp_dir().join("devacp-sandboxes"))
 }
 
 pub fn sandbox_state_dir(name: &str) -> Result<PathBuf> {

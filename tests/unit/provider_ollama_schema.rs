@@ -32,7 +32,10 @@ fn normalize_inlines_defs_and_strips_noise() {
     assert!(norm.get("title").is_none());
     assert_eq!(norm["type"], "object");
     assert_eq!(norm["properties"]["mode"]["type"], "string");
-    assert_eq!(norm["properties"]["mode"]["enum"], json!(["literal", "regex"]));
+    assert_eq!(
+        norm["properties"]["mode"]["enum"],
+        json!(["literal", "regex"])
+    );
     assert_eq!(norm["properties"]["mode"]["description"], "Search mode");
     assert!(norm["properties"]["pattern"].get("title").is_none());
 }

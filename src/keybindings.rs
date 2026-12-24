@@ -57,9 +57,7 @@ impl KeyCombo {
                 ));
             }
             if key.is_empty() {
-                return Err(anyhow!(
-                    "Invalid keybinding '{raw}': missing key after '+'"
-                ));
+                return Err(anyhow!("Invalid keybinding '{raw}': missing key after '+'"));
             }
             (Some(mods), key)
         } else {
@@ -389,9 +387,7 @@ impl KeyMap {
 
     /// Check whether `key` is bound as a solo trigger for the single command `cmd`.
     pub fn matches_command(&self, ctx: BindContext, key: KeyEvent, cmd: CommandId) -> bool {
-        self.resolve_solo(ctx, key)
-            .and_then(CommandSeq::single_id)
-            == Some(cmd)
+        self.resolve_solo(ctx, key).and_then(CommandSeq::single_id) == Some(cmd)
     }
 
     /// Return the primary key label bound to single command `cmd` in `ctx` or `Global`.

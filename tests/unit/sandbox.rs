@@ -141,8 +141,7 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
     });
     cfg.env.insert("LLVM".into(), "1".into());
 
-    let start_args =
-        podman::build_start_args("devacp-env-test", &cfg, &repo, &refs, None).unwrap();
+    let start_args = podman::build_start_args("devacp-env-test", &cfg, &repo, &refs, None).unwrap();
     assert!(start_args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(
         start_args
@@ -172,7 +171,11 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
             .any(|a| a.contains(&ref_xkb_root.display().to_string()))
     );
     assert!(start_args.windows(2).any(|w| w == ["-e", "LLVM=1"]));
-    assert!(!start_args.iter().any(|a| a.contains(".ssh") || a.contains(".gnupg")));
+    assert!(
+        !start_args
+            .iter()
+            .any(|a| a.contains(".ssh") || a.contains(".gnupg"))
+    );
 
     let exec_args = podman::build_exec_args(
         "devacp-env-test",
@@ -262,7 +265,10 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
     assert_eq!(out.exit_code, Some(0));
     assert!(!out.timed_out);
     assert!(!out.truncated);
-    assert!(out.stdout.contains(&sub.file_name().unwrap().to_string_lossy().into_owned()));
+    assert!(
+        out.stdout
+            .contains(&sub.file_name().unwrap().to_string_lossy().into_owned())
+    );
     assert!(out.stdout.ends_with("ok123"));
 
     // Non-zero exit code is captured cleanly.
@@ -761,9 +767,18 @@ fn normalizes_os_arch_and_computes_effective_platform() {
 
     assert!(!host_arch().is_empty());
     assert!(!host_os().is_empty());
-    assert_eq!(format_platform(Some("linux"), Some("arm64")).as_deref(), Some("linux/arm64"));
-    assert_eq!(format_platform(Some("freebsd"), None).as_deref(), Some("freebsd"));
-    assert_eq!(format_platform(None, Some("riscv64")).as_deref(), Some("riscv64"));
+    assert_eq!(
+        format_platform(Some("linux"), Some("arm64")).as_deref(),
+        Some("linux/arm64")
+    );
+    assert_eq!(
+        format_platform(Some("freebsd"), None).as_deref(),
+        Some("freebsd")
+    );
+    assert_eq!(
+        format_platform(None, Some("riscv64")).as_deref(),
+        Some("riscv64")
+    );
     assert_eq!(format_platform(None, None), None);
 
     let local = SandboxConfig::default();
@@ -797,7 +812,10 @@ fn normalizes_os_arch_and_computes_effective_platform() {
         arch: Some("arm64".into()),
         ..base_podman_env()
     };
-    assert_eq!(podman_arm64.effective_platform().as_deref(), Some("linux/arm64"));
+    assert_eq!(
+        podman_arm64.effective_platform().as_deref(),
+        Some("linux/arm64")
+    );
     assert!(podman_arm64.validate("arm-box").is_ok());
 
     let bad_arch = SandboxConfig {
@@ -815,7 +833,11 @@ fn normalizes_os_arch_and_computes_effective_platform() {
     assert_eq!(qemu.effective_arch(), Some(host_arch()));
 
     // QEMU validates firmware, supported arch, and cross-arch KVM restrictions.
-    let cross_arch = if host_arch() == "arm64" { "riscv64" } else { "arm64" };
+    let cross_arch = if host_arch() == "arm64" {
+        "riscv64"
+    } else {
+        "arm64"
+    };
     let cross_kvm = SandboxConfig {
         arch: Some(cross_arch.into()),
         accel: Some(QemuAccel::Kvm),

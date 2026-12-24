@@ -386,11 +386,7 @@ impl SessionConfigOption {
     /// Human-readable option title for UI rendering, falling back to `id`.
     pub fn display_name(&self) -> &str {
         let name = self.name.trim();
-        if !name.is_empty() {
-            name
-        } else {
-            &self.id
-        }
+        if !name.is_empty() { name } else { &self.id }
     }
 
     /// Flat iteration over select options, flattening `SessionConfigSelectGroup`s.
@@ -514,7 +510,10 @@ impl SessionConfigSelectGroup {
         if !name.is_empty() {
             return Some(name);
         }
-        self.group.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        self.group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -778,15 +777,21 @@ pub fn sanitize_plan_content(content: PlanContent) -> PlanContent {
                 .into_iter()
                 .take(MAX_PLAN_ENTRIES)
                 .map(|e| PlanEntry {
-                    content: truncate_chars(&sanitize_single_line(&e.content), MAX_PLAN_ENTRY_CHARS),
+                    content: truncate_chars(
+                        &sanitize_single_line(&e.content),
+                        MAX_PLAN_ENTRY_CHARS,
+                    ),
                     status: e.status.as_deref().map(sanitize_single_line),
                     priority: e.priority,
                 })
                 .collect(),
         },
         PlanContent::Markdown { content, path } => PlanContent::Markdown {
-            content: truncate_utf8_bytes(&sanitize_terminal_text(&content), MAX_PLAN_MARKDOWN_BYTES)
-                .to_string(),
+            content: truncate_utf8_bytes(
+                &sanitize_terminal_text(&content),
+                MAX_PLAN_MARKDOWN_BYTES,
+            )
+            .to_string(),
             path: path
                 .as_deref()
                 .map(|p| truncate_chars(sanitize_single_line(p).trim(), MAX_PLAN_PATH_CHARS))
@@ -911,7 +916,11 @@ impl PlanState {
                 let entry = entries
                     .iter()
                     .find(|e| e.status.as_deref() == Some("in_progress"))
-                    .or_else(|| entries.iter().find(|e| e.status.as_deref() != Some("completed")))
+                    .or_else(|| {
+                        entries
+                            .iter()
+                            .find(|e| e.status.as_deref() != Some("completed"))
+                    })
                     .or_else(|| entries.last())?;
                 let mark = match entry.status.as_deref() {
                     Some("completed") => "[x]",
@@ -1321,12 +1330,14 @@ fn format_rpc_error_data(data: &Value) -> Option<String> {
         Value::Null => None,
         Value::String(s) => {
             let clean = crate::sanitize::sanitize_single_line(s);
-            (!clean.is_empty()).then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
+            (!clean.is_empty())
+                .then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
         }
         other => {
             let serialized = serde_json::to_string(other).ok()?;
             let clean = crate::sanitize::sanitize_single_line(&serialized);
-            (!clean.is_empty()).then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
+            (!clean.is_empty())
+                .then(|| crate::util::truncate_chars(&clean, MAX_RPC_ERROR_DATA_CHARS))
         }
     }
 }

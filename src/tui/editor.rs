@@ -205,7 +205,9 @@ pub fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
     let git_status = git_child.wait().context("Failed waiting on git diff")?;
 
     if !pager_status.success() {
-        return Err(anyhow!("Pager '{program}' exited with status {pager_status}"));
+        return Err(anyhow!(
+            "Pager '{program}' exited with status {pager_status}"
+        ));
     }
     let sigpipe_ok = {
         #[cfg(unix)]

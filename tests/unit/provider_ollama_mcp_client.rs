@@ -52,14 +52,16 @@ async fn spawn_mock_mcp() -> String {
                     if name == "slow_sse" {
                         let id_val = id.unwrap();
                         let events = vec![
-                            Ok::<Event, Infallible>(Event::default().data(
-                                json!({
-                                    "jsonrpc": "2.0",
-                                    "method": "notifications/progress",
-                                    "params": { "progressToken": "tool-1", "progress": 1 }
-                                })
-                                .to_string(),
-                            )),
+                            Ok::<Event, Infallible>(
+                                Event::default().data(
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "notifications/progress",
+                                        "params": { "progressToken": "tool-1", "progress": 1 }
+                                    })
+                                    .to_string(),
+                                ),
+                            ),
                             Ok(Event::default().data(
                                 json!({
                                     "jsonrpc": "2.0",
@@ -129,10 +131,7 @@ async fn mcp_client_handles_init_list_json_and_sse_tool_calls() {
     assert_eq!(json_out.text, "json ok");
     assert!(!json_out.is_error);
 
-    let sse_out = client
-        .call_tool("slow_sse", json!({}), rx)
-        .await
-        .unwrap();
+    let sse_out = client.call_tool("slow_sse", json!({}), rx).await.unwrap();
     assert_eq!(sse_out.text, "sse ok");
     assert!(!sse_out.is_error);
 }

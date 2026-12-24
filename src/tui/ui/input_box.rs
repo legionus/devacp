@@ -81,9 +81,7 @@ pub(super) fn measure_input_box(
     let has_scrollbar =
         initial_layout.lines.len() > max_input_height && area_width > chrome_w.saturating_add(1);
     let wrapped = if has_scrollbar {
-        let sb_text_width = area_width
-            .saturating_sub(chrome_w.saturating_add(1))
-            .max(1) as usize;
+        let sb_text_width = area_width.saturating_sub(chrome_w.saturating_add(1)).max(1) as usize;
         wrap_editor_text(text, sb_text_width)
     } else {
         initial_layout

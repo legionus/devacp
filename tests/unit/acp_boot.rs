@@ -10,11 +10,17 @@ fn podman_http_bind_and_advertise_defaults_and_overrides() {
     );
     assert_eq!(
         podman_http_bind_and_advertise(Some("bridge"), "127.0.0.1:0", None),
-        ("0.0.0.0:0", Some("http://host.containers.internal:{port}/mcp"))
+        (
+            "0.0.0.0:0",
+            Some("http://host.containers.internal:{port}/mcp")
+        )
     );
     assert_eq!(
         podman_http_bind_and_advertise(Some("bridge"), "10.0.2.2:8080", None),
-        ("10.0.2.2:8080", Some("http://host.containers.internal:{port}/mcp"))
+        (
+            "10.0.2.2:8080",
+            Some("http://host.containers.internal:{port}/mcp")
+        )
     );
     assert_eq!(
         podman_http_bind_and_advertise(

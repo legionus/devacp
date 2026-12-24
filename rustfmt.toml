@@ -1,0 +1,4 @@
+# rustfmt configuration — https://rust-lang.github.io/rustfmt/
+# Applied automatically by `cargo fmt` (CI enforces `cargo fmt --all -- --check`).
+
+style_edition = "2024"

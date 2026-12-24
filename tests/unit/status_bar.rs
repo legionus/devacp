@@ -68,16 +68,20 @@ fn parses_default_format_and_renders_sections() {
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert_eq!(rendered_cockpit, "+2/-1|rust:active|linux/amd64|1|edit|cp:3");
+    assert_eq!(
+        rendered_cockpit,
+        "+2/-1|rust:active|linux/amd64|1|edit|cp:3"
+    );
 
     let empty_plat_ctx = StatusBarContext {
         sandbox_os: None,
         sandbox_arch: None,
         ..ctx
     };
-    let cond_fmt =
-        ChatStatusBarFormat::parse("#{?sandbox_os,#{sandbox_os},none}/#{?sandbox_arch,#{sandbox_arch},none}")
-            .unwrap();
+    let cond_fmt = ChatStatusBarFormat::parse(
+        "#{?sandbox_os,#{sandbox_os},none}/#{?sandbox_arch,#{sandbox_arch},none}",
+    )
+    .unwrap();
     let rendered_empty: String = cond_fmt.render_sections(&empty_plat_ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())
@@ -143,8 +147,14 @@ fn evaluates_conditionals_negation_nesting_and_escapes() {
     let starting_spans = &s_fmt.render_sections(&ctx, &theme)[0];
     let starting: String = starting_spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(starting, "sandbox:rust (starting)|starting");
-    assert_eq!(starting_spans[0].style, fg_style(theme.status_running.color()));
-    assert_eq!(starting_spans[2].style, fg_style(theme.status_running.color()));
+    assert_eq!(
+        starting_spans[0].style,
+        fg_style(theme.status_running.color())
+    );
+    assert_eq!(
+        starting_spans[2].style,
+        fg_style(theme.status_running.color())
+    );
 
     ctx.sandbox_state = SandboxLiveState::Idle;
     let idle_spans = &s_fmt.render_sections(&ctx, &theme)[0];
@@ -229,9 +239,10 @@ fn parses_and_renders_index_status_bar_format() {
         " Memories | devacp | 0 | sort:date-desc | del:2 | limit:~t sqlite | agent:opencode (idle)"
     );
 
-    let cond_fmt =
-        IndexStatusBarFormat::parse("#{mode} (#{agent}):#{?messages,#{messages} items,empty}%=#{help_key}")
-            .unwrap();
+    let cond_fmt = IndexStatusBarFormat::parse(
+        "#{mode} (#{agent}):#{?messages,#{messages} items,empty}%=#{help_key}",
+    )
+    .unwrap();
     let c0: String = cond_fmt.render_sections(&ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())
@@ -258,10 +269,9 @@ fn renders_used_tokens_even_when_context_size_is_unknown() {
     ctx.usage_used = 9_300;
     ctx.usage_size = 0;
 
-    let fmt = ChatStatusBarFormat::parse(
-        "#{ctx}|#{ctx_used}|#{ctx_size}|#{ctx_pct}|#{?ctx,yes,no}",
-    )
-    .unwrap();
+    let fmt =
+        ChatStatusBarFormat::parse("#{ctx}|#{ctx_used}|#{ctx_size}|#{ctx_pct}|#{?ctx,yes,no}")
+            .unwrap();
     let rendered: String = fmt.render_sections(&ctx, &Theme::default())[0]
         .iter()
         .map(|s| s.content.as_ref())

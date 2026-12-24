@@ -6,8 +6,8 @@ use super::*;
 async fn pipes_message_to_file_via_shell_redirect_in_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let payload = "Привет, мир!\nline two\n";
-    let outcome = pipe_text_to_shell("cat > out.txt", payload, dir.path(), Duration::from_secs(5))
-        .await;
+    let outcome =
+        pipe_text_to_shell("cat > out.txt", payload, dir.path(), Duration::from_secs(5)).await;
 
     assert!(outcome.success, "unexpected outcome: {outcome:?}");
     assert_eq!(outcome.exit_code, Some(0));
@@ -37,8 +37,13 @@ async fn captures_stdout_ignores_broken_pipe_and_sanitizes_stderr() {
 
     // Command that closes stdin early (`head -n 1` on larger input)
     let large_lines = "hello line\n".repeat(16_384);
-    let head = pipe_text_to_shell("head -n 1", &large_lines, dir.path(), Duration::from_secs(5))
-        .await;
+    let head = pipe_text_to_shell(
+        "head -n 1",
+        &large_lines,
+        dir.path(),
+        Duration::from_secs(5),
+    )
+    .await;
     assert!(head.success);
     assert_eq!(head.stdout.trim(), "hello line");
 

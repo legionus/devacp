@@ -15,8 +15,7 @@ pub struct SystemClipboardResult {
     pub error: Option<String>,
 }
 
-const BASE64_TABLE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Encode arbitrary bytes using standard RFC 4648 Base64 with `=` padding.
 pub(crate) fn base64_encode(input: &[u8]) -> String {
@@ -89,7 +88,10 @@ fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(
         .map_err(|e| format!("spawn failed: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
+        if let Err(e) = stdin
+            .write_all(text.as_bytes())
+            .and_then(|()| stdin.flush())
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("stdin write failed: {e}"));

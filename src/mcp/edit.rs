@@ -116,9 +116,7 @@ fn validate_write_text(text: &str, max_bytes: usize, label: &str) -> Result<(), 
         )));
     }
     if text.contains('\0') {
-        return Err(ToolError::InvalidArgs(format!(
-            "{label} contains NUL byte"
-        )));
+        return Err(ToolError::InvalidArgs(format!("{label} contains NUL byte")));
     }
     Ok(())
 }
@@ -149,7 +147,11 @@ pub(crate) fn prepare_write_file(
         )));
     }
     let rel_path = repo.relative_display(&abs_path);
-    let action = if abs_path.exists() { "Overwrite" } else { "Create" };
+    let action = if abs_path.exists() {
+        "Overwrite"
+    } else {
+        "Create"
+    };
     let line_count = args.content.lines().count();
     let mut preview = format!(
         "{action} {rel_path} ({} bytes, {line_count} lines):\n",
@@ -198,12 +200,7 @@ fn format_no_match_hint(current: &str, needle: &str) -> String {
     if cur_lf.contains(&needle_lf) && needle != needle_lf {
         return "; hint: line endings differ (file uses LF, old_text uses CRLF)".into();
     }
-    let trim_trailing = |s: &str| {
-        s.lines()
-            .map(str::trim_end)
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let trim_trailing = |s: &str| s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     if trim_trailing(&cur_lf).contains(&trim_trailing(&needle_lf)) {
         return "; hint: trailing whitespace differs".into();
     }
@@ -239,10 +236,7 @@ fn compute_edit_line_summary(original: &str, updated: &str) -> String {
     }
     let mut old_end = old_lines.len();
     let mut new_end = new_lines.len();
-    while old_end > prefix
-        && new_end > prefix
-        && old_lines[old_end - 1] == new_lines[new_end - 1]
-    {
+    while old_end > prefix && new_end > prefix && old_lines[old_end - 1] == new_lines[new_end - 1] {
         old_end -= 1;
         new_end -= 1;
     }
@@ -470,17 +464,15 @@ pub(crate) fn prepare_apply_patch(
                     "Cannot patch '{rel_path}': file does not exist"
                 )));
             }
-            let meta = std::fs::metadata(&abs_path).map_err(|e| {
-                ToolError::Execution(format!("Failed to stat '{rel_path}': {e}"))
-            })?;
+            let meta = std::fs::metadata(&abs_path)
+                .map_err(|e| ToolError::Execution(format!("Failed to stat '{rel_path}': {e}")))?;
             if meta.len() as usize > MAX_WRITE_FILE_BYTES {
                 return Err(ToolError::Execution(format!(
                     "File '{rel_path}' exceeds patch size limit ({MAX_WRITE_FILE_BYTES} bytes)"
                 )));
             }
-            std::fs::read_to_string(&abs_path).map_err(|e| {
-                ToolError::Execution(format!("Failed to read '{rel_path}': {e}"))
-            })?
+            std::fs::read_to_string(&abs_path)
+                .map_err(|e| ToolError::Execution(format!("Failed to read '{rel_path}': {e}")))?
         };
 
         let patched = apply_hunks_in_memory(&rel_path, &original, &fp.hunks)?;

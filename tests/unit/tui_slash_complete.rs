@@ -89,7 +89,14 @@ fn matcher_lists_agent_commands_alphabetically() {
     let names: Vec<String> = matcher
         .match_indices("")
         .into_iter()
-        .map(|i| matcher.command(i).unwrap().name.trim_start_matches('/').to_lowercase())
+        .map(|i| {
+            matcher
+                .command(i)
+                .unwrap()
+                .name
+                .trim_start_matches('/')
+                .to_lowercase()
+        })
         .collect();
     let mut sorted = names.clone();
     sorted.sort();

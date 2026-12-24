@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::acp::elicitation::{
-    ElicitationField, ElicitationOption, ElicitationStringFormat,
-};
+use crate::acp::elicitation::{ElicitationField, ElicitationOption, ElicitationStringFormat};
 use crate::acp::types::{AgentCapabilities, InitializeResult, SessionInitState};
 use crate::repo::RepoContext;
 use crate::theme::Theme;
@@ -35,7 +33,10 @@ fn make_app() -> (tempfile::TempDir, AppState) {
     (tmp, app)
 }
 
-fn sample_form_req(session_id: Option<&str>, request_id: Option<serde_json::Value>) -> ElicitationRequest {
+fn sample_form_req(
+    session_id: Option<&str>,
+    request_id: Option<serde_json::Value>,
+) -> ElicitationRequest {
     ElicitationRequest {
         session_id: session_id.map(ToOwned::to_owned),
         tool_call_id: Some("tc-1".into()),
@@ -112,7 +113,8 @@ fn sample_form_req(session_id: Option<&str>, request_id: Option<serde_json::Valu
 #[test]
 fn initializes_defaults_cycles_focus_and_validates_form_content() {
     let (tx, _rx) = oneshot::channel();
-    let mut state = ElicitationModalState::from_request(sample_form_req(Some("s-active"), None), tx);
+    let mut state =
+        ElicitationModalState::from_request(sample_form_req(Some("s-active"), None), tx);
 
     let ElicitationModalKind::Form(ref form) = state.kind else {
         panic!("expected form modal");
@@ -135,7 +137,10 @@ fn initializes_defaults_cycles_focus_and_validates_form_content() {
     assert!(err.1.contains("email"));
 
     // Fix text field and verify output.
-    state.focused_text_buffer_mut().unwrap().set_text("ok@example.com".into());
+    state
+        .focused_text_buffer_mut()
+        .unwrap()
+        .set_text("ok@example.com".into());
     let content = state.build_form_content().unwrap();
     assert_eq!(
         content.get("email"),

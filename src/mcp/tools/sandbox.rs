@@ -62,14 +62,18 @@ fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, Stri
         .first()
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str());
-    let shell_script = if argv.len() == 3 && is_shell_binary(&argv[0]) && is_shell_c_flag(&argv[1]) {
+    let shell_script = if argv.len() == 3 && is_shell_binary(&argv[0]) && is_shell_c_flag(&argv[1])
+    {
         Some((format!("{} {}", argv[0], argv[1]), argv[2].trim()))
     } else if argv.len() == 4
         && env_base == Some("env")
         && is_shell_binary(&argv[1])
         && is_shell_c_flag(&argv[2])
     {
-        Some((format!("{} {} {}", argv[0], argv[1], argv[2]), argv[3].trim()))
+        Some((
+            format!("{} {} {}", argv[0], argv[1], argv[2]),
+            argv[3].trim(),
+        ))
     } else {
         None
     };
@@ -186,7 +190,10 @@ fn format_sandbox_job_snapshot(
                 Some(crate::sandbox::jobs::SandboxJobOutcome::Denied(msg)) => msg,
                 _ => "Denied by user".to_string(),
             };
-            let clean_err = format!("User denied sandbox_exec: {}", sanitize_single_line(&reason));
+            let clean_err = format!(
+                "User denied sandbox_exec: {}",
+                sanitize_single_line(&reason)
+            );
             error = Some(clean_err.clone());
             writeln!(
                 resp,
@@ -256,7 +263,10 @@ fn format_sandbox_job_snapshot(
         },
     }
 
-    footer.push(ToolDisplaySpan::new(elapsed_str.clone(), DisplayTone::Muted));
+    footer.push(ToolDisplaySpan::new(
+        elapsed_str.clone(),
+        DisplayTone::Muted,
+    ));
     footer.push(ToolDisplaySpan::new(job_id.to_string(), DisplayTone::Muted));
 
     let display = ToolDisplay {
@@ -443,7 +453,12 @@ impl ToolRegistry {
             validate_no_control_chars(arg, "sandbox_exec argv")
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         }
-        let rel_cwd = match parsed.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let rel_cwd = match parsed
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(raw) => {
                 if Path::new(raw).is_absolute() {
                     return Err(ToolError::InvalidArgs(
@@ -521,7 +536,10 @@ impl ToolRegistry {
         let build_launch_display = |status_label: Option<&str>| {
             let mut footer = Vec::new();
             if let Some(st) = status_label {
-                footer.push(ToolDisplaySpan::new(format!("status={st}"), DisplayTone::Muted));
+                footer.push(ToolDisplaySpan::new(
+                    format!("status={st}"),
+                    DisplayTone::Muted,
+                ));
             }
             footer.push(ToolDisplaySpan::new(
                 format!("sandbox={sandbox_name} ({driver_desc})"),
@@ -617,8 +635,7 @@ impl ToolRegistry {
             return Err(ToolError::UnknownTool("sandbox_job_status".to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
-        let (job_id, wait_dur) =
-            parse_sandbox_job_status_args(args, self.sandbox_job_status_wait)?;
+        let (job_id, wait_dur) = parse_sandbox_job_status_args(args, self.sandbox_job_status_wait)?;
 
         let sandbox_jobs = self.read_active_sandbox().await?.jobs;
         let Some(snap) = sandbox_jobs.wait_status(&job_id, wait_dur).await else {
@@ -659,9 +676,8 @@ impl ToolRegistry {
             }
             CancelJobOutcome::AlreadyTerminal { state } => {
                 let st = state.as_str();
-                let text = format!(
-                    "job_id={job_id} | status={st} (already {st}; nothing to cancel)\n",
-                );
+                let text =
+                    format!("job_id={job_id} | status={st} (already {st}; nothing to cancel)\n",);
                 Ok(ToolExecOutput::simple(
                     text,
                     ToolDisplay {

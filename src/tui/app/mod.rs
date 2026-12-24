@@ -16,19 +16,16 @@ use text_buffer::{
     move_wrapped_vertical,
 };
 pub use tool_calls::compact_json_preview;
-pub(crate) use tool_calls::{
-    ToolCallIncoming, compact_json_preview_bounded, display_tool_title,
-};
+pub(crate) use tool_calls::{ToolCallIncoming, compact_json_preview_bounded, display_tool_title};
 
 use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest};
 use crate::acp::types::{
-    AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand,
-    AvailableCommandInput, ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo,
-    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanState, PromptBlock,
-    PromptUsage, SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectGroup,
-    SessionInitState, SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome,
-    UsageCost, apply_plan_removed, apply_plan_update, find_select_config_option,
-    select_config_option_id,
+    AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, AvailableCommandInput,
+    ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo, PermissionOptionKind,
+    PermissionOutcome, PermissionRequest, PlanState, PromptBlock, PromptUsage, SessionConfigOption,
+    SessionConfigOptionEntry, SessionConfigSelectGroup, SessionInitState, SessionUpdate,
+    SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, UsageCost, apply_plan_removed,
+    apply_plan_update, find_select_config_option, select_config_option_id,
 };
 use crate::agents::probe::AgentAvailability;
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
@@ -36,11 +33,10 @@ use crate::keybindings::{ChordMatcher, KeyMap};
 use crate::loop_guard::{LoopGuardConfig, ReadOnlyLoopTracker};
 use crate::rc::commands::CommandTable;
 use crate::repo::RepoContext;
-use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sandbox::{
-    AtomicSandboxState, SandboxDriverKind, SandboxLiveState, SandboxPlatform,
-    SharedSandboxPlatform,
+    AtomicSandboxState, SandboxDriverKind, SandboxLiveState, SandboxPlatform, SharedSandboxPlatform,
 };
+use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
@@ -721,14 +717,22 @@ pub struct AppliedConfigOptions {
 }
 
 fn sanitize_permission_request(mut req: PermissionRequest) -> PermissionRequest {
-    req.tool_call.tool_call_id = req.tool_call.tool_call_id.as_deref().map(sanitize_single_line);
+    req.tool_call.tool_call_id = req
+        .tool_call
+        .tool_call_id
+        .as_deref()
+        .map(sanitize_single_line);
     req.tool_call.title = req.tool_call.title.as_deref().map(sanitize_single_line);
     req.tool_call.kind = req.tool_call.kind.as_deref().map(sanitize_single_line);
     req.tool_call.status = req.tool_call.status.as_deref().map(sanitize_single_line);
     for loc in &mut req.tool_call.locations {
         loc.path = sanitize_single_line(&loc.path);
     }
-    req.tool_call.text_content = req.tool_call.text_content.as_deref().map(sanitize_terminal_text);
+    req.tool_call.text_content = req
+        .tool_call
+        .text_content
+        .as_deref()
+        .map(sanitize_terminal_text);
     for diff in &mut req.tool_call.diffs {
         diff.path = sanitize_single_line(&diff.path);
         diff.old_text = diff.old_text.as_deref().map(sanitize_terminal_text);
@@ -1069,7 +1073,11 @@ impl AppState {
         let mut catalog_changed = false;
 
         if let Some(opt) = find_select_config_option(&self.config_options, "mode") {
-            if let Some(v) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str) {
+            if let Some(v) = opt
+                .current_value
+                .as_ref()
+                .and_then(ConfigOptionValue::as_str)
+            {
                 self.current_mode = sanitize_single_line(v);
                 applied.updated_mode = true;
             }
@@ -1229,12 +1237,7 @@ impl AppState {
         }
         self.prune_stale_acp_permissions();
         if self.pending_acp_permissions.len() >= MAX_PENDING_ACP_PERMISSIONS {
-            let title = req
-                .tool_call
-                .title
-                .as_deref()
-                .unwrap_or("tool")
-                .to_string();
+            let title = req.tool_call.title.as_deref().unwrap_or("tool").to_string();
             let _ = reply.send(PermissionOutcome::Cancelled);
             self.push_notice(format!(
                 "Permission request queue full (limit {MAX_PENDING_ACP_PERMISSIONS}); cancelled: {title}"
@@ -1560,7 +1563,11 @@ impl AppState {
                 };
             }
             None => {
-                self.slash_popup = Some(SlashCompleteState { query, selected: 0, matches });
+                self.slash_popup = Some(SlashCompleteState {
+                    query,
+                    selected: 0,
+                    matches,
+                });
             }
         }
         self.refresh_file_popup();
@@ -1639,11 +1646,7 @@ impl AppState {
         let start_byte = char_to_byte(&self.input, state.token_start);
         let end_byte = char_to_byte(&self.input, state.token_end);
         let add_space = !self.input[end_byte..].starts_with(char::is_whitespace);
-        let replacement = if add_space {
-            format!("{path} ")
-        } else {
-            path
-        };
+        let replacement = if add_space { format!("{path} ") } else { path };
         self.input.replace_range(start_byte..end_byte, &replacement);
         self.cursor_chars = state.token_start + replacement.chars().count();
         self.input_viewport.follow_cursor = true;
@@ -1675,7 +1678,10 @@ impl AppState {
     /// The command currently highlighted in the popup, if any.
     pub fn slash_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
         let state = self.slash_popup.as_ref()?;
-        state.matches.get(state.selected).and_then(|&idx| self.slash_matcher.command(idx))
+        state
+            .matches
+            .get(state.selected)
+            .and_then(|&idx| self.slash_matcher.command(idx))
     }
 
     /// Substitute the highlighted popup command into the input, placing the
@@ -1743,8 +1749,12 @@ impl AppState {
     /// Move the input cursor up by one wrapped visual row. Returns `false` when
     /// already on the top visual row so callers can fall back to history.
     pub fn move_input_up(&mut self) -> bool {
-        if !move_wrapped_vertical(&self.input, &mut self.cursor_chars, &mut self.input_viewport, -1)
-        {
+        if !move_wrapped_vertical(
+            &self.input,
+            &mut self.cursor_chars,
+            &mut self.input_viewport,
+            -1,
+        ) {
             return false;
         }
         self.refresh_slash_popup();
@@ -1754,8 +1764,12 @@ impl AppState {
     /// Move the input cursor down by one wrapped visual row. Returns `false`
     /// when already on the bottom visual row so callers can fall back to history.
     pub fn move_input_down(&mut self) -> bool {
-        if !move_wrapped_vertical(&self.input, &mut self.cursor_chars, &mut self.input_viewport, 1)
-        {
+        if !move_wrapped_vertical(
+            &self.input,
+            &mut self.cursor_chars,
+            &mut self.input_viewport,
+            1,
+        ) {
             return false;
         }
         self.refresh_slash_popup();
@@ -1866,7 +1880,8 @@ impl AppState {
         let Some(mb) = self.minibuffer.as_mut() else {
             return false;
         };
-        let moved = move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, -1);
+        let moved =
+            move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, -1);
         let is_cmd = mb.kind == MinibufferKind::Command;
         if moved && is_cmd {
             self.refresh_command_popup();
@@ -1878,7 +1893,8 @@ impl AppState {
         let Some(mb) = self.minibuffer.as_mut() else {
             return false;
         };
-        let moved = move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, 1);
+        let moved =
+            move_wrapped_vertical(&mb.buf.text, &mut mb.buf.cursor_chars, &mut mb.viewport, 1);
         let is_cmd = mb.kind == MinibufferKind::Command;
         if moved && is_cmd {
             self.refresh_command_popup();
@@ -2137,7 +2153,10 @@ impl AppState {
 
     pub fn scroll_down(&mut self, lines: usize) {
         self.selection_pinned = false;
-        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.max_scroll);
+        self.scroll_offset = self
+            .scroll_offset
+            .saturating_add(lines)
+            .min(self.max_scroll);
         if self.scroll_offset >= self.max_scroll {
             self.auto_scroll = true;
             self.has_unseen_output = false;
@@ -2189,13 +2208,9 @@ impl AppState {
         }
         let mut to_remove = ephemeral_count - MAX_EPHEMERAL_ITEMS;
         let flushed = self.flushed_item_count;
-        let selected_idx = self.selected_message_key.and_then(|k| {
-            if k < 0 {
-                Some((-k - 1) as usize)
-            } else {
-                None
-            }
-        });
+        let selected_idx = self
+            .selected_message_key
+            .and_then(|k| if k < 0 { Some((-k - 1) as usize) } else { None });
         let mut removed = 0usize;
         let mut removed_before = 0usize;
         let mut removed_before_flushed = 0usize;
@@ -2256,7 +2271,9 @@ impl AppState {
             let idx = (-key - 1) as usize;
             return (idx < self.items.len()).then_some(idx);
         }
-        self.items.iter().position(|item| item.event_seq() == Some(key))
+        self.items
+            .iter()
+            .position(|item| item.event_seq() == Some(key))
     }
 
     pub fn selectable_message_indices(&self) -> Vec<usize> {
@@ -2289,7 +2306,11 @@ impl AppState {
             if keys.contains(&cur) {
                 return;
             }
-            let next = keys.iter().copied().find(|&k| k > cur).or_else(|| keys.last().copied());
+            let next = keys
+                .iter()
+                .copied()
+                .find(|&k| k > cur)
+                .or_else(|| keys.last().copied());
             self.selected_message_key = next;
         } else {
             self.selected_message_key = keys.last().copied();
@@ -2303,9 +2324,7 @@ impl AppState {
         if keys.is_empty() {
             return false;
         }
-        let preserved = self
-            .selected_message_key
-            .filter(|k| keys.contains(k));
+        let preserved = self.selected_message_key.filter(|k| keys.contains(k));
         self.selected_message_key = preserved.or_else(|| keys.last().copied());
         self.chat_focus = ChatFocus::Transcript;
         // Entering transcript focus always snaps the viewport to the selection.
@@ -2330,8 +2349,7 @@ impl AppState {
             .selected_message_key
             .and_then(|cur| keys.iter().position(|&k| k == cur))
             .unwrap_or(keys.len() - 1);
-        let next_pos = (cur_pos as isize + delta)
-            .clamp(0, (keys.len() - 1) as isize) as usize;
+        let next_pos = (cur_pos as isize + delta).clamp(0, (keys.len() - 1) as isize) as usize;
         self.selected_message_key = Some(keys[next_pos]);
         // Moving the selection re-pins the viewport to the selected message.
         self.selection_pinned = true;
@@ -2359,11 +2377,19 @@ impl AppState {
         self.items
             .iter()
             .filter_map(|item| match item {
-                ChatItem::UserMessage { excluded: false, text, .. } => Some(ReplayTurn {
+                ChatItem::UserMessage {
+                    excluded: false,
+                    text,
+                    ..
+                } => Some(ReplayTurn {
                     role: ReplayRole::User,
                     text: text.clone(),
                 }),
-                ChatItem::AssistantMessage { excluded: false, text, .. } => Some(ReplayTurn {
+                ChatItem::AssistantMessage {
+                    excluded: false,
+                    text,
+                    ..
+                } => Some(ReplayTurn {
                     role: ReplayRole::Assistant,
                     text: text.clone(),
                 }),
@@ -2872,7 +2898,10 @@ impl AppState {
         match result {
             Ok(res) => {
                 if !self.turn_received_usage_update
-                    && let Some(used) = res.usage.as_ref().and_then(PromptUsage::fallback_used_tokens)
+                    && let Some(used) = res
+                        .usage
+                        .as_ref()
+                        .and_then(PromptUsage::fallback_used_tokens)
                 {
                     self.usage_used = used;
                 }
@@ -3024,7 +3053,6 @@ impl AppState {
         });
     }
 }
-
 
 fn sanitize_available_commands(cmds: Vec<AvailableCommand>) -> Vec<AvailableCommand> {
     cmds.into_iter()
@@ -3209,7 +3237,9 @@ fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Opti
     })
 }
 
-pub(crate) fn parse_permissions_command(args: &[String]) -> Result<PermissionsCommand, &'static str> {
+pub(crate) fn parse_permissions_command(
+    args: &[String],
+) -> Result<PermissionsCommand, &'static str> {
     match args {
         [] => Ok(PermissionsCommand::List),
         [sub] if sub.eq_ignore_ascii_case("list") => Ok(PermissionsCommand::List),
@@ -3225,7 +3255,6 @@ pub(crate) fn parse_permissions_command(args: &[String]) -> Result<PermissionsCo
         _ => Err("Usage: /permissions [list | reset | remove <N>]"),
     }
 }
-
 
 fn step_history(history: &[String], idx: &mut Option<usize>, up: bool) -> Option<String> {
     if history.is_empty() {

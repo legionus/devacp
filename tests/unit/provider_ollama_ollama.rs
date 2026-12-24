@@ -45,7 +45,10 @@ fn model_info_parses_ollama_040_and_legacy_thinking() {
         resolve_thinking_wire_value(Some("xhigh"), &info),
         Some(json!("xhigh"))
     );
-    assert_eq!(resolve_thinking_wire_value(None, &info), Some(json!("high")));
+    assert_eq!(
+        resolve_thinking_wire_value(None, &info),
+        Some(json!("high"))
+    );
 
     // Legacy Ollama without `thinking` object, only capability flag.
     let legacy = json!({
@@ -93,7 +96,10 @@ fn resolve_num_ctx_enforces_32k_minimum_default() {
     assert_eq!(resolve_effective_num_ctx(None, &capped_model), 16_384);
 
     // Explicit user setting is preserved verbatim.
-    assert_eq!(resolve_effective_num_ctx(Some(16_384), &big_serving), 16_384);
+    assert_eq!(
+        resolve_effective_num_ctx(Some(16_384), &big_serving),
+        16_384
+    );
 }
 
 #[test]

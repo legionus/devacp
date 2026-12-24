@@ -17,7 +17,9 @@ use crate::tui::runner::actions::{
     MAX_PENDING_ATTACHMENTS, build_attachment_from_path, fork_session_and_attach,
     open_existing_session, start_new_chat_session,
 };
-use crate::tui::runner::events::{flush_unlogged_items, load_older_window, resolve_target_repo_for_new};
+use crate::tui::runner::events::{
+    flush_unlogged_items, load_older_window, resolve_target_repo_for_new,
+};
 use crate::tui::runner::keys_chat::{
     apply_permissions_command, copy_text_and_notify, forward_prompt_to_agent,
     guard_external_action, perform_rollback_checkpoint, submit_chat_input, switch_to_index,
@@ -540,17 +542,14 @@ fn open_auth_dialog(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
     }
 }
 
-async fn handle_copy_command(
-    app: &mut AppState,
-    runtime_mgr: &RuntimeManager,
-    args: &[String],
-) {
+async fn handle_copy_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args: &[String]) {
     let code_only = match args {
         [] => false,
         [arg] if arg.eq_ignore_ascii_case("code") => true,
         _ => {
-            app.items
-                .push(ChatItem::SystemNotice("Usage: /copy or /copy code".to_string()));
+            app.items.push(ChatItem::SystemNotice(
+                "Usage: /copy or /copy code".to_string(),
+            ));
             return;
         }
     };
@@ -734,15 +733,17 @@ fn handle_tag_command(
             if log.is_persisted() {
                 let _ = app.index.refresh(store);
             }
-            app.items.push(ChatItem::SystemNotice(if updated.is_empty() {
-                "Session tags cleared.".to_string()
-            } else {
-                format!("Session tags: [{}]", updated.join(", "))
-            }));
+            app.items
+                .push(ChatItem::SystemNotice(if updated.is_empty() {
+                    "Session tags cleared.".to_string()
+                } else {
+                    format!("Session tags: [{}]", updated.join(", "))
+                }));
         }
         Err(e) => {
-            app.items
-                .push(ChatItem::SystemNotice(format!("Failed to update tags: {e}")));
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to update tags: {e}"
+            )));
         }
     }
     app.flushed_item_count = app.items.len();
@@ -751,10 +752,7 @@ fn handle_tag_command(
 fn handle_repo_command(app: &mut AppState) {
     app.repo.refresh_git_meta();
     let info = if app.repo.is_git {
-        let dirty = app
-            .repo
-            .run_git(&["status", "--short"])
-            .unwrap_or_default();
+        let dirty = app.repo.run_git(&["status", "--short"]).unwrap_or_default();
         let count = dirty.lines().filter(|l| !l.is_empty()).count();
         format!(
             "Repo: {} | branch: {} | HEAD: {} | dirty files: {}",
@@ -773,8 +771,7 @@ fn handle_shell_command(app: &mut AppState) -> Option<TerminalExternalAction> {
     match app.sandbox_name.as_deref() {
         None => {
             app.items.push(ChatItem::SystemNotice(
-                "No sandbox is configured for this session (select one via /sandbox)."
-                    .to_string(),
+                "No sandbox is configured for this session (select one via /sandbox).".to_string(),
             ));
             None
         }
@@ -1091,8 +1088,7 @@ async fn handle_index_new(
         }
         IndexMode::Memories => {
             if !mem_cfg.enabled {
-                app.index.status_flash =
-                    Some("Memory storage is disabled in config.".to_string());
+                app.index.status_flash = Some("Memory storage is disabled in config.".to_string());
                 return;
             }
             app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::new_blank(
@@ -1184,7 +1180,10 @@ async fn handle_expunge(
     }
 }
 
-fn snapshot_runtime_config(app: &AppState, runtime_mgr: &RuntimeManager) -> crate::config::AppConfig {
+fn snapshot_runtime_config(
+    app: &AppState,
+    runtime_mgr: &RuntimeManager,
+) -> crate::config::AppConfig {
     crate::config::AppConfig {
         message_format: app.message_format,
         edit_preview_lines: app.edit_preview_lines,
@@ -1222,7 +1221,9 @@ fn apply_runtime_config(
     app.keymap = cfg.keymap;
     if app.keymap.chord_timeout_ms != prev_timeout {
         app.chord_matcher
-            .set_timeout(std::time::Duration::from_millis(app.keymap.chord_timeout_ms));
+            .set_timeout(std::time::Duration::from_millis(
+                app.keymap.chord_timeout_ms,
+            ));
     }
     app.theme = cfg.theme;
     app.status_bar = cfg.status_bar;
@@ -1290,7 +1291,8 @@ pub(crate) fn eval_runtime_rc_line(
         .and_then(std::path::Path::parent);
     let mut stack = Vec::new();
 
-    if let Err(e) = crate::rc::parser::eval_rc_str(&mut cfg, line, "<runtime>", base_dir, &mut stack)
+    if let Err(e) =
+        crate::rc::parser::eval_rc_str(&mut cfg, line, "<runtime>", base_dir, &mut stack)
     {
         app.push_notice(format!(
             "Command failed: {}",

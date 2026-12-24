@@ -83,8 +83,7 @@ impl IndexState {
             store.list_sessions(self.active_repo_filter.as_deref(), &self.limit_query)?;
         self.rows = build_threaded_rows(sessions, self.sort);
 
-        let visible_ids: HashSet<&str> =
-            self.rows.iter().map(|r| r.summary.id.as_str()).collect();
+        let visible_ids: HashSet<&str> = self.rows.iter().map(|r| r.summary.id.as_str()).collect();
         self.marked_delete
             .retain(|id| visible_ids.contains(id.as_str()));
 

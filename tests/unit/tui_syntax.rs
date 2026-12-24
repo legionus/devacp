@@ -46,7 +46,9 @@ fn highlights_rust_bash_json_and_fallback_aliases() {
         rs_lines[1]
     );
     assert!(
-        rs_lines[2].iter().any(|(t, k)| t == "42" && *k == TokenKind::Number),
+        rs_lines[2]
+            .iter()
+            .any(|(t, k)| t == "42" && *k == TokenKind::Number),
         "rs[2]: {:?}",
         rs_lines[2]
     );

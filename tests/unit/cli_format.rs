@@ -28,7 +28,10 @@ fn expands_escape_sequences() {
 fn rejects_unknown_placeholder_with_known_names() {
     let err = Template::parse("{gamma}", KNOWN).unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("Unknown format placeholder '{gamma}'"), "got: {msg}");
+    assert!(
+        msg.contains("Unknown format placeholder '{gamma}'"),
+        "got: {msg}"
+    );
     assert!(msg.contains("alpha, beta"), "got: {msg}");
 }
 
@@ -43,18 +46,32 @@ fn rejects_unknown_escape() {
 
 #[test]
 fn rejects_unclosed_placeholder_and_trailing_backslash() {
-    assert!(Template::parse("{alpha", KNOWN)
-        .unwrap_err()
-        .to_string()
-        .contains("Unclosed"));
-    assert!(Template::parse("{alpha}\\", KNOWN)
-        .unwrap_err()
-        .to_string()
-        .contains("Trailing backslash"));
+    assert!(
+        Template::parse("{alpha", KNOWN)
+            .unwrap_err()
+            .to_string()
+            .contains("Unclosed")
+    );
+    assert!(
+        Template::parse("{alpha}\\", KNOWN)
+            .unwrap_err()
+            .to_string()
+            .contains("Trailing backslash")
+    );
 }
 
 #[test]
 fn accepts_brace_escapes_only() {
-    assert!(Template::parse("{{", KNOWN).unwrap().render(&|_| String::new()) == "{");
-    assert!(Template::parse("}}", KNOWN).unwrap().render(&|_| String::new()) == "}");
+    assert!(
+        Template::parse("{{", KNOWN)
+            .unwrap()
+            .render(&|_| String::new())
+            == "{"
+    );
+    assert!(
+        Template::parse("}}", KNOWN)
+            .unwrap()
+            .render(&|_| String::new())
+            == "}"
+    );
 }

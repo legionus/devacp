@@ -278,9 +278,14 @@ pub fn tokenize_line(
                 _ => {}
             }
         }
-        if let Some((kind, start_col)) =
-            scan_word_token(&chars, &mut idx, &mut col, source_name, line_no, split_operators)?
-        {
+        if let Some((kind, start_col)) = scan_word_token(
+            &chars,
+            &mut idx,
+            &mut col,
+            source_name,
+            line_no,
+            split_operators,
+        )? {
             tokens.push(Token {
                 kind,
                 span: Span {
@@ -298,7 +303,10 @@ pub fn tokenize_line(
 /// `;` as ordinary characters.
 pub fn split_words(input: &str) -> Result<Vec<String>> {
     let tokens = tokenize_line(input, "<input>", 1, false)?;
-    Ok(tokens.into_iter().filter_map(|t| t.kind.into_arg()).collect())
+    Ok(tokens
+        .into_iter()
+        .filter_map(|t| t.kind.into_arg())
+        .collect())
 }
 
 #[cfg(test)]

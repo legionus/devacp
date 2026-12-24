@@ -9,8 +9,8 @@ use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest, encode_eli
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
-    PromptBlock, SessionInitState, SessionReplayFrom, SessionUpdate,
-    SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
+    PromptBlock, SessionInitState, SessionReplayFrom, SessionUpdate, SetSessionConfigOptionResult,
+    TurnOutcome, V2SessionState,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -175,7 +175,11 @@ impl AcpDialect {
         }
     }
 
-    pub fn encode_session_set_title(self, session_id: String, title: String) -> (&'static str, Value) {
+    pub fn encode_session_set_title(
+        self,
+        session_id: String,
+        title: String,
+    ) -> (&'static str, Value) {
         match self {
             Self::V1 | Self::V2 => v1::encode_session_set_title(session_id, title),
         }
@@ -185,7 +189,11 @@ impl AcpDialect {
         matches!(self, Self::V2)
     }
 
-    pub fn encode_prompt(self, session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
+    pub fn encode_prompt(
+        self,
+        session_id: String,
+        prompt: Vec<PromptBlock>,
+    ) -> (&'static str, Value) {
         match self {
             Self::V1 => v1::encode_prompt(session_id, prompt),
             Self::V2 => v2::encode_prompt(session_id, prompt),

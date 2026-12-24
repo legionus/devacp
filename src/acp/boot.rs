@@ -50,7 +50,12 @@ fn is_loopback_http_url(url: &str) -> bool {
     else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+    let authority = rest
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     authority == "127.0.0.1"
         || authority.starts_with("127.0.0.1:")
         || authority == "localhost"
@@ -97,7 +102,11 @@ async fn shutdown_opt_server(srv: Option<EmbeddedHttpMcp>) {
 
 async fn spawn_and_initialize_spec(
     spec: &AgentLaunchSpec,
-) -> Result<(Arc<AcpClient>, mpsc::UnboundedReceiver<AcpEvent>, InitializeResult)> {
+) -> Result<(
+    Arc<AcpClient>,
+    mpsc::UnboundedReceiver<AcpEvent>,
+    InitializeResult,
+)> {
     let (client, mut event_rx) = AcpClient::spawn_spec(spec)?;
     match client.initialize().await {
         Ok(init) => {
@@ -246,18 +255,14 @@ pub async fn boot_agent_reusing_mcp(
                 } else {
                     None
                 };
-                let spec = match build_agent_launch_spec(
-                    agent_label,
-                    preset,
-                    &repo.root,
-                    forward_port,
-                ) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        srv.shutdown().await;
-                        return Err(err);
-                    }
-                };
+                let spec =
+                    match build_agent_launch_spec(agent_label, preset, &repo.root, forward_port) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            srv.shutdown().await;
+                            return Err(err);
+                        }
+                    };
                 let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
                     Ok(v) => v,
                     Err(err) => {
@@ -404,13 +409,8 @@ async fn reuse_or_attach_mcp(
             Some(srv) if http_server_compatible_for_host(&srv, mcp.advertise_url) => srv,
             old => {
                 shutdown_opt_server(old).await;
-                EmbeddedHttpMcp::start_with_context(
-                    repo,
-                    mcp.bind,
-                    mcp.advertise_url,
-                    mcp.tool_ctx,
-                )
-                .await?
+                EmbeddedHttpMcp::start_with_context(repo, mcp.bind, mcp.advertise_url, mcp.tool_ctx)
+                    .await?
             }
         };
         return Ok(attached_from_http(srv));

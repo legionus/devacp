@@ -226,7 +226,11 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
             }
             "const_item" | "static_item" => {
                 if let Some(name) = field_text(node, "name", bytes) {
-                    let k = if kind == "const_item" { "const" } else { "static" };
+                    let k = if kind == "const_item" {
+                        "const"
+                    } else {
+                        "static"
+                    };
                     out.push(make_symbol(node, name, k, bytes, Vec::new()));
                 }
             }
@@ -460,8 +464,12 @@ fn collect_ts_node(lang: LangKind, node: Node<'_>, bytes: &[u8], out: &mut Vec<S
 
 fn extract_c_declarator_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     match node.kind() {
-        "identifier" | "type_identifier" | "field_identifier" | "qualified_identifier"
-        | "destructor_name" | "operator_name" => node
+        "identifier"
+        | "type_identifier"
+        | "field_identifier"
+        | "qualified_identifier"
+        | "destructor_name"
+        | "operator_name" => node
             .utf8_text(bytes)
             .ok()
             .map(|s| s.trim().to_string())

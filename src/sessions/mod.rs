@@ -12,22 +12,22 @@ pub use replay::*;
 pub use schema::*;
 pub use threads::*;
 
-use schema::{
-    MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_TAGS_PER_ITEM, SESSION_SUMMARY_SELECT,
-    build_fts_query, ensure_parent_dir, escape_like, init_schema, parse_filter_query,
-    query_session_tags, recompute_session_aggregates, restrict_file_permissions,
-    row_to_session_summary,
-};
 use crate::acp::types::{PlanState, PlanUpdate, apply_plan_removed, apply_plan_update};
+use crate::config::SessionsConfig;
 #[cfg(test)]
 use crate::config::{AgentRuntime, McpAccessMode};
-use crate::config::SessionsConfig;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::tui::app::ChatItem;
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use schema::{
+    MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_TAGS_PER_ITEM, SESSION_SUMMARY_SELECT,
+    build_fts_query, ensure_parent_dir, escape_like, init_schema, parse_filter_query,
+    query_session_tags, recompute_session_aggregates, restrict_file_permissions,
+    row_to_session_summary,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -165,18 +165,19 @@ impl SessionStore {
         };
         let payload_json = serde_json::to_string(&meta_rec)?;
 
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         // Only link parent if it actually exists; otherwise keep as top-level.
         let valid_parent: Option<String> = match &p.parent_session_id {
             Some(pid) if pid != &p.id => {
                 let exists: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM sessions WHERE id = ?1",
-                        params![pid],
-                        |r| r.get(0),
-                    )
+                    .query_row("SELECT id FROM sessions WHERE id = ?1", params![pid], |r| {
+                        r.get(0)
+                    })
                     .optional()?;
                 exists
             }
@@ -208,7 +209,13 @@ impl SessionStore {
         tx.execute(
             "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![p.id, p.ts as i64, meta_rec.kind(), clean_title, payload_json],
+            params![
+                p.id,
+                p.ts as i64,
+                meta_rec.kind(),
+                clean_title,
+                payload_json
+            ],
         )?;
 
         if !clean_title.is_empty() {
@@ -241,7 +248,10 @@ impl SessionStore {
         let clean_acp_sid = sanitize_single_line(acp_session_id);
         let clean_branch = sanitize_single_line(git_branch);
 
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let meta_info: Option<(Option<String>, String, String, String)> = tx
@@ -322,7 +332,10 @@ impl SessionStore {
         let text_body = bounded.text_body();
         let payload_json = serde_json::to_string(&bounded)?;
 
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         tx.execute(
@@ -460,7 +473,10 @@ impl SessionStore {
         excluded: bool,
     ) -> Result<bool> {
         validate_session_id(session_id)?;
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let affected = conn.execute(
             "UPDATE session_events
              SET excluded = ?3
@@ -473,7 +489,10 @@ impl SessionStore {
 
     pub fn delete_event(&self, session_id: &str, event_seq: i64) -> Result<bool> {
         validate_session_id(session_id)?;
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
         let affected = tx.execute(
             "DELETE FROM session_events
@@ -493,7 +512,10 @@ impl SessionStore {
         validate_session_id(&p.new_session_id)?;
 
         {
-            let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+            let mut conn = self
+                .conn
+                .lock()
+                .map_err(|_| anyhow!("Session DB lock poisoned"))?;
             let tx = conn.transaction()?;
 
             let source_meta: Option<(String, String, String)> = tx
@@ -504,7 +526,10 @@ impl SessionStore {
                 )
                 .optional()?;
             let Some((repo_root, repo_name, git_branch)) = source_meta else {
-                return Err(anyhow!("Source session '{}' not found", p.source_session_id));
+                return Err(anyhow!(
+                    "Source session '{}' not found",
+                    p.source_session_id
+                ));
             };
 
             if let Some(target_seq) = p.up_to_seq {
@@ -614,7 +639,10 @@ impl SessionStore {
     }
 
     pub fn list_all_repos(&self) -> Result<Vec<RepoFolderSummary>> {
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(
             "SELECT repo_root,
                     MAX(repo_name) AS repo_name,
@@ -750,7 +778,10 @@ impl SessionStore {
         ));
         sql_params.push(SqlValue::Integer(MAX_LIST_RESULTS as i64));
 
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(sql_params), row_to_session_summary)?;
 
@@ -763,14 +794,20 @@ impl SessionStore {
 
     pub fn get_session_tags(&self, session_id: &str) -> Result<Vec<String>> {
         validate_session_id(session_id)?;
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         query_session_tags(&conn, session_id)
     }
 
     pub fn set_session_tags(&self, session_id: &str, tags: &[String]) -> Result<Vec<String>> {
         validate_session_id(session_id)?;
         let clean = normalize_tag_vec(tags)?;
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let exists: Option<String> = tx
@@ -838,7 +875,10 @@ impl SessionStore {
         };
         let fts_query = build_fts_query(query);
 
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut out = Vec::new();
 
         if let Some(ref fts) = fts_query {
@@ -876,10 +916,8 @@ impl SessionStore {
                 ),
             };
             let mut stmt = conn.prepare(&sql)?;
-            let mut sql_params: Vec<SqlValue> = vec![
-                SqlValue::Text(repo_str),
-                SqlValue::Text(fts.clone()),
-            ];
+            let mut sql_params: Vec<SqlValue> =
+                vec![SqlValue::Text(repo_str), SqlValue::Text(fts.clone())];
             if let Some(t) = norm_tag {
                 sql_params.push(SqlValue::Text(t));
             }
@@ -900,7 +938,8 @@ impl SessionStore {
             }
         } else {
             let mut sql_params: Vec<SqlValue> = vec![SqlValue::Text(repo_str)];
-            let mut sql = format!("SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE repo_root = ?1");
+            let mut sql =
+                format!("SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE repo_root = ?1");
             if let Some(t) = norm_tag {
                 sql.push_str(" AND id IN (SELECT session_id FROM session_tags WHERE tag = ?2) ORDER BY updated_ts DESC, id DESC LIMIT ?3");
                 sql_params.push(SqlValue::Text(t));
@@ -932,7 +971,10 @@ impl SessionStore {
     ) -> Result<SessionReadSlice> {
         validate_session_id(session_id)?;
         let repo_str = repo_root.to_string_lossy().into_owned();
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
 
         let sql = format!(
             "SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE id = ?1 AND repo_root = ?2"
@@ -974,18 +1016,32 @@ impl SessionStore {
         let mut selected = Vec::new();
         let mut used_bytes = 0usize;
 
-        for (idx, turn) in all_turns.into_iter().enumerate().skip(offset).take(cap_turns) {
+        for (idx, turn) in all_turns
+            .into_iter()
+            .enumerate()
+            .skip(offset)
+            .take(cap_turns)
+        {
             let remaining = cap_bytes.saturating_sub(used_bytes);
             if remaining < 64 && !selected.is_empty() {
                 break;
             }
             let text = if turn.text.len() > remaining {
-                format!("{}...", truncate_utf8_bytes(&turn.text, remaining.saturating_sub(3)))
+                format!(
+                    "{}...",
+                    truncate_utf8_bytes(&turn.text, remaining.saturating_sub(3))
+                )
             } else {
                 turn.text
             };
             used_bytes += text.len();
-            selected.push((idx, ReplayTurn { role: turn.role, text }));
+            selected.push((
+                idx,
+                ReplayTurn {
+                    role: turn.role,
+                    text,
+                },
+            ));
             if used_bytes >= cap_bytes {
                 break;
             }
@@ -1020,10 +1076,15 @@ impl SessionStore {
              ORDER BY updated_ts DESC, created_ts DESC
              LIMIT 1"
         );
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(&sql)?;
-        let param_refs: Vec<&dyn rusqlite::ToSql> =
-            sql_params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        let param_refs: Vec<&dyn rusqlite::ToSql> = sql_params
+            .iter()
+            .map(|v| v as &dyn rusqlite::ToSql)
+            .collect();
         let row = stmt
             .query_row(param_refs.as_slice(), |r| {
                 Ok((
@@ -1034,19 +1095,24 @@ impl SessionStore {
                 ))
             })
             .optional()?;
-        Ok(row.map(|(agent, model, mode, sandbox)| SessionStartupDefaults {
-            agent: (!agent.is_empty()).then(|| sanitize_single_line(&agent)),
-            model: (!model.is_empty()).then(|| sanitize_single_line(&model)),
-            mode: (!mode.is_empty()).then(|| sanitize_single_line(&mode)),
-            sandbox: (!sandbox.is_empty()).then(|| sanitize_single_line(&sandbox)),
-        }))
+        Ok(
+            row.map(|(agent, model, mode, sandbox)| SessionStartupDefaults {
+                agent: (!agent.is_empty()).then(|| sanitize_single_line(&agent)),
+                model: (!model.is_empty()).then(|| sanitize_single_line(&model)),
+                mode: (!mode.is_empty()).then(|| sanitize_single_line(&mode)),
+                sandbox: (!sandbox.is_empty()).then(|| sanitize_single_line(&sandbox)),
+            }),
+        )
     }
 
     pub fn resolve_session(&self, repo_root: Option<&Path>, query: Option<&str>) -> Result<String> {
         let list = self.list_sessions(repo_root, "")?;
         if list.is_empty() {
             return match repo_root {
-                Some(r) => Err(anyhow!("No saved devacp sessions found for {}", r.display())),
+                Some(r) => Err(anyhow!(
+                    "No saved devacp sessions found for {}",
+                    r.display()
+                )),
                 None => Err(anyhow!("No saved devacp sessions found")),
             };
         }
@@ -1076,7 +1142,10 @@ impl SessionStore {
 
     pub fn load_session(&self, session_id: &str) -> Result<LoadedSession> {
         validate_session_id(session_id)?;
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
 
         struct LoadedMetaRow {
             parent_session_id: Option<String>,
@@ -1137,7 +1206,11 @@ impl SessionStore {
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, String>(2)?,
+            ))
         })?;
 
         let mut items: Vec<ChatItem> = Vec::new();
@@ -1285,8 +1358,7 @@ impl SessionStore {
                 SessionRecord::PlanRemoved { plan_id, .. } => {
                     apply_plan_removed(&mut plans, &plan_id);
                 }
-                SessionRecord::PermissionDecision { .. }
-                | SessionRecord::SessionEnd { .. } => {}
+                SessionRecord::PermissionDecision { .. } | SessionRecord::SessionEnd { .. } => {}
             }
         }
 
@@ -1323,7 +1395,10 @@ impl SessionStore {
         limit: usize,
     ) -> Result<Vec<ChatItem>> {
         validate_session_id(session_id)?;
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
 
         // Fetch the newest rows below the boundary in descending order, then
         // reverse into ascending seq order for the caller.
@@ -1335,10 +1410,13 @@ impl SessionStore {
              ORDER BY seq DESC
              LIMIT ?3",
         )?;
-        let rows = stmt.query_map(
-            params![session_id, before_seq, limit as i64],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?)),
-        )?;
+        let rows = stmt.query_map(params![session_id, before_seq, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)? != 0,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
 
         let mut items: Vec<ChatItem> = Vec::new();
         for row in rows {
@@ -1353,7 +1431,10 @@ impl SessionStore {
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         validate_session_id(session_id)?;
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM session_fts WHERE session_id = ?1",
@@ -1366,7 +1447,10 @@ impl SessionStore {
 
     pub fn export_jsonl(&self, session_id: &str, writer: &mut impl Write) -> Result<()> {
         validate_session_id(session_id)?;
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let exists: Option<String> = conn
             .query_row(
                 "SELECT id FROM sessions WHERE id = ?1",
@@ -1392,7 +1476,6 @@ impl SessionStore {
         Ok(())
     }
 }
-
 
 #[derive(Debug, Clone)]
 pub struct SessionLogger {
@@ -1533,7 +1616,8 @@ impl SessionLogger {
             }
             return Ok(self.pending_tags.clone());
         }
-        self.store.modify_session_tags(&self.session_id, add, remove)
+        self.store
+            .modify_session_tags(&self.session_id, add, remove)
     }
 }
 

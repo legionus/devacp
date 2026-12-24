@@ -172,24 +172,19 @@ pub(crate) fn ensure_agent_dirs_exist_in(
     preset: &AgentPreset,
     home_dir: Option<&Path>,
 ) -> Result<()> {
-    if matches!(preset.runtime, AgentRuntime::Ssh | AgentRuntime::Ollama)
-        || preset.dirs.is_empty()
+    if matches!(preset.runtime, AgentRuntime::Ssh | AgentRuntime::Ollama) || preset.dirs.is_empty()
     {
         return Ok(());
     }
-    let home = home_dir.ok_or_else(|| {
-        anyhow!("HOME environment variable is required to prepare agent dirs")
-    })?;
+    let home = home_dir
+        .ok_or_else(|| anyhow!("HOME environment variable is required to prepare agent dirs"))?;
     validate_host_bind_path(home, "HOME directory")?;
     for mount in &preset.dirs {
         let host_dir = home.join(&mount.path);
         validate_host_bind_path(&host_dir, "agent dir host path")?;
         if !host_dir.exists() {
             std::fs::create_dir_all(&host_dir).with_context(|| {
-                format!(
-                    "Failed to create agent directory '{}'",
-                    host_dir.display()
-                )
+                format!("Failed to create agent directory '{}'", host_dir.display())
             })?;
         }
     }
@@ -246,9 +241,8 @@ fn append_podman_agent_dirs(
     if preset.dirs.is_empty() {
         return Ok(());
     }
-    let home = home_dir.ok_or_else(|| {
-        anyhow!("HOME environment variable is required to mount agent dirs")
-    })?;
+    let home = home_dir
+        .ok_or_else(|| anyhow!("HOME environment variable is required to mount agent dirs"))?;
     validate_host_bind_path(home, "HOME directory")?;
     args.push("-e".to_string());
     args.push(format!("HOME={}", home.display()));
@@ -256,7 +250,11 @@ fn append_podman_agent_dirs(
     for mount in &preset.dirs {
         let host_dir = home.join(&mount.path);
         validate_host_bind_path(&host_dir, "agent dir host path")?;
-        let mode = if !force_rw && mount.read_only { "ro" } else { "rw" };
+        let mode = if !force_rw && mount.read_only {
+            "ro"
+        } else {
+            "rw"
+        };
         args.push("-v".to_string());
         args.push(format!(
             "{}:{}:{mode}",

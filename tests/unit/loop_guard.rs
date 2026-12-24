@@ -11,11 +11,13 @@ fn cfg() -> LoopGuardConfig {
 fn allows_distinct_or_first_calls() {
     let mut tracker = ReadOnlyLoopTracker::new(cfg());
 
-    let (verdict, count) = tracker.record_read_only("repo_search", &json!({"query": "foo"}), "out1");
+    let (verdict, count) =
+        tracker.record_read_only("repo_search", &json!({"query": "foo"}), "out1");
     assert_eq!(verdict, LoopVerdict::Allow);
     assert_eq!(count, 1);
 
-    let (verdict, count) = tracker.record_read_only("repo_search", &json!({"query": "bar"}), "out2");
+    let (verdict, count) =
+        tracker.record_read_only("repo_search", &json!({"query": "bar"}), "out2");
     assert_eq!(verdict, LoopVerdict::Allow);
     assert_eq!(count, 1);
 
@@ -140,17 +142,32 @@ fn tui_observation_counts_mcp_loop_warn_and_error_strings() {
 
     // Full real MCP -> TUI cycle:
     // 1) Raw output
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, "content"), 1);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, "content"),
+        1
+    );
     // 2) Soft warning prepended by MCP on 2nd identical call
     let warn = format!("{LOOP_WARN_PREFIX} identical call #2\n\ncontent");
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &warn), 2);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &warn),
+        2
+    );
     // 3..5) MCP blocks with incrementing count strings
     let err3 = format!("{LOOP_ERROR_PREFIX} 'repo_read_context' was called 3 times ...");
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &err3), 3);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &err3),
+        3
+    );
     let err4 = format!("{LOOP_ERROR_PREFIX} 'repo_read_context' was called 4 times ...");
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &err4), 4);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &err4),
+        4
+    );
     let err5 = format!("{LOOP_ERROR_PREFIX} 'repo_read_context' was called 5 times ...");
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &err5), 5);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &err5),
+        5
+    );
 
     // A fresh (non-error) observation with different output is not a repeat.
     let count =
@@ -159,8 +176,14 @@ fn tui_observation_counts_mcp_loop_warn_and_error_strings() {
 
     // Consecutive MCP error strings still group even without an earlier raw entry.
     tracker.reset();
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &err3), 1);
-    assert_eq!(tracker.record_tui_observation("repo_read_context", &args, &err4), 2);
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &err3),
+        1
+    );
+    assert_eq!(
+        tracker.record_tui_observation("repo_read_context", &args, &err4),
+        2
+    );
 }
 
 #[test]
@@ -227,12 +250,18 @@ fn classifies_read_only_mutating_and_excluded_polling_tools() {
     ];
 
     for name in read_only {
-        assert!(is_tracked_read_only_tool(name), "{name} should be read-only");
+        assert!(
+            is_tracked_read_only_tool(name),
+            "{name} should be read-only"
+        );
         assert!(!is_mutating_tool(name), "{name} must not be mutating");
     }
     for name in mutating {
         assert!(is_mutating_tool(name), "{name} should be mutating");
-        assert!(!is_tracked_read_only_tool(name), "{name} must not be read-only");
+        assert!(
+            !is_tracked_read_only_tool(name),
+            "{name} must not be read-only"
+        );
     }
 
     // Long-poll job status tool must neither be tracked nor reset the window.

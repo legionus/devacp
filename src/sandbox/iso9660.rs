@@ -200,7 +200,15 @@ pub(crate) fn build_nocloud_iso(volume_id: &str, files: &[(&str, &[u8])]) -> Res
     let pvd_root = build_dir_record(ROOT_DIR_SECTOR, SECTOR_SIZE as u32, true, &[0x00], &[])?;
     debug_assert_eq!(pvd_root.len(), 34);
     pvd[156..190].copy_from_slice(&pvd_root);
-    for (start, end) in [(190, 318), (318, 446), (446, 574), (574, 702), (702, 739), (739, 776), (776, 813)] {
+    for (start, end) in [
+        (190, 318),
+        (318, 446),
+        (446, 574),
+        (574, 702),
+        (702, 739),
+        (739, 776),
+        (776, 813),
+    ] {
         pvd[start..end].fill(b' ');
     }
     for ts_off in [813, 830] {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxSession};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxSession};
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -188,11 +188,7 @@ async fn finished_history_is_bounded() {
         let id = registry
             .spawn(
                 Arc::clone(&session),
-                vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    format!("echo job-{i}"),
-                ],
+                vec!["/bin/sh".into(), "-c".into(), format!("echo job-{i}")],
                 None,
                 std::time::Duration::from_secs(10),
                 64 * 1024,

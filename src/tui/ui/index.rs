@@ -7,7 +7,12 @@ use super::*;
 pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let mb_kind = app.minibuffer.as_ref().map(|m| m.kind);
     let active_layout = app.minibuffer.as_ref().map(|mb| {
-        measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
+        measure_input_box(
+            area.width,
+            area.height,
+            &mb.buf.text,
+            minibuffer_prefix(mb.kind),
+        )
     });
     let input_height = active_layout.as_ref().map_or(1, |l| l.height);
 
@@ -67,7 +72,9 @@ fn render_index_divider(
         Some(MinibufferKind::Command) => {
             " Command (Tab:complete  Up/Down:history  Enter:run  Esc:cancel) "
         }
-        Some(MinibufferKind::IndexLimit) => " Limit (~a ~r ~m ~t ~k ~s ~b  Enter:apply  Esc:cancel) ",
+        Some(MinibufferKind::IndexLimit) => {
+            " Limit (~a ~r ~m ~t ~k ~s ~b  Enter:apply  Esc:cancel) "
+        }
         Some(MinibufferKind::IndexTag) => " Tags (comma-separated  Enter:save  Esc:cancel) ",
         _ => "",
     };
@@ -103,31 +110,31 @@ fn is_error_flash(msg: &str) -> bool {
 fn render_index_echo_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
     let flash_clean = app.index.status_flash.as_deref().map(sanitize_single_line);
-    let (prefix, prefix_color, text, text_color, placeholder) =
-        if let Some(ref flash) = flash_clean {
-            let color = if is_error_flash(flash) {
-                theme.status_error.color()
-            } else {
-                theme.ui_accent.color()
-            };
-            ("", theme.ui_muted.color(), flash.as_str(), color, None)
-        } else if !app.index.limit_query.is_empty() {
-            (
-                "Limit: ",
-                theme.ui_muted.color(),
-                app.index.limit_query.as_str(),
-                theme.ui_text.color(),
-                None,
-            )
+    let (prefix, prefix_color, text, text_color, placeholder) = if let Some(ref flash) = flash_clean
+    {
+        let color = if is_error_flash(flash) {
+            theme.status_error.color()
         } else {
-            (
-                "",
-                theme.ui_muted.color(),
-                "",
-                theme.ui_text.color(),
-                Some((": or Ctrl+P for commands", theme.ui_muted.color())),
-            )
+            theme.ui_accent.color()
         };
+        ("", theme.ui_muted.color(), flash.as_str(), color, None)
+    } else if !app.index.limit_query.is_empty() {
+        (
+            "Limit: ",
+            theme.ui_muted.color(),
+            app.index.limit_query.as_str(),
+            theme.ui_text.color(),
+            None,
+        )
+    } else {
+        (
+            "",
+            theme.ui_muted.color(),
+            "",
+            theme.ui_text.color(),
+            Some((": or Ctrl+P for commands", theme.ui_muted.color())),
+        )
+    };
     let layout = measure_input_box(area.width, area.height, text, prefix);
     let spec = InputBoxSpec {
         text,

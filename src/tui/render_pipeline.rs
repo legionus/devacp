@@ -146,8 +146,7 @@ fn full_redraw_updates(buf: &Buffer) -> Vec<(u16, u16, &Cell)> {
                 continue;
             }
             let cell_width = (cell.cell_width() as usize).max(1);
-            let contains_vs16 =
-                cell_width > 1 && cell.symbol().chars().any(|c| c == '\u{FE0F}');
+            let contains_vs16 = cell_width > 1 && cell.symbol().chars().any(|c| c == '\u{FE0F}');
             if contains_vs16 {
                 // Clear reserved trailing columns first, then repaint the leading
                 // cell so wide VS16 clusters render cleanly, matching BufferDiff.

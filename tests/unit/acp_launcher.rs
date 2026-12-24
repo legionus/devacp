@@ -12,8 +12,7 @@ fn host_launcher_passes_command_args_env_and_cwd() {
     let mut preset = AgentPreset::host("agy", vec!["acp".into(), "--verbose".into()]);
     preset.env = env;
 
-    let spec =
-        build_agent_launch_spec("agy", &preset, Path::new("/work/repo"), None).unwrap();
+    let spec = build_agent_launch_spec("agy", &preset, Path::new("/work/repo"), None).unwrap();
     assert_eq!(spec.program, "agy");
     assert_eq!(spec.args, vec!["acp", "--verbose"]);
     assert_eq!(spec.env.get("FOO").map(String::as_str), Some("bar"));
@@ -24,8 +23,8 @@ fn host_launcher_passes_command_args_env_and_cwd() {
 #[test]
 fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
     let preset = AgentPreset {
-            description: None,
-            runtime: AgentRuntime::Podman,
+        description: None,
+        runtime: AgentRuntime::Podman,
         image: Some("ghcr.io/example/opencode:latest".into()),
         host: None,
         command: "opencode".into(),
@@ -60,13 +59,24 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
     let container_name = spec.podman_container_name.clone().unwrap();
     assert!(container_name.starts_with("devacp-agent-"));
     let suffix = container_name.strip_prefix("devacp-agent-").unwrap();
-    assert!(uuid::Uuid::parse_str(suffix).is_ok(), "invalid uuid: {suffix}");
-    assert!(spec.args.windows(2).any(|w| w == ["--name", &container_name]));
+    assert!(
+        uuid::Uuid::parse_str(suffix).is_ok(),
+        "invalid uuid: {suffix}"
+    );
+    assert!(
+        spec.args
+            .windows(2)
+            .any(|w| w == ["--name", &container_name])
+    );
     assert!(spec.args.windows(2).any(|w| {
         w[0] == "--tmpfs" && w[1] == "/srv/linux:rw,noexec,nosuid,size=16m,mode=1777"
     }));
     assert!(spec.args.windows(2).any(|w| w == ["--network", "bridge"]));
-    assert!(spec.args.windows(2).any(|w| w == ["-e", "HOME=/home/alice"]));
+    assert!(
+        spec.args
+            .windows(2)
+            .any(|w| w == ["-e", "HOME=/home/alice"])
+    );
     assert!(spec.args.windows(2).any(|w| {
         w == [
             "-v",
@@ -79,9 +89,18 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
             "/home/alice/.config/opencode:/home/alice/.config/opencode:ro",
         ]
     }));
-    assert!(spec.args.windows(2).any(|w| w == ["-e", "OPENAI_API_KEY=sk-test"]));
+    assert!(
+        spec.args
+            .windows(2)
+            .any(|w| w == ["-e", "OPENAI_API_KEY=sk-test"])
+    );
     // Must not bind-mount the actual repo source directory or any UDS socket.
-    assert!(!spec.args.iter().any(|a| a.starts_with("/srv/linux:") && !a.contains("noexec")));
+    assert!(
+        !spec
+            .args
+            .iter()
+            .any(|a| a.starts_with("/srv/linux:") && !a.contains("noexec"))
+    );
     assert!(!spec.args.iter().any(|a| a.contains("mcp.sock")));
 
     // Non-empty command clears image ENTRYPOINT before `<image> <command> <args...>`.
@@ -101,8 +120,8 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
 #[test]
 fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
     let preset = AgentPreset {
-            description: None,
-            runtime: AgentRuntime::Podman,
+        description: None,
+        runtime: AgentRuntime::Podman,
         image: Some("ghcr.io/anomalyco/opencode:latest".into()),
         host: None,
         command: String::new(),
@@ -116,9 +135,8 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
         ollama: crate::config::OllamaAgentConfig::default(),
     };
 
-    let spec =
-        build_podman_launch_spec("opencode_podman", &preset, Path::new("/srv/linux"), None)
-            .unwrap();
+    let spec = build_podman_launch_spec("opencode_podman", &preset, Path::new("/srv/linux"), None)
+        .unwrap();
     assert!(!spec.args.iter().any(|a| a == "--entrypoint"));
     assert!(spec.args.windows(2).any(|w| w == ["--network", "host"]));
     let tail = &spec.args[spec.args.len() - 2..];
@@ -128,8 +146,8 @@ fn podman_launcher_omits_entrypoint_override_when_command_is_empty() {
 #[test]
 fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
     let preset = AgentPreset {
-            description: None,
-            runtime: AgentRuntime::Ssh,
+        description: None,
+        runtime: AgentRuntime::Ssh,
         image: None,
         host: Some("dev-box.internal".into()),
         command: "opencode".into(),
@@ -146,7 +164,11 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
     let spec = build_ssh_launch_spec(&preset, Path::new("/srv/repo"), Some(41234)).unwrap();
     assert_eq!(spec.program, "ssh");
     assert!(spec.args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]));
-    assert!(spec.args.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]));
+    assert!(
+        spec.args
+            .windows(2)
+            .any(|w| w == ["-o", "ExitOnForwardFailure=yes"])
+    );
     assert!(
         spec.args
             .windows(2)
@@ -202,9 +224,19 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
     assert!(podman_spec.args.contains(&"-it".to_string()));
     assert!(podman_spec.args.contains(&"--rm".to_string()));
     assert!(podman_spec.args.contains(&"--init".to_string()));
-    assert!(podman_spec.args.windows(2).any(|w| w == ["--network", "host"]));
+    assert!(
+        podman_spec
+            .args
+            .windows(2)
+            .any(|w| w == ["--network", "host"])
+    );
     assert!(!podman_spec.args.contains(&"--tmpfs".to_string()));
-    assert!(podman_spec.args.windows(2).any(|w| w == ["-e", "HOME=/home/alice"]));
+    assert!(
+        podman_spec
+            .args
+            .windows(2)
+            .any(|w| w == ["-e", "HOME=/home/alice"])
+    );
     // All dirs (including read_only: true) are mounted :rw during login.
     assert!(
         podman_spec
@@ -241,7 +273,13 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
     assert_eq!(ssh_spec.program, "ssh");
     assert!(ssh_spec.args.contains(&"-t".to_string()));
     assert!(!ssh_spec.args.contains(&"-R".to_string()));
-    assert!(ssh_spec.args.last().unwrap().contains("exec 'agy' 'acp' '--login'"));
+    assert!(
+        ssh_spec
+            .args
+            .last()
+            .unwrap()
+            .contains("exec 'agy' 'acp' '--login'")
+    );
 }
 
 #[test]

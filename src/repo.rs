@@ -43,7 +43,10 @@ impl RepoContext {
             None => std::env::current_dir().context("Failed to determine current directory")?,
         };
         if !start.exists() {
-            return Err(anyhow!("Repository path does not exist: {}", start.display()));
+            return Err(anyhow!(
+                "Repository path does not exist: {}",
+                start.display()
+            ));
         }
         let start_dir = if start.is_file() {
             start
@@ -281,7 +284,8 @@ impl RepoContext {
             })
             .with_context(|| format!("Failed to wait for git {:?}", args))?;
             if let Some(err) = write_err {
-                return Err(err).with_context(|| format!("Failed to write stdin for git {:?}", args));
+                return Err(err)
+                    .with_context(|| format!("Failed to write stdin for git {:?}", args));
             }
             output
         } else {

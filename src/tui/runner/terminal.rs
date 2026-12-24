@@ -7,8 +7,8 @@ use crate::tui::editor;
 use anyhow::Result;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -91,15 +91,10 @@ pub(crate) async fn run_external_action(
     match action {
         TerminalExternalAction::EditChatInput => {
             let initial_text = app.input.clone();
-            let outcome =
-                suspend_run_blocking(terminal, move || {
-                    editor::edit_in_external_editor(
-                        &initial_text,
-                        ".md",
-                        editor::MAX_CHAT_EDITOR_BYTES,
-                    )
-                })
-                .await?;
+            let outcome = suspend_run_blocking(terminal, move || {
+                editor::edit_in_external_editor(&initial_text, ".md", editor::MAX_CHAT_EDITOR_BYTES)
+            })
+            .await?;
             match outcome {
                 Ok(edited) => {
                     app.input = edited;
@@ -204,10 +199,9 @@ pub(crate) async fn run_external_action(
         }
         TerminalExternalAction::ViewGitDiff => {
             let repo = app.repo.clone();
-            let outcome = suspend_run_blocking(terminal, move || {
-                editor::view_git_diff_in_pager(&repo)
-            })
-            .await?;
+            let outcome =
+                suspend_run_blocking(terminal, move || editor::view_git_diff_in_pager(&repo))
+                    .await?;
             match outcome {
                 Ok(true) => {}
                 Ok(false) => {
@@ -237,9 +231,8 @@ pub(crate) async fn run_external_action(
             })
             .await?;
             if let Err(e) = outcome {
-                app.items.push(ChatItem::SystemNotice(format!(
-                    "Sandbox shell failed: {e}"
-                )));
+                app.items
+                    .push(ChatItem::SystemNotice(format!("Sandbox shell failed: {e}")));
             }
         }
         TerminalExternalAction::AgentLogin {

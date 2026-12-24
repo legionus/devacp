@@ -119,7 +119,10 @@ project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_ch
     .unwrap();
     assert_eq!(cfg2.agents["tmp"].description, None);
     assert_eq!(cfg2.agents["ol"].runtime, AgentRuntime::Ollama);
-    assert_eq!(cfg2.agents["ol"].ollama.url.as_deref(), Some("http://127.0.0.1:11434"));
+    assert_eq!(
+        cfg2.agents["ol"].ollama.url.as_deref(),
+        Some("http://127.0.0.1:11434")
+    );
     assert_eq!(cfg2.agents["ol"].ollama.num_ctx, None);
     assert_eq!(cfg2.agents["ol"].ollama.thinking, None);
     assert_eq!(cfg2.sandboxes["s1"].description, None);

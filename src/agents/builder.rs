@@ -212,7 +212,10 @@ impl TempBuildDir {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).with_context(|| {
-            format!("Failed to create temporary build context '{}'", dir.display())
+            format!(
+                "Failed to create temporary build context '{}'",
+                dir.display()
+            )
         })?;
         Ok(Self(dir))
     }
@@ -342,7 +345,10 @@ pub async fn build_agent_image(
             }
         }
     } else {
-        child.wait().await.context("Failed waiting for podman build")?
+        child
+            .wait()
+            .await
+            .context("Failed waiting for podman build")?
     };
 
     if let Some(t) = stdout_task {

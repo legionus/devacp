@@ -168,10 +168,7 @@ fn has_explicit_tag(image_ref: &str) -> bool {
     last_segment.contains(':') || image_ref.contains('@')
 }
 
-pub fn check_preset_availability(
-    preset: &AgentPreset,
-    snap: &ProbeSnapshot,
-) -> AgentAvailability {
+pub fn check_preset_availability(preset: &AgentPreset, snap: &ProbeSnapshot) -> AgentAvailability {
     match preset.runtime {
         AgentRuntime::Host => {
             if find_in_path(&preset.command).is_some() {
@@ -181,7 +178,8 @@ pub fn check_preset_availability(
             }
         }
         AgentRuntime::Podman => {
-            if snap.podman_installed && image_present(&snap.podman_images, preset.image.as_deref()) {
+            if snap.podman_installed && image_present(&snap.podman_images, preset.image.as_deref())
+            {
                 AgentAvailability::Available
             } else {
                 AgentAvailability::Missing
@@ -232,7 +230,8 @@ fn preset_summary(preset: &AgentPreset) -> String {
 
 fn matching_recipe_id(name: &str, preset: &AgentPreset) -> Option<&'static str> {
     for recipe in ACP_RECIPES {
-        if preset.runtime == AgentRuntime::Podman && name == recipe.preset_name(AgentRuntime::Podman)
+        if preset.runtime == AgentRuntime::Podman
+            && name == recipe.preset_name(AgentRuntime::Podman)
         {
             return Some(recipe.id);
         }

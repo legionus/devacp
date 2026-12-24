@@ -6,22 +6,21 @@ use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue,
     InitializeResult, McpCapabilities, McpServerSpec, PermissionOutcome, PlanContent, PlanEntry,
     PlanUpdate, PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities,
-    SessionConfigOption,
-    SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
-    deserialize_config_options, parse_config_options, parse_json_u64,
+    SessionConfigOption, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    TurnOutcome, deserialize_config_options, parse_config_options, parse_json_u64,
 };
 use crate::acp::wire::DecodedIncoming;
+#[cfg(test)]
+use crate::acp::wire::common::PermissionRequestParams;
 use crate::acp::wire::common::{
     SessionCancelParams, SessionIdParams, SessionSetConfigOptionParams, SessionSetModeParams,
     SessionSetModelParams, SessionSetTitleParams, WireMcpServerHttp, WirePromptContentBlock,
     WireSessionModelsState, WireSessionModesState, cap_bool, cap_present,
-    decode_elicitation_complete, decode_incoming_request,
-    decode_session_attach_result, encode_mcp_http, encode_prompt_block, extract_chunk_text,
-    extract_tool_content, extract_tool_locations, normalize_session_init, parse_usage_cost,
-    resolve_tool_call_title, str_field, to_value_unchecked, unsupported_protocol_version_error,
+    decode_elicitation_complete, decode_incoming_request, decode_session_attach_result,
+    encode_mcp_http, encode_prompt_block, extract_chunk_text, extract_tool_content,
+    extract_tool_locations, normalize_session_init, parse_usage_cost, resolve_tool_call_title,
+    str_field, to_value_unchecked, unsupported_protocol_version_error,
 };
-#[cfg(test)]
-use crate::acp::wire::common::PermissionRequestParams;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -132,11 +131,9 @@ pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfig {
             args,
             env: Vec::new(),
         }),
-        McpServerSpec::Http {
-            name,
-            url,
-            headers,
-        } => WireMcpServerConfig::Http(encode_mcp_http(name, url, headers)),
+        McpServerSpec::Http { name, url, headers } => {
+            WireMcpServerConfig::Http(encode_mcp_http(name, url, headers))
+        }
     }
 }
 
@@ -232,7 +229,10 @@ pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
 }
 
 pub fn encode_authenticate(method_id: String) -> (&'static str, Value) {
-    ("authenticate", to_value_unchecked(AuthenticateParams { method_id }))
+    (
+        "authenticate",
+        to_value_unchecked(AuthenticateParams { method_id }),
+    )
 }
 
 pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'static str, Value) {
@@ -386,9 +386,7 @@ pub fn encode_permission_outcome(outcome: &PermissionOutcome) -> Value {
 
 pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     match rpc {
-        IncomingRpc::Request { id, method, params } => {
-            decode_incoming_request(id, method, params)
-        }
+        IncomingRpc::Request { id, method, params } => decode_incoming_request(id, method, params),
         IncomingRpc::Notification { method, params } => {
             if matches!(
                 method.as_str(),
@@ -468,8 +466,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
             }
         }
         "tool_call_update" => {
-            let (text_content, diffs, mime_types) =
-                extract_tool_content(update.get("content"));
+            let (text_content, diffs, mime_types) = extract_tool_content(update.get("content"));
             SessionUpdate::ToolCallUpdate {
                 tool_call_id: str_field(update, "toolCallId").unwrap_or_default(),
                 title: resolve_tool_call_title(update),

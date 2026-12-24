@@ -173,39 +173,53 @@ fn rejects_invalid_elicitation_requests_and_schemas() {
     assert!(parse_elicitation_request(json!({ "message": "hi" })).is_err());
     assert!(parse_elicitation_request(json!({ "mode": "popup", "message": "hi" })).is_err());
     // Empty message
-    assert!(parse_elicitation_request(json!({ "mode": "form", "message": "   ", "requestedSchema": {} })).is_err());
+    assert!(
+        parse_elicitation_request(
+            json!({ "mode": "form", "message": "   ", "requestedSchema": {} })
+        )
+        .is_err()
+    );
     // Nested object field
-    assert!(parse_elicitation_request(json!({
-        "mode": "form",
-        "message": "hi",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {
-                "nested": { "type": "object", "properties": {} }
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "form",
+            "message": "hi",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "nested": { "type": "object", "properties": {} }
+                }
             }
-        }
-    })).is_err());
+        }))
+        .is_err()
+    );
     // Inverted ranges
-    assert!(parse_elicitation_request(json!({
-        "mode": "form",
-        "message": "hi",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {
-                "s": { "type": "string", "minLength": 10, "maxLength": 2 }
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "form",
+            "message": "hi",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "s": { "type": "string", "minLength": 10, "maxLength": 2 }
+                }
             }
-        }
-    })).is_err());
-    assert!(parse_elicitation_request(json!({
-        "mode": "form",
-        "message": "hi",
-        "requestedSchema": {
-            "type": "object",
-            "properties": {
-                "n": { "type": "number", "minimum": 5, "maximum": 1 }
+        }))
+        .is_err()
+    );
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "form",
+            "message": "hi",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "n": { "type": "number", "minimum": 5, "maximum": 1 }
+                }
             }
-        }
-    })).is_err());
+        }))
+        .is_err()
+    );
     assert!(parse_elicitation_request(json!({
         "mode": "form",
         "message": "hi",
@@ -222,24 +236,30 @@ fn rejects_invalid_elicitation_requests_and_schemas() {
     for i in 0..=MAX_ELICITATION_FIELDS {
         props.insert(format!("f{i}"), json!({ "type": "boolean" }));
     }
-    assert!(parse_elicitation_request(json!({
-        "mode": "form",
-        "message": "too many",
-        "requestedSchema": { "type": "object", "properties": props }
-    })).is_err());
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "form",
+            "message": "too many",
+            "requestedSchema": { "type": "object", "properties": props }
+        }))
+        .is_err()
+    );
 
     // Too many enum options
     let many: Vec<String> = (0..=MAX_ELICITATION_ENUM_OPTIONS)
         .map(|i| format!("opt-{i}"))
         .collect();
-    assert!(parse_elicitation_request(json!({
-        "mode": "form",
-        "message": "too many opts",
-        "requestedSchema": {
-            "type": "object",
-            "properties": { "c": { "type": "string", "enum": many } }
-        }
-    })).is_err());
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "form",
+            "message": "too many opts",
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "c": { "type": "string", "enum": many } }
+            }
+        }))
+        .is_err()
+    );
 
     // Unsafe / malformed URLs and missing elicitationId
     for bad_url in [
@@ -259,17 +279,23 @@ fn rejects_invalid_elicitation_requests_and_schemas() {
             "expected URL to be rejected: {bad_url:?}"
         );
     }
-    assert!(parse_elicitation_request(json!({
-        "mode": "url",
-        "url": "https://example.com",
-        "message": "missing id"
-    })).is_err());
-    assert!(parse_elicitation_request(json!({
-        "mode": "url",
-        "elicitationId": "bad\x07id",
-        "url": "https://example.com",
-        "message": "ctrl in id"
-    })).is_err());
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "url",
+            "url": "https://example.com",
+            "message": "missing id"
+        }))
+        .is_err()
+    );
+    assert!(
+        parse_elicitation_request(json!({
+            "mode": "url",
+            "elicitationId": "bad\x07id",
+            "url": "https://example.com",
+            "message": "ctrl in id"
+        }))
+        .is_err()
+    );
 }
 
 #[test]

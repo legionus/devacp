@@ -114,10 +114,7 @@ fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
     };
     let fail_res = try_system_clipboard(payload, Some(&missing));
     assert!(fail_res.backend.is_none());
-    assert!(
-        fail_res
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("clipboard_command 'definitely-nonexistent-clipboard-bin-xyz' failed"))
-    );
+    assert!(fail_res.error.as_deref().is_some_and(|e| {
+        e.contains("clipboard_command 'definitely-nonexistent-clipboard-bin-xyz' failed")
+    }));
 }

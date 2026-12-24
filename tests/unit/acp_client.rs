@@ -31,7 +31,10 @@ async fn initialize_rejects_unsupported_protocol_version_and_shuts_down_agent() 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
     let err = client.initialize().await.unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("Unsupported ACP protocol version 99"), "got: {msg}");
+    assert!(
+        msg.contains("Unsupported ACP protocol version 99"),
+        "got: {msg}"
+    );
 
     let exited = client.try_wait_exited().await.unwrap();
     assert!(exited, "expected agent process to be shut down");
@@ -59,7 +62,10 @@ async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
 
     let (client, _rx) = AcpClient::spawn_spec(&spec).unwrap();
     let err = client.initialize().await.unwrap_err();
-    assert!(is_auth_required_error(&err), "expected auth error, got: {err:#}");
+    assert!(
+        is_auth_required_error(&err),
+        "expected auth error, got: {err:#}"
+    );
 
     let rpc = err
         .chain()
@@ -398,7 +404,9 @@ async fn incoming_permission_request_and_unknown_method_handling() {
         AcpEvent::PermissionRequest { req, reply } => {
             assert_eq!(req.session_id.as_deref(), Some("s-perm"));
             assert_eq!(req.tool_call.title.as_deref(), Some("Run pwd"));
-            reply.send(PermissionOutcome::Selected("allow".into())).unwrap();
+            reply
+                .send(PermissionOutcome::Selected("allow".into()))
+                .unwrap();
         }
         other => panic!("expected PermissionRequest, got {other:?}"),
     }
@@ -612,7 +620,10 @@ async fn session_resume_sends_rpc_and_decodes_state() {
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0]["method"], "session/resume");
     assert_eq!(reqs[0]["params"]["sessionId"], "ses-42");
-    assert_eq!(reqs[0]["params"]["cwd"], repo.root.to_string_lossy().as_ref());
+    assert_eq!(
+        reqs[0]["params"]["cwd"],
+        repo.root.to_string_lossy().as_ref()
+    );
 }
 
 #[cfg(unix)]
@@ -1145,7 +1156,10 @@ async fn v2_prompt_ignores_idle_state_update_sent_before_prompt_ack() {
         AcpEvent::TurnFinished { session_id, result } => {
             assert_eq!(session_id, "s-1");
             let err = result.unwrap_err();
-            assert!(err.contains("Invalid ACP v2 session/prompt response"), "got: {err}");
+            assert!(
+                err.contains("Invalid ACP v2 session/prompt response"),
+                "got: {err}"
+            );
         }
         other => panic!("expected TurnFinished Err in turn 2, got {other:?}"),
     }
@@ -1232,7 +1246,11 @@ async fn v2_cancel_request_closes_permission_reply_and_sends_32800() {
 
     // Wait briefly for the -32800 response to flush to log.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while std::fs::read_to_string(&log).unwrap_or_default().trim().is_empty() {
+        while std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -1439,7 +1457,12 @@ async fn handles_v1_form_elicitation_and_invalid_params_error() {
         .unwrap();
 
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while std::fs::read_to_string(&log).unwrap_or_default().lines().count() < 2 {
+        while std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < 2
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -1505,7 +1528,9 @@ async fn handles_v2_url_elicitation_complete_and_cancel_request() {
         AcpEvent::ElicitationRequest { req, reply } => (req, reply),
         other => panic!("expected ElicitationRequest, got {other:?}"),
     };
-    assert!(matches!(req.mode, ElicitationMode::Url { ref elicitation_id, .. } if elicitation_id == "el-2"));
+    assert!(
+        matches!(req.mode, ElicitationMode::Url { ref elicitation_id, .. } if elicitation_id == "el-2")
+    );
     reply
         .send(ElicitationOutcome::Accept { content: None })
         .unwrap();
@@ -1538,7 +1563,12 @@ async fn handles_v2_url_elicitation_complete_and_cancel_request() {
     .unwrap();
 
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while std::fs::read_to_string(&log).unwrap_or_default().lines().count() < 2 {
+        while std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            < 2
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

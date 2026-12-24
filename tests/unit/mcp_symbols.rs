@@ -118,10 +118,15 @@ pub fn compute(
 }
 "#;
     let rs_syms = extract_file_symbols(Path::new("src/lib.rs"), rs);
-    assert!(rs_syms.iter().any(|s| s.kind == "macro" && s.name == "my_vec"));
+    assert!(
+        rs_syms
+            .iter()
+            .any(|s| s.kind == "macro" && s.name == "my_vec")
+    );
     let func = rs_syms.iter().find(|s| s.name == "compute").unwrap();
     assert!(
-        func.signature.contains("alpha: usize, beta: &str, ) -> Option<usize>"),
+        func.signature
+            .contains("alpha: usize, beta: &str, ) -> Option<usize>"),
         "got: {}",
         func.signature
     );

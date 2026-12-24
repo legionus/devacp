@@ -8,10 +8,8 @@ use ratatui::text::Span;
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
-    " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}";
-pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
-    " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
+pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}";
+pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
 const MAX_PARSE_DEPTH: usize = 8;
 
@@ -541,9 +539,7 @@ fn eval_help_key_var(help_label: Option<&str>, theme: &Theme) -> (String, Style)
 
 fn sandbox_state_style(state: SandboxLiveState, theme: &Theme) -> Style {
     match state {
-        SandboxLiveState::Active => {
-            fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD)
-        }
+        SandboxLiveState::Active => fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD),
         SandboxLiveState::Starting => fg_style(theme.status_running.color()),
         SandboxLiveState::Idle => fg_style(theme.status_pending.color()),
         SandboxLiveState::Error => {
@@ -741,10 +737,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             fg_style(theme.status_bar_mcp.color()),
         ),
         StatusVar::McpCalls => {
-            let label = ctx
-                .mcp_calls
-                .map(|c| c.to_string())
-                .unwrap_or_default();
+            let label = ctx.mcp_calls.map(|c| c.to_string()).unwrap_or_default();
             let style = if ctx.mcp_calls.unwrap_or(0) > 0 {
                 fg_style(theme.status_bar_mcp.color()).add_modifier(Modifier::BOLD)
             } else {

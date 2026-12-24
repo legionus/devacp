@@ -166,6 +166,9 @@ jobs:
         with:
           key: ${{ matrix.name }}
 
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+
       - name: Clippy
         run: cargo clippy --all-targets --locked ${{ matrix.features }} -- -D warnings
 

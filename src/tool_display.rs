@@ -579,9 +579,7 @@ pub fn build_lcs_edit_diff(
         .count();
     let max_suffix = (old_lines.len() - prefix).min(new_lines.len() - prefix);
     let suffix = (0..max_suffix)
-        .take_while(|&k| {
-            old_lines[old_lines.len() - 1 - k] == new_lines[new_lines.len() - 1 - k]
-        })
+        .take_while(|&k| old_lines[old_lines.len() - 1 - k] == new_lines[new_lines.len() - 1 - k])
         .count();
 
     let mid_ops = diff_mid_lines(

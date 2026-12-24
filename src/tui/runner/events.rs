@@ -3,8 +3,8 @@
 use crate::acp::client::AcpEvent;
 use crate::config::{SessionsConfig, match_project_in};
 use crate::repo::RepoContext;
-use crate::sanitize::sanitize_single_line;
 use crate::sandbox::{SandboxConfig, SandboxDriverKind};
+use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     SessionLogger, SessionRecord, SessionStore, build_sandbox_changed_notice, unix_now,
 };
@@ -114,7 +114,11 @@ pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> boo
 }
 
 /// Apply a single ACP event to the application state.
-pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Option<SessionLogger>) {
+pub(crate) fn handle_acp_event(
+    app: &mut AppState,
+    ev: AcpEvent,
+    logger: &mut Option<SessionLogger>,
+) {
     match ev {
         AcpEvent::SessionUpdate { session_id, update } => {
             if let Some(ref sid) = session_id
@@ -165,9 +169,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
             app.handle_elicitation_complete(&elicitation_id);
         }
         AcpEvent::TurnFinished { session_id, result } => {
-            if !session_id.is_empty()
-                && !app.session_id.is_empty()
-                && session_id != app.session_id
+            if !session_id.is_empty() && !app.session_id.is_empty() && session_id != app.session_id
             {
                 tracing::debug!(
                     "Ignoring session/prompt finish for inactive session '{}' (active='{}')",
@@ -195,17 +197,16 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
             app.stop_turn();
             app.cancel_acp_interactions();
             if let Some(ActiveModal::AuthDialog {
-                in_progress,
-                error,
-                ..
+                in_progress, error, ..
             }) = &mut app.modal
             {
                 *in_progress = None;
                 *error = Some("ACP agent process exited.".to_string());
             }
             flush_unlogged_items(app, logger);
-            app.items
-                .push(ChatItem::SystemNotice("ACP agent process exited.".to_string()));
+            app.items.push(ChatItem::SystemNotice(
+                "ACP agent process exited.".to_string(),
+            ));
         }
     }
 }
@@ -280,12 +281,14 @@ pub(crate) fn resolve_target_repo_for_new(app: &AppState) -> Option<RepoContext>
     }
     if app.index.mode == IndexMode::Memories
         && let Some(mem) = app.index.selected_memory()
-        && let Ok(ctx) = RepoContext::discover(Some(std::path::PathBuf::from(&mem.repo_root).as_path()))
+        && let Ok(ctx) =
+            RepoContext::discover(Some(std::path::PathBuf::from(&mem.repo_root).as_path()))
     {
         return Some(ctx);
     }
     if let Some(sel) = app.index.selected_session()
-        && let Ok(ctx) = RepoContext::discover(Some(std::path::PathBuf::from(&sel.repo_root).as_path()))
+        && let Ok(ctx) =
+            RepoContext::discover(Some(std::path::PathBuf::from(&sel.repo_root).as_path()))
     {
         return Some(ctx);
     }
@@ -391,11 +394,7 @@ pub(crate) async fn switch_agent_preset(
             .and_then(|root| RepoContext::discover(Some(&root)).ok())
             .or_else(|| runtime_mgr.pending_start_repo.take());
         runtime_mgr
-            .close_active_session_and_shutdown(
-                app,
-                logger,
-                sess_cfg.delete_agent_session_on_exit,
-            )
+            .close_active_session_and_shutdown(app, logger, sess_cfg.delete_agent_session_on_exit)
             .await;
         crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
         app.items.clear();
@@ -411,12 +410,7 @@ pub(crate) async fn switch_agent_preset(
 
         if let Some(repo) = active_repo {
             runtime_mgr
-                .ensure_repo_connected(
-                    repo,
-                    app,
-                    logger,
-                    sess_cfg.delete_agent_session_on_exit,
-                )
+                .ensure_repo_connected(repo, app, logger, sess_cfg.delete_agent_session_on_exit)
                 .await;
         }
         app.index.status_flash = Some(format!("Switched agent to '{target}'."));
@@ -561,11 +555,9 @@ pub(crate) async fn switch_sandbox_preset(
     let next_meta = next_cfg
         .as_ref()
         .map(|(n, cfg)| (n.as_str(), cfg.driver, cfg.effective_platform()));
-    let next_notice_meta = next_meta
-        .as_ref()
-        .map(|(n, d, p)| (*n, *d, p.as_deref()));
-    let eager = runtime_mgr.mcp_access_is_edit()
-        && matches!(runtime_mgr.state, RuntimeState::Ready(_));
+    let next_notice_meta = next_meta.as_ref().map(|(n, d, p)| (*n, *d, p.as_deref()));
+    let eager =
+        runtime_mgr.mcp_access_is_edit() && matches!(runtime_mgr.state, RuntimeState::Ready(_));
     let format_desc = |driver: SandboxDriverKind, plat: Option<&str>| match plat {
         Some(p) => format!("{}, {p}", driver.as_str()),
         None => driver.as_str().to_string(),
@@ -576,14 +568,19 @@ pub(crate) async fn switch_sandbox_preset(
             format_desc(driver, plat)
         ),
         Some((name, driver, plat)) => {
-            format!("Switched sandbox to '{name}' ({}).", format_desc(driver, plat))
+            format!(
+                "Switched sandbox to '{name}' ({}).",
+                format_desc(driver, plat)
+            )
         }
         None => "Disabled sandbox.".to_string(),
     };
 
     if app.view == AppView::Chat && !app.session_id.is_empty() && runtime_mgr.mcp_access_is_edit() {
-        app.pending_sandbox_notice =
-            Some(build_sandbox_changed_notice(prev_name.as_deref(), next_notice_meta));
+        app.pending_sandbox_notice = Some(build_sandbox_changed_notice(
+            prev_name.as_deref(),
+            next_notice_meta,
+        ));
     }
 
     runtime_mgr.hot_swap_sandbox(next_cfg, app).await;

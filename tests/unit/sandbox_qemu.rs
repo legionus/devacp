@@ -8,13 +8,10 @@ use std::collections::BTreeMap;
 
 #[test]
 fn build_qemu_args_handles_kvm_tcg_restrict_and_virtiofs() {
-    let mounts = [(
-        "work",
-        Path::new("/tmp/vfs-work.sock"),
-    ), (
-        "ref-0",
-        Path::new("/tmp/vfs-ref0.sock"),
-    )];
+    let mounts = [
+        ("work", Path::new("/tmp/vfs-work.sock")),
+        ("ref-0", Path::new("/tmp/vfs-ref0.sock")),
+    ];
     let args = build_qemu_args(&QemuLaunchSpec {
         arch: QemuArch::Amd64,
         firmware: None,
@@ -207,10 +204,7 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
 
     std::fs::write(
         usr_dir.join("10-gpu.json"),
-        format!(
-            r#"{{"type":"gpu","binary":"{}"}}"#,
-            bin_usr.display()
-        ),
+        format!(r#"{{"type":"gpu","binary":"{}"}}"#, bin_usr.display()),
     )
     .unwrap();
     std::fs::write(
@@ -225,10 +219,7 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
     .unwrap();
     std::fs::write(
         usr_dir.join("50-virtiofsd.json"),
-        format!(
-            r#"{{"type":"fs","binary":"{}"}}"#,
-            bin_usr.display()
-        ),
+        format!(r#"{{"type":"fs","binary":"{}"}}"#, bin_usr.display()),
     )
     .unwrap();
 
@@ -238,10 +229,7 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
     // Higher-precedence directory overrides usr_dir.
     std::fs::write(
         etc_dir.join("50-virtiofsd.json"),
-        format!(
-            r#"{{"type":"fs","binary":"{}"}}"#,
-            bin_etc.display()
-        ),
+        format!(r#"{{"type":"fs","binary":"{}"}}"#, bin_etc.display()),
     )
     .unwrap();
     let overridden = discover_virtiofsd_from_vhost_user_dirs(&[&etc_dir, &usr_dir]);
@@ -255,10 +243,8 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
 
 #[test]
 fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
-    let parsed = parse_qemu_img_virtual_size(
-        r#"{"virtual-size": 2361393152, "format": "qcow2"}"#,
-    )
-    .unwrap();
+    let parsed =
+        parse_qemu_img_virtual_size(r#"{"virtual-size": 2361393152, "format": "qcow2"}"#).unwrap();
     assert_eq!(parsed, 2_361_393_152);
     assert!(parse_qemu_img_virtual_size(r#"{"format": "qcow2"}"#).is_err());
 
@@ -338,12 +324,18 @@ fn qemu_arch_accel_and_cross_arch_args() {
     for arch in [QemuArch::Amd64, QemuArch::Arm64, QemuArch::Riscv64] {
         if arch.is_host_arch() {
             assert_eq!(arch.effective_accel(None).unwrap(), QemuAccel::Kvm);
-            assert_eq!(arch.effective_accel(Some(QemuAccel::Kvm)).unwrap(), QemuAccel::Kvm);
+            assert_eq!(
+                arch.effective_accel(Some(QemuAccel::Kvm)).unwrap(),
+                QemuAccel::Kvm
+            );
         } else {
             assert_eq!(arch.effective_accel(None).unwrap(), QemuAccel::Tcg);
             assert!(arch.effective_accel(Some(QemuAccel::Kvm)).is_err());
         }
-        assert_eq!(arch.effective_accel(Some(QemuAccel::Tcg)).unwrap(), QemuAccel::Tcg);
+        assert_eq!(
+            arch.effective_accel(Some(QemuAccel::Tcg)).unwrap(),
+            QemuAccel::Tcg
+        );
     }
 
     let arm_fw = QemuFirmwareArg::Bios(PathBuf::from("/usr/share/AAVMF/AAVMF_CODE.fd"));
@@ -360,14 +352,20 @@ fn qemu_arch_accel_and_cross_arch_args() {
         restrict_net: true,
         virtiofs_sockets: &[],
     });
-    assert!(arm_args.windows(2).any(|w| w == ["-machine", "virt,accel=tcg"]));
+    assert!(
+        arm_args
+            .windows(2)
+            .any(|w| w == ["-machine", "virt,accel=tcg"])
+    );
     assert!(
         arm_args
             .windows(2)
             .any(|w| w == ["-bios", "/usr/share/AAVMF/AAVMF_CODE.fd"])
     );
 
-    let rv_fw = QemuFirmwareArg::Kernel(PathBuf::from("/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf"));
+    let rv_fw = QemuFirmwareArg::Kernel(PathBuf::from(
+        "/usr/lib/u-boot/qemu-riscv64_smode/uboot.elf",
+    ));
     let rv_args = build_qemu_args(&QemuLaunchSpec {
         arch: QemuArch::Riscv64,
         firmware: Some(&rv_fw),
@@ -381,7 +379,11 @@ fn qemu_arch_accel_and_cross_arch_args() {
         restrict_net: true,
         virtiofs_sockets: &[],
     });
-    assert!(rv_args.windows(2).any(|w| w == ["-machine", "virt,accel=tcg"]));
+    assert!(
+        rv_args
+            .windows(2)
+            .any(|w| w == ["-machine", "virt,accel=tcg"])
+    );
     assert!(
         rv_args
             .windows(2)
@@ -437,7 +439,8 @@ fn discovers_qemu_firmware_descriptors_and_override() {
         Some(QemuFirmwareArg::Kernel(uboot_fw))
     );
     assert!(
-        resolve_qemu_firmware(QemuArch::Arm64, Some(Path::new("/nonexistent/QEMU_EFI.fd"))).is_err()
+        resolve_qemu_firmware(QemuArch::Arm64, Some(Path::new("/nonexistent/QEMU_EFI.fd")))
+            .is_err()
     );
 }
 
@@ -467,7 +470,10 @@ fn detects_compression_magic_and_builds_safe_decompress_commands() {
         detect_compression_from_magic(b"QFI\xfb\x00\x00\x00\x03"),
         ImageCompression::None
     );
-    assert_eq!(detect_compression_from_magic(&[0x1f]), ImageCompression::None);
+    assert_eq!(
+        detect_compression_from_magic(&[0x1f]),
+        ImageCompression::None
+    );
     assert_eq!(detect_compression_from_magic(&[]), ImageCompression::None);
 
     let src = Path::new("/tmp/-weird.qcow2.xz");
@@ -498,9 +504,14 @@ async fn decompresses_gzip_image_and_verifies_sidecar_sha256() {
         detect_compression_from_file(&gz_path).unwrap(),
         ImageCompression::Gzip
     );
-    decompress_image_file(ImageCompression::Gzip, &gz_path, &out_path, Duration::from_secs(10))
-        .await
-        .unwrap();
+    decompress_image_file(
+        ImageCompression::Gzip,
+        &gz_path,
+        &out_path,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
     assert_eq!(std::fs::read(&out_path).unwrap(), payload);
 
     // ensure_base_image on a local compressed image caches an unpacked copy

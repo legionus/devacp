@@ -11,7 +11,10 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 fn parses_and_displays_key_combos_and_chords() {
     assert_eq!(KeyCombo::parse("F1").unwrap().to_string(), "F1");
     assert_eq!(KeyCombo::parse("ctrl+c").unwrap().to_string(), "Ctrl+C");
-    assert_eq!(KeyCombo::parse("Alt+Enter").unwrap().to_string(), "Alt+Enter");
+    assert_eq!(
+        KeyCombo::parse("Alt+Enter").unwrap().to_string(),
+        "Alt+Enter"
+    );
     assert_eq!(
         KeyCombo::parse("Shift+Tab").unwrap().to_string(),
         "Shift+Tab"
@@ -80,25 +83,45 @@ fn resolves_active_context_before_global_and_scopes_chords() {
     let mut matcher = ChordMatcher::new(Duration::from_millis(500));
     // Chord `g g` fires in Index, but passes straight through in Chat.
     assert_eq!(
-        matcher.feed(key(KeyCode::Char('g'), KeyModifiers::NONE), BindContext::Chat, &km),
+        matcher.feed(
+            key(KeyCode::Char('g'), KeyModifiers::NONE),
+            BindContext::Chat,
+            &km
+        ),
         ChordFeedResult::Passthrough
     );
     assert_eq!(
-        matcher.feed(key(KeyCode::Char('g'), KeyModifiers::NONE), BindContext::Index, &km),
+        matcher.feed(
+            key(KeyCode::Char('g'), KeyModifiers::NONE),
+            BindContext::Index,
+            &km
+        ),
         ChordFeedResult::Consumed
     );
     assert_eq!(
-        matcher.feed(key(KeyCode::Char('g'), KeyModifiers::NONE), BindContext::Index, &km),
+        matcher.feed(
+            key(KeyCode::Char('g'), KeyModifiers::NONE),
+            BindContext::Index,
+            &km
+        ),
         ChordFeedResult::Fired(index_top)
     );
 
     // Switching context mid-chord resets the buffer.
     assert_eq!(
-        matcher.feed(key(KeyCode::Char('g'), KeyModifiers::NONE), BindContext::Index, &km),
+        matcher.feed(
+            key(KeyCode::Char('g'), KeyModifiers::NONE),
+            BindContext::Index,
+            &km
+        ),
         ChordFeedResult::Consumed
     );
     assert_eq!(
-        matcher.feed(key(KeyCode::Char('g'), KeyModifiers::NONE), BindContext::Chat, &km),
+        matcher.feed(
+            key(KeyCode::Char('g'), KeyModifiers::NONE),
+            BindContext::Chat,
+            &km
+        ),
         ChordFeedResult::Passthrough
     );
 

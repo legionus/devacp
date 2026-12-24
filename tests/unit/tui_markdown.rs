@@ -34,15 +34,9 @@ fn renders_gfm_headings_inline_styles_and_links() {
     assert_eq!(lines.len(), 1);
     let joined: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(joined, "  see code");
-    assert!(
-        lines[0]
-            .spans
-            .iter()
-            .any(|s| {
-                s.content.as_ref() == "code"
-                    && s.style.fg == Some(Color::Rgb(0xf9, 0xe2, 0xaf))
-            })
-    );
+    assert!(lines[0].spans.iter().any(|s| {
+        s.content.as_ref() == "code" && s.style.fg == Some(Color::Rgb(0xf9, 0xe2, 0xaf))
+    }));
 }
 
 #[test]
@@ -123,10 +117,22 @@ fn hello() {}
         })
     };
 
-    assert!(has_colored_text(&lines, "diff --git", Color::Rgb(0xf9, 0xe2, 0xaf)));
+    assert!(has_colored_text(
+        &lines,
+        "diff --git",
+        Color::Rgb(0xf9, 0xe2, 0xaf)
+    ));
     assert!(has_colored_text(&lines, "@@", Color::Rgb(0x89, 0xb4, 0xfa)));
-    assert!(has_colored_text(&lines, "println!", Color::Rgb(0xa6, 0xe3, 0xa1)));
-    assert!(has_colored_text(&lines, "removed", Color::Rgb(0xf3, 0x8b, 0xa8)));
+    assert!(has_colored_text(
+        &lines,
+        "println!",
+        Color::Rgb(0xa6, 0xe3, 0xa1)
+    ));
+    assert!(has_colored_text(
+        &lines,
+        "removed",
+        Color::Rgb(0xf3, 0x8b, 0xa8)
+    ));
     assert!(has_colored_text(&lines, "fn", Color::Rgb(0xf5, 0xc2, 0xe7)));
 
     // Every wrapped line of the diff still starts with gutter + `│ `

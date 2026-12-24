@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp};
-use crate::agents::build_config::AgentBuildConfig;
-use crate::agents::probe::ProbeSnapshot;
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{InitializeResult, McpServerSpec};
+use crate::agents::build_config::AgentBuildConfig;
+use crate::agents::probe::ProbeSnapshot;
 use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
     AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, MessageFormat, ProjectConfig,
     resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo, resolve_sandbox_for_repo,
-};
-use crate::sandbox::{
-    ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SandboxPlatform,
-    SandboxStartError, SharedSandbox, SharedSandboxPlatform, new_shared_sandbox,
 };
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope, McpPermissionPolicy};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoConfig, RefRepoRegistry};
 use crate::repo::RepoContext;
+use crate::sandbox::{
+    ActiveSandbox, AtomicSandboxState, SandboxConfig, SandboxLiveState, SandboxPlatform,
+    SandboxStartError, SharedSandbox, SharedSandboxPlatform, new_shared_sandbox,
+};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger};
 use crate::tool_display::McpToolEvent;
@@ -263,8 +263,7 @@ impl RuntimeManager {
                 old.shutdown().await;
             }
             if let Some((name, cfg)) = next {
-                let mut active =
-                    ActiveSandbox::new(name, cfg, Arc::new(rt.repo.clone()), refs);
+                let mut active = ActiveSandbox::new(name, cfg, Arc::new(rt.repo.clone()), refs);
                 if is_edit {
                     active.spawn_eager_start(Some(err_tx));
                 }
@@ -297,8 +296,9 @@ impl RuntimeManager {
     pub(crate) fn current_runtime_repo_root(&self) -> Option<PathBuf> {
         match &self.state {
             RuntimeState::Ready(rt) => Some(rt.repo.root.clone()),
-            RuntimeState::Connecting { repo_root, .. }
-            | RuntimeState::Error { repo_root } => Some(repo_root.clone()),
+            RuntimeState::Connecting { repo_root, .. } | RuntimeState::Error { repo_root } => {
+                Some(repo_root.clone())
+            }
             RuntimeState::Idle => None,
         }
     }
@@ -381,10 +381,7 @@ impl RuntimeManager {
                 let ctx = entry.context();
                 RefOption {
                     name: sanitize_single_line(&entry.name),
-                    description: entry
-                        .description
-                        .as_deref()
-                        .map(sanitize_single_line),
+                    description: entry.description.as_deref().map(sanitize_single_line),
                     git_summary: if ctx.is_git {
                         format!(
                             "git branch={} HEAD={}",
@@ -394,9 +391,9 @@ impl RuntimeManager {
                     } else {
                         "not a git repo".to_string()
                     },
-                    mount: entry.mount_in_sandbox.then(|| {
-                        format!("/refs/{}", sanitize_single_line(&entry.name))
-                    }),
+                    mount: entry
+                        .mount_in_sandbox
+                        .then(|| format!("/refs/{}", sanitize_single_line(&entry.name))),
                 }
             })
             .collect();
@@ -530,11 +527,7 @@ impl RuntimeManager {
 
     /// Resolve and apply any trusted `[projects.*]` profile matching `repo`
     /// before booting a repository runtime, updating sandbox and refs cleanly.
-    pub(crate) async fn apply_project_for_repo(
-        &mut self,
-        repo: &RepoContext,
-        app: &mut AppState,
-    ) {
+    pub(crate) async fn apply_project_for_repo(&mut self, repo: &RepoContext, app: &mut AppState) {
         if !self.project_defaults.sandboxes.is_empty()
             || !self.project_defaults.projects.is_empty()
             || !self.project_defaults.base_refs.is_empty()
@@ -768,8 +761,7 @@ pub(crate) async fn boot_repo_runtime(
             }
         }
         None => {
-            let checkpoints =
-                Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
+            let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
             let active = sandbox_cfg.map(|(sandbox_name, cfg)| {
                 let mut active = ActiveSandbox::new(
                     sandbox_name,

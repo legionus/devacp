@@ -32,7 +32,10 @@ fn creates_starter_config_and_agent_file_when_missing() {
     .unwrap();
     assert_eq!(name, "agy-podman");
     let expected_agent_file = tmp.path().join("devacp/agents/agy-podman.rc");
-    assert_eq!(outcome, PersistOutcome::CreatedFile(expected_agent_file.clone()));
+    assert_eq!(
+        outcome,
+        PersistOutcome::CreatedFile(expected_agent_file.clone())
+    );
     assert!(cfg_path.is_file());
     assert!(expected_agent_file.is_file());
 
@@ -119,7 +122,10 @@ fn writes_agent_file_when_glob_sourced_or_appends_when_not() {
         },
     )
     .unwrap();
-    assert_eq!(outcome2, PersistOutcome::AppendedToConfig(cfg_path2.clone()));
+    assert_eq!(
+        outcome2,
+        PersistOutcome::AppendedToConfig(cfg_path2.clone())
+    );
     let reloaded = AppConfig::from_file(&cfg_path2).unwrap();
     assert!(reloaded.show_thoughts);
     assert_eq!(reloaded.agents.get("qwen-host"), Some(&preset));

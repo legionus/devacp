@@ -116,11 +116,7 @@ pub fn extract_tools_call_progress_token(raw: &str) -> Option<Value> {
     if req.method != "tools/call" {
         return None;
     }
-    let token = req
-        .params
-        .as_ref()?
-        .get("_meta")?
-        .get("progressToken")?;
+    let token = req.params.as_ref()?.get("_meta")?.get("progressToken")?;
     if token.is_string() || token.is_number() {
         Some(token.clone())
     } else {

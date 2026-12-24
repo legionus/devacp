@@ -37,11 +37,7 @@ fn render_text_viewer_modal(
 ) {
     let theme = &app.theme;
     let popup = picker_popup_rect(app, spec.size_pct, area);
-    let panel_title = format!(
-        " {} ({}) ",
-        sanitize_single_line(spec.title),
-        spec.controls,
-    );
+    let panel_title = format!(" {} ({}) ", sanitize_single_line(spec.title), spec.controls,);
     let inner = render_panel(frame, popup, theme, &panel_title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -225,7 +221,10 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
         .methods
         .iter()
         .enumerate()
-        .skip(view.selected.saturating_sub(chunks[1].height.saturating_sub(1) as usize))
+        .skip(
+            view.selected
+                .saturating_sub(chunks[1].height.saturating_sub(1) as usize),
+        )
         .take(chunks[1].height as usize)
         .map(|(i, m)| {
             let prefix = if i == view.selected { "▶ " } else { "  " };
@@ -335,7 +334,10 @@ fn append_permission_diffs(
             info_lines.push(Line::default());
         }
         info_lines.push(Line::from(Span::styled(
-            format!("--- {} {stats} ---", if path.is_empty() { "file" } else { &path }),
+            format!(
+                "--- {} {stats} ---",
+                if path.is_empty() { "file" } else { &path }
+            ),
             fg_style(theme.diff_header.color()).add_modifier(Modifier::BOLD),
         )));
         let take_n = preview.len().min(remaining_lines);
@@ -609,13 +611,21 @@ struct PermissionModalView<'a> {
 
 fn format_config_current_value(opt: &SessionConfigOption) -> String {
     if opt.is_boolean() {
-        return match opt.current_value.as_ref().and_then(ConfigOptionValue::as_bool) {
+        return match opt
+            .current_value
+            .as_ref()
+            .and_then(ConfigOptionValue::as_bool)
+        {
             Some(true) => "[on]".to_string(),
             Some(false) => "[off]".to_string(),
             None => "[unset]".to_string(),
         };
     }
-    let Some(raw) = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str) else {
+    let Some(raw) = opt
+        .current_value
+        .as_ref()
+        .and_then(ConfigOptionValue::as_str)
+    else {
         return "(unset)".to_string();
     };
     if let Some(choice) = opt.select_options().find(|c| c.value == raw) {
@@ -637,13 +647,7 @@ fn render_config_picker_modal(
     let accent = theme.modal_mode.color();
     let popup = picker_popup_rect(app, (68, 62), area);
     if app.config_options.is_empty() {
-        let inner = render_panel(
-            frame,
-            popup,
-            theme,
-            " Session Config (Esc=close) ",
-            accent,
-        );
+        let inner = render_panel(frame, popup, theme, " Session Config (Esc=close) ", accent);
         frame.render_widget(
             Paragraph::new("No session config options advertised.")
                 .style(fg_style(theme.ui_muted.color())),
@@ -667,7 +671,10 @@ fn render_config_picker_modal(
             .constraints([Constraint::Min(3), Constraint::Length(3)])
             .split(inner);
 
-        let cur_raw = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str);
+        let cur_raw = opt
+            .current_value
+            .as_ref()
+            .and_then(ConfigOptionValue::as_str);
         let mut rows: Vec<(String, Style)> = Vec::new();
         let mut flat_choice_descs: Vec<Option<String>> = Vec::new();
         let mut choice_idx = 0usize;
@@ -1229,7 +1236,11 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
             );
         }
-        ActiveModal::SandboxError { name, message, scroll } => {
+        ActiveModal::SandboxError {
+            name,
+            message,
+            scroll,
+        } => {
             render_text_viewer_modal(
                 frame,
                 area,
@@ -1429,7 +1440,9 @@ fn render_elicitation_modal(
     state: &ElicitationModalState,
 ) -> Option<(u16, u16)> {
     match &state.kind {
-        ElicitationModalKind::Form(form) => render_elicitation_form_modal(frame, area, app, state, form),
+        ElicitationModalKind::Form(form) => {
+            render_elicitation_form_modal(frame, area, app, state, form)
+        }
         ElicitationModalKind::Url(url_state) => {
             render_elicitation_url_modal(frame, area, app, state, url_state);
             None
@@ -1520,7 +1533,8 @@ fn build_elicitation_form_rows(
                         Span::styled(
                             prompt_prefix,
                             if focused {
-                                fg_style(theme.modal_permission.color()).add_modifier(Modifier::BOLD)
+                                fg_style(theme.modal_permission.color())
+                                    .add_modifier(Modifier::BOLD)
                             } else {
                                 fg_style(theme.ui_muted.color())
                             },
@@ -1530,7 +1544,9 @@ fn build_elicitation_form_rows(
                     field_idx: idx,
                     is_text_input: focused,
                     input_col_offset: 4,
-                    text_len_to_cursor: cursor_w.saturating_sub(scroll_x).min(input_w.saturating_sub(1)),
+                    text_len_to_cursor: cursor_w
+                        .saturating_sub(scroll_x)
+                        .min(input_w.saturating_sub(1)),
                 });
             }
             FormFieldInput::Boolean(val) => {
@@ -1590,7 +1606,11 @@ fn build_elicitation_form_rows(
                 let ElicitationFieldKind::MultiSelect { options, .. } = &field.kind else {
                     continue;
                 };
-                let hint = if focused { "  (j/k=move, Space=toggle)" } else { "" };
+                let hint = if focused {
+                    "  (j/k=move, Space=toggle)"
+                } else {
+                    ""
+                };
                 rows.push(ElicitationFormRow {
                     lines: vec![Line::from(vec![
                         Span::styled(format!("{prefix}{}{req_mark} ", field.title), title_style),
@@ -2031,8 +2051,7 @@ fn render_plan_viewer_modal(
             for entry in entries {
                 let (mark, mark_color) = plan_status_mark(entry.status.as_deref(), theme);
                 let prio_tag = plan_priority_tag(entry.priority, theme);
-                let prefix_w =
-                    mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
+                let prefix_w = mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
                 let entry_wrap_w = wrap_w.saturating_sub(prefix_w).max(8);
                 let wrapped = wrap_plain_lines(&entry.content, entry_wrap_w);
                 if wrapped.is_empty() {
@@ -2156,10 +2175,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         .map(|b| (b.chord.to_string(), b.description.clone()))
         .collect();
     if !ctx_rows.is_empty() {
-        sections.push((
-            format!("Keybindings ({}):", active_ctx.as_str()),
-            ctx_rows,
-        ));
+        sections.push((format!("Keybindings ({}):", active_ctx.as_str()), ctx_rows));
     }
 
     let global_rows: Vec<(String, String)> = app
@@ -2507,7 +2523,12 @@ fn render_memory_editor(
             .iter()
             .skip(scroll_y)
             .take(visible_height)
-            .map(|l| Line::from(Span::styled(render_editor_line_text(&l.text), content_style)))
+            .map(|l| {
+                Line::from(Span::styled(
+                    render_editor_line_text(&l.text),
+                    content_style,
+                ))
+            })
             .collect();
         frame.render_widget(Paragraph::new(visible_lines), text_area);
     }
@@ -2633,8 +2654,13 @@ fn memory_viewer_popup_rect(app: &AppState, height_pct: u16, area: Rect) -> Rect
         .minibuffer
         .as_ref()
         .map(|mb| {
-            measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
-                .height
+            measure_input_box(
+                area.width,
+                area.height,
+                &mb.buf.text,
+                minibuffer_prefix(mb.kind),
+            )
+            .height
         })
         .unwrap_or(1);
     let divider_y = area.y + area.height.saturating_sub(2 + input_height);
@@ -2720,12 +2746,7 @@ fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, t
     );
 }
 
-fn render_picker_modal(
-    frame: &mut Frame,
-    spec: PickerSpec<'_>,
-    rows: Vec<String>,
-    theme: &Theme,
-) {
+fn render_picker_modal(frame: &mut Frame, spec: PickerSpec<'_>, rows: Vec<String>, theme: &Theme) {
     let list_items: Vec<ListItem> = rows
         .into_iter()
         .map(|row| ListItem::new(Line::from(row)))

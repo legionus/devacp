@@ -7,14 +7,14 @@ use std::path::Path;
 fn resolves_editor_precedence_and_quoted_arguments() {
     assert_eq!(
         resolve_editor_command(Some("nvim -u NONE"), Some("nano")).unwrap(),
-        ("nvim".to_string(), vec!["-u".to_string(), "NONE".to_string()])
+        (
+            "nvim".to_string(),
+            vec!["-u".to_string(), "NONE".to_string()]
+        )
     );
     assert_eq!(
         resolve_editor_command(Some("   "), Some("\"/usr/bin/my editor\" --wait")).unwrap(),
-        (
-            "/usr/bin/my editor".to_string(),
-            vec!["--wait".to_string()]
-        )
+        ("/usr/bin/my editor".to_string(), vec!["--wait".to_string()])
     );
     assert_eq!(
         resolve_editor_command(None, Some("")).unwrap(),
@@ -112,10 +112,7 @@ sys.exit(2)
     .unwrap();
     let err2 = edit_in_external_editor_with_cmd(
         "python3",
-        &[
-            fail_script_path.to_string_lossy().into_owned(),
-            marker_str,
-        ],
+        &[fail_script_path.to_string_lossy().into_owned(), marker_str],
         "",
         ".md",
         1024,

@@ -19,9 +19,9 @@ use modals::render_modal;
 pub(super) use crate::acp::types::{PlanContent, PlanPriority, PlanState};
 pub(super) use crate::config::MessageFormat;
 pub(super) use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
-pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 #[cfg(test)]
 pub use crate::status_bar::format_compact_tokens;
+pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 pub(super) use crate::theme::Theme;
 pub(super) use crate::tool_display::{
     DiffPreviewLine, DisplayTone, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
@@ -88,7 +88,6 @@ pub(super) fn spans_width(spans: &[Span<'_>]) -> u16 {
     u16::try_from(total).unwrap_or(u16::MAX)
 }
 
-
 pub(super) fn render_status_sections(
     frame: &mut Frame,
     area: Rect,
@@ -152,7 +151,6 @@ pub(super) fn render_status_sections(
         }
     }
 }
-
 
 /// Render a borderless floating panel: clear the area, fill it with the
 /// theme popup background, and draw an accent-colored title row at the top.

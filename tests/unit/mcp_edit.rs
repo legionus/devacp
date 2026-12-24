@@ -55,8 +55,11 @@ fn init_git_dir() -> (tempfile::TempDir, Arc<RepoContext>) {
     run(&["config", "user.name", "Test"]);
     run(&["config", "user.email", "test@example.com"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n")
-        .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n",
+    )
+    .unwrap();
     run(&["add", "-A"]);
     run(&["commit", "-m", "initial"]);
 
@@ -263,10 +266,8 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
 
 #[tokio::test]
 async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output() {
-    use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
-    };
     use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
 
     let (_dir, repo) = init_git_dir();
     let sub = repo.root.join("sub");
@@ -292,7 +293,12 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             ..Default::default()
         },
     ));
-    assert!(!ro_with_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
+    assert!(
+        !ro_with_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_exec")
+    );
     assert!(
         !ro_with_env
             .descriptors()
@@ -314,7 +320,12 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             ..Default::default()
         },
     ));
-    assert!(edit_no_env.descriptors().iter().any(|d| d.name == "sandbox_exec"));
+    assert!(
+        edit_no_env
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_exec")
+    );
     assert!(
         edit_no_env
             .descriptors()
@@ -350,8 +361,18 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             ..Default::default()
         },
     ));
-    assert!(deny_reg.descriptors().iter().any(|d| d.name == "sandbox_exec"));
-    assert!(deny_reg.descriptors().iter().any(|d| d.name == "sandbox_job_status"));
+    assert!(
+        deny_reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_exec")
+    );
+    assert!(
+        deny_reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "sandbox_job_status")
+    );
     let denied = deny_reg
         .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
         .await
@@ -432,9 +453,12 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .is_err()
     );
     assert!(
-        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"], "cwd": "../outside" }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "sandbox_exec",
+            json!({ "argv": ["true"], "cwd": "../outside" })
+        )
+        .await
+        .is_err()
     );
     assert!(
         reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"], "cwd": ".git" }))
@@ -454,8 +478,8 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
 
 #[tokio::test]
 async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock() {
-    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
 
     struct RejectingGate;
     impl McpPermissionGate for RejectingGate {
@@ -530,7 +554,10 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
     ));
 
     let res = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["/bin/sh", "-c", "sleep 30"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "argv": ["/bin/sh", "-c", "sleep 30"] }),
+        )
         .await
         .unwrap();
     let job_id = extract_job_id(&res);
@@ -561,9 +588,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
 #[tokio::test]
 async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     use crate::refs::RefRepoRegistry;
-    use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
-    };
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     use std::sync::Mutex;
 
     struct CapturingDenyGate {
@@ -619,9 +644,21 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     let captured = gate.captured.lock().unwrap();
     assert_eq!(captured.len(), 2);
 
-    assert!(captured[0].title.contains("make -j4 && cargo test"), "title: {}", captured[0].title);
-    assert!(!captured[0].title.contains("/bin/sh"), "title: {}", captured[0].title);
-    assert!(captured[0].preview.contains("shell: /bin/sh -c"), "preview: {}", captured[0].preview);
+    assert!(
+        captured[0].title.contains("make -j4 && cargo test"),
+        "title: {}",
+        captured[0].title
+    );
+    assert!(
+        !captured[0].title.contains("/bin/sh"),
+        "title: {}",
+        captured[0].title
+    );
+    assert!(
+        captured[0].preview.contains("shell: /bin/sh -c"),
+        "preview: {}",
+        captured[0].preview
+    );
     assert!(
         captured[0]
             .preview
@@ -711,7 +748,10 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         .await
         .unwrap();
     assert!(deny_status.contains("status=denied"), "got: {deny_status}");
-    assert!(deny_status.contains("Rejected by user"), "got: {deny_status}");
+    assert!(
+        deny_status.contains("Rejected by user"),
+        "got: {deny_status}"
+    );
 
     // 4. Cancelling a pending_approval job closes its approval channel.
     let cancel_res = reg
@@ -783,7 +823,10 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         .call_tool_async("repo_read_context", read_args)
         .await
         .unwrap();
-    assert!(!r_after_edit.starts_with(LOOP_WARN_PREFIX), "got: {r_after_edit}");
+    assert!(
+        !r_after_edit.starts_with(LOOP_WARN_PREFIX),
+        "got: {r_after_edit}"
+    );
     assert!(r_after_edit.contains("{ 99 }"));
 
     // 2. Polling sandbox_job_status repeatedly with identical args never triggers loop guard.
@@ -794,7 +837,10 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
     let job_id = extract_job_id(&exec_out);
     for _ in 0..5 {
         let status = reg
-            .call_tool_async("sandbox_job_status", json!({ "job_id": job_id, "wait_sec": 1 }))
+            .call_tool_async(
+                "sandbox_job_status",
+                json!({ "job_id": job_id, "wait_sec": 1 }),
+            )
             .await
             .unwrap();
         assert!(!status.starts_with(LOOP_WARN_PREFIX), "got: {status}");
@@ -832,7 +878,11 @@ async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
             ..Default::default()
         },
     ));
-    assert!(reg.descriptors().iter().any(|d| d.name == "repo_git_commit"));
+    assert!(
+        reg.descriptors()
+            .iter()
+            .any(|d| d.name == "repo_git_commit")
+    );
 
     let call_reg = Arc::clone(&reg);
     let handle = tokio::spawn(async move {
@@ -903,12 +953,24 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
         )
         .await
         .unwrap();
-    assert!(out.contains("core: update lib and add helper"), "got: {out}");
-    assert!(out.contains("Signed-off-by: Test <test@example.com>"), "got: {out}");
+    assert!(
+        out.contains("core: update lib and add helper"),
+        "got: {out}"
+    );
+    assert!(
+        out.contains("Signed-off-by: Test <test@example.com>"),
+        "got: {out}"
+    );
     assert!(out.contains("src/lib.rs"), "got: {out}");
     assert!(out.contains("src/added.rs"), "got: {out}");
-    assert!(!out.contains("src/prestaged.rs"), "unrelated staged file leaked: {out}");
-    assert!(!out.contains("untracked.txt"), "unrelated untracked file leaked: {out}");
+    assert!(
+        !out.contains("src/prestaged.rs"),
+        "unrelated staged file leaked: {out}"
+    );
+    assert!(
+        !out.contains("untracked.txt"),
+        "unrelated untracked file leaked: {out}"
+    );
 
     // Verify unrelated staged file is still staged and untracked file is still untracked.
     let status = repo.run_git(&["status", "--porcelain=v1"]).unwrap();
@@ -929,22 +991,26 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     // Amend HEAD without message (`amend=true`, omitted message -> --no-edit) and add --signoff.
     let head_before_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
     let amend_no_edit = reg
-        .call_tool_async(
-            "repo_git_commit",
-            json!({ "amend": true, "signoff": true }),
-        )
+        .call_tool_async("repo_git_commit", json!({ "amend": true, "signoff": true }))
         .await
         .unwrap();
     let head_after_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
     assert_ne!(head_before_amend, head_after_amend);
-    assert!(amend_no_edit.contains("core: commit prestaged file"), "got: {amend_no_edit}");
+    assert!(
+        amend_no_edit.contains("core: commit prestaged file"),
+        "got: {amend_no_edit}"
+    );
     assert!(
         amend_no_edit.contains("Signed-off-by: Test <test@example.com>"),
         "got: {amend_no_edit}"
     );
 
     // Amend HEAD with a new message and explicit path change.
-    std::fs::write(repo.root.join("src/prestaged.rs"), "pub fn pre() -> i32 { 7 }\n").unwrap();
+    std::fs::write(
+        repo.root.join("src/prestaged.rs"),
+        "pub fn pre() -> i32 { 7 }\n",
+    )
+    .unwrap();
     let amend_with_msg = reg
         .call_tool_async(
             "repo_git_commit",
@@ -998,7 +1064,10 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
         )
         .await
         .unwrap();
-    assert!(empty_out.contains("chore: empty marker commit"), "got: {empty_out}");
+    assert!(
+        empty_out.contains("chore: empty marker commit"),
+        "got: {empty_out}"
+    );
 }
 
 #[tokio::test]
@@ -1099,10 +1168,16 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
         },
     ));
     let err = non_git_reg
-        .call_tool_async("repo_git_commit", json!({ "message": "m", "allow_empty": true }))
+        .call_tool_async(
+            "repo_git_commit",
+            json!({ "message": "m", "allow_empty": true }),
+        )
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("not a git repository"), "got: {err}");
+    assert!(
+        err.to_string().contains("not a git repository"),
+        "got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -1114,7 +1189,12 @@ async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend(
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
     ] {
-        let out = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
         assert!(out.status.success());
     }
     std::fs::write(root.join("README.md"), "# hello\n").unwrap();
@@ -1151,7 +1231,10 @@ async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend(
         .await
         .unwrap();
     assert!(out.contains("init: add readme"), "got: {out}");
-    assert!(out.contains("Signed-off-by: Test <test@example.com>"), "got: {out}");
+    assert!(
+        out.contains("Signed-off-by: Test <test@example.com>"),
+        "got: {out}"
+    );
 }
 
 #[tokio::test]
@@ -1247,7 +1330,11 @@ async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
         .unwrap_err()
         .to_string();
     assert!(fail.contains("edit #2:"), "got: {fail}");
-    assert!(std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap().contains("{ 1 }"));
+    assert!(
+        std::fs::read_to_string(repo.root.join("src/lib.rs"))
+            .unwrap()
+            .contains("{ 1 }")
+    );
 
     // Multi-edit success applies sequentially in a single checkpoint and reports line delta.
     let ok = reg
@@ -1263,7 +1350,10 @@ async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
         )
         .await
         .unwrap();
-    assert!(ok.contains("Wrote: src/lib.rs (L1-L4, +4/-2, total 4 lines)"), "got: {ok}");
+    assert!(
+        ok.contains("Wrote: src/lib.rs (L1-L4, +4/-2, total 4 lines)"),
+        "got: {ok}"
+    );
     assert!(ok.contains("checkpoint #1"), "got: {ok}");
     assert_eq!(
         std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),
@@ -1281,7 +1371,11 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         Arc::clone(&repo),
         McpToolContext::default(),
     ));
-    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_delete_file"));
+    assert!(
+        !ro.descriptors()
+            .iter()
+            .any(|d| d.name == "repo_delete_file")
+    );
     assert!(!ro.descriptors().iter().any(|d| d.name == "repo_move_file"));
     assert!(matches!(
         ro.call_tool_async("repo_delete_file", json!({ "path": "src/lib.rs" }))
@@ -1345,7 +1439,10 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         )
         .await
         .unwrap();
-    assert!(moved.contains("Moved: src/lib.rs -> pkg/inner/mod.rs"), "got: {moved}");
+    assert!(
+        moved.contains("Moved: src/lib.rs -> pkg/inner/mod.rs"),
+        "got: {moved}"
+    );
     assert!(!repo.root.join("src/lib.rs").exists());
     assert!(repo.root.join("pkg/inner/mod.rs").exists());
 
@@ -1383,7 +1480,10 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         .call_tool_async("repo_delete_file", json!({ "path": "pkg/existing.rs" }))
         .await
         .unwrap();
-    assert!(deleted.contains("Deleted: pkg/existing.rs"), "got: {deleted}");
+    assert!(
+        deleted.contains("Deleted: pkg/existing.rs"),
+        "got: {deleted}"
+    );
     assert!(!repo.root.join("pkg/existing.rs").exists());
 
     // Checkpoint rollback restores original src/lib.rs and removes moved copy.
@@ -1433,8 +1533,14 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
             ..Default::default()
         },
     ));
-    let none_info = no_sb.call_tool_async("sandbox_info", json!({})).await.unwrap();
-    assert!(none_info.contains("No sandbox is currently selected"), "got: {none_info}");
+    let none_info = no_sb
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        none_info.contains("No sandbox is currently selected"),
+        "got: {none_info}"
+    );
 
     // Active sandbox: default fast-wait finishes quick command in a single call.
     let cfg = Arc::new(SandboxConfig {
@@ -1465,7 +1571,10 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
     assert!(fast.contains("exit_code=0"), "got: {fast}");
     assert!(fast.contains("quick-done"), "got: {fast}");
 
-    let info = reg.call_tool_async("sandbox_info", json!({})).await.unwrap();
+    let info = reg
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
     assert!(info.contains("Sandbox: local-sb"), "got:\n{info}");
     assert!(info.contains("driver=local"), "got:\n{info}");
     assert!(info.contains("/refs/linux"), "got:\n{info}");

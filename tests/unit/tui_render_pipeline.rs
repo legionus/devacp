@@ -122,7 +122,10 @@ fn paint_sample_screen(frame: &mut Frame, theme: &Theme) -> Option<Position> {
             if gap > 0 {
                 spans.push(Span::raw(" ".repeat(gap)));
             }
-            spans.push(Span::styled("█", Style::default().fg(theme.ui_muted.color())));
+            spans.push(Span::styled(
+                "█",
+                Style::default().fg(theme.ui_muted.color()),
+            ));
         }
         lines.push(Line::from(spans));
     }
@@ -147,7 +150,10 @@ fn height_resize_forces_full_redraw_of_gutter_background_and_scrollbar() {
     term.draw(|f| paint_sample_screen(f, &theme)).unwrap();
 
     let b = term.terminal.backend();
-    assert!(b.clear_calls > clears_before, "autoresize must have cleared screen");
+    assert!(
+        b.clear_calls > clears_before,
+        "autoresize must have cleared screen"
+    );
     let updates = b.last_updates();
     assert_eq!(updates.len(), 24 * 8);
     assert!(
@@ -163,7 +169,9 @@ fn height_resize_forces_full_redraw_of_gutter_background_and_scrollbar() {
         "background padding space on row 0 was not repainted"
     );
     assert!(
-        updates.iter().any(|u| u.x == 23 && u.y == 0 && u.symbol == "█"),
+        updates
+            .iter()
+            .any(|u| u.x == 23 && u.y == 0 && u.symbol == "█"),
         "scrollbar column on row 0 was not repainted"
     );
 }
@@ -216,7 +224,10 @@ fn full_redraw_respects_wide_and_vs16_cells() {
         .collect();
 
     // Standard wide glyph at x=0 occupies x=0..=1: trailing column 1 is skipped.
-    assert!(!coords.iter().any(|&(x, _, _)| x == 1), "coords: {coords:?}");
+    assert!(
+        !coords.iter().any(|&(x, _, _)| x == 1),
+        "coords: {coords:?}"
+    );
     assert!(coords.contains(&(0, 0, "界")), "coords: {coords:?}");
 
     // VS16 glyph at x=3 emits its trailing column (x=4) BEFORE the leading cell (x=3).

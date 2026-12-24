@@ -34,7 +34,10 @@ async fn send_http_raw(
         .unwrap_or("0")
         .parse()
         .unwrap();
-    let decoded = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    let decoded = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         decode_chunked_body(resp_body)
     } else {
         resp_body.to_string()
@@ -58,7 +61,9 @@ fn decode_chunked_body(raw: &str) -> String {
             break;
         }
         out.push_str(&after_size[..size]);
-        rest = after_size[size..].strip_prefix("\r\n").unwrap_or(&after_size[size..]);
+        rest = after_size[size..]
+            .strip_prefix("\r\n")
+            .unwrap_or(&after_size[size..]);
     }
     out
 }
@@ -227,7 +232,10 @@ async fn http_mcp_substitutes_port_in_advertise_url_and_allows_its_host() {
     .await
     .unwrap();
     let port = srv.bind_addr.port();
-    assert_eq!(srv.url, format!("http://host.containers.internal:{port}/mcp"));
+    assert_eq!(
+        srv.url,
+        format!("http://host.containers.internal:{port}/mcp")
+    );
 
     let adv_host = format!("host.containers.internal:{port}");
     let auth = format!("Bearer {}", srv.bearer_token());
@@ -254,7 +262,8 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
     use crate::mcp::tools::McpToolContext;
     use std::sync::Arc;
 
-    let repo = Arc::new(RepoContext::discover(Some(std::path::Path::new("/srv/ya-agent"))).unwrap());
+    let repo =
+        Arc::new(RepoContext::discover(Some(std::path::Path::new("/srv/ya-agent"))).unwrap());
     let preset = AgentPreset::host("opencode", vec!["acp".to_string()]);
 
     let (client, mut rx) = AcpClient::spawn(&preset, &repo.root).unwrap();
@@ -341,11 +350,9 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
 async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_back_checkpoint() {
     use crate::checkpoint::{CheckpointManager, RollbackError};
     use crate::config::McpAccessMode;
-    use crate::sandbox::{
-        ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox,
-    };
     use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
     use crate::refs::RefRepoConfig;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::process::Command;
@@ -356,7 +363,12 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         let root = tmp.path().join(name);
         std::fs::create_dir_all(&root).unwrap();
         let run = |args: &[&str]| {
-            let out = Command::new("git").arg("-C").arg(&root).args(args).output().unwrap();
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
             assert!(
                 out.status.success(),
                 "git {:?} failed: {}",
@@ -655,7 +667,10 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         )
         .await;
         assert_eq!(resp["result"]["isError"], false);
-        r9_status = resp["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        r9_status = resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
         if r9_status.contains("status=finished") {
             break;
         }
@@ -761,7 +776,11 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
     )
     .await;
     assert_eq!(status, 200);
-    assert!(head.to_ascii_lowercase().contains("content-type: application/json"), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/json"),
+        "{head}"
+    );
     let fast_json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(fast_json["id"], 1);
 
@@ -801,7 +820,8 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
     let mut approval_rx = approver.await.unwrap();
     assert_eq!(status, 200);
     assert!(
-        head.to_ascii_lowercase().contains("content-type: text/event-stream"),
+        head.to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
         "expected SSE response headers, got:\n{head}"
     );
 
@@ -812,7 +832,10 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         .filter(|s| !s.is_empty())
         .map(|s| serde_json::from_str::<Value>(s).unwrap())
         .collect();
-    assert!(events.len() >= 3, "expected >=2 progress events + result, got: {events:?}");
+    assert!(
+        events.len() >= 3,
+        "expected >=2 progress events + result, got: {events:?}"
+    );
     let progress_nums: Vec<u64> = events[..events.len() - 1]
         .iter()
         .map(|ev| {

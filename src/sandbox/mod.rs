@@ -14,8 +14,8 @@ use crate::io_util::read_bounded_stream_to_log;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::validate::{
-    validate_env_map, validate_host_bind_path, validate_identifier,
-    validate_no_control_chars, validate_safe_token,
+    validate_env_map, validate_host_bind_path, validate_identifier, validate_no_control_chars,
+    validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
@@ -116,10 +116,7 @@ impl SharedSandboxPlatform {
     }
 
     pub fn load(&self) -> SandboxPlatform {
-        self.0
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.0.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn store(&self, next: SandboxPlatform) {
@@ -458,9 +455,7 @@ fn validate_platform_token(raw: &str, label: &str) -> Result<String> {
     }
     let lower = trimmed.to_ascii_lowercase();
     let mut chars = lower.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric());
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
     if !first_ok || !rest_ok {
         return Err(anyhow!(
@@ -833,9 +828,9 @@ impl SandboxConfig {
                     (self.firmware.as_ref(), "firmware"),
                 ] {
                     if let Some(p) = path_opt {
-                        let s = p
-                            .to_str()
-                            .ok_or_else(|| anyhow!("{label} of environment '{name}' must be valid UTF-8"))?;
+                        let s = p.to_str().ok_or_else(|| {
+                            anyhow!("{label} of environment '{name}' must be valid UTF-8")
+                        })?;
                         if s.trim().is_empty() {
                             return Err(anyhow!("{label} of environment '{name}' cannot be empty"));
                         }
@@ -872,9 +867,10 @@ impl SandboxConfig {
                         "SSH environment '{name}' cannot set Podman or QEMU fields"
                     ));
                 }
-                let host = self.host.as_deref().ok_or_else(|| {
-                    anyhow!("SSH environment '{name}' must specify 'host'")
-                })?;
+                let host = self
+                    .host
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("SSH environment '{name}' must specify 'host'"))?;
                 validate_safe_token(host, &format!("host of environment '{name}'"))?;
                 if let Some(wd) = self.workdir.as_deref() {
                     if wd.trim().is_empty() {
@@ -882,10 +878,7 @@ impl SandboxConfig {
                             "SSH workdir of environment '{name}' cannot be empty"
                         ));
                     }
-                    validate_no_control_chars(
-                        wd,
-                        &format!("workdir of environment '{name}'"),
-                    )?;
+                    validate_no_control_chars(wd, &format!("workdir of environment '{name}'"))?;
                 }
             }
             SandboxDriverKind::Local => {
@@ -933,10 +926,7 @@ fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
             "{label} ('{raw}') must be an absolute non-root container path"
         ));
     }
-    if path
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(anyhow!("{label} ('{raw}') must not contain '..'"));
     }
     Ok(())
@@ -974,10 +964,7 @@ pub struct ExecOutput {
 
 enum SandboxState {
     Idle,
-    PodmanRunning {
-        container_name: String,
-        owned: bool,
-    },
+    PodmanRunning { container_name: String, owned: bool },
     QemuRunning(Box<qemu::QemuInstance>),
     Ready,
 }
@@ -1110,7 +1097,13 @@ impl SandboxSession {
             (SandboxDriverKind::Local, _) => {
                 local::exec(&self.config, &self.repo, rel_cwd.as_deref(), req).await
             }
-            (SandboxDriverKind::Podman, SandboxState::PodmanRunning { container_name, owned }) => {
+            (
+                SandboxDriverKind::Podman,
+                SandboxState::PodmanRunning {
+                    container_name,
+                    owned,
+                },
+            ) => {
                 // External containers are not ours to recreate: verify liveness
                 // before exec so a stopped user container yields a clear error
                 // instead of a raw podman exit 125. Owned containers are kept
@@ -1125,7 +1118,8 @@ impl SandboxSession {
                 }
                 let owned = *owned;
                 let container_name = container_name.clone();
-                let out = podman::exec(&container_name, &self.config, rel_cwd.as_deref(), req).await?;
+                let out =
+                    podman::exec(&container_name, &self.config, rel_cwd.as_deref(), req).await?;
                 // `run_command_bounded` reports a nonzero podman exit as Ok,
                 // so detect failure cases here instead of via Err. Two owned
                 // container failures require recreation:
@@ -1155,13 +1149,12 @@ impl SandboxSession {
                             self.name
                         ));
                     };
-                    return podman::exec(container_name, &self.config, rel_cwd.as_deref(), req).await;
+                    return podman::exec(container_name, &self.config, rel_cwd.as_deref(), req)
+                        .await;
                 }
                 Ok(out)
             }
-            (SandboxDriverKind::Ssh, _) => {
-                ssh::exec(&self.config, rel_cwd.as_deref(), req).await
-            }
+            (SandboxDriverKind::Ssh, _) => ssh::exec(&self.config, rel_cwd.as_deref(), req).await,
             (SandboxDriverKind::Qemu, SandboxState::QemuRunning(_)) => {
                 let (out, needs_recreate) = {
                     let SandboxState::QemuRunning(inst) = &mut self.state else {
@@ -1187,15 +1180,14 @@ impl SandboxSession {
                 }
                 Ok(out)
             }
-            (SandboxDriverKind::Qemu, _) => {
-                Err(anyhow!(
-                    "QEMU environment '{}' failed to enter running state",
-                    self.name
-                ))
-            }
-            (SandboxDriverKind::Podman, _) => {
-                Err(anyhow!("Podman environment '{}' failed to enter running state", self.name))
-            }
+            (SandboxDriverKind::Qemu, _) => Err(anyhow!(
+                "QEMU environment '{}' failed to enter running state",
+                self.name
+            )),
+            (SandboxDriverKind::Podman, _) => Err(anyhow!(
+                "Podman environment '{}' failed to enter running state",
+                self.name
+            )),
         }
     }
 
@@ -1269,9 +1261,7 @@ impl SandboxSession {
                 (SandboxDriverKind::Podman, Some(cname)) => {
                     podman::exec_prepare(cname, &self.config, &argv, opts).await?
                 }
-                (SandboxDriverKind::Ssh, _) => {
-                    ssh::exec_prepare(&self.config, &argv, opts).await?
-                }
+                (SandboxDriverKind::Ssh, _) => ssh::exec_prepare(&self.config, &argv, opts).await?,
                 (SandboxDriverKind::Qemu, _) => {
                     return Err(anyhow!(
                         "QEMU prepare commands are handled during session startup for '{}'",
@@ -1326,7 +1316,11 @@ impl SandboxSession {
         // A dead owned container (watcher already fired) must be recreated
         // transparently instead of failing every exec with podman exit 125.
         if let SandboxState::PodmanRunning { .. } = &self.state {
-            if self.watcher.as_ref().is_some_and(|w| w.exited.load(Ordering::Relaxed)) {
+            if self
+                .watcher
+                .as_ref()
+                .is_some_and(|w| w.exited.load(Ordering::Relaxed))
+            {
                 self.mark_dead();
             } else {
                 return Ok(());
@@ -1473,7 +1467,8 @@ impl SandboxSession {
                             workdir: "/work".to_string(),
                         },
                     );
-                    if let Some(started_img) = image_override.as_deref().or(self.config.image.as_deref())
+                    if let Some(started_img) =
+                        image_override.as_deref().or(self.config.image.as_deref())
                         && let Ok(inspected) = podman::inspect_image_platform(started_img).await
                     {
                         self.merge_inspected_platform(inspected);
@@ -1634,9 +1629,13 @@ pub(crate) async fn run_command_with_options(
     let err_log = log_sink;
     let max_bytes = opts.max_output_bytes;
     let stdout_task =
-        tokio::spawn(async move { read_bounded_stream_to_log(&mut stdout, max_bytes, out_log).await });
+        tokio::spawn(
+            async move { read_bounded_stream_to_log(&mut stdout, max_bytes, out_log).await },
+        );
     let stderr_task =
-        tokio::spawn(async move { read_bounded_stream_to_log(&mut stderr, max_bytes, err_log).await });
+        tokio::spawn(
+            async move { read_bounded_stream_to_log(&mut stderr, max_bytes, err_log).await },
+        );
 
     let (exit_code, timed_out) = match opts.timeout {
         Some(limit) => match tokio::time::timeout(limit, child.wait()).await {

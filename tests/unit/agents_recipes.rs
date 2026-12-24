@@ -10,11 +10,7 @@ fn all_recipes_are_valid_and_produce_valid_presets() {
 
     assert!(AgentRecipe::all().len() >= 10);
     for recipe in AgentRecipe::all() {
-        assert!(
-            ids.insert(recipe.id),
-            "duplicate recipe id '{}'",
-            recipe.id
-        );
+        assert!(ids.insert(recipe.id), "duplicate recipe id '{}'", recipe.id);
         validate_identifier(recipe.id, "recipe id").unwrap();
         assert!(!recipe.description.trim().is_empty());
         assert!(!recipe.bin.trim().is_empty());
@@ -40,7 +36,10 @@ fn all_recipes_are_valid_and_produce_valid_presets() {
 fn recipe_lookup_and_host_install_hints_match_install_methods() {
     let opencode = AgentRecipe::find("opencode").unwrap();
     assert!(opencode.host_install_hint().contains("opencode.ai/install"));
-    assert_eq!(opencode.preset_name(AgentRuntime::Podman), "opencode-podman");
+    assert_eq!(
+        opencode.preset_name(AgentRuntime::Podman),
+        "opencode-podman"
+    );
 
     let claude = AgentRecipe::find("claude").unwrap();
     assert_eq!(claude.bin, "claude-agent-acp");

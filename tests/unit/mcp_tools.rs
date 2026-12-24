@@ -111,7 +111,9 @@ fn all_ten_tools_execute_against_git_repo() {
     assert!(show_path.contains("src/helper.rs"));
     assert!(!show_path.contains("Cargo.toml"));
 
-    let log = reg.call_tool("repo_git_log", json!({ "limit": 5 })).unwrap();
+    let log = reg
+        .call_tool("repo_git_log", json!({ "limit": 5 }))
+        .unwrap();
     assert!(log.contains("initial commit"));
 
     let related = reg
@@ -178,7 +180,11 @@ fn blocks_git_internals_and_git_flag_injection() {
     let err_show_traversal = reg
         .call_tool("repo_git_show", json!({ "path": "../../etc/passwd" }))
         .unwrap_err();
-    assert!(err_show_traversal.to_string().contains("escapes repository root"));
+    assert!(
+        err_show_traversal
+            .to_string()
+            .contains("escapes repository root")
+    );
 }
 
 #[test]
@@ -390,10 +396,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     );
     assert_eq!(reg_ro.descriptors().len(), 18);
     assert!(matches!(
-        reg_ro.call_tool(
-            "repo_memory_save",
-            json!({ "key": "x", "content": "y" })
-        ),
+        reg_ro.call_tool("repo_memory_save", json!({ "key": "x", "content": "y" })),
         Err(ToolError::UnknownTool(_))
     ));
     let can_still_read = reg_ro
@@ -422,7 +425,11 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     )
     .unwrap();
     std::fs::create_dir_all(ref_dir.path().join(".git")).unwrap();
-    std::fs::write(ref_dir.path().join(".git/config"), "[core]\ntoken = secret\n").unwrap();
+    std::fs::write(
+        ref_dir.path().join(".git/config"),
+        "[core]\ntoken = secret\n",
+    )
+    .unwrap();
 
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("host_secret"), "secret").unwrap();
@@ -436,10 +443,8 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     let primary_repo = Arc::new(RepoContext::discover(Some(primary_dir.path())).unwrap());
 
     // Without refs, repo_refs_list is hidden and rejected.
-    let no_refs_reg = ToolRegistry::with_tool_context(
-        Arc::clone(&primary_repo),
-        McpToolContext::default(),
-    );
+    let no_refs_reg =
+        ToolRegistry::with_tool_context(Arc::clone(&primary_repo), McpToolContext::default());
     assert!(
         !no_refs_reg
             .descriptors()
@@ -491,12 +496,18 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     assert!(!ref_overview.contains("app.rs"));
 
     let ref_search = reg
-        .call_tool("repo_search", json!({ "repo": "linux", "query": "sys_openat" }))
+        .call_tool(
+            "repo_search",
+            json!({ "repo": "linux", "query": "sys_openat" }),
+        )
         .unwrap();
     assert!(ref_search.contains("kernel_ref.c"));
 
     let ref_syms = reg
-        .call_tool("repo_symbols", json!({ "repo": "linux", "path": "kernel_ref.c" }))
+        .call_tool(
+            "repo_symbols",
+            json!({ "repo": "linux", "path": "kernel_ref.c" }),
+        )
         .unwrap();
     assert!(ref_syms.contains("sys_openat"));
 
@@ -539,7 +550,12 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
         )
         .unwrap();
     assert!(saved.contains("note"));
-    assert!(store.get_memory(&primary_repo.root, "note").unwrap().is_some());
+    assert!(
+        store
+            .get_memory(&primary_repo.root, "note")
+            .unwrap()
+            .is_some()
+    );
     let ref_canon = std::fs::canonicalize(ref_dir.path()).unwrap();
     assert!(store.get_memory(&ref_canon, "note").unwrap().is_none());
 }
@@ -567,11 +583,15 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
 
     // 1. Period-1 repeats: 1st raw, 2nd soft warning + content, 3rd Loop detected error without body.
     let read_args = json!({ "path": "src/main.rs" });
-    let first = reg.call_tool("repo_read_context", read_args.clone()).unwrap();
+    let first = reg
+        .call_tool("repo_read_context", read_args.clone())
+        .unwrap();
     assert!(!first.contains(LOOP_WARN_PREFIX), "got: {first}");
     assert!(first.contains("compute_answer"));
 
-    let second = reg.call_tool("repo_read_context", read_args.clone()).unwrap();
+    let second = reg
+        .call_tool("repo_read_context", read_args.clone())
+        .unwrap();
     assert!(second.starts_with(LOOP_WARN_PREFIX), "got: {second}");
     assert!(second.contains("compute_answer"));
 
@@ -587,12 +607,16 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
     let helper_args = json!({ "path": "src/helper.rs" });
     let s1 = reg.call_tool("repo_search", search_args.clone()).unwrap();
     assert!(!s1.starts_with(LOOP_WARN_PREFIX));
-    let h1 = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    let h1 = reg
+        .call_tool("repo_read_context", helper_args.clone())
+        .unwrap();
     assert!(!h1.starts_with(LOOP_WARN_PREFIX));
 
     let s2 = reg.call_tool("repo_search", search_args.clone()).unwrap();
     assert!(s2.starts_with(LOOP_WARN_PREFIX));
-    let h2 = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    let h2 = reg
+        .call_tool("repo_read_context", helper_args.clone())
+        .unwrap();
     assert!(h2.starts_with(LOOP_WARN_PREFIX));
 
     let s3 = reg
@@ -608,7 +632,9 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
         "pub fn compute_answer() -> i32 {\n    99\n}\n",
     )
     .unwrap();
-    let fresh = reg.call_tool("repo_read_context", helper_args.clone()).unwrap();
+    let fresh = reg
+        .call_tool("repo_read_context", helper_args.clone())
+        .unwrap();
     assert!(!fresh.starts_with(LOOP_WARN_PREFIX), "got: {fresh}");
     assert!(fresh.contains("99"));
 
@@ -635,7 +661,9 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
     );
     let args = json!({ "path": "src/main.rs" });
     for _ in 0..4 {
-        let out = reg_off.call_tool("repo_read_context", args.clone()).unwrap();
+        let out = reg_off
+            .call_tool("repo_read_context", args.clone())
+            .unwrap();
         assert!(!out.starts_with(LOOP_WARN_PREFIX));
         assert!(out.contains("compute_answer"));
     }
@@ -687,7 +715,11 @@ fn canonical_tool_lists_match_full_registry_descriptors() {
     assert_eq!(desc_set.len(), desc_names.len(), "duplicate descriptors");
 
     let all_set: BTreeSet<&str> = ALL_MCP_TOOLS.iter().copied().collect();
-    assert_eq!(all_set.len(), ALL_MCP_TOOLS.len(), "duplicate ALL_MCP_TOOLS");
+    assert_eq!(
+        all_set.len(),
+        ALL_MCP_TOOLS.len(),
+        "duplicate ALL_MCP_TOOLS"
+    );
     assert_eq!(desc_set, all_set);
 
     let ro_set: BTreeSet<&str> = READ_ONLY_MCP_TOOLS.iter().copied().collect();
@@ -818,7 +850,12 @@ async fn registry_emits_structured_tool_display_events() {
     let ev = event_rx.try_recv().unwrap();
     assert_eq!(ev.display.tool, "repo_edit");
     assert_eq!(ev.args_hash, fingerprint_json_args(&edit_args));
-    assert!(ev.display.stats.as_deref().is_some_and(|s| s.contains("+1/-1")));
+    assert!(
+        ev.display
+            .stats
+            .as_deref()
+            .is_some_and(|s| s.contains("+1/-1"))
+    );
     assert!(matches!(
         ev.display.body,
         ToolDisplayBody::Diff {
@@ -842,12 +879,9 @@ async fn registry_emits_structured_tool_display_events() {
         .current_dir(dir.path())
         .status()
         .unwrap();
-    reg.call_tool_async(
-        "repo_git_commit",
-        json!({ "message": "update answer" }),
-    )
-    .await
-    .unwrap();
+    reg.call_tool_async("repo_git_commit", json!({ "message": "update answer" }))
+        .await
+        .unwrap();
     let ev = event_rx.try_recv().unwrap();
     assert_eq!(ev.display.tool, "repo_git_commit");
     assert_eq!(ev.display.summary.as_deref(), Some("\"update answer\""));
@@ -879,7 +913,10 @@ async fn registry_emits_structured_tool_display_events() {
     assert!(!launch_ev.is_job_status_poll);
     let job_id = launch_ev.job_id.clone().expect("sandbox_exec emits job_id");
     assert_eq!(launch_ev.status_override.as_deref(), Some("in_progress"));
-    assert!(matches!(launch_ev.display.body, ToolDisplayBody::Command { .. }));
+    assert!(matches!(
+        launch_ev.display.body,
+        ToolDisplayBody::Command { .. }
+    ));
 
     reg.call_tool_async(
         "sandbox_job_status",
@@ -904,10 +941,15 @@ async fn registry_emits_structured_tool_display_events() {
 fn repo_tree_uses_compact_flat_relative_paths() {
     let (_dir, repo) = setup_sample_git_repo();
     let reg = ToolRegistry::new(repo);
-    let tree = reg.call_tool("repo_tree", json!({ "max_depth": 3 })).unwrap();
+    let tree = reg
+        .call_tool("repo_tree", json!({ "max_depth": 3 }))
+        .unwrap();
     assert!(tree.lines().any(|l| l == "src/"), "got:\n{tree}");
     assert!(tree.lines().any(|l| l == "src/main.rs"), "got:\n{tree}");
-    assert!(!tree.contains("(src/main.rs)"), "old duplicated format:\n{tree}");
+    assert!(
+        !tree.contains("(src/main.rs)"),
+        "old duplicated format:\n{tree}"
+    );
 }
 
 #[test]
@@ -928,7 +970,10 @@ fn repo_search_files_only_budget_filters_offset_and_long_line_truncation() {
 
     // files_only must count files, not total matches (a_noisy.txt has 80 > default 50).
     let files = reg
-        .call_tool("repo_search", json!({ "query": "needle", "files_only": true }))
+        .call_tool(
+            "repo_search",
+            json!({ "query": "needle", "files_only": true }),
+        )
         .unwrap();
     assert!(files.contains("a_noisy.txt (80)"), "got:\n{files}");
     assert!(files.contains("b_second.txt (2)"), "got:\n{files}");
@@ -979,7 +1024,11 @@ fn repo_search_files_only_budget_filters_offset_and_long_line_truncation() {
         )
         .unwrap();
     assert!(long_hit.contains("[truncated "), "got:\n{long_hit}");
-    assert!(long_hit.len() < 800, "unexpectedly huge: {}", long_hit.len());
+    assert!(
+        long_hit.len() < 800,
+        "unexpectedly huge: {}",
+        long_hit.len()
+    );
 }
 
 #[test]
@@ -1000,7 +1049,10 @@ fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbo
     let reg = ToolRegistry::new(repo);
 
     let read_big = reg
-        .call_tool("repo_read_context", json!({ "path": "big.txt", "max_lines": 200 }))
+        .call_tool(
+            "repo_read_context",
+            json!({ "path": "big.txt", "max_lines": 200 }),
+        )
         .unwrap();
     assert!(
         read_big.contains("output byte limit reached at line "),
@@ -1017,9 +1069,15 @@ fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbo
     assert!(read_long.contains("… [truncated "), "got:\n{read_long}");
 
     let read_dup = reg
-        .call_tool("repo_read_context", json!({ "path": "dup.rs", "symbol": "new" }))
+        .call_tool(
+            "repo_read_context",
+            json!({ "path": "dup.rs", "symbol": "new" }),
+        )
         .unwrap();
-    assert!(read_dup.contains("also matched: B::new"), "got:\n{read_dup}");
+    assert!(
+        read_dup.contains("also matched: B::new"),
+        "got:\n{read_dup}"
+    );
 }
 
 #[test]
@@ -1081,7 +1139,10 @@ fn repo_git_diff_options_and_auto_stat_on_truncation() {
         .call_tool("repo_git_diff", json!({ "max_lines": 20 }))
         .unwrap();
     assert!(trunc.starts_with("Diff summary (--stat):"), "got:\n{trunc}");
-    assert!(trunc.contains("b.txt"), "stat header should list b.txt:\n{trunc}");
+    assert!(
+        trunc.contains("b.txt"),
+        "stat header should list b.txt:\n{trunc}"
+    );
     assert!(trunc.contains("truncated at 20 of"), "got:\n{trunc}");
 }
 
@@ -1119,9 +1180,16 @@ fn repo_memory_search_enforces_byte_budget() {
     }
 
     let out = reg
-        .call_tool("repo_memory_search", json!({ "query": "alpha", "limit": 10 }))
+        .call_tool(
+            "repo_memory_search",
+            json!({ "query": "alpha", "limit": 10 }),
+        )
         .unwrap();
-    assert!(out.contains("more memory note(s) omitted"), "got len={}", out.len());
+    assert!(
+        out.contains("more memory note(s) omitted"),
+        "got len={}",
+        out.len()
+    );
     assert!(out.len() <= 34 * 1024);
 }
 
@@ -1166,7 +1234,11 @@ fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps(
 
     let (_dir, repo) = setup_sample_git_repo();
     let ref_dir = tempfile::tempdir().unwrap();
-    std::fs::write(ref_dir.path().join("ref.rs"), "pub fn from_ref() -> u8 { 7 }\n").unwrap();
+    std::fs::write(
+        ref_dir.path().join("ref.rs"),
+        "pub fn from_ref() -> u8 { 7 }\n",
+    )
+    .unwrap();
     let mut ref_cfgs = BTreeMap::new();
     ref_cfgs.insert(
         "ext".into(),
@@ -1220,16 +1292,25 @@ fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps(
             }),
         )
         .unwrap();
-    assert!(capped.contains("batch truncated after 1 of 2 items"), "got:\n{capped}");
+    assert!(
+        capped.contains("batch truncated after 1 of 2 items"),
+        "got:\n{capped}"
+    );
 
     // Security checks still fail the entire call.
     assert!(
-        reg.call_tool("repo_read_batch", json!({ "items": [{ "path": ".git/config" }] }))
-            .is_err()
+        reg.call_tool(
+            "repo_read_batch",
+            json!({ "items": [{ "path": ".git/config" }] })
+        )
+        .is_err()
     );
     assert!(
-        reg.call_tool("repo_read_batch", json!({ "items": [{ "path": "../../etc/passwd" }] }))
-            .is_err()
+        reg.call_tool(
+            "repo_read_batch",
+            json!({ "items": [{ "path": "../../etc/passwd" }] })
+        )
+        .is_err()
     );
     assert!(
         reg.call_tool("repo_read_batch", json!({ "items": [] }))
@@ -1253,8 +1334,16 @@ fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
     run(&["init"]);
     run(&["config", "user.email", "alice@example.com"]);
     run(&["config", "user.name", "Alice"]);
-    std::fs::write(dir.path().join("legacy.rs"), "pub fn old_fn() -> u8 { 1 }\n").unwrap();
-    std::fs::write(dir.path().join("app.rs"), "pub fn greet() -> &'static str {\n    \"hi\"\n}\n").unwrap();
+    std::fs::write(
+        dir.path().join("legacy.rs"),
+        "pub fn old_fn() -> u8 { 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("app.rs"),
+        "pub fn greet() -> &'static str {\n    \"hi\"\n}\n",
+    )
+    .unwrap();
     run(&["add", "."]);
     run(&["commit", "-m", "initial alice"]);
     run(&["tag", "v0.1.0"]);
@@ -1286,8 +1375,11 @@ fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
     assert!(blame.contains("Commits:"), "got:\n{blame}");
     assert!(blame.contains("MAGIC_TOKEN"), "got:\n{blame}");
     assert!(
-        reg.call_tool("repo_git_blame", json!({ "path": "app.rs", "rev": "HEAD:app.rs" }))
-            .is_err()
+        reg.call_tool(
+            "repo_git_blame",
+            json!({ "path": "app.rs", "rev": "HEAD:app.rs" })
+        )
+        .is_err()
     );
     assert!(
         reg.call_tool("repo_git_blame", json!({ "path": ".git/config" }))

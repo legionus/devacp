@@ -65,7 +65,10 @@ pub fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand> {
     const RC_DIRECTIVES: &[(&str, &str)] = &[
         ("ref", "Add or remove a reference repository"),
         ("sandbox-allow", "Allow a sandbox command prefix"),
-        ("sandbox-allow-clear", "Clear configured sandbox allow rules"),
+        (
+            "sandbox-allow-clear",
+            "Clear configured sandbox allow rules",
+        ),
     ];
     for &(name, desc) in RC_DIRECTIVES {
         if !commands.contains(name) {
@@ -199,7 +202,9 @@ pub fn popup_active(input: &str, cursor_chars: usize) -> bool {
     if !input.starts_with('/') {
         return false;
     }
-    let first_word_end = input.find(char::is_whitespace).unwrap_or(input.chars().count());
+    let first_word_end = input
+        .find(char::is_whitespace)
+        .unwrap_or(input.chars().count());
     cursor_chars <= first_word_end
 }
 

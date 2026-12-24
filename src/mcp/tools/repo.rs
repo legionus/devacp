@@ -414,7 +414,11 @@ impl ToolRegistry {
             .sort_by_file_name(|a, b| a.cmp(b))
             .filter_entry(|e| e.file_name() != ".git");
 
-        let glob_opt = args.glob.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let glob_opt = args
+            .glob
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let exclude_opt = args
             .exclude_glob
             .as_deref()
@@ -691,7 +695,12 @@ impl ToolRegistry {
             .hidden(false)
             .sort_by_file_name(|a, b| a.cmp(b))
             .filter_entry(|e| e.file_name() != ".git");
-        if let Some(g) = args.glob.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(g) = args
+            .glob
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let mut ov = OverrideBuilder::new(&target);
             ov.add(g)
                 .map_err(|e| ToolError::InvalidArgs(format!("Invalid glob '{g}': {e}")))?;
@@ -821,7 +830,12 @@ impl ToolRegistry {
             let target = resolve_public_repo_path(repo, &item.path)?;
             let rel = repo.relative_display(&target);
             let rev_opt = item.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let base_label = match item.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let base_label = match item
+                .repo
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 Some(r) => format!("{r}:{rel}"),
                 None => rel.clone(),
             };
@@ -901,7 +915,10 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_related_files(&self, args: RepoRelatedFilesArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_related_files(
+        &self,
+        args: RepoRelatedFilesArgs,
+    ) -> Result<String, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
         if !target.is_file() {
@@ -964,7 +981,10 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
     for line in content.lines().take(300) {
         if let Some(caps) = rust_mod_re.captures(line) {
             let m = &caps[1];
-            for cand in [parent.join(format!("{m}.rs")), parent.join(m).join("mod.rs")] {
+            for cand in [
+                parent.join(format!("{m}.rs")),
+                parent.join(m).join("mod.rs"),
+            ] {
                 if cand.is_file() {
                     let r = repo.relative_display(&cand);
                     if seen.insert(r.clone()) {
@@ -1084,7 +1104,11 @@ fn grep_file_hits(
             continue;
         }
         let mut sink = CountSink(0);
-        if searcher.search_path(&matcher, entry.path(), &mut sink).is_ok() && sink.0 > 0 {
+        if searcher
+            .search_path(&matcher, entry.path(), &mut sink)
+            .is_ok()
+            && sink.0 > 0
+        {
             counts.push((rel, sink.0));
         }
     }
@@ -1214,9 +1238,7 @@ impl SymbolFilter<'_> {
         let q_ok = self
             .query
             .is_none_or(|q| sym.name.to_lowercase().contains(q));
-        let k_ok = self
-            .kind
-            .is_none_or(|k| sym.kind.eq_ignore_ascii_case(k));
+        let k_ok = self.kind.is_none_or(|k| sym.kind.eq_ignore_ascii_case(k));
         q_ok && k_ok
     }
 }
@@ -1329,8 +1351,7 @@ fn read_context_section(
     params: &ReadSectionParams<'_>,
 ) -> Result<ReadSectionResult, ToolError> {
     let content = if let Some(rev) = params.rev {
-        RepoContext::validate_git_rev(rev)
-            .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        RepoContext::validate_git_rev(rev).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if rev.contains(':') {
             return Err(ToolError::InvalidArgs(
                 "Invalid git revision: ':' object syntax is not allowed".to_string(),
@@ -1366,45 +1387,42 @@ fn read_context_section(
 
     let max_lines = params.max_lines.max(1);
     let ctx = params.context_lines;
-    let (start_1, end_1, note) = if let Some(sym_name) = params
-        .symbol
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let matches = find_symbols_in_file(target, &content, sym_name);
-        let Some((_, sym)) = matches.first() else {
-            return Err(ToolError::Execution(format!(
-                "Symbol '{sym_name}' not found in {display_label}"
-            )));
-        };
-        let s = sym.start_line.saturating_sub(ctx).max(1);
-        let e = (sym.end_line + ctx).min(total_lines);
-        let clamped_e = e.min(s + max_lines - 1);
-        let mut note = format!(
-            "symbol {} ({}, lines {}-{})",
-            sym.name, sym.kind, sym.start_line, sym.end_line
-        );
-        if matches.len() > 1 {
-            let extras: Vec<String> = matches[1..]
-                .iter()
-                .take(5)
-                .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
-                .collect();
-            let more = matches.len().saturating_sub(6);
-            let suffix = if more > 0 {
-                format!(", +{more} more")
-            } else {
-                String::new()
+    let (start_1, end_1, note) =
+        if let Some(sym_name) = params.symbol.map(str::trim).filter(|s| !s.is_empty()) {
+            let matches = find_symbols_in_file(target, &content, sym_name);
+            let Some((_, sym)) = matches.first() else {
+                return Err(ToolError::Execution(format!(
+                    "Symbol '{sym_name}' not found in {display_label}"
+                )));
             };
-            write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
-        }
-        (s, clamped_e, note)
-    } else {
-        let s = params.start_line.unwrap_or(1).max(1).min(total_lines);
-        let raw_end = params.end_line.unwrap_or(s + max_lines - 1).max(s);
-        let e = raw_end.min(total_lines).min(s + max_lines - 1);
-        (s, e, format!("lines {s}-{e}"))
-    };
+            let s = sym.start_line.saturating_sub(ctx).max(1);
+            let e = (sym.end_line + ctx).min(total_lines);
+            let clamped_e = e.min(s + max_lines - 1);
+            let mut note = format!(
+                "symbol {} ({}, lines {}-{})",
+                sym.name, sym.kind, sym.start_line, sym.end_line
+            );
+            if matches.len() > 1 {
+                let extras: Vec<String> = matches[1..]
+                    .iter()
+                    .take(5)
+                    .map(|(q, m)| format!("{q} (L{}-L{})", m.start_line, m.end_line))
+                    .collect();
+                let more = matches.len().saturating_sub(6);
+                let suffix = if more > 0 {
+                    format!(", +{more} more")
+                } else {
+                    String::new()
+                };
+                write!(note, " | also matched: {}{suffix}", extras.join(", ")).unwrap();
+            }
+            (s, clamped_e, note)
+        } else {
+            let s = params.start_line.unwrap_or(1).max(1).min(total_lines);
+            let raw_end = params.end_line.unwrap_or(s + max_lines - 1).max(s);
+            let e = raw_end.min(total_lines).min(s + max_lines - 1);
+            (s, e, format!("lines {s}-{e}"))
+        };
 
     let mut out = String::new();
     writeln!(out, "{display_label} [{note} | total {total_lines} lines]:").unwrap();

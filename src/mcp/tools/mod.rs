@@ -8,6 +8,26 @@ mod repo;
 mod sandbox;
 mod store;
 
+use crate::checkpoint::CheckpointManager;
+use crate::config::{McpAccessMode, MemoryConfig};
+use crate::loop_guard::{
+    LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig, LoopVerdict, ReadOnlyLoopTracker,
+    is_mutating_tool, is_tracked_read_only_tool,
+};
+use crate::mcp::edit::{
+    RepoApplyPatchArgs, RepoDeleteFileArgs, RepoEditArgs, RepoMoveFileArgs, RepoWriteFileArgs,
+};
+use crate::mcp::gate::{DenyAllGate, McpPermissionGate};
+use crate::refs::RefRepoRegistry;
+use crate::repo::RepoContext;
+use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
+use crate::sanitize::sanitize_single_line;
+use crate::sessions::SessionStore;
+use crate::tool_display::{
+    McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
+    format_mcp_arg_summary,
+};
+use crate::util::truncate_chars;
 pub use git::{
     RepoGitBlameArgs, RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitRefsArgs,
     RepoGitShowArgs, RepoGitStatusArgs,
@@ -21,30 +41,6 @@ pub use sandbox::{
     DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs, SandboxInfoArgs, SandboxJobIdArgs,
     SandboxJobStatusArgs,
 };
-pub use store::{
-    RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
-    RepoMemorySearchArgs, RepoSessionReadArgs, RepoSessionSearchArgs,
-};
-use crate::mcp::edit::{
-    RepoApplyPatchArgs, RepoDeleteFileArgs, RepoEditArgs, RepoMoveFileArgs, RepoWriteFileArgs,
-};
-use crate::checkpoint::CheckpointManager;
-use crate::config::{McpAccessMode, MemoryConfig};
-use crate::loop_guard::{
-    LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig, LoopVerdict, ReadOnlyLoopTracker,
-    is_mutating_tool, is_tracked_read_only_tool,
-};
-use crate::mcp::gate::{DenyAllGate, McpPermissionGate};
-use crate::refs::RefRepoRegistry;
-use crate::repo::RepoContext;
-use crate::sanitize::sanitize_single_line;
-use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
-use crate::sessions::SessionStore;
-use crate::tool_display::{
-    McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
-    format_mcp_arg_summary,
-};
-use crate::util::truncate_chars;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,6 +51,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+pub use store::{
+    RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
+    RepoMemorySearchArgs, RepoSessionReadArgs, RepoSessionSearchArgs,
+};
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -131,7 +131,6 @@ impl fmt::Display for ToolError {
 }
 
 impl std::error::Error for ToolError {}
-
 
 #[derive(Clone)]
 pub struct McpStoreContext {
@@ -288,7 +287,8 @@ pub const ALL_MCP_TOOLS: &[&str] = &[
 
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// Normalize an ACP tool-call `title` (or raw tool identifier) to its
@@ -909,7 +909,10 @@ impl ToolRegistry {
         let known_session_tool = self.session_store_enabled().is_some()
             && matches!(name, "repo_session_search" | "repo_session_read");
         let known_memory_read = self.memory_ctx_enabled().is_some()
-            && matches!(name, "repo_memory_list" | "repo_memory_get" | "repo_memory_search");
+            && matches!(
+                name,
+                "repo_memory_list" | "repo_memory_get" | "repo_memory_search"
+            );
         let known_memory_write = self.memory_ctx_writable().is_some()
             && matches!(name, "repo_memory_save" | "repo_memory_delete");
         if !known_refs_list
@@ -938,9 +941,8 @@ impl ToolRegistry {
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let args_for_emit = normalized_args.clone();
         let args_for_hash = is_tracked_read_only_tool(name).then(|| normalized_args.clone());
-        let wrap_text = |res: Result<String, ToolError>| {
-            res.map(|text| ToolExecOutput::text_only(name, text))
-        };
+        let wrap_text =
+            |res: Result<String, ToolError>| res.map(|text| ToolExecOutput::text_only(name, text));
         let result = match name {
             "repo_refs_list" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_refs_list(p)))
@@ -1093,7 +1095,8 @@ fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError
 }
 
 fn schema_json<T: JsonSchema>() -> Value {
-    let mut v = serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| json!({ "type": "object" }));
+    let mut v =
+        serde_json::to_value(schema_for!(T)).unwrap_or_else(|_| json!({ "type": "object" }));
     if let Value::Object(ref mut map) = v {
         map.entry("type".to_string())
             .or_insert_with(|| json!("object"));

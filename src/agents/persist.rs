@@ -61,7 +61,10 @@ pub fn format_agent_rc(name: &str, preset: &AgentPreset) -> String {
         out.push_str(&format!("    set host = {}\n", rc_quote(host)));
     }
     if !preset.command.is_empty() {
-        out.push_str(&format!("    set command = {}\n", rc_quote(&preset.command)));
+        out.push_str(&format!(
+            "    set command = {}\n",
+            rc_quote(&preset.command)
+        ));
     }
     if !preset.args.is_empty() {
         let args = preset
@@ -125,9 +128,7 @@ pub fn load_or_persist_recipe_preset(
         .config_path
         .map(Path::to_path_buf)
         .or_else(AppConfig::xdg_config_path)
-        .ok_or_else(|| {
-            anyhow!("Cannot determine devacprc path (HOME/XDG_CONFIG_HOME not set)")
-        })?;
+        .ok_or_else(|| anyhow!("Cannot determine devacprc path (HOME/XDG_CONFIG_HOME not set)"))?;
     let config_dir = config_file
         .parent()
         .ok_or_else(|| anyhow!("Invalid config path '{}'", config_file.display()))?;
@@ -142,7 +143,11 @@ pub fn load_or_persist_recipe_preset(
             )
         })?;
         if let Some(existing) = parsed.agents.get(&preset_name).cloned() {
-            return Ok((preset_name, existing, PersistOutcome::LoadedExisting(agent_file)));
+            return Ok((
+                preset_name,
+                existing,
+                PersistOutcome::LoadedExisting(agent_file),
+            ));
         }
     }
 
@@ -201,16 +206,11 @@ pub fn load_or_persist_recipe_preset(
 
 fn write_agent_file(agent_file: &Path, block: &str) -> Result<()> {
     if let Some(parent) = agent_file.parent() {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!("Failed to create agents directory '{}'", parent.display())
-        })?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create agents directory '{}'", parent.display()))?;
     }
-    std::fs::write(agent_file, block).with_context(|| {
-        format!(
-            "Failed to write agent preset '{}'",
-            agent_file.display()
-        )
-    })
+    std::fs::write(agent_file, block)
+        .with_context(|| format!("Failed to write agent preset '{}'", agent_file.display()))
 }
 
 #[cfg(test)]

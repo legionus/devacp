@@ -55,11 +55,7 @@ pub struct TurnOutcome {
     pub total_tokens: u64,
 }
 
-pub fn build_system_prompt(
-    cwd: &str,
-    mcp_instructions: Option<&str>,
-    has_tools: bool,
-) -> String {
+pub fn build_system_prompt(cwd: &str, mcp_instructions: Option<&str>, has_tools: bool) -> String {
     let mut parts = vec![format!(
         "You are a concise, careful coding assistant running inside devacp.\nWorking directory: {cwd}"
     )];
@@ -98,7 +94,9 @@ pub fn prompt_blocks_to_text(blocks: &[Value]) -> String {
                     .and_then(Value::as_str)
                     .unwrap_or("resource");
                 if let Some(text) = block.pointer("/resource/text").and_then(Value::as_str) {
-                    parts.push(format!("<attached_resource uri=\"{uri}\">\n{text}\n</attached_resource>"));
+                    parts.push(format!(
+                        "<attached_resource uri=\"{uri}\">\n{text}\n</attached_resource>"
+                    ));
                 } else {
                     parts.push(format!("[attached binary resource: {uri}]"));
                 }
@@ -125,28 +123,15 @@ pub fn prompt_blocks_to_text(blocks: &[Value]) -> String {
 
 pub fn infer_tool_kind(tool_name: &str) -> &'static str {
     match tool_name {
-        "repo_overview"
-        | "repo_tree"
-        | "repo_read_context"
-        | "repo_read_batch"
-        | "repo_symbols"
-        | "repo_refs_list"
-        | "repo_related_files"
-        | "repo_memory_list"
-        | "repo_memory_get"
-        | "repo_git_blame"
-        | "repo_git_refs"
-        | "sandbox_info"
+        "repo_overview" | "repo_tree" | "repo_read_context" | "repo_read_batch"
+        | "repo_symbols" | "repo_refs_list" | "repo_related_files" | "repo_memory_list"
+        | "repo_memory_get" | "repo_git_blame" | "repo_git_refs" | "sandbox_info"
         | "repo_session_read" => "read",
         "repo_search" | "repo_memory_search" | "repo_session_search" => "search",
-        "repo_write_file"
-        | "repo_edit"
-        | "repo_apply_patch"
-        | "repo_delete_file"
-        | "repo_move_file"
-        | "repo_git_commit"
-        | "repo_memory_save"
-        | "repo_memory_delete" => "edit",
+        "repo_write_file" | "repo_edit" | "repo_apply_patch" | "repo_delete_file"
+        | "repo_move_file" | "repo_git_commit" | "repo_memory_save" | "repo_memory_delete" => {
+            "edit"
+        }
         "sandbox_exec" | "sandbox_job_status" | "sandbox_job_cancel" => "execute",
         _ => "other",
     }
@@ -218,11 +203,7 @@ pub fn prune_context_if_needed(
     changed
 }
 
-fn emit_session_update(
-    writer_tx: &mpsc::UnboundedSender<Value>,
-    session_id: &str,
-    update: Value,
-) {
+fn emit_session_update(writer_tx: &mpsc::UnboundedSender<Value>, session_id: &str, update: Value) {
     let _ = writer_tx.send(json!({
         "jsonrpc": "2.0",
         "method": "session/update",
@@ -387,10 +368,7 @@ pub async fn run_prompt_turn(
                 });
             }
 
-            let call_id = tc
-                .id
-                .clone()
-                .unwrap_or_else(|| format!("call_{}", idx + 1));
+            let call_id = tc.id.clone().unwrap_or_else(|| format!("call_{}", idx + 1));
             let tool_name = tc.function.name.clone();
             let kind = infer_tool_kind(&tool_name);
 

@@ -359,18 +359,10 @@ impl AcpClient {
 fn is_v2_init_fallback_error(err: &anyhow::Error) -> bool {
     err.chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
-        .is_some_and(|rpc| {
-            matches!(
-                rpc.code,
-                ACP_ERROR_UNSUPPORTED_VERSION | -32602 | -32600
-            )
-        })
+        .is_some_and(|rpc| matches!(rpc.code, ACP_ERROR_UNSUPPORTED_VERSION | -32602 | -32600))
 }
 
-fn take_active_v2_turn(
-    turns: &mut HashSet<String>,
-    session_id: Option<&str>,
-) -> Option<String> {
+fn take_active_v2_turn(turns: &mut HashSet<String>, session_id: Option<&str>) -> Option<String> {
     match session_id.filter(|s| !s.is_empty()) {
         Some(sid) => turns.take(sid),
         None if turns.len() == 1 => turns.iter().next().cloned().and_then(|s| turns.take(&s)),

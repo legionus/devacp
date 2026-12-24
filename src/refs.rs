@@ -38,9 +38,9 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
 /// Parse a CLI `--ref NAME=PATH` argument.
 pub fn parse_ref_cli_arg(raw: &str) -> Result<(String, PathBuf)> {
     validate_no_control_chars(raw, "--ref argument")?;
-    let (name, path_str) = raw.split_once('=').ok_or_else(|| {
-        anyhow!("Invalid --ref value '{raw}': expected NAME=PATH")
-    })?;
+    let (name, path_str) = raw
+        .split_once('=')
+        .ok_or_else(|| anyhow!("Invalid --ref value '{raw}': expected NAME=PATH"))?;
     let name = name.trim();
     validate_ref_name(name)?;
     let trimmed_path = path_str.trim();

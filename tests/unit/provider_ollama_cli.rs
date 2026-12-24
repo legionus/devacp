@@ -24,7 +24,8 @@ fn cli_defaults_and_url_normalization() {
 
 #[test]
 fn cli_rejects_invalid_numeric_and_thinking_values() {
-    let bad_ctx = ProviderCli::try_parse_from(["devacp-provider-ollama", "--num-ctx", "0"]).unwrap();
+    let bad_ctx =
+        ProviderCli::try_parse_from(["devacp-provider-ollama", "--num-ctx", "0"]).unwrap();
     assert!(bad_ctx.into_config().is_err());
 
     let bad_steps =

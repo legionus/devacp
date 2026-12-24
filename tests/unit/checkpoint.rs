@@ -69,7 +69,11 @@ fn checkpoint_snapshots_and_rolls_back_without_touching_index_head_or_ignored() 
     assert_eq!(report.checkpoint_id, cp1.id);
     assert!(report.restored_files.contains(&"src/lib.rs".to_string()));
     assert!(report.restored_files.contains(&"old.txt".to_string()));
-    assert!(report.removed_files.contains(&"nested/dir/new.rs".to_string()));
+    assert!(
+        report
+            .removed_files
+            .contains(&"nested/dir/new.rs".to_string())
+    );
 
     assert_eq!(
         std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),

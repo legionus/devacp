@@ -262,10 +262,7 @@ async fn handle_request(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let config_id = params
-                .get("configId")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let config_id = params.get("configId").and_then(Value::as_str).unwrap_or("");
             let value = params.get("value").cloned().unwrap_or(Value::Null);
             if sid.is_empty() || config_id.is_empty() {
                 send_error(

@@ -147,9 +147,7 @@ pub enum ElicitationOutcome {
 
 pub fn encode_elicitation_outcome(outcome: &ElicitationOutcome) -> Value {
     match outcome {
-        ElicitationOutcome::Accept {
-            content: Some(map),
-        } => {
+        ElicitationOutcome::Accept { content: Some(map) } => {
             let mut obj = Map::with_capacity(map.len());
             for (k, v) in map {
                 obj.insert(k.clone(), v.to_json_value());
@@ -169,10 +167,7 @@ pub fn sanitize_elicitation_id(raw: &str) -> String {
     truncate_chars(sanitize_single_line(raw).trim(), MAX_ELICITATION_ID_CHARS)
 }
 
-fn parse_optional_scoped_id(
-    obj: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<String>, String> {
+fn parse_optional_scoped_id(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -378,9 +373,9 @@ fn parse_requested_schema(schema: &Map<String, Value>) -> Result<Vec<Elicitation
             .as_array()
             .ok_or_else(|| "'requestedSchema.required' must be an array of strings".to_string())?;
         for item in arr {
-            let name = item.as_str().ok_or_else(|| {
-                "'requestedSchema.required' entries must be strings".to_string()
-            })?;
+            let name = item
+                .as_str()
+                .ok_or_else(|| "'requestedSchema.required' entries must be strings".to_string())?;
             required_set.insert(name.to_string());
         }
     }
@@ -400,7 +395,11 @@ fn parse_requested_schema(schema: &Map<String, Value>) -> Result<Vec<Elicitation
     Ok(fields)
 }
 
-fn parse_opt_usize(obj: &Map<String, Value>, key: &str, field: &str) -> Result<Option<usize>, String> {
+fn parse_opt_usize(
+    obj: &Map<String, Value>,
+    key: &str,
+    field: &str,
+) -> Result<Option<usize>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -430,7 +429,11 @@ fn parse_opt_finite_f64(
     }
 }
 
-fn parse_titled_options(arr: &[Value], field: &str, keyword: &str) -> Result<Vec<ElicitationOption>, String> {
+fn parse_titled_options(
+    arr: &[Value],
+    field: &str,
+    keyword: &str,
+) -> Result<Vec<ElicitationOption>, String> {
     if arr.is_empty() {
         return Err(format!("field '{field}': '{keyword}' must not be empty"));
     }
@@ -444,12 +447,9 @@ fn parse_titled_options(arr: &[Value], field: &str, keyword: &str) -> Result<Vec
         let obj = entry.as_object().ok_or_else(|| {
             format!("field '{field}': '{keyword}' entries must be objects with string 'const'")
         })?;
-        let val = obj
-            .get("const")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                format!("field '{field}': '{keyword}' entries require string 'const'")
-            })?;
+        let val = obj.get("const").and_then(Value::as_str).ok_or_else(|| {
+            format!("field '{field}': '{keyword}' entries require string 'const'")
+        })?;
         let raw_label = obj
             .get("title")
             .and_then(Value::as_str)
@@ -540,7 +540,10 @@ fn parse_field(
         MAX_ELICITATION_FIELD_LABEL_CHARS,
     );
     let title = if title.is_empty() {
-        truncate_chars(&sanitize_single_line(name), MAX_ELICITATION_FIELD_LABEL_CHARS)
+        truncate_chars(
+            &sanitize_single_line(name),
+            MAX_ELICITATION_FIELD_LABEL_CHARS,
+        )
     } else {
         title
     };
@@ -583,7 +586,10 @@ fn parse_field(
     })
 }
 
-fn parse_string_field(name: &str, prop: &Map<String, Value>) -> Result<ElicitationFieldKind, String> {
+fn parse_string_field(
+    name: &str,
+    prop: &Map<String, Value>,
+) -> Result<ElicitationFieldKind, String> {
     if let Some(one_of) = prop.get("oneOf") {
         let arr = one_of
             .as_array()
@@ -619,7 +625,9 @@ fn parse_string_field(name: &str, prop: &Map<String, Value>) -> Result<Elicitati
     if let (Some(min), Some(max)) = (min_length, max_length)
         && min > max
     {
-        return Err(format!("field '{name}': minLength ({min}) exceeds maxLength ({max})"));
+        return Err(format!(
+            "field '{name}': minLength ({min}) exceeds maxLength ({max})"
+        ));
     }
     let default = prop.get("default").and_then(Value::as_str).map(|s| {
         truncate_utf8_bytes(&sanitize_single_line(s), MAX_ELICITATION_STRING_VALUE_BYTES)
@@ -643,7 +651,9 @@ fn parse_number_field(
     if let (Some(min), Some(max)) = (minimum, maximum)
         && min > max
     {
-        return Err(format!("field '{name}': minimum ({min}) exceeds maximum ({max})"));
+        return Err(format!(
+            "field '{name}': minimum ({min}) exceeds maximum ({max})"
+        ));
     }
     let default = prop
         .get("default")
@@ -657,7 +667,10 @@ fn parse_number_field(
     })
 }
 
-fn parse_array_field(name: &str, prop: &Map<String, Value>) -> Result<ElicitationFieldKind, String> {
+fn parse_array_field(
+    name: &str,
+    prop: &Map<String, Value>,
+) -> Result<ElicitationFieldKind, String> {
     let items = prop
         .get("items")
         .and_then(Value::as_object)
@@ -684,7 +697,9 @@ fn parse_array_field(name: &str, prop: &Map<String, Value>) -> Result<Elicitatio
     if let (Some(min), Some(max)) = (min_items, max_items)
         && min > max
     {
-        return Err(format!("field '{name}': minItems ({min}) exceeds maxItems ({max})"));
+        return Err(format!(
+            "field '{name}': minItems ({min}) exceeds maxItems ({max})"
+        ));
     }
 
     let valid_vals: HashSet<&str> = options.iter().map(|o| o.value.as_str()).collect();
@@ -810,13 +825,19 @@ pub fn validate_string_format(format: ElicitationStringFormat, value: &str) -> R
             Ok(())
         }
         ElicitationStringFormat::Uri => {
-            if value.chars().any(|c| c.is_control() || c.is_ascii_whitespace()) {
+            if value
+                .chars()
+                .any(|c| c.is_control() || c.is_ascii_whitespace())
+            {
                 return Err("must be a valid URI".to_string());
             }
             let Some((scheme, rest)) = value.split_once(':') else {
                 return Err("must be a valid URI with a scheme".to_string());
             };
-            let valid_scheme = scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            let valid_scheme = scheme
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic())
                 && scheme
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
@@ -998,7 +1019,10 @@ pub fn validate_multi_select(
         ));
     }
     if field.required && values.is_empty() {
-        return Err(format!("'{}' requires at least 1 selected item", field.title));
+        return Err(format!(
+            "'{}' requires at least 1 selected item",
+            field.title
+        ));
     }
     if let Some(max) = max_items
         && values.len() > *max

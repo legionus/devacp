@@ -163,7 +163,14 @@ fn dispatch_stmt(
     if let Some(block) = active_block.as_mut() {
         block.eval_statement(statement, source_name, line_no, base_dir)
     } else {
-        eval_statement(cfg, statement, source_name, line_no, base_dir, include_stack)
+        eval_statement(
+            cfg,
+            statement,
+            source_name,
+            line_no,
+            base_dir,
+            include_stack,
+        )
     }
 }
 
@@ -173,10 +180,12 @@ pub(crate) fn expect_word(
     line_no: usize,
     expected: &str,
 ) -> Result<String> {
-    tok.kind
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| anyhow!("{source_name}:{line_no}:{}: expected {expected}", tok.span.col))
+    tok.kind.as_str().map(str::to_string).ok_or_else(|| {
+        anyhow!(
+            "{source_name}:{line_no}:{}: expected {expected}",
+            tok.span.col
+        )
+    })
 }
 
 fn eval_statement(
@@ -232,7 +241,9 @@ fn eval_statement(
                 .map_err(|e| anyhow!("{}: {e}", loc()))
         }
         "ref" => eval_ref(cfg, args, source_name, line_no, base_dir),
-        "agent" | "sandbox" | "project" => eval_block_remove(&head, cfg, args, source_name, line_no),
+        "agent" | "sandbox" | "project" => {
+            eval_block_remove(&head, cfg, args, source_name, line_no)
+        }
         "sandbox-allow" => {
             if args.is_empty() {
                 return Err(anyhow!(
@@ -355,7 +366,11 @@ pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let (mut star_pi, mut star_ti) = (None, 0usize);
 
     while ti < txt.len() {
-        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == txt[ti]) && pat[pi] != '*' && pat[pi] != '[' {
+        if pi < pat.len()
+            && (pat[pi] == '?' || pat[pi] == txt[ti])
+            && pat[pi] != '*'
+            && pat[pi] != '['
+        {
             pi += 1;
             ti += 1;
         } else if pi < pat.len() && pat[pi] == '*' {
@@ -434,12 +449,7 @@ fn eval_set(
     }
 }
 
-fn eval_bind(
-    cfg: &mut AppConfig,
-    args: &[Token],
-    source_name: &str,
-    line_no: usize,
-) -> Result<()> {
+fn eval_bind(cfg: &mut AppConfig, args: &[Token], source_name: &str, line_no: usize) -> Result<()> {
     if args.len() < 3 || args.len() > 4 {
         return Err(anyhow!(
             "{source_name}:{line_no}: usage: bind <contexts> <key_or_chord> <commands> [description]"

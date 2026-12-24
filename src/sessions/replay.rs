@@ -121,9 +121,7 @@ pub fn build_sandbox_changed_notice(
 ) -> String {
     match next {
         Some((name, driver, platform)) => {
-            let from = prev
-                .map(|p| format!(" from '{p}'"))
-                .unwrap_or_default();
+            let from = prev.map(|p| format!(" from '{p}'")).unwrap_or_default();
             let detail = match platform {
                 Some(plat) => format!("driver: {}, platform: {plat}", driver.as_str()),
                 None => format!("driver: {}", driver.as_str()),
@@ -137,9 +135,7 @@ Subsequent `sandbox_exec` calls will run inside '{name}'.\n\
             )
         }
         None => {
-            let from = prev
-                .map(|p| format!(" '{p}'"))
-                .unwrap_or_default();
+            let from = prev.map(|p| format!(" '{p}'")).unwrap_or_default();
             format!(
                 "<sandbox_environment>\n\
 The build/test sandbox{from} has been disabled.\n\
@@ -203,9 +199,7 @@ pub fn build_handoff_context(p: &HandoffContextParams<'_>, max_bytes: usize) -> 
         .filter(|m| m.key != "task-brief")
         .take(5)
         .collect();
-    let has_brief = p
-        .task_brief
-        .is_some_and(|b| !b.content.trim().is_empty());
+    let has_brief = p.task_brief.is_some_and(|b| !b.content.trim().is_empty());
     let has_diff = p.git_diff_stat.is_some_and(|d| !d.trim().is_empty());
     if !has_brief && other_notes.is_empty() && !has_diff && p.recent_turns.is_empty() {
         return None;

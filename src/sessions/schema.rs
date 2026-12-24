@@ -192,8 +192,7 @@ impl SessionRecord {
                             .collect(),
                     },
                     PlanContent::Markdown { content, path } => PlanContent::Markdown {
-                        content: truncate_utf8_bytes(&content, MAX_PLAN_MARKDOWN_BYTES)
-                            .to_string(),
+                        content: truncate_utf8_bytes(&content, MAX_PLAN_MARKDOWN_BYTES).to_string(),
                         path: path.map(|p| truncate_utf8_bytes(&p, 1024).to_string()),
                     },
                 };
@@ -390,7 +389,6 @@ pub struct ForkSessionParams {
     pub ts: u64,
 }
 
-
 pub(super) struct ParsedFilter {
     pub(super) agent_terms: Vec<String>,
     pub(super) repo_terms: Vec<String>,
@@ -455,7 +453,8 @@ pub(super) fn parse_filter_query(raw: &str) -> ParsedFilter {
     out
 }
 
-pub(super) const SESSION_SUMMARY_SELECT: &str = "id, parent_session_id, repo_root, repo_name, git_branch,
+pub(super) const SESSION_SUMMARY_SELECT: &str =
+    "id, parent_session_id, repo_root, repo_name, git_branch,
     agent, model, mode, title, preview,
     created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted,
     COALESCE((
@@ -523,7 +522,9 @@ pub(super) fn query_session_tags(conn: &Connection, session_id: &str) -> Result<
 pub fn normalize_tag(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_start_matches('#');
     if trimmed.is_empty() || trimmed.len() > 48 {
-        return Err(anyhow!("Invalid tag '{raw}': length must be 1..=48 characters"));
+        return Err(anyhow!(
+            "Invalid tag '{raw}': length must be 1..=48 characters"
+        ));
     }
     let norm = trimmed.to_ascii_lowercase();
     if !norm
@@ -596,8 +597,12 @@ pub(super) fn escape_like(s: &str) -> String {
 }
 
 pub fn default_sessions_db_path() -> PathBuf {
-    xdg_path("XDG_DATA_HOME", &[".local", "share"], &["devacp", "sessions.db"])
-        .unwrap_or_else(|| PathBuf::from(".devacp").join("sessions.db"))
+    xdg_path(
+        "XDG_DATA_HOME",
+        &[".local", "share"],
+        &["devacp", "sessions.db"],
+    )
+    .unwrap_or_else(|| PathBuf::from(".devacp").join("sessions.db"))
 }
 
 pub(super) fn ensure_parent_dir(file_path: &Path) -> Result<()> {
@@ -636,7 +641,10 @@ pub(super) fn restrict_file_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn recompute_session_aggregates(tx: &rusqlite::Transaction<'_>, session_id: &str) -> Result<()> {
+pub(super) fn recompute_session_aggregates(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+) -> Result<()> {
     let message_count: i64 = tx.query_row(
         "SELECT COUNT(*) FROM session_events
          WHERE session_id = ?1 AND kind IN ('user_message', 'assistant_message')",

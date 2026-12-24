@@ -13,14 +13,20 @@ use crate::acp::types::{
     AcpEvent, PermissionOption, PermissionOptionKind, PermissionOutcome, PermissionRequest,
     PermissionToolCall, ToolCallLocation,
 };
+use crate::agents::build_config::AgentBuildConfig;
+use crate::agents::builder::{BuildOptions, build_agent_image};
+use crate::agents::probe::{ProbeSnapshot, probe_podman_images};
+use crate::agents::recipes::AgentRecipe;
 use crate::config::{
     AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
 };
+use crate::keybindings::{BindContext, ChordFeedResult};
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
     SessionPermissionRule, format_argv_inline, suggest_safe_command_prefix,
 };
 use crate::mcp::tools::McpStoreContext;
+use crate::rc::commands::CommandId;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxStartError};
@@ -28,12 +34,6 @@ use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
-use crate::keybindings::{BindContext, ChordFeedResult};
-use crate::rc::commands::CommandId;
-use crate::agents::build_config::AgentBuildConfig;
-use crate::agents::builder::{BuildOptions, build_agent_image};
-use crate::agents::probe::{ProbeSnapshot, probe_podman_images};
-use crate::agents::recipes::AgentRecipe;
 use crate::tui::app::{
     ActiveModal, AgentBuildPhase, AppState, ChatFocus, ChatItem, MemoryEditorField,
 };
@@ -41,8 +41,6 @@ use crate::tui::index::{AppView, IndexMode};
 use crate::tui::runner::actions::{agent_options_from_catalog, sandbox_options_from_presets};
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 
-pub(crate) use actions::build_agent_catalog;
-pub use runtime::ProjectRuntimeDefaults;
 use crate::tui::runner::commands::execute_command_seq;
 use crate::tui::runner::events::{handle_runtime_boot_msg, load_older_window};
 use crate::tui::runner::keys_minibuffer::handle_minibuffer_key;
@@ -55,11 +53,13 @@ use crate::tui::runner::terminal::{
     ExternalActionOutcome, TerminalExternalAction, enter_tui_terminal, restore_terminal,
     run_external_action,
 };
+pub(crate) use actions::build_agent_catalog;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind, MouseEvent, MouseEventKind};
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+pub use runtime::ProjectRuntimeDefaults;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -662,7 +662,8 @@ async fn event_loop(
         }
         terminal.draw(|frame| {
             crate::tui::ui::render(frame, app);
-            app.cursor_pos.map(|(x, y)| ratatui::layout::Position::new(x, y))
+            app.cursor_pos
+                .map(|(x, y)| ratatui::layout::Position::new(x, y))
         })?;
         if app.should_quit {
             break;
@@ -1198,8 +1199,7 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
 
     if let Some(mb) = app.minibuffer.as_mut() {
         let sanitized = sanitize_single_line(&normalized);
-        let remaining =
-            crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(mb.buf.text.len());
+        let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(mb.buf.text.len());
         let bounded = truncate_utf8_bytes(&sanitized, remaining);
         if !bounded.is_empty() {
             let kind = mb.kind;
@@ -1226,8 +1226,7 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
 
     if app.chat_focus == ChatFocus::Input {
         let sanitized = sanitize_terminal_text(&normalized);
-        let remaining =
-            crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
+        let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
         let bounded = truncate_utf8_bytes(&sanitized, remaining);
         if !bounded.is_empty() {
             app.insert_str(bounded);
@@ -1253,9 +1252,7 @@ fn handle_sandbox_start_error(err: SandboxStartError, app: &mut AppState) {
     let clean_name = sanitize_single_line(&err.name);
     let clean_message = sanitize_terminal_text(&err.message);
     let summary = sandbox_error_summary(&clean_message);
-    app.push_notice(format!(
-        "Sandbox '{clean_name}' failed to start: {summary}"
-    ));
+    app.push_notice(format!("Sandbox '{clean_name}' failed to start: {summary}"));
     if app.sandbox_name.as_deref() == Some(err.name.as_str()) {
         if app.modal.is_none() {
             app.modal = Some(ActiveModal::SandboxError {
@@ -1293,10 +1290,7 @@ pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
     }
     if expired_perm {
         if let Some(ActiveModal::Permission { req, .. }) = app.modal.take() {
-            let title = req
-                .tool_call
-                .title
-                .unwrap_or_else(|| "tool".to_string());
+            let title = req.tool_call.title.unwrap_or_else(|| "tool".to_string());
             push_permission_notice(
                 app,
                 "Permission request expired (cancelled or timed out)",
@@ -1404,7 +1398,10 @@ fn build_mcp_permission_options(
                 name: "Allow all repo edits for session".to_string(),
                 kind: Some(PermissionOptionKind::AllowAlways),
             });
-            rules.push(("allow_edit_all".to_string(), SessionPermissionRule::RepoEditAll));
+            rules.push((
+                "allow_edit_all".to_string(),
+                SessionPermissionRule::RepoEditAll,
+            ));
         }
         McpApprovalTarget::Generic => {}
     }
@@ -1584,11 +1581,13 @@ fn prepare_resumed_app(
             loaded.repo_root
         )));
     } else if preset.is_some() {
-        app.items
-            .push(ChatItem::SystemNotice("Connecting to ACP agent...".to_string()));
+        app.items.push(ChatItem::SystemNotice(
+            "Connecting to ACP agent...".to_string(),
+        ));
     } else {
-        app.items
-            .push(ChatItem::SystemNotice("Select an ACP agent to start...".to_string()));
+        app.items.push(ChatItem::SystemNotice(
+            "Select an ACP agent to start...".to_string(),
+        ));
     }
     Ok((app, loaded, target_repo_ctx))
 }

@@ -2,10 +2,10 @@
 
 //! Local host build and test environment driver.
 
-use crate::sandbox::{
-    SandboxConfig, ExecOutput, ExecRequest, resolve_effective_build_dir, run_command_bounded,
-};
 use crate::repo::RepoContext;
+use crate::sandbox::{
+    ExecOutput, ExecRequest, SandboxConfig, resolve_effective_build_dir, run_command_bounded,
+};
 use anyhow::{Context, Result};
 use std::path::Path;
 use tokio::process::Command;

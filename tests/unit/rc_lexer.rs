@@ -6,7 +6,15 @@ use super::*;
 fn splits_quotes_escapes_and_preserves_rc_operators() {
     assert_eq!(
         split_words(r#"my-agent --flag "hello world" 'x y' a=b c;d #hash"#).unwrap(),
-        vec!["my-agent", "--flag", "hello world", "x y", "a=b", "c;d", "#hash"]
+        vec![
+            "my-agent",
+            "--flag",
+            "hello world",
+            "x y",
+            "a=b",
+            "c;d",
+            "#hash"
+        ]
     );
     assert_eq!(
         split_words(r#"echo "a\nb\t\"c\\d" 'raw\n'"#).unwrap(),
@@ -35,7 +43,13 @@ fn tokenizes_rc_operators_and_comments_and_joins_continuations() {
     assert_eq!(chain.len(), 3);
     assert_eq!(chain[1].kind, TokenKind::Semicolon);
 
-    let blk = tokenize_line(r#"agent opencode { command = "opencode" }"#, "devacprc", 1, true).unwrap();
+    let blk = tokenize_line(
+        r#"agent opencode { command = "opencode" }"#,
+        "devacprc",
+        1,
+        true,
+    )
+    .unwrap();
     assert_eq!(blk[2].kind, TokenKind::LBrace);
     assert_eq!(blk[6].kind, TokenKind::RBrace);
 

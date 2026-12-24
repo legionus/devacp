@@ -17,10 +17,7 @@ fn parses_named_hex_and_indexed_colors() {
         ThemeColor::parse("bright_cyan").unwrap().color(),
         Color::LightCyan
     );
-    assert_eq!(
-        ThemeColor::parse("purple").unwrap().color(),
-        Color::Magenta
-    );
+    assert_eq!(ThemeColor::parse("purple").unwrap().color(), Color::Magenta);
     assert_eq!(ThemeColor::parse("reset").unwrap().color(), Color::Reset);
     assert_eq!(ThemeColor::parse("default").unwrap().color(), Color::Reset);
 
@@ -49,14 +46,7 @@ fn parses_named_hex_and_indexed_colors() {
 #[test]
 fn rejects_invalid_colors_cleanly() {
     for bad in [
-        "",
-        "   ",
-        "banana",
-        "#12345",
-        "#zzzzzz",
-        "256",
-        "-1",
-        "red\n",
+        "", "   ", "banana", "#12345", "#zzzzzz", "256", "-1", "red\n",
     ] {
         assert!(
             ThemeColor::parse(bad).is_err(),
@@ -81,10 +71,7 @@ fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
         .set_color("ui_command_gutter", ThemeColor::parse("#abcdef").unwrap())
         .unwrap();
 
-    assert_eq!(
-        theme.chat_user_gutter.color(),
-        Color::Rgb(0x11, 0x22, 0x33)
-    );
+    assert_eq!(theme.chat_user_gutter.color(), Color::Rgb(0x11, 0x22, 0x33));
     assert_eq!(theme.chat_agent_gutter.color(), Color::Magenta);
     assert_eq!(theme.chat_thinking_gutter.color(), Color::Indexed(240));
     assert_eq!(
@@ -109,7 +96,10 @@ fn default_theme_is_catppuccin_muted_with_backgrounds() {
     assert_eq!(theme.status_bar_bg.color(), Color::Rgb(0x18, 0x18, 0x25));
     assert_eq!(theme.ui_selected_bg.color(), Color::Rgb(0x45, 0x47, 0x5a));
     assert_eq!(theme.modal_bg.color(), Color::Rgb(0x31, 0x32, 0x44));
-    assert_eq!(theme.ui_command_gutter.color(), Color::Rgb(0xf5, 0xc2, 0xe7));
+    assert_eq!(
+        theme.ui_command_gutter.color(),
+        Color::Rgb(0xf5, 0xc2, 0xe7)
+    );
 }
 
 #[test]

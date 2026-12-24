@@ -12,18 +12,18 @@ use super::runtime::{
 use super::{
     InitialSessionDefaults, ResumeTarget, TuiMcpOptions, TuiStartMode, resolve_tui_start_mode,
 };
-use crate::repo::RepoContext;
 use crate::config::{
     AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat,
     SessionsConfig,
 };
 use crate::mcp::tools::McpStoreContext;
+use crate::refs::RefRepoRegistry;
+use crate::repo::RepoContext;
 use crate::sessions::{SessionLogger, SessionStore};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{AppState, ChatItem};
 use crate::tui::index::AppView;
-use crate::refs::RefRepoRegistry;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -418,12 +418,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
 
     let store_dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(store_dir.path().join("sessions.db")).unwrap();
-    let ctx = McpStoreContext::with_agent_label(
-        store,
-        true,
-        MemoryConfig::default(),
-        "agy",
-    );
+    let ctx = McpStoreContext::with_agent_label(store, true, MemoryConfig::default(), "agy");
     assert_eq!(ctx.current_agent_label(), "agy");
     ctx.set_agent_label("opencode");
     assert_eq!(ctx.current_agent_label(), "opencode");
@@ -440,9 +435,9 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         driver: SandboxDriverKind::Local,
         ..Default::default()
     });
-    let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(
-        Arc::clone(&repo),
-    )));
+    let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(Arc::clone(
+        &repo,
+    ))));
     let sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
         "host".into(),
         sandbox_cfg,
@@ -534,10 +529,8 @@ fn sandbox_options_from_presets_prepends_none_and_sorts_by_driver_then_name() {
         },
     );
     let opts = sandbox_options_from_presets(&presets);
-    let summary: Vec<(Option<&str>, Option<SandboxDriverKind>)> = opts
-        .iter()
-        .map(|o| (o.name.as_deref(), o.driver))
-        .collect();
+    let summary: Vec<(Option<&str>, Option<SandboxDriverKind>)> =
+        opts.iter().map(|o| (o.name.as_deref(), o.driver)).collect();
     assert_eq!(
         summary,
         vec![
@@ -612,7 +605,10 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         edit_mgr.sandbox_cfg.as_ref().map(|(n, _)| n.as_str()),
         Some("local")
     );
-    let notice = app.pending_sandbox_notice.take().expect("queued swap notice");
+    let notice = app
+        .pending_sandbox_notice
+        .take()
+        .expect("queued swap notice");
     let expected = format!(
         "to 'local' (driver: local, platform: {}/{})",
         crate::sandbox::host_os(),
@@ -960,7 +956,14 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         sandboxes: &sandboxes,
     };
     let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
-    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char('r')), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
     assert!(matches!(
         &app.modal,
         Some(ActiveModal::Permission {
@@ -969,7 +972,14 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         })
     ));
     // Esc inside reason mode goes back to option list without closing modal.
-    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Esc), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Esc),
+        &mut logger,
+        env,
+    )
+    .await;
     assert!(matches!(
         &app.modal,
         Some(ActiveModal::Permission {
@@ -978,11 +988,32 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         })
     ));
 
-    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char('r')), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
     for ch in "use clang".chars() {
-        handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Char(ch)), &mut logger, env).await;
+        handle_modal_key(
+            &mut app,
+            &mut runtime_mgr,
+            key(KeyCode::Char(ch)),
+            &mut logger,
+            env,
+        )
+        .await;
     }
-    handle_modal_key(&mut app, &mut runtime_mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        key(KeyCode::Enter),
+        &mut logger,
+        env,
+    )
+    .await;
     assert!(app.modal.is_none());
     assert_eq!(
         rx4.await.unwrap(),
@@ -1028,10 +1059,21 @@ fn permissions_slash_command_lists_removes_and_resets_session_rules() {
         other => panic!("expected notice, got {other:?}"),
     };
     assert!(listed.contains("[cfg] cargo check *"), "{listed}");
-    assert!(listed.contains("[1] repo_edit/write file: src/main.rs"), "{listed}");
-    assert!(listed.contains("[2] sandbox_exec prefix in 'fedora'"), "{listed}");
+    assert!(
+        listed.contains("[1] repo_edit/write file: src/main.rs"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("[2] sandbox_exec prefix in 'fedora'"),
+        "{listed}"
+    );
 
-    apply_permissions_command(&mut app, &[], Some(&policy_arc), PermissionsCommand::Remove(1));
+    apply_permissions_command(
+        &mut app,
+        &[],
+        Some(&policy_arc),
+        PermissionsCommand::Remove(1),
+    );
     assert_eq!(policy_arc.read().unwrap().session_rules().len(), 1);
 
     apply_permissions_command(&mut app, &[], Some(&policy_arc), PermissionsCommand::Reset);
@@ -1302,8 +1344,8 @@ async fn sandbox_error_modal_keys_and_retry_guards() {
 #[tokio::test]
 async fn chat_up_down_navigate_multiline_prompt_before_history_and_paste_sanitizes() {
     use super::RunnerEnv;
-    use super::handle_paste_event;
     use super::handle_key_event;
+    use super::handle_paste_event;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::BTreeMap;
 
@@ -1393,8 +1435,7 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
     use super::actions::{apply_model_selection, switch_mode};
     use crate::acp::types::{
         AgentCapabilities, ConfigOptionType, ConfigOptionValue, InitializeResult,
-        SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectOption,
-        SessionInitState,
+        SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectOption, SessionInitState,
     };
 
     let (_tmp_store, _store, mut app, _runtime_mgr, mut logger, _boot_rx) =
@@ -1440,11 +1481,13 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("plan".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "plan".into(),
-                    name: "Plan".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "plan".into(),
+                        name: "Plan".into(),
+                        description: None,
+                    },
+                )],
             },
             SessionConfigOption {
                 id: "llm_model".into(),
@@ -1453,11 +1496,13 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("m1".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "m1".into(),
-                    name: "M1".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "m1".into(),
+                        name: "M1".into(),
+                        description: None,
+                    },
+                )],
             },
         ],
         ..Default::default()
@@ -1474,7 +1519,14 @@ async fn mode_and_model_selection_use_custom_config_ids_and_apply_returned_optio
         vec!["m2"]
     );
 
-    switch_mode(&mut app, &client, "architect".into(), "Architect", &mut logger).await;
+    switch_mode(
+        &mut app,
+        &client,
+        "architect".into(),
+        "Architect",
+        &mut logger,
+    )
+    .await;
     assert_eq!(app.current_mode, "architect");
     assert_eq!(
         app.available_modes
@@ -1553,7 +1605,13 @@ async fn apply_model_selection_uses_set_model_directly_and_falls_back_on_32601()
         ..Default::default()
     };
     app_legacy.attach_agent_session(repo.clone(), &init, &legacy_sess, "http".into(), None);
-    apply_model_selection(&mut app_legacy, &legacy_client, "legacy-2".into(), &mut logger1).await;
+    apply_model_selection(
+        &mut app_legacy,
+        &legacy_client,
+        "legacy-2".into(),
+        &mut logger1,
+    )
+    .await;
     assert_eq!(app_legacy.current_model, "legacy-2");
     legacy_client.shutdown().await;
 
@@ -1714,12 +1772,14 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
 
 #[tokio::test]
 async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_modal_close() {
-    use crate::tui::app::ActiveModal;
     use super::RunnerEnv;
     use super::events::handle_acp_event;
     use super::keys_modal::handle_modal_key;
     use crate::acp::client::AcpEvent;
-    use crate::acp::types::{PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall};
+    use crate::acp::types::{
+        PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall,
+    };
+    use crate::tui::app::ActiveModal;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::collections::BTreeMap;
     use tokio::sync::oneshot;
@@ -1772,7 +1832,10 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
         },
         &mut logger,
     );
-    assert!(matches!(rx_stale.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(
+        rx_stale.try_recv(),
+        Ok(PermissionOutcome::Cancelled)
+    ));
     assert!(matches!(app.modal, Some(ActiveModal::Help)));
     assert_eq!(app.pending_acp_permissions.len(), 2);
 
@@ -1843,9 +1906,9 @@ async fn handle_acp_event_queues_permissions_filters_session_and_promotes_on_mod
 
 #[test]
 fn dismiss_expired_permission_modal_skips_expired_and_promotes_next_live_acp_request() {
-    use crate::tui::app::ActiveModal;
     use super::dismiss_expired_permission_modal;
     use crate::acp::types::{PermissionOption, PermissionRequest, PermissionToolCall};
+    use crate::tui::app::ActiveModal;
     use tokio::sync::oneshot;
 
     let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
@@ -1935,9 +1998,9 @@ async fn auth_dialog_terminal_method_never_calls_rpc_authenticate() {
         }) => {
             assert!(in_progress.is_none());
             assert!(
-                error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("interactive terminal login") && e.contains("login_args")),
+                error.as_deref().is_some_and(
+                    |e| e.contains("interactive terminal login") && e.contains("login_args")
+                ),
                 "unexpected error: {error:?}"
             );
         }
@@ -2085,7 +2148,9 @@ async fn permission_modal_hotkeys_y_and_n_select_allow_once_and_reject_only() {
 
 #[test]
 fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
-    use super::actions::{MAX_ATTACH_BYTES, build_attachment_from_path, build_prompt_blocks_for_submit};
+    use super::actions::{
+        MAX_ATTACH_BYTES, build_attachment_from_path, build_prompt_blocks_for_submit,
+    };
     use crate::acp::types::{PromptBlock, PromptCapabilities};
     use crate::config::AgentRuntime;
 
@@ -2108,20 +2173,33 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         audio: true,
         embedded_context: true,
     };
-    assert!(build_attachment_from_path(&app.repo, ".git/config", &caps_all, AgentRuntime::Host).is_err());
-    assert!(build_attachment_from_path(&app.repo, "../outside", &caps_all, AgentRuntime::Host).is_err());
+    assert!(
+        build_attachment_from_path(&app.repo, ".git/config", &caps_all, AgentRuntime::Host)
+            .is_err()
+    );
+    assert!(
+        build_attachment_from_path(&app.repo, "../outside", &caps_all, AgentRuntime::Host).is_err()
+    );
 
     // 2. Oversized file exceeds MAX_ATTACH_BYTES.
     let big_path = tmp.path().join("huge.bin");
     std::fs::write(&big_path, vec![b'x'; MAX_ATTACH_BYTES + 1]).unwrap();
-    assert!(build_attachment_from_path(&app.repo, "huge.bin", &caps_all, AgentRuntime::Host).is_err());
+    assert!(
+        build_attachment_from_path(&app.repo, "huge.bin", &caps_all, AgentRuntime::Host).is_err()
+    );
 
     // 3. Valid image attachment succeeds when prompt.image is enabled, fails otherwise.
     assert!(
-        build_attachment_from_path(&app.repo, "img.png", &PromptCapabilities::default(), AgentRuntime::Host)
-            .is_err()
+        build_attachment_from_path(
+            &app.repo,
+            "img.png",
+            &PromptCapabilities::default(),
+            AgentRuntime::Host
+        )
+        .is_err()
     );
-    let img_att = build_attachment_from_path(&app.repo, "img.png", &caps_all, AgentRuntime::Host).unwrap();
+    let img_att =
+        build_attachment_from_path(&app.repo, "img.png", &caps_all, AgentRuntime::Host).unwrap();
     assert!(matches!(img_att.block, PromptBlock::Image { .. }));
 
     // 4. Host agent gets `ResourceLink` for `@src/lib.rs`, plus staged attachments.
@@ -2135,8 +2213,16 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
     );
     assert!(dropped.is_empty());
     assert!(app.pending_attachments.is_empty());
-    assert!(host_blocks.iter().any(|b| matches!(b, PromptBlock::ResourceLink { name, .. } if name == "src/lib.rs")));
-    assert!(host_blocks.iter().any(|b| matches!(b, PromptBlock::Image { .. })));
+    assert!(
+        host_blocks
+            .iter()
+            .any(|b| matches!(b, PromptBlock::ResourceLink { name, .. } if name == "src/lib.rs"))
+    );
+    assert!(
+        host_blocks
+            .iter()
+            .any(|b| matches!(b, PromptBlock::Image { .. }))
+    );
 
     // 5. Isolated (Podman) agent does NOT receive host `file://` ResourceLinks; gets MCP hint instead.
     let (podman_blocks, _) = build_prompt_blocks_for_submit(
@@ -2150,7 +2236,9 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
     match &podman_blocks[0] {
         PromptBlock::Text { text, .. } => {
             assert!(
-                text.ends_with("[Referenced repository files (read via MCP `repo_read_context`): src/lib.rs]"),
+                text.ends_with(
+                    "[Referenced repository files (read via MCP `repo_read_context`): src/lib.rs]"
+                ),
                 "{text}"
             );
         }
@@ -2512,7 +2600,11 @@ async fn f2_and_f3_toggle_sessions_and_memories_globally() {
         KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL),
     ] {
         handle_key_event(&mut app, &mut runtime_mgr, key, &mut logger, env).await;
-        assert_eq!(app.view, AppView::Index, "unexpected view change for {key:?}");
+        assert_eq!(
+            app.view,
+            AppView::Index,
+            "unexpected view change for {key:?}"
+        );
         assert_eq!(
             app.index.mode,
             IndexMode::Sessions,
@@ -2680,7 +2772,10 @@ fn initial_session_defaults_scope_saved_values_to_owning_agent() {
 
     // Matching agent retains saved model and mode only for that agent.
     let same = InitialSessionDefaults::from_startup(None, saved.clone(), Some("opencode"));
-    assert_eq!(same.model_for_agent("opencode"), Some("ollama/qwen4:latest"));
+    assert_eq!(
+        same.model_for_agent("opencode"),
+        Some("ollama/qwen4:latest")
+    );
     assert_eq!(same.mode_for_agent("opencode"), Some("build"));
     assert_eq!(same.model_for_agent("ollama"), None);
     assert_eq!(same.mode_for_agent("ollama"), None);
@@ -2821,8 +2916,13 @@ async fn attach_existing_skips_model_and_mode_restore_across_agents() {
     let tmp = tempfile::tempdir().unwrap();
     let req_log = tmp.path().join("cross-agent.jsonl");
     let script = mock_session_new_ollama_script(&req_log, "");
-    let (repo, client) =
-        attach_mock_ready_runtime(&mut runtime_mgr, tmp.path(), "mock-cross.sh", &script, "ollama");
+    let (repo, client) = attach_mock_ready_runtime(
+        &mut runtime_mgr,
+        tmp.path(),
+        "mock-cross.sh",
+        &script,
+        "ollama",
+    );
     app.agent_label = "ollama".into();
 
     let loaded = create_saved_session(
@@ -2973,8 +3073,13 @@ async fn attach_existing_preserves_active_model_on_restore_failure_and_skips_mat
         req_log.display(),
     );
     let script = mock_session_new_ollama_script(&req_log, &extra);
-    let (repo, client) =
-        attach_mock_ready_runtime(&mut runtime_mgr, tmp.path(), "mock-fail.sh", &script, "ollama");
+    let (repo, client) = attach_mock_ready_runtime(
+        &mut runtime_mgr,
+        tmp.path(),
+        "mock-fail.sh",
+        &script,
+        "ollama",
+    );
     app.agent_label = "ollama".into();
 
     let loaded = create_saved_session(
@@ -3402,7 +3507,9 @@ async fn elicitation_form_and_url_modal_keys_paste_and_expiration() {
                         title: "OK".into(),
                         description: None,
                         required: false,
-                        kind: ElicitationFieldKind::Boolean { default: Some(false) },
+                        kind: ElicitationFieldKind::Boolean {
+                            default: Some(false),
+                        },
                     },
                     ElicitationField {
                         name: "tags".into(),

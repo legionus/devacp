@@ -354,24 +354,25 @@ async fn read_sse_jsonrpc_response(
     let mut line_buf: Vec<u8> = Vec::new();
     let mut data_lines: Vec<String> = Vec::new();
 
-    let flush_event = |lines: &mut Vec<String>| -> std::result::Result<Option<Value>, McpCallError> {
-        if lines.is_empty() {
-            return Ok(None);
-        }
-        let payload = lines.join("\n");
-        lines.clear();
-        let trimmed = payload.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let val: Value = serde_json::from_str(trimmed)
-            .with_context(|| format!("Invalid JSON in MCP SSE event: {trimmed}"))
-            .map_err(McpCallError::Other)?;
-        if val.get("id").and_then(Value::as_u64) == Some(expected_id) {
-            return Ok(Some(val));
-        }
-        Ok(None)
-    };
+    let flush_event =
+        |lines: &mut Vec<String>| -> std::result::Result<Option<Value>, McpCallError> {
+            if lines.is_empty() {
+                return Ok(None);
+            }
+            let payload = lines.join("\n");
+            lines.clear();
+            let trimmed = payload.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let val: Value = serde_json::from_str(trimmed)
+                .with_context(|| format!("Invalid JSON in MCP SSE event: {trimmed}"))
+                .map_err(McpCallError::Other)?;
+            if val.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                return Ok(Some(val));
+            }
+            Ok(None)
+        };
 
     loop {
         let maybe_chunk = tokio::select! {

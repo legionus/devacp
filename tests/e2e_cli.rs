@@ -264,13 +264,7 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
     );
 
     let mem_list_long = Command::new(devacp_bin())
-        .args([
-            "memory",
-            "list",
-            "--format",
-            "{title}",
-            "--repo",
-        ])
+        .args(["memory", "list", "--format", "{title}", "--repo"])
         .arg(&repo)
         .arg("--config")
         .arg(&cfg_path)
@@ -296,8 +290,7 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
         .unwrap();
     assert!(!mem_list_bad_fmt.status.success());
     assert!(
-        String::from_utf8_lossy(&mem_list_bad_fmt.stderr)
-            .contains("Unknown format placeholder"),
+        String::from_utf8_lossy(&mem_list_bad_fmt.stderr).contains("Unknown format placeholder"),
         "got: {}",
         String::from_utf8_lossy(&mem_list_bad_fmt.stderr)
     );
@@ -632,14 +625,7 @@ fn sessions_cli_lists_empty_store_with_isolated_db() {
     );
 
     let fmt_out = Command::new(devacp_bin())
-        .args([
-            "sessions",
-            "list",
-            "--format",
-            "{id}",
-            "--all",
-            "--config",
-        ])
+        .args(["sessions", "list", "--format", "{id}", "--all", "--config"])
         .arg(&cfg_path)
         .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
         .output()
@@ -652,12 +638,7 @@ fn sessions_cli_lists_empty_store_with_isolated_db() {
 
     let bad_fmt = Command::new(devacp_bin())
         .args([
-            "sessions",
-            "list",
-            "--format",
-            "{nope}",
-            "--all",
-            "--config",
+            "sessions", "list", "--format", "{nope}", "--all", "--config",
         ])
         .arg(&cfg_path)
         .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))

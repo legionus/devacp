@@ -3,14 +3,19 @@
 //! Chat view layout: virtualized transcript, divider, prompt input,
 //! autocomplete popups, and chat status bar.
 
+use super::*;
 use crate::keybindings::BindContext;
 use crate::rc::commands::CommandId;
-use super::*;
 
 pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let mb_kind = app.minibuffer.as_ref().map(|m| m.kind);
     let layout = if let Some(mb) = app.minibuffer.as_ref() {
-        measure_input_box(area.width, area.height, &mb.buf.text, minibuffer_prefix(mb.kind))
+        measure_input_box(
+            area.width,
+            area.height,
+            &mb.buf.text,
+            minibuffer_prefix(mb.kind),
+        )
     } else {
         measure_input_box(area.width, area.height, &app.input, "")
     };
@@ -110,7 +115,9 @@ fn measure_plan_banner_height(app: &AppState, max_height: u16) -> u16 {
                 PlanContent::Markdown { content, .. } => content.lines().count().max(1),
             };
             let desired = 1u16.saturating_add(u16::try_from(content_rows).unwrap_or(u16::MAX));
-            desired.clamp(2, MAX_EXPANDED_PLAN_BANNER_HEIGHT).min(max_height)
+            desired
+                .clamp(2, MAX_EXPANDED_PLAN_BANNER_HEIGHT)
+                .min(max_height)
         }
     }
 }
@@ -189,7 +196,8 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
         let hint_w = display_width(&hint);
         let left_w = spans_width(&spans) as usize;
         let reserve_hint = inner_w > left_w + hint_w + 16;
-        let avail_preview = inner_w.saturating_sub(left_w + if reserve_hint { hint_w + 2 } else { 0 });
+        let avail_preview =
+            inner_w.saturating_sub(left_w + if reserve_hint { hint_w + 2 } else { 0 });
 
         if let Some((mark_opt, preview)) = plan.current_step_preview()
             && avail_preview >= 6
@@ -198,7 +206,8 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
             let mark_str = mark_opt.map(|m| format!("{m} ")).unwrap_or_default();
             let prefix_w = display_width(sep) + display_width(&mark_str);
             if avail_preview > prefix_w + 2 {
-                let text = truncate_chars(&sanitize_single_line(&preview), avail_preview - prefix_w);
+                let text =
+                    truncate_chars(&sanitize_single_line(&preview), avail_preview - prefix_w);
                 spans.push(Span::raw(sep));
                 if let Some(m) = mark_opt {
                     let (_, mc) = plan_status_mark(
@@ -227,7 +236,11 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
                 let focus_idx = entries
                     .iter()
                     .position(|e| e.status.as_deref() == Some("in_progress"))
-                    .or_else(|| entries.iter().position(|e| e.status.as_deref() != Some("completed")))
+                    .or_else(|| {
+                        entries
+                            .iter()
+                            .position(|e| e.status.as_deref() != Some("completed"))
+                    })
                     .unwrap_or(0);
                 let (mut start, mut end) = if entries.len() <= body_rows {
                     (0, entries.len())
@@ -258,8 +271,7 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
                 for entry in &entries[start..end] {
                     let (mark, mark_color) = plan_status_mark(entry.status.as_deref(), theme);
                     let prio_tag = plan_priority_tag(entry.priority, theme);
-                    let prefix_w =
-                        mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
+                    let prefix_w = mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
                     let avail = inner_w.saturating_sub(prefix_w);
                     let text = truncate_chars(&sanitize_single_line(&entry.content), avail);
                     let mut spans = vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
@@ -328,7 +340,9 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
                 )
             }
         })
-    } else if app.chat_focus == ChatFocus::Transcript && !app.transcript_search_query.trim().is_empty() {
+    } else if app.chat_focus == ChatFocus::Transcript
+        && !app.transcript_search_query.trim().is_empty()
+    {
         let total = app.transcript_search_matches.len();
         let pos = app
             .selected_message_index()
@@ -434,11 +448,16 @@ fn render_file_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppStat
     if state.matches.is_empty() {
         return;
     }
-    let content_rows = state.matches.len().min(crate::tui::file_complete::MAX_FILE_POPUP_ROWS);
+    let content_rows = state
+        .matches
+        .len()
+        .min(crate::tui::file_complete::MAX_FILE_POPUP_ROWS);
     let Some(popup) = render_popup_anchor(frame, area, anchor_y, content_rows, &app.theme) else {
         return;
     };
-    let scroll = state.selected.saturating_sub(popup.height.saturating_sub(1) as usize);
+    let scroll = state
+        .selected
+        .saturating_sub(popup.height.saturating_sub(1) as usize);
 
     let items: Vec<ListItem> = state
         .matches
@@ -596,7 +615,10 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             // The window ends at `window_end` in absolute coordinates; clamp to
             // the block's own length. Using `n - start` here would invert the
             // range whenever the viewport cuts into the middle of a block.
-            let end = block.lines.len().min(window_end.saturating_sub(line_cursor));
+            let end = block
+                .lines
+                .len()
+                .min(window_end.saturating_sub(line_cursor));
             // Clone lines to avoid borrow issues later.
             visible.extend(block.lines[start..end].iter().cloned());
         }
@@ -675,7 +697,6 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         frame.render_stateful_widget(scrollbar, area, &mut sb_state);
     }
 }
-
 
 struct BlockRenderOpts<'a> {
     width: usize,
@@ -886,7 +907,10 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 render_markdown_lines(text, width, theme, &mut lines);
             }
             if lines.len() == msg_start {
-                lines.push(gutter_line(Some(theme.chat_agent_gutter.color()), Vec::new()));
+                lines.push(gutter_line(
+                    Some(theme.chat_agent_gutter.color()),
+                    Vec::new(),
+                ));
             }
         }
         ChatItem::SystemNotice(text) => {
@@ -970,7 +994,9 @@ fn push_edit_stats_spans(spans: &mut Vec<Span<'static>>, stats: &str, theme: &Th
     let muted = fg_style(theme.ui_muted.color());
     spans.push(Span::styled(" ".to_string(), muted));
     if let Some(inner) = stats.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-        let (counts, rest) = inner.split_once(", ").map_or((inner, None), |(c, r)| (c, Some(r)));
+        let (counts, rest) = inner
+            .split_once(", ")
+            .map_or((inner, None), |(c, r)| (c, Some(r)));
         if let Some((plus, minus)) = counts.split_once('/')
             && plus.starts_with('+')
             && minus.starts_with('-')
@@ -1216,7 +1242,13 @@ fn push_compact_tool_header(
     if let Some((badge, badge_color)) = header.right_badge
         && left_width + 1 + display_width(&badge) <= opts.width
     {
-        append_right_aligned_span(&mut header_spans, left_width, opts.width, badge, badge_color);
+        append_right_aligned_span(
+            &mut header_spans,
+            left_width,
+            opts.width,
+            badge,
+            badge_color,
+        );
     }
     lines.push(gutter_line(Some(color), header_spans));
 }
@@ -1386,14 +1418,13 @@ fn render_tool_display(
                 );
             }
 
-            let stderr_color = if failed
-                || error.is_some()
-                || footer.iter().any(|s| s.tone == DisplayTone::Error)
-            {
-                theme.status_error.color()
-            } else {
-                theme.status_warning.color()
-            };
+            let stderr_color =
+                if failed || error.is_some() || footer.iter().any(|s| s.tone == DisplayTone::Error)
+                {
+                    theme.status_error.color()
+                } else {
+                    theme.status_warning.color()
+                };
             match (!stdout_lines.is_empty(), !stderr_lines.is_empty()) {
                 (true, false) => push_sandbox_stream_tail(
                     lines,
@@ -1498,7 +1529,9 @@ fn render_tool_call_block(
     if tool.kind == Some("read") {
         let candidate = tool.location.or(arg_summary.as_deref());
         let summary = candidate.filter(|s| !s.is_empty() && !short_title.contains(*s));
-        let right_badge = tool.mime_type.map(|m| (m.to_string(), theme.ui_muted.color()));
+        let right_badge = tool
+            .mime_type
+            .map(|m| (m.to_string(), theme.ui_muted.color()));
         push_compact_tool_header(
             lines,
             &tool,
@@ -1668,7 +1701,8 @@ fn highlight_selected_message(
     for line in &mut lines[msg_start..msg_end] {
         let mut first_cell_kept = false;
         for span in &mut line.spans {
-            if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0 {
+            if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0
+            {
                 // Leave the gutter cell's own background untouched.
                 first_cell_kept = true;
                 continue;
@@ -1717,7 +1751,6 @@ fn render_input(
         &mut app.input_viewport,
     )
 }
-
 
 fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
@@ -1771,4 +1804,3 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let sections = app.status_bar.chat_format.render_sections(&ctx, &app.theme);
     render_status_sections(frame, area, &app.theme, sections);
 }
-

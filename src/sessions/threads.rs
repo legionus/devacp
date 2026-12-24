@@ -31,7 +31,10 @@ pub fn build_threaded_rows(
     for s in by_id.values() {
         match &s.parent_session_id {
             Some(pid) if pid != &s.id && id_set.contains(pid) => {
-                children_map.entry(pid.clone()).or_default().push(s.id.clone());
+                children_map
+                    .entry(pid.clone())
+                    .or_default()
+                    .push(s.id.clone());
             }
             _ => roots.push(s.id.clone()),
         }
@@ -120,7 +123,13 @@ fn compute_thread_max_ts(
     let mut best = by_id.get(id).map(|s| s.updated_ts).unwrap_or(0);
     if let Some(children) = children_map.get(id) {
         for c in children {
-            best = best.max(compute_thread_max_ts(c, by_id, children_map, memo, visiting));
+            best = best.max(compute_thread_max_ts(
+                c,
+                by_id,
+                children_map,
+                memo,
+                visiting,
+            ));
         }
     }
     visiting.remove(id);
@@ -166,10 +175,18 @@ impl ThreadEmitter<'_> {
 pub(super) fn sort_summaries(list: &mut [SessionSummary], sort: SessionSort) {
     match sort {
         SessionSort::Threads | SessionSort::DateDesc => {
-            list.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts).then_with(|| b.id.cmp(&a.id)));
+            list.sort_by(|a, b| {
+                b.updated_ts
+                    .cmp(&a.updated_ts)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
         }
         SessionSort::DateAsc => {
-            list.sort_by(|a, b| a.updated_ts.cmp(&b.updated_ts).then_with(|| a.id.cmp(&b.id)));
+            list.sort_by(|a, b| {
+                a.updated_ts
+                    .cmp(&b.updated_ts)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
         }
         SessionSort::MessagesDesc => {
             list.sort_by(|a, b| {

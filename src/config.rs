@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::agents::build_config::AgentBuildConfig;
-use crate::sandbox::{
-    SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
-};
 use crate::keybindings::KeyMap;
 use crate::loop_guard::LoopGuardConfig;
 use crate::mcp::gate::validate_sandbox_allow_commands;
+use crate::rc::DEFAULT_RC;
 use crate::rc::commands::CommandTable;
 use crate::rc::parser::{eval_rc_file, eval_rc_str};
-use crate::rc::DEFAULT_RC;
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
+use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
@@ -127,9 +125,10 @@ impl OllamaAgentConfig {
             validate_safe_token(keep_alive, &format!("keep_alive of agent '{agent_name}'"))?;
         }
         if let Some(temp_raw) = self.temperature.as_deref() {
-            let parsed = temp_raw.trim().parse::<f32>().map_err(|_| {
-                anyhow!("Invalid temperature '{temp_raw}' in agent '{agent_name}'")
-            })?;
+            let parsed = temp_raw
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| anyhow!("Invalid temperature '{temp_raw}' in agent '{agent_name}'"))?;
             validate_temperature(parsed, &format!("temperature of agent '{agent_name}'"))?;
         }
         if let Some(var_name) = self.api_key_env.as_deref()
@@ -161,9 +160,7 @@ impl AgentDirMount {
         }
         validate_no_control_chars(raw, &label)?;
         if raw.contains(':') || raw.contains(',') {
-            return Err(anyhow!(
-                "{label} ('{raw}') must not contain ':' or ','"
-            ));
+            return Err(anyhow!("{label} ('{raw}') must not contain ':' or ','"));
         }
         if self.path.is_absolute() {
             return Err(anyhow!(
@@ -193,8 +190,7 @@ impl AgentDirMount {
             return Err(anyhow!("{label} ('{raw}') cannot refer to '.'"));
         }
 
-        const FORBIDDEN_TOP_DIRS: &[&str] =
-            &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
+        const FORBIDDEN_TOP_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
         if FORBIDDEN_TOP_DIRS.contains(&normal_comps[0])
             || (normal_comps.len() >= 2
                 && normal_comps[0] == ".config"
@@ -335,9 +331,9 @@ impl ProjectConfig {
         }
 
         if let Some(sname) = self.sandbox.as_deref() {
-            let cfg = sandboxes.get(sname).ok_or_else(|| {
-                anyhow!("Project '{name}' references unknown sandbox '{sname}'")
-            })?;
+            let cfg = sandboxes
+                .get(sname)
+                .ok_or_else(|| anyhow!("Project '{name}' references unknown sandbox '{sname}'"))?;
             if cfg.driver == SandboxDriverKind::Local
                 && (!self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some())
             {
@@ -1088,7 +1084,9 @@ pub fn resolve_sandbox_for_repo(
         let mut available: Vec<&str> = sandboxes.keys().map(String::as_str).collect();
         available.sort_unstable();
         if available.is_empty() {
-            anyhow!("Unknown sandbox '{name}'. No sandbox presets found in the sandboxes directories")
+            anyhow!(
+                "Unknown sandbox '{name}'. No sandbox presets found in the sandboxes directories"
+            )
         } else {
             anyhow!(
                 "Unknown sandbox '{name}'. Available: {}",

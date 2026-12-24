@@ -35,7 +35,10 @@ sandbox-allow cargo test
     assert_eq!(cfg.theme.ui_divider.color(), Color::Rgb(0x11, 0x22, 0x33));
     assert_eq!(cfg.refs["linux"].path, dir.path().join("trees/linux"));
     assert!(cfg.refs["linux"].mount_in_sandbox);
-    assert_eq!(cfg.refs["linux"].description.as_deref(), Some("Mainline tree"));
+    assert_eq!(
+        cfg.refs["linux"].description.as_deref(),
+        Some("Mainline tree")
+    );
     assert_eq!(cfg.sandbox_allow_commands, vec![vec!["cargo", "test"]]);
 
     let x_binding = cfg
@@ -78,7 +81,10 @@ fn detects_circular_source_and_enforces_depth_limit() {
     let mut cfg = AppConfig::default();
     let mut stack = Vec::new();
     let err = eval_rc_file(&mut cfg, &a, &mut stack).unwrap_err();
-    assert!(format!("{err:#}").contains("Circular source"), "got: {err:#}");
+    assert!(
+        format!("{err:#}").contains("Circular source"),
+        "got: {err:#}"
+    );
 
     let mut prev = dir.path().join("d0.rc");
     std::fs::write(&prev, "set show_thoughts\n").unwrap();
@@ -90,7 +96,10 @@ fn detects_circular_source_and_enforces_depth_limit() {
     let mut cfg2 = AppConfig::default();
     let mut stack2 = Vec::new();
     let err2 = eval_rc_file(&mut cfg2, &prev, &mut stack2).unwrap_err();
-    assert!(format!("{err2:#}").contains("Maximum source depth"), "got: {err2:#}");
+    assert!(
+        format!("{err2:#}").contains("Maximum source depth"),
+        "got: {err2:#}"
+    );
 }
 
 #[test]

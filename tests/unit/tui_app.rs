@@ -76,7 +76,9 @@ fn strips_split_ansi_sequences_across_agent_message_chunks() {
     app.items.clear();
 
     app.apply_session_update(SessionUpdate::AgentMessageChunk("Hello \x1b".into()));
-    app.apply_session_update(SessionUpdate::AgentMessageChunk("[31mWorld\x1b]0;spoof\x07!".into()));
+    app.apply_session_update(SessionUpdate::AgentMessageChunk(
+        "[31mWorld\x1b]0;spoof\x07!".into(),
+    ));
 
     assert_eq!(app.items.len(), 1);
     match &app.items[0] {
@@ -305,7 +307,9 @@ fn agent_picker_handles_empty_and_populated_catalog() {
 #[test]
 fn item_copyable_text_works_cleanly() {
     assert_eq!(
-        ChatItem::assistant("hello".into()).copyable_text().as_deref(),
+        ChatItem::assistant("hello".into())
+            .copyable_text()
+            .as_deref(),
         Some("hello")
     );
     assert_eq!(
@@ -313,7 +317,9 @@ fn item_copyable_text_works_cleanly() {
         Some("prompt")
     );
     assert_eq!(
-        ChatItem::SystemNotice("notice".into()).copyable_text().as_deref(),
+        ChatItem::SystemNotice("notice".into())
+            .copyable_text()
+            .as_deref(),
         Some("notice")
     );
     let tc = ChatItem::ToolCallBlock {
@@ -350,7 +356,10 @@ fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
     assert!(app.enter_transcript_focus());
 
     app.open_pipe_prompt();
-    assert_eq!(app.minibuffer.as_ref().map(|m| m.kind), Some(MinibufferKind::Pipe));
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::Pipe)
+    );
     app.record_pipe_history("wc -l");
     app.record_pipe_history("cat > /tmp/z");
     app.record_pipe_history("cat > /tmp/z");
@@ -372,7 +381,10 @@ fn pipe_prompt_and_history_navigation_work_and_clear_on_exit() {
         Some("cat > /tmp/z")
     );
     app.minibuffer_history_down();
-    assert_eq!(app.minibuffer.as_ref().map(|m| m.buf.text.as_str()), Some(""));
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.buf.text.as_str()),
+        Some("")
+    );
 
     app.exit_transcript_focus();
     assert!(app.minibuffer.is_none());
@@ -459,7 +471,8 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
 
     // 60 ephemeral notices exceed the cap of 50.
     for i in 0..60 {
-        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+        app.items
+            .push(ChatItem::SystemNotice(format!("notice {i}")));
     }
     assert_eq!(app.items.len(), 61);
 
@@ -467,15 +480,21 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
     assert_eq!(removed, 10);
     // Persisted message survives; oldest 10 notices dropped.
     assert_eq!(app.items.len(), 51);
-    assert!(app.items.iter().any(|i| matches!(i, ChatItem::UserMessage { .. })));
-    assert!(app
-        .items
-        .iter()
-        .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 59")));
-    assert!(!app
-        .items
-        .iter()
-        .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 0")));
+    assert!(
+        app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::UserMessage { .. }))
+    );
+    assert!(
+        app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 59"))
+    );
+    assert!(
+        !app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::SystemNotice(s) if s == "notice 0"))
+    );
 
     // Below the cap: no-op.
     assert_eq!(app.cap_ephemeral_items(), 0);
@@ -499,7 +518,8 @@ fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
         text: "keep me".into(),
     });
     for i in 0..55 {
-        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+        app.items
+            .push(ChatItem::SystemNotice(format!("notice {i}")));
     }
     app.chat_focus = ChatFocus::Transcript;
     // Select index 30 ("notice 29"). Dropping 5 oldest notices (indices 1..=5) shifts it to 25.
@@ -513,7 +533,8 @@ fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
 
     // Add 5 more notices so the oldest (now at index 1) will be dropped while selected.
     for i in 55..60 {
-        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+        app.items
+            .push(ChatItem::SystemNotice(format!("notice {i}")));
     }
     app.selected_message_key = Some(-(1 + 1));
     assert_eq!(app.cap_ephemeral_items(), 5);
@@ -674,7 +695,10 @@ fn slash_popup_opens_on_leading_slash_and_tracks_query() {
     assert_eq!(state.matches.len(), 2);
     for &idx in &state.matches {
         let name = app.slash_matcher.command(idx).unwrap().name.clone();
-        assert!(name.contains('m') && name.contains('o'), "unexpected: {name}");
+        assert!(
+            name.contains('m') && name.contains('o'),
+            "unexpected: {name}"
+        );
     }
 
     // A space ends the command word: popup closes.
@@ -854,27 +878,28 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
 
     let exec_input = serde_json::json!({"argv": ["make", "-j4"]});
     let launch_out = "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s\nPoll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-1-aaaa'.\n";
-    let make_cmd_display = |elapsed: Option<&str>, status_label: Option<&str>, stdout: Vec<&str>| ToolDisplay {
-        tool: "sandbox_exec".into(),
-        summary: None,
-        stats: None,
-        badge: None,
-        body: ToolDisplayBody::Command {
-            command: "make -j4".into(),
-            elapsed: elapsed.map(str::to_string),
-            stdout_lines: stdout.into_iter().map(str::to_string).collect(),
-            stderr_lines: vec![],
-            footer: status_label
-                .map(|s| {
-                    vec![ToolDisplaySpan {
-                        text: s.to_string(),
-                        tone: DisplayTone::Muted,
-                    }]
-                })
-                .unwrap_or_default(),
-            error: None,
-        },
-    };
+    let make_cmd_display =
+        |elapsed: Option<&str>, status_label: Option<&str>, stdout: Vec<&str>| ToolDisplay {
+            tool: "sandbox_exec".into(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command: "make -j4".into(),
+                elapsed: elapsed.map(str::to_string),
+                stdout_lines: stdout.into_iter().map(str::to_string).collect(),
+                stderr_lines: vec![],
+                footer: status_label
+                    .map(|s| {
+                        vec![ToolDisplaySpan {
+                            text: s.to_string(),
+                            tone: DisplayTone::Muted,
+                        }]
+                    })
+                    .unwrap_or_default(),
+                error: None,
+            },
+        };
 
     // 1. Agent launches sandbox_exec (even with an arbitrary ACP title); McpToolEvent arrives
     // slightly before ACP reports completed on the launch RPC, and must stay `in_progress`.
@@ -1051,7 +1076,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         status: Some("completed".into()),
         raw_input: None,
         raw_output: None,
-        text_content: Some("job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into()),
+        text_content: Some(
+            "job_id=job-1-aaaa | status=finished | elapsed=90s | exit_code=0".into(),
+        ),
         locations: vec![],
         diffs: vec![],
         mime_types: vec![],
@@ -1063,7 +1090,10 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
 fn formats_tool_titles_and_mcp_argument_summaries() {
     use crate::tool_display::{format_generic_json_summary, format_mcp_arg_summary};
 
-    assert_eq!(display_tool_title("devacp-repo_sandbox_exec"), "sandbox_exec");
+    assert_eq!(
+        display_tool_title("devacp-repo_sandbox_exec"),
+        "sandbox_exec"
+    );
     assert_eq!(
         display_tool_title("mcp__devacp-repo__repo_read_context"),
         "repo_read_context"
@@ -1223,10 +1253,7 @@ fn at_file_popup_matches_and_substitutes_path_in_input() {
 
 #[test]
 fn parses_permissions_command_arguments() {
-    assert_eq!(
-        parse_permissions_command(&[]),
-        Ok(PermissionsCommand::List)
-    );
+    assert_eq!(parse_permissions_command(&[]), Ok(PermissionsCommand::List));
     assert_eq!(
         parse_permissions_command(&["list".into()]),
         Ok(PermissionsCommand::List)
@@ -1264,9 +1291,10 @@ fn shell_command_is_present_in_command_line_completion() {
     let mut matcher =
         slash_complete::SlashMatcher::new(slash_complete::command_line_entries(&app.commands));
     let hits = matcher.match_indices("sh");
-    assert!(hits
-        .iter()
-        .any(|&i| matcher.command(i).is_some_and(|c| c.name == "shell")));
+    assert!(
+        hits.iter()
+            .any(|&i| matcher.command(i).is_some_and(|c| c.name == "shell"))
+    );
 }
 
 #[test]
@@ -1628,9 +1656,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
             category: Some("model".into()),
             description: None,
             option_type: ConfigOptionType::Select,
-            current_value: Some(ConfigOptionValue::String(
-                "model-a".into(),
-            )),
+            current_value: Some(ConfigOptionValue::String("model-a".into())),
             options: vec![],
         },
     ]));
@@ -1643,9 +1669,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
             category: Some("model".into()),
             description: None,
             option_type: ConfigOptionType::Select,
-            current_value: Some(ConfigOptionValue::String(
-                "model-b".into(),
-            )),
+            current_value: Some(ConfigOptionValue::String("model-b".into())),
             options: vec![],
         },
     ]));
@@ -1729,7 +1753,10 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
             assert!(*has_terminal_login);
             assert_eq!(methods[0].id, "oauth-personal");
             assert_eq!(methods[0].name, "Log in with Google");
-            assert_eq!(methods[0].description.as_deref(), Some("Browser login flow"));
+            assert_eq!(
+                methods[0].description.as_deref(),
+                Some("Browser login flow")
+            );
             assert_eq!(methods[0].kind, AuthMethodKind::Agent);
             assert_eq!(methods[1].kind, AuthMethodKind::Terminal);
             assert_eq!(
@@ -1761,8 +1788,14 @@ fn auth_dialog_sanitizes_methods_extracts_urls_and_bounds_output() {
                 Some("https://accounts.google.com/o/oauth2/v2/auth?client=1")
             );
             assert_eq!(output_lines.len(), 64);
-            assert_eq!(output_lines.first().map(String::as_str), Some("auth line 6"));
-            assert_eq!(output_lines.last().map(String::as_str), Some("auth line 69"));
+            assert_eq!(
+                output_lines.first().map(String::as_str),
+                Some("auth line 6")
+            );
+            assert_eq!(
+                output_lines.last().map(String::as_str),
+                Some("auth line 69")
+            );
         }
         _ => panic!("Expected AuthDialog"),
     }
@@ -1797,7 +1830,10 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
         "repo_overview"
     );
     assert_eq!(display_tool_title("mcp tool repo_edit"), "repo_edit");
-    assert_eq!(display_tool_title("custom_srv:repo_symbols"), "repo_symbols");
+    assert_eq!(
+        display_tool_title("custom_srv:repo_symbols"),
+        "repo_symbols"
+    );
 
     // Negative / non-false-positive cases must stay untouched.
     assert_eq!(display_tool_title("rg repo_search"), "rg repo_search");
@@ -2102,11 +2138,13 @@ fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_mat
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("ask".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "ask".into(),
-                    name: "Ask".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "ask".into(),
+                        name: "Ask".into(),
+                        description: None,
+                    },
+                )],
             },
             SessionConfigOption {
                 id: "llm_model".into(),
@@ -2115,11 +2153,13 @@ fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_mat
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("old-model".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "old-model".into(),
-                    name: "Old Model".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "old-model".into(),
+                        name: "Old Model".into(),
+                        description: None,
+                    },
+                )],
             },
         ],
         ..Default::default()
@@ -2184,7 +2224,10 @@ fn config_option_id_and_config_option_update_sync_modes_models_but_not_slash_mat
     assert_eq!(app.current_model, "new-model");
     assert_eq!(app.usage_size, 0);
     assert_eq!(
-        app.available_modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        app.available_modes
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
         vec!["plan", "build"]
     );
     assert_eq!(
@@ -2236,11 +2279,13 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("ask".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "ask".into(),
-                    name: "Ask".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "ask".into(),
+                        name: "Ask".into(),
+                        description: None,
+                    },
+                )],
             },
             SessionConfigOption {
                 id: "model".into(),
@@ -2249,11 +2294,13 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("m1".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "m1".into(),
-                    name: "M1".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "m1".into(),
+                        name: "M1".into(),
+                        description: None,
+                    },
+                )],
             },
         ],
         ..Default::default()
@@ -2293,11 +2340,13 @@ fn apply_mode_and_model_result_update_catalogs_and_handle_empty_responses() {
                 description: None,
                 option_type: ConfigOptionType::Select,
                 current_value: Some(ConfigOptionValue::String("m3".into())),
-                options: vec![SessionConfigOptionEntry::Option(SessionConfigSelectOption {
-                    value: "m3".into(),
-                    name: "M3".into(),
-                    description: None,
-                })],
+                options: vec![SessionConfigOptionEntry::Option(
+                    SessionConfigSelectOption {
+                        value: "m3".into(),
+                        name: "M3".into(),
+                        description: None,
+                    },
+                )],
             }],
         }),
     );
@@ -2352,7 +2401,10 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
     // 1. Inactive sessionId is immediately cancelled without touching modal or queue.
     let (tx_other, mut rx_other) = oneshot::channel();
     app.enqueue_acp_permission(make_perm_req(Some("s-other"), "Other session"), tx_other);
-    assert!(matches!(rx_other.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(
+        rx_other.try_recv(),
+        Ok(PermissionOutcome::Cancelled)
+    ));
     assert!(app.modal.is_none());
     assert!(app.pending_acp_permissions.is_empty());
 
@@ -2398,11 +2450,17 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
         overflow_receivers.push(rx);
         app.enqueue_acp_permission(make_perm_req(Some("s-active"), &format!("Q-{i}")), tx);
     }
-    assert_eq!(app.pending_acp_permissions.len(), MAX_PENDING_ACP_PERMISSIONS);
+    assert_eq!(
+        app.pending_acp_permissions.len(),
+        MAX_PENDING_ACP_PERMISSIONS
+    );
 
     let (tx_overflow, mut rx_overflow) = oneshot::channel();
     app.enqueue_acp_permission(make_perm_req(Some("s-active"), "Overflow"), tx_overflow);
-    assert!(matches!(rx_overflow.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(
+        rx_overflow.try_recv(),
+        Ok(PermissionOutcome::Cancelled)
+    ));
     assert!(app.items.iter().any(|item| matches!(
         item,
         ChatItem::SystemNotice(msg) if msg.contains("Permission request queue full") && msg.contains("Overflow")
@@ -2419,7 +2477,10 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
     // 5. Empty session_id rejects incoming requests, while MCP (is_acp: false) modal is preserved across session attach.
     let (tx_empty, mut rx_empty) = oneshot::channel();
     app.enqueue_acp_permission(make_perm_req(None, "No active session"), tx_empty);
-    assert!(matches!(rx_empty.try_recv(), Ok(PermissionOutcome::Cancelled)));
+    assert!(matches!(
+        rx_empty.try_recv(),
+        Ok(PermissionOutcome::Cancelled)
+    ));
 
     let (tx_mcp, _rx_mcp) = oneshot::channel();
     app.modal = Some(ActiveModal::Permission {
@@ -2599,7 +2660,11 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
             ],
         },
     }));
-    assert_eq!(app.items.len(), 1, "plans should not pollute transcript items");
+    assert_eq!(
+        app.items.len(),
+        1,
+        "plans should not pollute transcript items"
+    );
     assert_eq!(app.plans.len(), 1, "plan update should replace in place");
     let copied = app.plans[0].copyable_text();
     assert!(copied.contains("[x] [high] Step 1"), "{copied}");
@@ -2664,7 +2729,10 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
         }),
     });
     assert_eq!(
-        app.usage_cost.as_ref().map(UsageCost::format_compact).as_deref(),
+        app.usage_cost
+            .as_ref()
+            .map(UsageCost::format_compact)
+            .as_deref(),
         Some("$0.05")
     );
     app.reset_usage();
@@ -2872,10 +2940,12 @@ fn flushed_item_count_stays_aligned_on_cap_prepend_and_plan_removal() {
 
     // 55 already-flushed ephemeral notices followed by 1 unflushed assistant reply.
     for i in 0..55 {
-        app.items.push(ChatItem::SystemNotice(format!("notice {i}")));
+        app.items
+            .push(ChatItem::SystemNotice(format!("notice {i}")));
     }
     app.flushed_item_count = app.items.len();
-    app.items.push(ChatItem::assistant("unflushed reply".into()));
+    app.items
+        .push(ChatItem::assistant("unflushed reply".into()));
 
     assert_eq!(app.cap_ephemeral_items(), 5);
     assert_eq!(app.flushed_item_count, 50);
@@ -2981,8 +3051,14 @@ fn tracks_multiple_plans_completion_markdown_progress_and_viewer_modal() {
     }));
     assert_eq!(app.active_plan_count(), 2);
     assert_eq!(app.featured_active_plan().unwrap().plan_id, "impl");
-    assert_eq!(app.featured_active_plan().unwrap().progress_counts(), Some((1, 3)));
-    assert_eq!(app.status_bar_plan_summary().as_deref(), Some("plan:1/3(+1)"));
+    assert_eq!(
+        app.featured_active_plan().unwrap().progress_counts(),
+        Some((1, 3))
+    );
+    assert_eq!(
+        app.status_bar_plan_summary().as_deref(),
+        Some("plan:1/3(+1)")
+    );
 
     // Removing featured plan falls back to remaining active plan.
     app.apply_session_update(SessionUpdate::PlanRemoved {

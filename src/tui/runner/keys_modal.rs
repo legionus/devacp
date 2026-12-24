@@ -23,7 +23,9 @@ use crate::tui::app::{
 use crate::tui::index::IndexMode;
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::runner::RunnerEnv;
-use crate::tui::runner::actions::{apply_generic_config_option, apply_model_selection, switch_mode};
+use crate::tui::runner::actions::{
+    apply_generic_config_option, apply_model_selection, switch_mode,
+};
 use crate::tui::runner::events::switch_folder_and_runtime;
 use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
 use crate::tui::runner::runtime::RuntimeManager;
@@ -163,9 +165,9 @@ async fn handle_modal_key_inner(
                         .iter()
                         .find(|o| matches!(o.kind, Some(PermissionOptionKind::RejectOnce)))
                         .or_else(|| {
-                            req.options
-                                .iter()
-                                .find(|o| o.kind.as_ref().is_some_and(PermissionOptionKind::is_reject))
+                            req.options.iter().find(|o| {
+                                o.kind.as_ref().is_some_and(PermissionOptionKind::is_reject)
+                            })
                         })
                         .map(|o| o.option_id.clone())
                     {
@@ -282,7 +284,10 @@ async fn handle_modal_key_inner(
                     .select_options()
                     .map(|c| c.value.clone())
                     .collect();
-                if choices.is_empty() || is_cancel || matches!(key.code, KeyCode::Backspace | KeyCode::Left) {
+                if choices.is_empty()
+                    || is_cancel
+                    || matches!(key.code, KeyCode::Backspace | KeyCode::Left)
+                {
                     state.selecting_value = None;
                     app.modal = Some(modal);
                     return None;
@@ -310,8 +315,7 @@ async fn handle_modal_key_inner(
                     if app.config_options.is_empty() {
                         return None;
                     }
-                    state.selected_option =
-                        state.selected_option.min(app.config_options.len() - 1);
+                    state.selected_option = state.selected_option.min(app.config_options.len() - 1);
                 }
                 app.modal = Some(modal);
                 return None;
@@ -325,7 +329,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right) {
+            if matches!(
+                key.code,
+                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right
+            ) {
                 let opt = &app.config_options[state.selected_option];
                 if opt.is_boolean() {
                     let next_val = !opt
@@ -349,10 +356,12 @@ async fn handle_modal_key_inner(
                     if app.config_options.is_empty() {
                         return None;
                     }
-                    state.selected_option =
-                        state.selected_option.min(app.config_options.len() - 1);
+                    state.selected_option = state.selected_option.min(app.config_options.len() - 1);
                 } else {
-                    let current = opt.current_value.as_ref().and_then(ConfigOptionValue::as_str);
+                    let current = opt
+                        .current_value
+                        .as_ref()
+                        .and_then(ConfigOptionValue::as_str);
                     let initial_sel = opt
                         .select_options()
                         .position(|c| Some(c.value.as_str()) == current)
@@ -390,15 +399,8 @@ async fn handle_modal_key_inner(
             match key.code {
                 KeyCode::Enter => {
                     if let Some(agent) = app.available_agents.get(orig_idx).cloned() {
-                        activate_agent_picker_entry(
-                            &agent,
-                            false,
-                            app,
-                            runtime_mgr,
-                            logger,
-                            env,
-                        )
-                        .await;
+                        activate_agent_picker_entry(&agent, false, app, runtime_mgr, logger, env)
+                            .await;
                     }
                 }
                 _ if plain_u => {
@@ -425,58 +427,58 @@ async fn handle_modal_key_inner(
                 }
             }
         }
-        ActiveModal::AgentBuild(state) => {
-            match &state.phase {
-                AgentBuildPhase::Confirm => {
-                    let plain_q = key.code == KeyCode::Char('q')
-                        && !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT);
-                    if is_cancel || plain_q {
-                        app.open_agent_picker();
-                    } else if key.code == KeyCode::Enter {
-                        state.phase = AgentBuildPhase::Building;
-                        state.output_lines.clear();
-                        state.scroll = 0;
-                        app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
-                        app.modal = Some(modal);
-                    } else {
-                        app.modal = Some(modal);
-                    }
-                }
-                AgentBuildPhase::Building => {
-                    let ctrl_c = key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL);
-                    if is_cancel || ctrl_c {
-                        app.cancel_agent_build = true;
-                        state.output_lines.push("Cancelling podman build...".to_string());
-                        app.modal = Some(modal);
-                    } else {
-                        apply_text_viewer_scroll_key(&mut state.scroll, key);
-                        app.modal = Some(modal);
-                    }
-                }
-                AgentBuildPhase::Failed(_) => {
-                    let plain_q = key.code == KeyCode::Char('q')
-                        && !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT);
-                    let plain_r = key.code == KeyCode::Char('r')
-                        && !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT);
-                    if is_cancel || plain_q {
-                        app.open_agent_picker();
-                    } else if plain_r {
-                        state.phase = AgentBuildPhase::Building;
-                        state.output_lines.clear();
-                        state.scroll = 0;
-                        app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
-                        app.modal = Some(modal);
-                    } else {
-                        apply_text_viewer_scroll_key(&mut state.scroll, key);
-                        app.modal = Some(modal);
-                    }
+        ActiveModal::AgentBuild(state) => match &state.phase {
+            AgentBuildPhase::Confirm => {
+                let plain_q = key.code == KeyCode::Char('q')
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT);
+                if is_cancel || plain_q {
+                    app.open_agent_picker();
+                } else if key.code == KeyCode::Enter {
+                    state.phase = AgentBuildPhase::Building;
+                    state.output_lines.clear();
+                    state.scroll = 0;
+                    app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
+                    app.modal = Some(modal);
+                } else {
+                    app.modal = Some(modal);
                 }
             }
-        }
+            AgentBuildPhase::Building => {
+                let ctrl_c =
+                    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+                if is_cancel || ctrl_c {
+                    app.cancel_agent_build = true;
+                    state
+                        .output_lines
+                        .push("Cancelling podman build...".to_string());
+                    app.modal = Some(modal);
+                } else {
+                    apply_text_viewer_scroll_key(&mut state.scroll, key);
+                    app.modal = Some(modal);
+                }
+            }
+            AgentBuildPhase::Failed(_) => {
+                let plain_q = key.code == KeyCode::Char('q')
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT);
+                let plain_r = key.code == KeyCode::Char('r')
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT);
+                if is_cancel || plain_q {
+                    app.open_agent_picker();
+                } else if plain_r {
+                    state.phase = AgentBuildPhase::Building;
+                    state.output_lines.clear();
+                    state.scroll = 0;
+                    app.pending_agent_build_start = Some((state.recipe_id, state.upgrade));
+                    app.modal = Some(modal);
+                } else {
+                    apply_text_viewer_scroll_key(&mut state.scroll, key);
+                    app.modal = Some(modal);
+                }
+            }
+        },
         ActiveModal::SandboxPicker { filter } => {
             if is_cancel {
                 return None;
@@ -509,15 +511,17 @@ async fn handle_modal_key_inner(
                         )
                         .await;
                         if let Some(ref sid) = app.devacp_session_id {
-                            let _ = env.store.attach_resume_meta(crate::sessions::ResumeMetaParams {
-                                session_id: sid,
-                                agent: &app.agent_label,
-                                model: &app.current_model,
-                                mode: &app.current_mode,
-                                sandbox: app.sandbox_name.as_deref().unwrap_or(""),
-                                acp_session_id: &app.session_id,
-                                git_branch: "",
-                            });
+                            let _ =
+                                env.store
+                                    .attach_resume_meta(crate::sessions::ResumeMetaParams {
+                                        session_id: sid,
+                                        agent: &app.agent_label,
+                                        model: &app.current_model,
+                                        mode: &app.current_mode,
+                                        sandbox: app.sandbox_name.as_deref().unwrap_or(""),
+                                        acp_session_id: &app.session_id,
+                                        git_branch: "",
+                                    });
                         }
                     }
                 }
@@ -770,9 +774,7 @@ async fn handle_modal_key_inner(
                 *selected_plan = plan_count - 1;
             }
             match key.code {
-                KeyCode::Tab | KeyCode::Right | KeyCode::Char('l')
-                    if no_mods && plan_count > 0 =>
-                {
+                KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if no_mods && plan_count > 0 => {
                     *selected_plan = (*selected_plan + 1) % plan_count;
                     *scroll = 0;
                     app.modal = Some(modal);
@@ -961,9 +963,7 @@ async fn handle_modal_key_inner(
                 && let Some(method) = methods.get(idx)
             {
                 if method.kind.is_terminal() {
-                    if *has_terminal_login
-                        && let Some(preset) = runtime_mgr.active_preset()
-                    {
+                    if *has_terminal_login && let Some(preset) = runtime_mgr.active_preset() {
                         let action = TerminalExternalAction::AgentLogin {
                             agent_label: runtime_mgr.agent_label.clone(),
                             preset: Box::new(preset.clone()),
@@ -1505,7 +1505,10 @@ pub(crate) fn ensure_recipe_preset_registered(
             }
             let notice = match outcome {
                 PersistOutcome::LoadedExisting(p) => {
-                    format!("Loaded existing preset '{preset_name}' from {}.", p.display())
+                    format!(
+                        "Loaded existing preset '{preset_name}' from {}.",
+                        p.display()
+                    )
                 }
                 PersistOutcome::CreatedFile(p) => {
                     format!("Saved preset '{preset_name}' to {}.", p.display())
@@ -1574,17 +1577,11 @@ async fn activate_agent_picker_entry(
                 });
                 return;
             }
-            let config_dir = runtime_mgr
-                .config_path
-                .as_deref()
-                .and_then(|p| p.parent());
-            let source_label = resolve_containerfile(
-                recipe,
-                &runtime_mgr.container_build,
-                config_dir,
-            )
-            .map(|r| r.source.display_label())
-            .unwrap_or_else(|e| format!("invalid config: {e}"));
+            let config_dir = runtime_mgr.config_path.as_deref().and_then(|p| p.parent());
+            let source_label =
+                resolve_containerfile(recipe, &runtime_mgr.container_build, config_dir)
+                    .map(|r| r.source.display_label())
+                    .unwrap_or_else(|e| format!("invalid config: {e}"));
             app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
                 recipe_id: recipe.id,
                 preset_name: agent.name.clone(),

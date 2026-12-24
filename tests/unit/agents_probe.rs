@@ -13,11 +13,23 @@ ghcr.io/anomalyco/opencode:1.2
 ";
     let images = parse_podman_images_output(raw);
     assert_eq!(images.len(), 3);
-    assert!(image_present(&images, Some("localhost/devacp-agent-opencode:latest")));
+    assert!(image_present(
+        &images,
+        Some("localhost/devacp-agent-opencode:latest")
+    ));
     assert!(image_present(&images, Some("devacp-agent-opencode")));
-    assert!(image_present(&images, Some("localhost/devacp-agent-opencode")));
-    assert!(image_present(&images, Some("ghcr.io/anomalyco/opencode:1.2")));
-    assert!(!image_present(&images, Some("localhost/devacp-agent-agy:latest")));
+    assert!(image_present(
+        &images,
+        Some("localhost/devacp-agent-opencode")
+    ));
+    assert!(image_present(
+        &images,
+        Some("ghcr.io/anomalyco/opencode:1.2")
+    ));
+    assert!(!image_present(
+        &images,
+        Some("localhost/devacp-agent-agy:latest")
+    ));
     assert!(!image_present(&images, Some("<none>:<none>")));
 }
 
@@ -45,7 +57,11 @@ fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
     // `opencode-host` must be skipped because configured `opencode` runs `opencode` on host.
     assert!(!catalog.iter().any(|e| e.name == "opencode-host"));
     assert!(catalog.iter().any(|e| e.name == "opencode" && e.configured));
-    assert!(catalog.iter().any(|e| e.name == "opencode-podman" && !e.configured));
+    assert!(
+        catalog
+            .iter()
+            .any(|e| e.name == "opencode-podman" && !e.configured)
+    );
 
     let agy_podman = catalog.iter().find(|e| e.name == "agy-podman").unwrap();
     assert_eq!(agy_podman.status, AgentAvailability::Available);
@@ -54,7 +70,12 @@ fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
 
     // Entries must be sorted non-decreasing by availability status.
     for pair in catalog.windows(2) {
-        assert!(pair[0].status <= pair[1].status, "unsorted: {:?} vs {:?}", pair[0], pair[1]);
+        assert!(
+            pair[0].status <= pair[1].status,
+            "unsorted: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
     }
 }
 

@@ -204,41 +204,93 @@ impl CommandId {
     pub const fn all_metadata() -> &'static [(Self, &'static str, &'static str)] {
         &[
             (Self::Quit, "%quit", "Exit devacp"),
-            (Self::QuitOrCancel, "%quit-or-cancel", "Cancel active turn or quit"),
-            (Self::Cancel, "%cancel", "Cancel active turn or exit transcript"),
+            (
+                Self::QuitOrCancel,
+                "%quit-or-cancel",
+                "Cancel active turn or quit",
+            ),
+            (
+                Self::Cancel,
+                "%cancel",
+                "Cancel active turn or exit transcript",
+            ),
             (Self::Help, "%help", "Toggle keybindings & help overlay"),
             (Self::CommandLine, "%command-line", "Open command input"),
             (Self::Sessions, "%sessions", "Open sessions index"),
             (Self::Memories, "%memories", "Open memories index"),
-            (Self::ToggleIndexMode, "%toggle-index-mode", "Toggle sessions / memories view"),
-            (Self::ReturnToChat, "%return-to-chat", "Return to active chat session"),
+            (
+                Self::ToggleIndexMode,
+                "%toggle-index-mode",
+                "Toggle sessions / memories view",
+            ),
+            (
+                Self::ReturnToChat,
+                "%return-to-chat",
+                "Return to active chat session",
+            ),
             (Self::Agent, "%agent", "Open ACP agent selector"),
             (Self::Model, "%model", "Open ACP model selector"),
             (Self::Mode, "%mode", "Open ACP mode selector"),
             (Self::Sandbox, "%sandbox", "Open sandbox preset selector"),
             (Self::Refs, "%refs", "Show reference repositories popup"),
-            (Self::Config, "%config", "Inspect or change session config options"),
+            (
+                Self::Config,
+                "%config",
+                "Inspect or change session config options",
+            ),
             (Self::Folder, "%folder", "Open repository folder picker"),
             (Self::Login, "%login", "Authenticate with active ACP agent"),
             (Self::Logout, "%logout", "Log out from active ACP v2 agent"),
             (Self::Set, "%set", "Set a configuration option"),
             (Self::Unset, "%unset", "Unset a configuration option"),
-            (Self::Reset, "%reset", "Reset a configuration option to default"),
-            (Self::Toggle, "%toggle", "Toggle a boolean configuration option"),
+            (
+                Self::Reset,
+                "%reset",
+                "Reset a configuration option to default",
+            ),
+            (
+                Self::Toggle,
+                "%toggle",
+                "Toggle a boolean configuration option",
+            ),
             (Self::Bind, "%bind", "Bind a key or chord"),
             (Self::Unbind, "%unbind", "Unbind a key, chord, or '*'"),
             (Self::Command, "%command", "Register a command alias"),
-            (Self::Uncommand, "%uncommand", "Remove a registered command alias"),
+            (
+                Self::Uncommand,
+                "%uncommand",
+                "Remove a registered command alias",
+            ),
             (Self::Color, "%color", "Set a theme color"),
-            (Self::Source, "%source", "Source a devacprc configuration file"),
+            (
+                Self::Source,
+                "%source",
+                "Source a devacprc configuration file",
+            ),
             (Self::Submit, "%submit", "Submit chat prompt"),
             (Self::Newline, "%newline", "Insert newline in chat prompt"),
-            (Self::ExternalEditor, "%external-editor", "Edit prompt in $VISUAL / $EDITOR"),
-            (Self::FocusTranscript, "%focus-transcript", "Focus transcript for selection"),
+            (
+                Self::ExternalEditor,
+                "%external-editor",
+                "Edit prompt in $VISUAL / $EDITOR",
+            ),
+            (
+                Self::FocusTranscript,
+                "%focus-transcript",
+                "Focus transcript for selection",
+            ),
             (Self::ScrollUp, "%scroll-up", "Scroll transcript up"),
             (Self::ScrollDown, "%scroll-down", "Scroll transcript down"),
-            (Self::HistoryPrev, "%history-prev", "Previous input line or history entry"),
-            (Self::HistoryNext, "%history-next", "Next input line or history entry"),
+            (
+                Self::HistoryPrev,
+                "%history-prev",
+                "Previous input line or history entry",
+            ),
+            (
+                Self::HistoryNext,
+                "%history-next",
+                "Next input line or history entry",
+            ),
             (Self::Clear, "%clear", "Clear the transcript"),
             (Self::Copy, "%copy", "Copy last message or code block"),
             (Self::Fork, "%fork", "Fork the current session"),
@@ -246,46 +298,150 @@ impl CommandId {
             (Self::Tag, "%tag", "List or modify session tags"),
             (Self::Repo, "%repo", "Show repository info"),
             (Self::Diff, "%diff", "View working tree git diff in $PAGER"),
-            (Self::Shell, "%shell", "Open interactive shell in active sandbox"),
-            (Self::Brief, "%brief", "Edit task brief note in $VISUAL / $EDITOR"),
-            (Self::Rollback, "%rollback", "Roll back last agent checkpoint"),
-            (Self::Permissions, "%permissions", "List or revoke MCP permission rules"),
-            (Self::Attach, "%attach", "Attach repository file/image to prompt"),
+            (
+                Self::Shell,
+                "%shell",
+                "Open interactive shell in active sandbox",
+            ),
+            (
+                Self::Brief,
+                "%brief",
+                "Edit task brief note in $VISUAL / $EDITOR",
+            ),
+            (
+                Self::Rollback,
+                "%rollback",
+                "Roll back last agent checkpoint",
+            ),
+            (
+                Self::Permissions,
+                "%permissions",
+                "List or revoke MCP permission rules",
+            ),
+            (
+                Self::Attach,
+                "%attach",
+                "Attach repository file/image to prompt",
+            ),
             (Self::Thoughts, "%thoughts", "Toggle reasoning visibility"),
             (Self::Plan, "%plan", "Open session plans viewer"),
             (Self::PlanToggle, "%plan-toggle", "Cycle plan banner mode"),
-            (Self::MessageFormat, "%message-format", "Get or set message format markdown|raw"),
+            (
+                Self::MessageFormat,
+                "%message-format",
+                "Get or set message format markdown|raw",
+            ),
             (Self::Send, "%send", "Send prompt text to active agent"),
-            (Self::ExitTranscript, "%exit-transcript", "Return focus to chat input"),
-            (Self::SelectPrev, "%select-prev", "Select previous transcript message"),
-            (Self::SelectNext, "%select-next", "Select next transcript message"),
-            (Self::SelectFirst, "%select-first", "Select first transcript message"),
-            (Self::SelectLast, "%select-last", "Select last transcript message"),
-            (Self::OpenItem, "%open-item", "View selected message details"),
-            (Self::SearchTranscript, "%search-transcript", "Search transcript messages"),
-            (Self::SearchNext, "%search-next", "Jump to next search match"),
-            (Self::SearchPrev, "%search-prev", "Jump to previous search match"),
-            (Self::CopySelected, "%copy-selected", "Copy selected message to clipboard"),
-            (Self::PipeSelected, "%pipe-selected", "Pipe selected message to shell command"),
-            (Self::ForkSelected, "%fork-selected", "Fork session up to selected message"),
-            (Self::ToggleExcludeSelected, "%toggle-exclude-selected", "Exclude/include message in context"),
-            (Self::DeleteSelected, "%delete-selected", "Delete selected message"),
+            (
+                Self::ExitTranscript,
+                "%exit-transcript",
+                "Return focus to chat input",
+            ),
+            (
+                Self::SelectPrev,
+                "%select-prev",
+                "Select previous transcript message",
+            ),
+            (
+                Self::SelectNext,
+                "%select-next",
+                "Select next transcript message",
+            ),
+            (
+                Self::SelectFirst,
+                "%select-first",
+                "Select first transcript message",
+            ),
+            (
+                Self::SelectLast,
+                "%select-last",
+                "Select last transcript message",
+            ),
+            (
+                Self::OpenItem,
+                "%open-item",
+                "View selected message details",
+            ),
+            (
+                Self::SearchTranscript,
+                "%search-transcript",
+                "Search transcript messages",
+            ),
+            (
+                Self::SearchNext,
+                "%search-next",
+                "Jump to next search match",
+            ),
+            (
+                Self::SearchPrev,
+                "%search-prev",
+                "Jump to previous search match",
+            ),
+            (
+                Self::CopySelected,
+                "%copy-selected",
+                "Copy selected message to clipboard",
+            ),
+            (
+                Self::PipeSelected,
+                "%pipe-selected",
+                "Pipe selected message to shell command",
+            ),
+            (
+                Self::ForkSelected,
+                "%fork-selected",
+                "Fork session up to selected message",
+            ),
+            (
+                Self::ToggleExcludeSelected,
+                "%toggle-exclude-selected",
+                "Exclude/include message in context",
+            ),
+            (
+                Self::DeleteSelected,
+                "%delete-selected",
+                "Delete selected message",
+            ),
             (Self::IndexUp, "%index-up", "Move index cursor up"),
             (Self::IndexDown, "%index-down", "Move index cursor down"),
-            (Self::IndexPageUp, "%index-page-up", "Move index cursor one page up"),
-            (Self::IndexPageDown, "%index-page-down", "Move index cursor one page down"),
+            (
+                Self::IndexPageUp,
+                "%index-page-up",
+                "Move index cursor one page up",
+            ),
+            (
+                Self::IndexPageDown,
+                "%index-page-down",
+                "Move index cursor one page down",
+            ),
             (Self::IndexTop, "%index-top", "Jump to first index row"),
             (Self::IndexBottom, "%index-bottom", "Jump to last index row"),
-            (Self::IndexOpen, "%index-open", "Open selected session or memory"),
-            (Self::IndexNew, "%index-new", "Create new session or memory note"),
+            (
+                Self::IndexOpen,
+                "%index-open",
+                "Open selected session or memory",
+            ),
+            (
+                Self::IndexNew,
+                "%index-new",
+                "Create new session or memory note",
+            ),
             (Self::IndexEdit, "%index-edit", "Edit selected memory note"),
             (Self::IndexFork, "%index-fork", "Fork selected session"),
             (Self::IndexTag, "%index-tag", "Edit tags on selected item"),
             (Self::IndexLimit, "%index-limit", "Filter index rows"),
             (Self::IndexSort, "%index-sort", "Cycle index sort order"),
-            (Self::MarkDelete, "%mark-delete", "Mark selected item for deletion"),
+            (
+                Self::MarkDelete,
+                "%mark-delete",
+                "Mark selected item for deletion",
+            ),
             (Self::UnmarkDelete, "%unmark-delete", "Unmark selected item"),
-            (Self::Expunge, "%expunge", "Expunge marked items from SQLite"),
+            (
+                Self::Expunge,
+                "%expunge",
+                "Expunge marked items from SQLite",
+            ),
         ]
     }
 
@@ -397,7 +553,8 @@ fn append_command_rest_args(seq: &mut CommandSeq, rest: &str) {
         } else if let Ok(words) = crate::rc::lexer::split_words(rest) {
             last.args.extend(words);
         } else {
-            last.args.extend(rest.split_whitespace().map(str::to_string));
+            last.args
+                .extend(rest.split_whitespace().map(str::to_string));
         }
     }
 }
@@ -484,7 +641,12 @@ pub struct CommandTable {
 }
 
 impl CommandTable {
-    pub fn register(&mut self, name: &str, commands: CommandSeq, description: String) -> Result<()> {
+    pub fn register(
+        &mut self,
+        name: &str,
+        commands: CommandSeq,
+        description: String,
+    ) -> Result<()> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(anyhow!("Command name cannot be empty"));

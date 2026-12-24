@@ -72,9 +72,14 @@ pub enum LoopVerdict {
     Allow,
     /// `count` is the total occurrences including this call (e.g. 2),
     /// `ago` is how many calls back the previous matching call occurred.
-    Warn { count: usize, ago: usize },
+    Warn {
+        count: usize,
+        ago: usize,
+    },
     /// `count` is the total occurrences including this call (e.g. 3+).
-    Block { count: usize },
+    Block {
+        count: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

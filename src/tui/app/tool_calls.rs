@@ -93,9 +93,7 @@ impl AppState {
         let mut best: Option<(usize, u8)> = None;
         for idx in (start..self.items.len()).rev() {
             let ChatItem::ToolCallBlock {
-                id,
-                display: None,
-                ..
+                id, display: None, ..
             } = &self.items[idx]
             else {
                 continue;
@@ -103,8 +101,7 @@ impl AppState {
             let Some((tracked_args, tracked_out)) = self.tool_call_hashes.get(id) else {
                 continue;
             };
-            let Some(tier) =
-                hashes_match_tier(tracked_args.as_deref(), tracked_out.as_deref(), ev)
+            let Some(tier) = hashes_match_tier(tracked_args.as_deref(), tracked_out.as_deref(), ev)
             else {
                 continue;
             };
@@ -293,7 +290,10 @@ impl AppState {
             self.take_matching_pending_event(merged_args.as_deref(), merged_out.as_deref());
 
         let is_poll = matched_ev.as_ref().is_some_and(|e| e.is_job_status_poll)
-            || inc.title.as_deref().is_some_and(is_sandbox_job_status_title)
+            || inc
+                .title
+                .as_deref()
+                .is_some_and(is_sandbox_job_status_title)
             || self.hidden_job_status_calls.contains_key(&inc.id);
 
         if is_poll {
@@ -305,16 +305,14 @@ impl AppState {
             let discovered_job_id = matched_ev
                 .as_ref()
                 .and_then(|e| e.job_id.clone())
-                .or_else(|| {
-                    self.hidden_job_status_calls
-                        .get(&inc.id)
-                        .cloned()
-                        .flatten()
-                });
+                .or_else(|| self.hidden_job_status_calls.get(&inc.id).cloned().flatten());
             self.hidden_job_status_calls
                 .insert(inc.id.clone(), discovered_job_id.clone());
 
-            let acp_done = matches!(inc.status.as_deref(), Some("completed" | "failed" | "error"));
+            let acp_done = matches!(
+                inc.status.as_deref(),
+                Some("completed" | "failed" | "error")
+            );
             let mut updated_exec = false;
             if let Some(ref jid) = discovered_job_id
                 && let Some(exec_idx) = self.find_unflushed_job_block_by_job_id(jid)
@@ -348,7 +346,9 @@ impl AppState {
                     self.items.push(ChatItem::ToolCallBlock {
                         seq: None,
                         id: inc.id,
-                        title: inc.title.unwrap_or_else(|| "sandbox_job_status".to_string()),
+                        title: inc
+                            .title
+                            .unwrap_or_else(|| "sandbox_job_status".to_string()),
                         kind: inc.kind,
                         status: inc.status.unwrap_or_else(|| "completed".to_string()),
                         input_preview: inc.input_preview,

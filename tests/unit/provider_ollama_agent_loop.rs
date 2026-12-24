@@ -123,7 +123,11 @@ async fn agent_loop_executes_tool_call_and_returns_final_answer() {
         cwd: "/tmp/repo".to_string(),
         model: "qwen4:35b-a3b".to_string(),
         model_info: OllamaModelInfo {
-            capabilities: vec!["completion".to_string(), "tools".to_string(), "thinking".to_string()],
+            capabilities: vec![
+                "completion".to_string(),
+                "tools".to_string(),
+                "thinking".to_string(),
+            ],
             ..Default::default()
         },
         available_models: Vec::new(),
@@ -150,7 +154,10 @@ async fn agent_loop_executes_tool_call_and_returns_final_answer() {
 
     let mut updates = Vec::new();
     while let Ok(msg) = rx.try_recv() {
-        if let Some(kind) = msg.pointer("/params/update/sessionUpdate").and_then(Value::as_str) {
+        if let Some(kind) = msg
+            .pointer("/params/update/sessionUpdate")
+            .and_then(Value::as_str)
+        {
             updates.push(kind.to_string());
         }
     }

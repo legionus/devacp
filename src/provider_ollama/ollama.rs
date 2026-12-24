@@ -113,16 +113,16 @@ impl OllamaModelInfo {
             .and_then(|n| u32::try_from(n).ok())
             .filter(|&n| n > 0);
 
-        let max_context_length = val
-            .get("model_info")
-            .and_then(Value::as_object)
-            .and_then(|info| {
-                info.iter()
-                    .filter(|(k, _)| k.ends_with(".context_length"))
-                    .filter_map(|(_, v)| v.as_u64())
-                    .filter_map(|n| u32::try_from(n).ok())
-                    .find(|&n| n > 0)
-            });
+        let max_context_length =
+            val.get("model_info")
+                .and_then(Value::as_object)
+                .and_then(|info| {
+                    info.iter()
+                        .filter(|(k, _)| k.ends_with(".context_length"))
+                        .filter_map(|(_, v)| v.as_u64())
+                        .filter_map(|n| u32::try_from(n).ok())
+                        .find(|&n| n > 0)
+                });
 
         Self {
             capabilities,

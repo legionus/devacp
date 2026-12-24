@@ -41,7 +41,11 @@ fn command_table_registers_bare_names_and_rejects_prefixes() {
     assert!(table.register("/slash", seq.clone(), "bad".into()).is_err());
     assert!(table.register(":colon", seq.clone(), "bad".into()).is_err());
     assert!(table.register("%pct", seq.clone(), "bad".into()).is_err());
-    assert!(table.register("has space", seq.clone(), "bad".into()).is_err());
+    assert!(
+        table
+            .register("has space", seq.clone(), "bad".into())
+            .is_err()
+    );
     assert!(table.unregister("/forget").is_err());
 }
 
@@ -84,7 +88,10 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
         )
         .unwrap();
 
-    assert_eq!(parse_command_line("   ", &table).unwrap(), CommandLineAction::Empty);
+    assert_eq!(
+        parse_command_line("   ", &table).unwrap(),
+        CommandLineAction::Empty
+    );
 
     // Percent command chain
     match parse_command_line("%mark-delete; %expunge", &table).unwrap() {

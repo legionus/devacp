@@ -97,7 +97,10 @@ pub struct RepoMemoryDeleteArgs {
 }
 
 impl ToolRegistry {
-    pub(super) fn repo_session_search(&self, args: RepoSessionSearchArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_session_search(
+        &self,
+        args: RepoSessionSearchArgs,
+    ) -> Result<String, ToolError> {
         let store = self
             .session_store_enabled()
             .ok_or_else(|| ToolError::UnknownTool("repo_session_search".to_string()))?;
@@ -252,7 +255,10 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn repo_memory_search(&self, args: RepoMemorySearchArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_memory_search(
+        &self,
+        args: RepoMemorySearchArgs,
+    ) -> Result<String, ToolError> {
         let ctx = self
             .memory_ctx_enabled()
             .ok_or_else(|| ToolError::UnknownTool("repo_memory_search".to_string()))?;
@@ -367,7 +373,10 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_memory_delete(&self, args: RepoMemoryDeleteArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_memory_delete(
+        &self,
+        args: RepoMemoryDeleteArgs,
+    ) -> Result<String, ToolError> {
         let ctx = self
             .memory_ctx_writable()
             .ok_or_else(|| ToolError::UnknownTool("repo_memory_delete".to_string()))?;
@@ -376,9 +385,15 @@ impl ToolRegistry {
             .delete_memory(&self.repo.root, &args.key)
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if deleted {
-            Ok(format!("Deleted memory note '{}'.", args.key.trim().to_ascii_lowercase()))
+            Ok(format!(
+                "Deleted memory note '{}'.",
+                args.key.trim().to_ascii_lowercase()
+            ))
         } else {
-            Ok(format!("Memory note '{}' not found for this repository.", args.key.trim()))
+            Ok(format!(
+                "Memory note '{}' not found for this repository.",
+                args.key.trim()
+            ))
         }
     }
 }

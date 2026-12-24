@@ -184,7 +184,10 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
     let list_a = store.list_sessions(Some(repo_a), "").unwrap();
     assert_eq!(list_a.len(), 2);
     assert_eq!(list_a[0].id, "2000-bbbb2222");
-    assert_eq!(list_a[0].parent_session_id.as_deref(), Some("1000-aaaa1111"));
+    assert_eq!(
+        list_a[0].parent_session_id.as_deref(),
+        Some("1000-aaaa1111")
+    );
     assert_eq!(list_a[1].id, "1000-aaaa1111");
     assert_eq!(list_a[1].model, "opencode/alt");
     assert_eq!(list_a[1].mode, "plan");
@@ -206,7 +209,10 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
     );
 
     let loaded = store.load_session("1000-aaaa1111").unwrap();
-    assert_eq!(loaded.last_acp_session_id.as_deref(), Some("acp_1000-aaaa1111"));
+    assert_eq!(
+        loaded.last_acp_session_id.as_deref(),
+        Some("acp_1000-aaaa1111")
+    );
     assert_eq!(loaded.last_agent.as_deref(), Some("opencode"));
     assert_eq!(loaded.last_model.as_deref(), Some("opencode/alt"));
     assert_eq!(loaded.last_mode.as_deref(), Some("plan"));
@@ -267,7 +273,10 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
 
     assert_eq!(store.list_sessions(None, "~a opencode").unwrap().len(), 1);
     assert_eq!(store.list_sessions(None, "~r linux").unwrap().len(), 1);
-    assert_eq!(store.list_sessions(None, "~m gemini").unwrap()[0].id, "2000-bbbb");
+    assert_eq!(
+        store.list_sessions(None, "~m gemini").unwrap()[0].id,
+        "2000-bbbb"
+    );
     assert_eq!(
         store.list_sessions(None, "~b io_uring").unwrap()[0].id,
         "2000-bbbb"
@@ -278,7 +287,10 @@ fn filters_sessions_with_mutt_patterns_and_fts5_body_search() {
         "1000-aaaa"
     );
     // Free text hits body or metadata
-    assert_eq!(store.list_sessions(None, "Podman").unwrap()[0].id, "1000-aaaa");
+    assert_eq!(
+        store.list_sessions(None, "Podman").unwrap()[0].id,
+        "1000-aaaa"
+    );
 }
 
 #[test]
@@ -500,7 +512,10 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
     // Filter with ~t in list_sessions
     let by_tag = store.list_sessions(Some(repo_a), "~t bug").unwrap();
     assert_eq!(by_tag.len(), 1);
-    assert_eq!(by_tag[0].tags, vec!["bug".to_string(), "sqlite".to_string()]);
+    assert_eq!(
+        by_tag[0].tags,
+        vec!["bug".to_string(), "sqlite".to_string()]
+    );
 
     // Repo-scoped search hits repo_a only
     let hits = store
@@ -553,7 +568,10 @@ fn stores_searches_tags_and_bounds_repo_memories() {
         })
         .unwrap();
     assert_eq!(e1.summary.title, "Build SQLite notes");
-    assert_eq!(e1.summary.tags, vec!["build".to_string(), "sqlite".to_string()]);
+    assert_eq!(
+        e1.summary.tags,
+        vec!["build".to_string(), "sqlite".to_string()]
+    );
 
     store
         .save_memory(&MemorySaveParams {
@@ -637,18 +655,33 @@ fn stores_searches_tags_and_bounds_repo_memories() {
     let repos = store.list_all_repos().unwrap();
     assert_eq!(repos.len(), 2);
 
-    assert_eq!(store.list_memories(Some(repo_a), "~k podman").unwrap().len(), 1);
+    assert_eq!(
+        store
+            .list_memories(Some(repo_a), "~k podman")
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(store.list_memories(None, "~t locking").unwrap().len(), 1);
     assert_eq!(store.list_memories(None, "~s agent").unwrap().len(), 1);
     assert_eq!(store.list_memories(None, "~b tmpfs").unwrap().len(), 1);
 
     // Search scoped to repo_a does not leak repo_b
-    assert!(store.search_memories_for_repo(repo_a, "rcu_read_lock", None, 10).unwrap().is_empty());
-    let hits = store.search_memories_for_repo(repo_b, "rcu_read_lock", Some("locking"), 10).unwrap();
+    assert!(
+        store
+            .search_memories_for_repo(repo_a, "rcu_read_lock", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    let hits = store
+        .search_memories_for_repo(repo_b, "rcu_read_lock", Some("locking"), 10)
+        .unwrap();
     assert_eq!(hits.len(), 1);
 
     let got = store.get_memory(repo_a, "podman").unwrap().unwrap();
-    let new_tags = store.set_memory_tags_by_id(got.summary.id, &["updated".into()]).unwrap();
+    let new_tags = store
+        .set_memory_tags_by_id(got.summary.id, &["updated".into()])
+        .unwrap();
     assert_eq!(new_tags, vec!["updated".to_string()]);
 
     assert!(store.delete_memory(repo_a, "podman").unwrap());
@@ -886,12 +919,10 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     assert!(store.delete_event("1000-src", seq4).unwrap());
     let src_after = store.load_session("1000-src").unwrap();
     assert_eq!(src_after.items.len(), 2);
-    assert!(
-        src_after
-            .items
-            .iter()
-            .all(|i| !matches!(i, ChatItem::ThoughtBlock { .. } | ChatItem::ToolCallBlock { .. }))
-    );
+    assert!(src_after.items.iter().all(|i| !matches!(
+        i,
+        ChatItem::ThoughtBlock { .. } | ChatItem::ToolCallBlock { .. }
+    )));
     let summary = store
         .list_sessions(Some(repo), "")
         .unwrap()
@@ -998,19 +1029,34 @@ fn load_session_window_pages_recent_items_below_boundary() {
 
     // Window below (first_seq + 5) returns the 5 newest items below it.
     let boundary = first_seq + 5;
-    let below = store.load_session_window("4000-win", Some(boundary), 100).unwrap();
+    let below = store
+        .load_session_window("4000-win", Some(boundary), 100)
+        .unwrap();
     assert_eq!(below.len(), 5);
     assert_eq!(below.first().and_then(ChatItem::event_seq), Some(first_seq));
-    assert_eq!(below.last().and_then(ChatItem::event_seq), Some(boundary - 1));
+    assert_eq!(
+        below.last().and_then(ChatItem::event_seq),
+        Some(boundary - 1)
+    );
 
     // Limit caps the result to the newest N below the boundary.
-    let capped = store.load_session_window("4000-win", Some(boundary), 2).unwrap();
+    let capped = store
+        .load_session_window("4000-win", Some(boundary), 2)
+        .unwrap();
     assert_eq!(capped.len(), 2);
-    assert_eq!(capped.first().and_then(ChatItem::event_seq), Some(boundary - 2));
-    assert_eq!(capped.last().and_then(ChatItem::event_seq), Some(boundary - 1));
+    assert_eq!(
+        capped.first().and_then(ChatItem::event_seq),
+        Some(boundary - 2)
+    );
+    assert_eq!(
+        capped.last().and_then(ChatItem::event_seq),
+        Some(boundary - 1)
+    );
 
     // Boundary at the first seq returns nothing.
-    let empty = store.load_session_window("4000-win", Some(first_seq), 100).unwrap();
+    let empty = store
+        .load_session_window("4000-win", Some(first_seq), 100)
+        .unwrap();
     assert!(empty.is_empty());
 }
 
@@ -1099,11 +1145,22 @@ fn builds_structured_handoff_context_and_respects_budget() {
 
 #[test]
 fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
-    assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::ReadOnly, false, false).is_none());
-    assert!(build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::Edit, true, true).is_none());
-    assert!(build_isolated_workspace_hint(AgentRuntime::Ollama, McpAccessMode::Edit, true, true).is_none());
+    assert!(
+        build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::ReadOnly, false, false)
+            .is_none()
+    );
+    assert!(
+        build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::Edit, true, true)
+            .is_none()
+    );
+    assert!(
+        build_isolated_workspace_hint(AgentRuntime::Ollama, McpAccessMode::Edit, true, true)
+            .is_none()
+    );
 
-    let podman_ro = build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::ReadOnly, false, true).unwrap();
+    let podman_ro =
+        build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::ReadOnly, false, true)
+            .unwrap();
     assert!(podman_ro.contains("<workspace_environment>"));
     assert!(podman_ro.contains("isolated container"));
     assert!(podman_ro.contains("devacp-repo"));
@@ -1113,7 +1170,8 @@ fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
     assert!(!podman_ro.contains("repo_git_commit"));
     assert!(!podman_ro.contains("sandbox_exec"));
 
-    let ssh_refs_edit_env = build_isolated_workspace_hint(AgentRuntime::Ssh, McpAccessMode::Edit, true, true).unwrap();
+    let ssh_refs_edit_env =
+        build_isolated_workspace_hint(AgentRuntime::Ssh, McpAccessMode::Edit, true, true).unwrap();
     assert!(ssh_refs_edit_env.contains("remote SSH host"));
     assert!(ssh_refs_edit_env.contains("repo_refs_list"));
     assert!(ssh_refs_edit_env.contains("repo_edit"));
@@ -1122,7 +1180,9 @@ fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
     assert!(ssh_refs_edit_env.contains("repo_git_commit"));
     assert!(ssh_refs_edit_env.contains("sandbox_exec"));
 
-    let podman_edit_no_env = build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::Edit, false, false).unwrap();
+    let podman_edit_no_env =
+        build_isolated_workspace_hint(AgentRuntime::Podman, McpAccessMode::Edit, false, false)
+            .unwrap();
     assert!(podman_edit_no_env.contains("repo_edit"));
     assert!(!podman_edit_no_env.contains("sandbox_exec"));
 }
@@ -1225,7 +1285,9 @@ fn user_message_timestamp_persists_and_reloads() {
 
 #[test]
 fn tool_call_display_persists_and_legacy_records_default_to_none() {
-    use crate::tool_display::{DisplayTone, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan};
+    use crate::tool_display::{
+        DisplayTone, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+    };
 
     let (_tmp, store) = open_temp_store();
     let mut logger = create_basic_session(
@@ -1382,10 +1444,12 @@ fn startup_defaults_persist_repo_scope_and_sandbox() {
             sandbox: Some("local".into()),
         })
     );
-    assert!(store
-        .latest_session_defaults(Some(Path::new("/tmp/unknown")))
-        .unwrap()
-        .is_none());
+    assert!(
+        store
+            .latest_session_defaults(Some(Path::new("/tmp/unknown")))
+            .unwrap()
+            .is_none()
+    );
 
     store
         .append_event(
@@ -1465,7 +1529,11 @@ fn startup_defaults_persist_repo_scope_and_sandbox() {
         })
         .unwrap();
     assert_eq!(
-        store.latest_session_defaults(Some(repo_a)).unwrap().unwrap().sandbox,
+        store
+            .latest_session_defaults(Some(repo_a))
+            .unwrap()
+            .unwrap()
+            .sandbox,
         None
     );
     assert_eq!(store.load_session("2000-new").unwrap().last_sandbox, None);

@@ -196,7 +196,10 @@ struct PreparedGitCommit {
 }
 
 impl ToolRegistry {
-    pub(super) fn repo_git_status(&self, args: RepoGitStatusArgs) -> Result<ToolExecOutput, ToolError> {
+    pub(super) fn repo_git_status(
+        &self,
+        args: RepoGitStatusArgs,
+    ) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let raw = repo
             .run_git(&["status", "--porcelain=v1", "--branch"])
@@ -305,7 +308,10 @@ impl ToolRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|r| format!("repo={}", sanitize_single_line(r)));
-        let summary = match (repo_prefix, (!branch_clean.is_empty()).then_some(branch_clean)) {
+        let summary = match (
+            repo_prefix,
+            (!branch_clean.is_empty()).then_some(branch_clean),
+        ) {
             (Some(r), Some(b)) => Some(format!("{r} · {b}")),
             (Some(r), None) => Some(r),
             (None, Some(b)) => Some(b),
@@ -338,11 +344,19 @@ impl ToolRegistry {
             }
         };
         for (code, file) in &staged {
-            let tone = if *code == 'D' { DisplayTone::Removed } else { DisplayTone::Added };
+            let tone = if *code == 'D' {
+                DisplayTone::Removed
+            } else {
+                DisplayTone::Added
+            };
             push_row("staged    ", &code.to_string(), tone, file);
         }
         for (code, file) in &unstaged {
-            let tone = if *code == 'D' { DisplayTone::Removed } else { DisplayTone::Warning };
+            let tone = if *code == 'D' {
+                DisplayTone::Removed
+            } else {
+                DisplayTone::Warning
+            };
             push_row("unstaged  ", &code.to_string(), tone, file);
         }
         for file in &untracked {
@@ -380,7 +394,12 @@ impl ToolRegistry {
         if args.ignore_whitespace {
             filter_args.push("-w".into());
         }
-        if let Some(base) = args.base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(base) = args
+            .base
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             RepoContext::validate_git_rev(base)
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             filter_args.push(base.to_string());
@@ -443,7 +462,9 @@ impl ToolRegistry {
             let body = if stat_rows.is_empty() {
                 ToolDisplayBody::None
             } else {
-                let total = files_changed.unwrap_or(stat_rows.len()).max(stat_rows.len());
+                let total = files_changed
+                    .unwrap_or(stat_rows.len())
+                    .max(stat_rows.len());
                 ToolDisplayBody::Lines {
                     rows: stat_rows,
                     total,
@@ -593,7 +614,12 @@ impl ToolRegistry {
         if args.stat {
             cmd_args.push("--stat".into());
         }
-        if let Some(grep) = args.grep.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(grep) = args
+            .grep
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if grep.chars().any(|c| c.is_control()) {
                 return Err(ToolError::InvalidArgs(
                     "grep filter cannot contain control characters".to_string(),
@@ -602,7 +628,12 @@ impl ToolRegistry {
             cmd_args.push(format!("--grep={grep}"));
             cmd_args.push("-i".into());
         }
-        if let Some(author) = args.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(author) = args
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if author.chars().any(char::is_control) {
                 return Err(ToolError::InvalidArgs(
                     "author filter cannot contain control characters".to_string(),
@@ -662,12 +693,19 @@ impl ToolRegistry {
                     rows.push(vec![
                         ToolDisplaySpan::new(format!("{hash} "), DisplayTone::Accent),
                         ToolDisplaySpan::new(format!("{date} "), DisplayTone::Muted),
-                        ToolDisplaySpan::new(sanitize_single_line(subject.trim()), DisplayTone::Text),
+                        ToolDisplaySpan::new(
+                            sanitize_single_line(subject.trim()),
+                            DisplayTone::Text,
+                        ),
                     ]);
                 }
             }
         }
-        let word = if total_commits == 1 { "commit" } else { "commits" };
+        let word = if total_commits == 1 {
+            "commit"
+        } else {
+            "commits"
+        };
         let body = if rows.is_empty() {
             ToolDisplayBody::None
         } else {
@@ -691,7 +729,10 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_git_blame(&self, args: RepoGitBlameArgs) -> Result<ToolExecOutput, ToolError> {
+    pub(super) fn repo_git_blame(
+        &self,
+        args: RepoGitBlameArgs,
+    ) -> Result<ToolExecOutput, ToolError> {
         const MAX_BLAME_SPAN: usize = 100;
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
@@ -714,7 +755,8 @@ impl ToolRegistry {
         }
 
         let range = format!("{start},{end}");
-        let mut cmd_args: Vec<String> = vec!["blame".into(), "--porcelain".into(), "-L".into(), range];
+        let mut cmd_args: Vec<String> =
+            vec!["blame".into(), "--porcelain".into(), "-L".into(), range];
         if let Some(rev) = rev_opt {
             cmd_args.push(rev.to_string());
         }
@@ -754,18 +796,22 @@ impl ToolRegistry {
                 out.push('\n');
             }
         }
-        let text = truncate_output_lines(
-            out,
-            250,
-            "blame output",
-            "narrow start_line/end_line range",
-        );
+        let text =
+            truncate_output_lines(out, 250, "blame output", "narrow start_line/end_line range");
         let badge_text = format!(
             "{} {} · {} {}",
             blame_lines.len(),
-            if blame_lines.len() == 1 { "line" } else { "lines" },
+            if blame_lines.len() == 1 {
+                "line"
+            } else {
+                "lines"
+            },
             legend.len(),
-            if legend.len() == 1 { "commit" } else { "commits" }
+            if legend.len() == 1 {
+                "commit"
+            } else {
+                "commits"
+            }
         );
         Ok(ToolExecOutput::simple(
             text,
@@ -814,7 +860,12 @@ impl ToolRegistry {
                     if upstream.is_empty() {
                         writeln!(out, "  {prefix} {name}  {oid}").unwrap();
                     } else {
-                        writeln!(out, "  {prefix} {name}  {oid} -> {}", sanitize_single_line(upstream)).unwrap();
+                        writeln!(
+                            out,
+                            "  {prefix} {name}  {oid} -> {}",
+                            sanitize_single_line(upstream)
+                        )
+                        .unwrap();
                     }
                 }
                 if lines.len() > limit {
@@ -868,7 +919,11 @@ impl ToolRegistry {
 
         let badge = format!(
             "{branch_count} {} · {tag_count} {}",
-            if branch_count == 1 { "branch" } else { "branches" },
+            if branch_count == 1 {
+                "branch"
+            } else {
+                "branches"
+            },
             if tag_count == 1 { "tag" } else { "tags" }
         );
         Ok(ToolExecOutput::simple(
@@ -1147,9 +1202,18 @@ fn prepare_git_commit(
         } else {
             String::new()
         };
-        writeln!(preview, "Scope: {} path(s): {joined}{suffix}", rel_paths.len()).unwrap();
+        writeln!(
+            preview,
+            "Scope: {} path(s): {joined}{suffix}",
+            rel_paths.len()
+        )
+        .unwrap();
     } else if args.all {
-        writeln!(preview, "Scope: --all (staged + modified/deleted tracked files)").unwrap();
+        writeln!(
+            preview,
+            "Scope: --all (staged + modified/deleted tracked files)"
+        )
+        .unwrap();
     } else {
         writeln!(preview, "Scope: staged index").unwrap();
     }
@@ -1395,7 +1459,9 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
     } else if body.starts_with('[')
         && let Some((hdr, subj)) = body.lines().next().and_then(|l| l.split_once("] "))
     {
-        if let Some(tok) = hdr.strip_prefix('[').and_then(|h| h.split_whitespace().last())
+        if let Some(tok) = hdr
+            .strip_prefix('[')
+            .and_then(|h| h.split_whitespace().last())
             && tok.len() >= 4
             && tok.bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -1428,20 +1494,20 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
         let word = if fc == 1 { "file" } else { "files" };
         badge_parts.push(format!("{fc} {word}"));
     }
-    let badge =
-        (!badge_parts.is_empty()).then(|| ToolBadge::new(badge_parts.join(" · "), DisplayTone::Muted));
+    let badge = (!badge_parts.is_empty())
+        .then(|| ToolBadge::new(badge_parts.join(" · "), DisplayTone::Muted));
 
-    let header_row = show_subject
-        .then_some(subject)
-        .flatten()
-        .map(|subj| {
-            let mut spans = Vec::new();
-            if let Some(hash) = short_hash {
-                spans.push(ToolDisplaySpan::new(format!("{hash} "), DisplayTone::Accent));
-            }
-            spans.push(ToolDisplaySpan::new(subj, DisplayTone::Text));
-            spans
-        });
+    let header_row = show_subject.then_some(subject).flatten().map(|subj| {
+        let mut spans = Vec::new();
+        if let Some(hash) = short_hash {
+            spans.push(ToolDisplaySpan::new(
+                format!("{hash} "),
+                DisplayTone::Accent,
+            ));
+        }
+        spans.push(ToolDisplaySpan::new(subj, DisplayTone::Text));
+        spans
+    });
 
     let display_body = if !diff_lines.is_empty() {
         ToolDisplayBody::Diff {
@@ -1450,7 +1516,9 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
             footer: None,
         }
     } else if !stat_rows.is_empty() {
-        let total = files_changed.unwrap_or(stat_rows.len()).max(stat_rows.len());
+        let total = files_changed
+            .unwrap_or(stat_rows.len())
+            .max(stat_rows.len());
         let mut rows = Vec::new();
         if let Some(hr) = header_row {
             rows.push(hr);
@@ -1533,7 +1601,11 @@ fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
         let short_oid = &oid[..8.min(oid.len())];
         let is_uncommitted = oid.bytes().all(|b| b == b'0');
         let author = if entry.author.is_empty() {
-            if is_uncommitted { "uncommitted" } else { "unknown" }
+            if is_uncommitted {
+                "uncommitted"
+            } else {
+                "unknown"
+            }
         } else {
             entry.author.as_str()
         };
@@ -1548,10 +1620,7 @@ fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
             "L{final_line:>5} {short_oid} {date} {author_short:<16} | {code_bounded}"
         ));
         if !is_uncommitted && legend_seen.insert(oid.to_string()) {
-            legend.push(format!(
-                "{short_oid} {date} {}: {}",
-                author, entry.summary
-            ));
+            legend.push(format!("{short_oid} {date} {}: {}", author, entry.summary));
         }
     }
 

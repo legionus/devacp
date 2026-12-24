@@ -26,7 +26,13 @@ fn sets_unsets_and_resets_all_option_groups() {
     set_option(&mut cfg, "loop_guard_mcp_error_after", "4", None).unwrap();
     set_option(&mut cfg, "loop_guard_tui_trigger_after", "6", None).unwrap();
     set_option(&mut cfg, "sessions_enabled", "false", None).unwrap();
-    set_option(&mut cfg, "sessions_delete_agent_session_on_exit", "no", None).unwrap();
+    set_option(
+        &mut cfg,
+        "sessions_delete_agent_session_on_exit",
+        "no",
+        None,
+    )
+    .unwrap();
     set_option(&mut cfg, "sessions_max_replay_bytes", "4096", None).unwrap();
     set_option(&mut cfg, "memory_enabled", "off", None).unwrap();
     set_option(&mut cfg, "memory_allow_agent_write", "0", None).unwrap();

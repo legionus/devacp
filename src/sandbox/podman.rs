@@ -2,14 +2,14 @@
 
 //! Podman container build and test environment driver.
 
+use crate::refs::RefRepoRegistry;
+use crate::repo::RepoContext;
 use crate::sandbox::{
     CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell,
     format_command_failure, format_exit_code, host_arch, inspect, normalize_sandbox_arch,
     normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
     run_command_with_options,
 };
-use crate::refs::RefRepoRegistry;
-use crate::repo::RepoContext;
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
 use std::path::{Component, Path, PathBuf};
@@ -85,7 +85,9 @@ pub(crate) fn parse_inspect_platform(stdout: &str) -> (Option<String>, Option<St
     (os, arch)
 }
 
-pub(crate) async fn inspect_image_platform(image: &str) -> Result<(Option<String>, Option<String>)> {
+pub(crate) async fn inspect_image_platform(
+    image: &str,
+) -> Result<(Option<String>, Option<String>)> {
     let mut cmd = Command::new("podman");
     cmd.args([
         "image",
@@ -238,8 +240,13 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
     let platform_matches = if exists && platform.is_some() {
         match inspect_image_platform(base_image).await {
             Ok((img_os, img_arch)) => {
-                cfg.os.as_deref().is_none_or(|want| img_os.as_deref() == Some(want))
-                    && cfg.arch.as_deref().is_none_or(|want| img_arch.as_deref() == Some(want))
+                cfg.os
+                    .as_deref()
+                    .is_none_or(|want| img_os.as_deref() == Some(want))
+                    && cfg
+                        .arch
+                        .as_deref()
+                        .is_none_or(|want| img_arch.as_deref() == Some(want))
             }
             Err(_) => false,
         }
@@ -297,12 +304,7 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         .prepare_step_timeout()
         .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
     let mut cmd = Command::new("podman");
-    let build_args = build_prepare_args(
-        &tag,
-        &containerfile_path,
-        &build_dir,
-        platform.as_deref(),
-    );
+    let build_args = build_prepare_args(&tag, &containerfile_path, &build_dir, platform.as_deref());
     cmd.args(&build_args);
     let out = run_command_with_options(
         &mut cmd,
@@ -438,11 +440,7 @@ pub(crate) fn build_exec_args(
     argv: &[String],
 ) -> Vec<String> {
     let workdir = join_posix_rel(CONTAINER_WORKDIR, rel_cwd);
-    let mut args = vec![
-        "exec".to_string(),
-        "-w".to_string(),
-        workdir,
-    ];
+    let mut args = vec!["exec".to_string(), "-w".to_string(), workdir];
 
     let mut env_pairs: Vec<(&String, &String)> = cfg.env.iter().collect();
     env_pairs.sort_by(|a, b| a.0.cmp(b.0));
@@ -466,11 +464,7 @@ fn join_posix_rel(base: &str, rel: Option<&Path>) -> String {
             }
         }
     }
-    if out.is_empty() {
-        "/".to_string()
-    } else {
-        out
-    }
+    if out.is_empty() { "/".to_string() } else { out }
 }
 
 pub(crate) async fn start_container(
@@ -571,7 +565,8 @@ pub(crate) fn spawn_container_waiter(container_name: &str) -> Result<tokio::proc
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    cmd.spawn().context("Failed to spawn Podman container waiter")
+    cmd.spawn()
+        .context("Failed to spawn Podman container waiter")
 }
 
 #[cfg(test)]

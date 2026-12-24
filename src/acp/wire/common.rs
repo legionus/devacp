@@ -70,10 +70,12 @@ pub(super) fn encode_mcp_http(
         url,
         headers: headers
             .into_iter()
-            .map(|crate::acp::types::McpHttpHeader { name, value }| WireMcpHttpHeader {
-                name,
-                value,
-            })
+            .map(
+                |crate::acp::types::McpHttpHeader { name, value }| WireMcpHttpHeader {
+                    name,
+                    value,
+                },
+            )
             .collect(),
     }
 }
@@ -169,10 +171,7 @@ fn resolve_models_from_wire(
     if let Some(m) = models
         && !m.available_models.is_empty()
     {
-        return (
-            m.current_model_id.unwrap_or_default(),
-            m.available_models,
-        );
+        return (m.current_model_id.unwrap_or_default(), m.available_models);
     }
     if let Some(opt) = find_select_config_option(config_options, "model") {
         return (

@@ -228,7 +228,9 @@ agent custom {
 
     assert!(AppConfig::from_rc_str("set message_format = \"html\"\n", None).is_err());
     assert!(AppConfig::from_rc_str("set interactive_shell = \"/bin/ba\\nsh\"\n", None).is_err());
-    assert!(AppConfig::from_rc_str("set clipboard_command = \"wl-copy 'unclosed\"\n", None).is_err());
+    assert!(
+        AppConfig::from_rc_str("set clipboard_command = \"wl-copy 'unclosed\"\n", None).is_err()
+    );
 }
 
 #[test]
@@ -299,7 +301,10 @@ agent podman_default_entrypoint {
         "agent bad { set runtime = \"ollama\"\n set temperature = \"3.0\"\n }\n",
         "agent bad { set runtime = \"ollama\"\n set api_key_env = \"BAD-NAME\"\n }\n",
     ] {
-        assert!(AppConfig::from_rc_str(bad, None).is_err(), "expected error for:\n{bad}");
+        assert!(
+            AppConfig::from_rc_str(bad, None).is_err(),
+            "expected error for:\n{bad}"
+        );
     }
 
     let ollama_cfg = AppConfig::from_rc_str(
@@ -368,7 +373,11 @@ agent beta { set command = "beta" }
     )
     .unwrap();
     // Stale default_agent with multiple presets returns None for TUI picker.
-    assert!(cfg.try_resolve_effective_agent(None, None, None, None).unwrap().is_none());
+    assert!(
+        cfg.try_resolve_effective_agent(None, None, None, None)
+            .unwrap()
+            .is_none()
+    );
     // Saved session agent wins when it still exists.
     let (name, _) = cfg
         .try_resolve_effective_agent(None, None, Some("beta"), None)
@@ -376,7 +385,10 @@ agent beta { set command = "beta" }
         .unwrap();
     assert_eq!(name, "beta");
     // Explicit --agent must exist.
-    assert!(cfg.try_resolve_effective_agent(Some("missing"), None, None, None).is_err());
+    assert!(
+        cfg.try_resolve_effective_agent(Some("missing"), None, None, None)
+            .is_err()
+    );
 
     // Single configured preset acts as automatic fallback even if default_agent is unset.
     let single = AppConfig::from_rc_str("agent only { set command = \"only\" }\n", None).unwrap();
@@ -389,7 +401,12 @@ agent beta { set command = "beta" }
 
     // Empty config returns None from try_resolve and a helpful error from resolve_agent.
     let empty = AppConfig::default();
-    assert!(empty.try_resolve_effective_agent(None, None, None, None).unwrap().is_none());
+    assert!(
+        empty
+            .try_resolve_effective_agent(None, None, None, None)
+            .unwrap()
+            .is_none()
+    );
     let err = empty.resolve_agent(None, None).unwrap_err();
     assert!(err.to_string().contains("devacp agent build"), "got: {err}");
 }
@@ -406,7 +423,12 @@ fn resolves_projects_worktrees_allowlists_and_overrides() {
     std::fs::create_dir_all(&ref_xkb).unwrap();
 
     let git = |cwd: &Path, args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "git {args:?} failed");
     };
     git(&repo_dir, &["init"]);
@@ -472,7 +494,10 @@ project kbd {
     );
     assert_eq!(sb_cfg.effective_shell().program, "/bin/bash");
     assert!(!sb_cfg.commit_changes);
-    assert!(cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx)).is_ok());
+    assert!(
+        cfg.resolve_effective_sandbox(Some("local"), Some(&wt_ctx))
+            .is_ok()
+    );
 
     let refs = cfg.resolve_effective_refs(Some(&wt_ctx), &[]).unwrap();
     assert!(refs.get("xkb").is_some());
@@ -560,7 +585,10 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     assert_eq!(cfg.theme, Theme::catppuccin_muted());
 
     for name in ["agy", "claude", "codex", "opencode"] {
-        assert!(cfg.agents.contains_key(name), "missing stock agent '{name}'");
+        assert!(
+            cfg.agents.contains_key(name),
+            "missing stock agent '{name}'"
+        );
     }
     for name in [
         "host",
@@ -586,7 +614,10 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     );
     assert_eq!(cfg.sandboxes["fedora"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["fedora"].mount, SandboxMountMode::Rw);
-    assert_eq!(cfg.sandboxes["ubuntu-latest"].driver, SandboxDriverKind::Podman);
+    assert_eq!(
+        cfg.sandboxes["ubuntu-latest"].driver,
+        SandboxDriverKind::Podman
+    );
     assert_eq!(cfg.sandboxes["ubuntu-vm"].driver, SandboxDriverKind::Qemu);
     assert_eq!(cfg.sandboxes["ubuntu-vm"].os.as_deref(), Some("linux"));
     assert_eq!(cfg.sandboxes["ubuntu-vm"].arch.as_deref(), Some("amd64"));

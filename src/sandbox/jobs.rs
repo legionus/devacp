@@ -347,11 +347,7 @@ impl SandboxJobRegistry {
     /// via `kill_on_drop`), freezes its elapsed time in history, and resets an
     /// owned Podman container if the cancelled job had already started executing
     /// inside it.
-    pub async fn cancel(
-        &self,
-        id: &str,
-        session: &Arc<Mutex<SandboxSession>>,
-    ) -> CancelJobOutcome {
+    pub async fn cancel(&self, id: &str, session: &Arc<Mutex<SandboxSession>>) -> CancelJobOutcome {
         let (handle, started, argv, elapsed, notify) = {
             let mut inner = self.inner.lock().await;
             if let Some(rec) = inner.running.get_mut(id) {

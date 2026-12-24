@@ -13,20 +13,28 @@ fn renders_scr_npm_and_pip_containerfiles_with_deduped_packages() {
     let opencode = AgentRecipe::find("opencode").unwrap();
     let r_scr = resolve_containerfile(opencode, &cfg, None).unwrap();
     assert_eq!(r_scr.source, ContainerfileSource::Generated);
-    assert!(r_scr.content.contains("FROM docker.io/library/ubuntu:latest"));
-    assert!(r_scr.content.contains("curl -fsSL 'https://opencode.ai/install' | bash"));
+    assert!(
+        r_scr
+            .content
+            .contains("FROM docker.io/library/ubuntu:latest")
+    );
+    assert!(
+        r_scr
+            .content
+            .contains("curl -fsSL 'https://opencode.ai/install' | bash")
+    );
     assert!(!r_scr.content.contains("|  bash"));
-    assert!(r_scr.content.contains("SHELL [\"/bin/bash\", \"-eio\", \"pipefail\", \"-c\"]"));
     assert!(
         r_scr
             .content
-            .contains("[ -e '/usr/local/bin/opencode' ] || ln -vs -- \"$bin\" '/usr/local/bin/opencode'")
+            .contains("SHELL [\"/bin/bash\", \"-eio\", \"pipefail\", \"-c\"]")
     );
-    assert!(
-        r_scr
-            .content
-            .contains("[ -e \"/usr/local/bin/agent\" ] || ln -vs -- \"$bin\" \"/usr/local/bin/agent\"")
-    );
+    assert!(r_scr.content.contains(
+        "[ -e '/usr/local/bin/opencode' ] || ln -vs -- \"$bin\" '/usr/local/bin/opencode'"
+    ));
+    assert!(r_scr.content.contains(
+        "[ -e \"/usr/local/bin/agent\" ] || ln -vs -- \"$bin\" \"/usr/local/bin/agent\""
+    ));
     assert!(
         r_scr
             .content
@@ -57,7 +65,11 @@ fn renders_scr_npm_and_pip_containerfiles_with_deduped_packages() {
     let vibe = AgentRecipe::find("vibe").unwrap();
     let r_pip = resolve_containerfile(vibe, &cfg, None).unwrap();
     assert!(r_pip.content.contains("python3 python3-venv"));
-    assert!(r_pip.content.contains("python3 -m venv '/opt/devacp/agent'"));
+    assert!(
+        r_pip
+            .content
+            .contains("python3 -m venv '/opt/devacp/agent'")
+    );
     assert!(r_pip.content.contains("'mistral-vibe'"));
     assert!(r_pip.content.contains("/usr/local/bin/vibe-acp"));
 

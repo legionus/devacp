@@ -2,11 +2,11 @@
 
 //! Repo-scoped persistent memory storage and search operations.
 
+use super::SessionStore;
 use super::schema::{
     MAX_LIST_RESULTS, build_fts_query, escape_like, normalize_tag, normalize_tag_vec,
     parse_filter_query, split_csv_tags, unix_now,
 };
-use super::SessionStore;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::util::truncate_chars;
 use anyhow::{Result, anyhow};
@@ -134,7 +134,10 @@ impl SessionStore {
         let clean_tags = normalize_tag_vec(&p.tags)?;
         let ts = unix_now();
 
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let existing_id: Option<i64> = tx
@@ -218,7 +221,10 @@ impl SessionStore {
     pub fn get_memory(&self, repo_root: &Path, key: &str) -> Result<Option<MemoryEntry>> {
         let key = validate_memory_key(key)?;
         let repo_str = repo_root.to_string_lossy().into_owned();
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let id: Option<i64> = conn
             .query_row(
                 "SELECT id FROM repo_memories WHERE repo_root = ?1 AND mem_key = ?2",
@@ -233,7 +239,10 @@ impl SessionStore {
     }
 
     pub fn get_memory_by_id(&self, memory_id: i64) -> Result<Option<MemoryEntry>> {
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         query_memory_entry_by_id(&conn, memory_id)
     }
 
@@ -333,7 +342,10 @@ impl SessionStore {
         ));
         sql_params.push(SqlValue::Integer(MAX_LIST_RESULTS as i64));
 
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(sql_params), row_to_memory_summary)?;
         let mut out = Vec::new();
@@ -358,7 +370,10 @@ impl SessionStore {
         };
         let fts_query = build_fts_query(query);
 
-        let conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let mut sql_params: Vec<SqlValue> = vec![SqlValue::Text(repo_str)];
         let mut clauses = vec!["repo_root = ?1".to_string()];
 
@@ -397,7 +412,10 @@ impl SessionStore {
 
     pub fn set_memory_tags_by_id(&self, memory_id: i64, tags: &[String]) -> Result<Vec<String>> {
         let clean = normalize_tag_vec(tags)?;
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
 
         let exists: Option<i64> = tx
@@ -428,7 +446,10 @@ impl SessionStore {
     pub fn delete_memory(&self, repo_root: &Path, key: &str) -> Result<bool> {
         let key = validate_memory_key(key)?;
         let repo_str = repo_root.to_string_lossy().into_owned();
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
         let id: Option<i64> = tx
             .query_row(
@@ -444,19 +465,28 @@ impl SessionStore {
             "DELETE FROM memory_fts WHERE memory_id = ?1",
             params![memory_id],
         )?;
-        let affected = tx.execute("DELETE FROM repo_memories WHERE id = ?1", params![memory_id])?;
+        let affected = tx.execute(
+            "DELETE FROM repo_memories WHERE id = ?1",
+            params![memory_id],
+        )?;
         tx.commit()?;
         Ok(affected > 0)
     }
 
     pub fn delete_memory_by_id(&self, memory_id: i64) -> Result<bool> {
-        let mut conn = self.conn.lock().map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM memory_fts WHERE memory_id = ?1",
             params![memory_id],
         )?;
-        let affected = tx.execute("DELETE FROM repo_memories WHERE id = ?1", params![memory_id])?;
+        let affected = tx.execute(
+            "DELETE FROM repo_memories WHERE id = ?1",
+            params![memory_id],
+        )?;
         tx.commit()?;
         Ok(affected > 0)
     }
@@ -516,13 +546,25 @@ fn query_memory_entry_by_id(conn: &Connection, memory_id: i64) -> Result<Option<
 pub fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
     match sort {
         MemorySort::DateDesc => {
-            list.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts).then_with(|| b.id.cmp(&a.id)));
+            list.sort_by(|a, b| {
+                b.updated_ts
+                    .cmp(&a.updated_ts)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
         }
         MemorySort::DateAsc => {
-            list.sort_by(|a, b| a.updated_ts.cmp(&b.updated_ts).then_with(|| a.id.cmp(&b.id)));
+            list.sort_by(|a, b| {
+                a.updated_ts
+                    .cmp(&b.updated_ts)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
         }
         MemorySort::Key => {
-            list.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| b.updated_ts.cmp(&a.updated_ts)));
+            list.sort_by(|a, b| {
+                a.key
+                    .cmp(&b.key)
+                    .then_with(|| b.updated_ts.cmp(&a.updated_ts))
+            });
         }
         MemorySort::Title => {
             list.sort_by(|a, b| {

@@ -97,11 +97,9 @@ impl ElicitationModalState {
                 let inputs = fields
                     .iter()
                     .map(|field| match &field.kind {
-                        ElicitationFieldKind::Text { default, .. } => {
-                            FormFieldInput::Text(TextBuffer::new(
-                                default.clone().unwrap_or_default(),
-                            ))
-                        }
+                        ElicitationFieldKind::Text { default, .. } => FormFieldInput::Text(
+                            TextBuffer::new(default.clone().unwrap_or_default()),
+                        ),
                         ElicitationFieldKind::Number {
                             integer_only,
                             default,

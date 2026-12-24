@@ -125,7 +125,15 @@ impl CheckpointManager {
         }
         let raw = run_git_raw(
             &self.repo.root,
-            &["diff-tree", "-r", "--no-renames", "--name-only", "-z", post_tree, &current_tree],
+            &[
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                post_tree,
+                &current_tree,
+            ],
             None,
         )?;
         Ok(raw
@@ -136,12 +144,11 @@ impl CheckpointManager {
     }
 
     /// Restore the working tree to the latest checkpoint without altering HEAD or `.git/index`.
-    pub fn rollback_latest(&mut self, force: bool) -> std::result::Result<RollbackReport, RollbackError> {
-        let target = self
-            .entries
-            .back()
-            .cloned()
-            .ok_or(RollbackError::Empty)?;
+    pub fn rollback_latest(
+        &mut self,
+        force: bool,
+    ) -> std::result::Result<RollbackReport, RollbackError> {
+        let target = self.entries.back().cloned().ok_or(RollbackError::Empty)?;
 
         if !force {
             let external = self.detect_external_edits()?;
@@ -169,7 +176,10 @@ impl CheckpointManager {
                 None,
             )?;
 
-            let fields: Vec<&[u8]> = diff_raw.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
+            let fields: Vec<&[u8]> = diff_raw
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .collect();
             let mut idx = 0usize;
             while idx + 1 < fields.len() {
                 let status = fields[idx];
@@ -251,8 +261,12 @@ impl TempIndexDir {
             std::process::id(),
             random_hex(8)?
         ));
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("Failed to create temporary git index dir '{}'", dir.display()))?;
+        std::fs::create_dir_all(&dir).with_context(|| {
+            format!(
+                "Failed to create temporary git index dir '{}'",
+                dir.display()
+            )
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -293,9 +307,8 @@ fn snapshot_working_tree(repo: &RepoContext) -> Result<String> {
             repo.root.join(candidate)
         };
         if real_index.is_file() {
-            std::fs::copy(&real_index, &tmp_index).with_context(|| {
-                format!("Failed to copy git index '{}'", real_index.display())
-            })?;
+            std::fs::copy(&real_index, &tmp_index)
+                .with_context(|| format!("Failed to copy git index '{}'", real_index.display()))?;
         }
     }
 

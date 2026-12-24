@@ -16,9 +16,7 @@ use crate::sandbox::{
     QemuAccel, SandboxCacheMount, SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxShell,
     normalize_sandbox_arch, normalize_sandbox_os,
 };
-use crate::validate::{
-    resolve_relative_path, validate_identifier, validate_no_control_chars,
-};
+use crate::validate::{resolve_relative_path, validate_identifier, validate_no_control_chars};
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
 
@@ -126,7 +124,9 @@ impl ActiveBlock {
                 open_line: line_no,
                 open_col: col,
             }),
-            other => Err(anyhow!("{source_name}:{line_no}:{col}: unknown block '{other}'")),
+            other => Err(anyhow!(
+                "{source_name}:{line_no}:{col}: unknown block '{other}'"
+            )),
         }
     }
 
@@ -264,7 +264,11 @@ fn parse_u32_val(raw: &str, key: &str) -> Result<u32> {
 }
 
 fn unknown_block_stmt(kind: &str, ctx: &StmtCtx<'_>) -> anyhow::Error {
-    if ctx.args.first().is_some_and(|t| t.kind == TokenKind::Equals) {
+    if ctx
+        .args
+        .first()
+        .is_some_and(|t| t.kind == TokenKind::Equals)
+    {
         anyhow!(
             "unexpected assignment '{} = ...' inside {kind} block; use 'set {} = <value>'",
             ctx.head,
@@ -275,7 +279,12 @@ fn unknown_block_stmt(kind: &str, ctx: &StmtCtx<'_>) -> anyhow::Error {
     }
 }
 
-fn parse_word_list(args: &[Token], source_name: &str, line_no: usize, key: &str) -> Result<Vec<String>> {
+fn parse_word_list(
+    args: &[Token],
+    source_name: &str,
+    line_no: usize,
+    key: &str,
+) -> Result<Vec<String>> {
     if args.is_empty() {
         return Err(anyhow!("usage: {key} <arg> [arg ...]"));
     }
@@ -352,9 +361,7 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 "acp_version" => {
                     let ver = parse_u32_val(&val, "acp_version")?;
                     if crate::acp::AcpVersion::from_u32(ver).is_none() {
-                        return Err(anyhow!(
-                            "Invalid acp_version '{ver}': expected 1 or 2"
-                        ));
+                        return Err(anyhow!("Invalid acp_version '{ver}': expected 1 or 2"));
                     }
                     preset.acp_version = Some(ver);
                 }
@@ -363,13 +370,9 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 "num_ctx" => preset.ollama.num_ctx = Some(parse_u32_val(&val, "num_ctx")?),
                 "thinking" => preset.ollama.thinking = parse_opt_string("thinking", &val)?,
                 "keep_alive" => preset.ollama.keep_alive = parse_opt_string("keep_alive", &val)?,
-                "temperature" => {
-                    preset.ollama.temperature = parse_opt_string("temperature", &val)?
-                }
+                "temperature" => preset.ollama.temperature = parse_opt_string("temperature", &val)?,
                 "max_steps" => preset.ollama.max_steps = Some(parse_u32_val(&val, "max_steps")?),
-                "api_key_env" => {
-                    preset.ollama.api_key_env = parse_opt_string("api_key_env", &val)?
-                }
+                "api_key_env" => preset.ollama.api_key_env = parse_opt_string("api_key_env", &val)?,
                 other => return Err(anyhow!("unknown agent option '{other}'")),
             },
         },
@@ -497,7 +500,9 @@ fn eval_sandbox_stmt(
                         "kvm" => QemuAccel::Kvm,
                         "tcg" => QemuAccel::Tcg,
                         other => {
-                            return Err(anyhow!("Invalid accel '{other}': expected 'kvm' or 'tcg'"));
+                            return Err(anyhow!(
+                                "Invalid accel '{other}': expected 'kvm' or 'tcg'"
+                            ));
                         }
                     });
                 }
@@ -643,7 +648,9 @@ fn eval_project_stmt(
             };
             let sub = expect_word(sub_tok, source_name, line_no, "ref subcommand")?;
             if sub != "add" {
-                return Err(anyhow!("unknown ref subcommand '{sub}' inside project block"));
+                return Err(anyhow!(
+                    "unknown ref subcommand '{sub}' inside project block"
+                ));
             }
             let (rname, rcfg) = parse_ref_add_args(&args[1..], source_name, line_no, base_dir)?;
             proj.refs.insert(rname, rcfg);
