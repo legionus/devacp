@@ -241,9 +241,9 @@ fn eval_statement(
                 .map_err(|e| anyhow!("{}: {e}", loc()))
         }
         "ref" => eval_ref(cfg, args, source_name, line_no, base_dir),
-        "agent" | "sandbox" | "project" => {
-            eval_block_remove(&head, cfg, args, source_name, line_no)
-        }
+        "agent" => eval_block_remove(BlockKind::Agent, cfg, args, source_name, line_no),
+        "sandbox" => eval_block_remove(BlockKind::Sandbox, cfg, args, source_name, line_no),
+        "project" => eval_block_remove(BlockKind::Project, cfg, args, source_name, line_no),
         "sandbox-allow" => {
             if args.is_empty() {
                 return Err(anyhow!(
@@ -282,37 +282,54 @@ fn eval_statement(
     }
 }
 
+#[derive(Clone, Copy)]
+enum BlockKind {
+    Agent,
+    Sandbox,
+    Project,
+}
+
+impl BlockKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Sandbox => "sandbox",
+            Self::Project => "project",
+        }
+    }
+}
+
 fn eval_block_remove(
-    kind: &str,
+    kind: BlockKind,
     cfg: &mut AppConfig,
     args: &[Token],
     source_name: &str,
     line_no: usize,
 ) -> Result<()> {
+    let kind_name = kind.as_str();
     if args.len() != 2 {
         return Err(anyhow!(
-            "{source_name}:{line_no}: usage: {kind} <name> {{ ... }} or {kind} remove <name>"
+            "{source_name}:{line_no}: usage: {kind_name} <name> {{ ... }} or {kind_name} remove <name>"
         ));
     }
     let sub = expect_word(&args[0], source_name, line_no, "subcommand")?;
     if sub != "remove" {
         return Err(anyhow!(
-            "{source_name}:{line_no}:{}: expected '{{' block or 'remove <name>' for '{kind}'",
+            "{source_name}:{line_no}:{}: expected '{{' block or 'remove <name>' for '{kind_name}'",
             args[0].span.col
         ));
     }
-    let name = expect_word(&args[1], source_name, line_no, &format!("{kind} name"))?;
+    let name = expect_word(&args[1], source_name, line_no, &format!("{kind_name} name"))?;
     match kind {
-        "agent" => {
+        BlockKind::Agent => {
             cfg.agents.remove(&name);
         }
-        "sandbox" => {
+        BlockKind::Sandbox => {
             cfg.sandboxes.remove(&name);
         }
-        "project" => {
+        BlockKind::Project => {
             cfg.projects.remove(&name);
         }
-        _ => unreachable!(),
     }
     Ok(())
 }

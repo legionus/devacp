@@ -46,6 +46,47 @@ pub(crate) async fn execute_command_seq(
     None
 }
 
+fn is_transcript_command(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::SelectPrev
+            | CommandId::SelectNext
+            | CommandId::SelectFirst
+            | CommandId::SelectLast
+            | CommandId::OpenItem
+            | CommandId::SearchTranscript
+            | CommandId::SearchNext
+            | CommandId::SearchPrev
+            | CommandId::CopySelected
+            | CommandId::PipeSelected
+            | CommandId::ForkSelected
+            | CommandId::ToggleExcludeSelected
+            | CommandId::DeleteSelected
+    )
+}
+
+fn is_index_command(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::IndexUp
+            | CommandId::IndexDown
+            | CommandId::IndexPageUp
+            | CommandId::IndexPageDown
+            | CommandId::IndexTop
+            | CommandId::IndexBottom
+            | CommandId::IndexOpen
+            | CommandId::IndexNew
+            | CommandId::IndexEdit
+            | CommandId::IndexFork
+            | CommandId::IndexTag
+            | CommandId::IndexLimit
+            | CommandId::IndexSort
+            | CommandId::MarkDelete
+            | CommandId::UnmarkDelete
+            | CommandId::Expunge
+    )
+}
+
 async fn execute_command_call(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
@@ -53,6 +94,16 @@ async fn execute_command_call(
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    if is_transcript_command(call.id)
+        && (app.view != AppView::Chat || app.chat_focus != ChatFocus::Transcript)
+    {
+        app.push_notice("Available only in Transcript selection mode.".to_string());
+        return None;
+    }
+    if is_index_command(call.id) && app.view != AppView::Index {
+        app.push_notice("Available only in Sessions / Memories Index.".to_string());
+        return None;
+    }
     let (store, sess_cfg, mem_cfg) = (env.store, env.sess_cfg, env.mem_cfg);
     match call.id {
         // Global / pickers
@@ -320,138 +371,93 @@ async fn execute_command_call(
 
         // Transcript selection mode
         CommandId::ExitTranscript => app.exit_transcript_focus(),
-        CommandId::SelectPrev
-        | CommandId::SelectNext
-        | CommandId::SelectFirst
-        | CommandId::SelectLast
-        | CommandId::OpenItem
-        | CommandId::SearchTranscript
-        | CommandId::SearchNext
-        | CommandId::SearchPrev
-        | CommandId::CopySelected
-        | CommandId::PipeSelected
-        | CommandId::ForkSelected
-        | CommandId::ToggleExcludeSelected
-        | CommandId::DeleteSelected => {
-            if app.view != AppView::Chat || app.chat_focus != ChatFocus::Transcript {
-                app.push_notice("Available only in Transcript selection mode.".to_string());
-                return None;
+        CommandId::SelectPrev => app.select_prev_message(),
+        CommandId::SelectNext => app.select_next_message(),
+        CommandId::SelectFirst => app.select_first_message(),
+        CommandId::SelectLast => app.select_last_message(),
+        CommandId::OpenItem => {
+            let _ = app.open_selected_item_viewer();
+        }
+        CommandId::SearchTranscript => app.open_transcript_search(),
+        CommandId::SearchNext => jump_search(app, true),
+        CommandId::SearchPrev => jump_search(app, false),
+        CommandId::CopySelected => {
+            if let Some(text) = app
+                .selected_message_index()
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+            {
+                copy_text_and_notify(
+                    app,
+                    text,
+                    "selected message",
+                    runtime_mgr.clipboard_command.clone(),
+                )
+                .await;
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to copy.".to_string(),
+                ));
             }
-            match call.id {
-                CommandId::SelectPrev => app.select_prev_message(),
-                CommandId::SelectNext => app.select_next_message(),
-                CommandId::SelectFirst => app.select_first_message(),
-                CommandId::SelectLast => app.select_last_message(),
-                CommandId::OpenItem => {
-                    let _ = app.open_selected_item_viewer();
-                }
-                CommandId::SearchTranscript => app.open_transcript_search(),
-                CommandId::SearchNext => jump_search(app, true),
-                CommandId::SearchPrev => jump_search(app, false),
-                CommandId::CopySelected => {
-                    if let Some(text) = app
-                        .selected_message_index()
-                        .and_then(|i| app.items.get(i))
-                        .and_then(ChatItem::copyable_text)
-                    {
-                        copy_text_and_notify(
-                            app,
-                            text,
-                            "selected message",
-                            runtime_mgr.clipboard_command.clone(),
-                        )
-                        .await;
-                    } else {
-                        app.items.push(ChatItem::SystemNotice(
-                            "Nothing selected to copy.".to_string(),
-                        ));
-                    }
-                }
-                CommandId::PipeSelected => {
-                    let has_text = app
-                        .selected_message_index()
-                        .and_then(|i| app.items.get(i))
-                        .and_then(ChatItem::copyable_text)
-                        .is_some();
-                    if has_text {
-                        app.open_pipe_prompt();
-                    } else {
-                        app.items.push(ChatItem::SystemNotice(
-                            "Nothing selected to pipe.".to_string(),
-                        ));
-                    }
-                }
-                CommandId::ForkSelected => {
-                    handle_fork_selected(app, runtime_mgr, logger, env).await;
-                }
-                CommandId::ToggleExcludeSelected => {
-                    handle_toggle_exclude_selected(app, logger, store);
-                }
-                CommandId::DeleteSelected => {
-                    handle_delete_selected(app, logger, store);
-                }
-                _ => unreachable!(),
+        }
+        CommandId::PipeSelected => {
+            let has_text = app
+                .selected_message_index()
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+                .is_some();
+            if has_text {
+                app.open_pipe_prompt();
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to pipe.".to_string(),
+                ));
             }
+        }
+        CommandId::ForkSelected => {
+            handle_fork_selected(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::ToggleExcludeSelected => {
+            handle_toggle_exclude_selected(app, logger, store);
+        }
+        CommandId::DeleteSelected => {
+            handle_delete_selected(app, logger, store);
         }
 
         // Index & Memories
-        CommandId::IndexUp
-        | CommandId::IndexDown
-        | CommandId::IndexPageUp
-        | CommandId::IndexPageDown
-        | CommandId::IndexTop
-        | CommandId::IndexBottom
-        | CommandId::IndexOpen
-        | CommandId::IndexNew
-        | CommandId::IndexEdit
-        | CommandId::IndexFork
-        | CommandId::IndexTag
-        | CommandId::IndexLimit
-        | CommandId::IndexSort
-        | CommandId::MarkDelete
-        | CommandId::UnmarkDelete
-        | CommandId::Expunge => {
-            if app.view != AppView::Index {
-                app.push_notice("Available only in Sessions / Memories Index.".to_string());
-                return None;
+        CommandId::IndexUp => app.index.move_up(),
+        CommandId::IndexDown => app.index.move_down(),
+        CommandId::IndexPageUp => app.index.page_up(parse_step_arg(&call.args, 15)),
+        CommandId::IndexPageDown => app.index.page_down(parse_step_arg(&call.args, 15)),
+        CommandId::IndexTop => app.index.jump_top(),
+        CommandId::IndexBottom => app.index.jump_bottom(),
+        CommandId::IndexOpen => {
+            handle_index_open(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::IndexNew => {
+            handle_index_new(app, runtime_mgr, logger, env, mem_cfg).await;
+        }
+        CommandId::IndexEdit => {
+            handle_index_edit(app, store, mem_cfg);
+        }
+        CommandId::IndexFork => {
+            handle_index_fork(app, runtime_mgr, logger, env).await;
+        }
+        CommandId::IndexTag => {
+            let _ = app.open_index_tag();
+        }
+        CommandId::IndexLimit => {
+            app.open_index_limit();
+        }
+        CommandId::IndexSort => {
+            if let Err(e) = app.index.cycle_sort(store) {
+                app.index.status_flash = Some(format!("Sort failed: {e}"));
             }
-            match call.id {
-                CommandId::IndexUp => app.index.move_up(),
-                CommandId::IndexDown => app.index.move_down(),
-                CommandId::IndexPageUp => app.index.page_up(parse_step_arg(&call.args, 15)),
-                CommandId::IndexPageDown => app.index.page_down(parse_step_arg(&call.args, 15)),
-                CommandId::IndexTop => app.index.jump_top(),
-                CommandId::IndexBottom => app.index.jump_bottom(),
-                CommandId::IndexOpen => {
-                    handle_index_open(app, runtime_mgr, logger, env).await;
-                }
-                CommandId::IndexNew => {
-                    handle_index_new(app, runtime_mgr, logger, env, mem_cfg).await;
-                }
-                CommandId::IndexEdit => {
-                    handle_index_edit(app, store, mem_cfg);
-                }
-                CommandId::IndexFork => {
-                    handle_index_fork(app, runtime_mgr, logger, env).await;
-                }
-                CommandId::IndexTag => {
-                    let _ = app.open_index_tag();
-                }
-                CommandId::IndexLimit => {
-                    app.open_index_limit();
-                }
-                CommandId::IndexSort => {
-                    if let Err(e) = app.index.cycle_sort(store) {
-                        app.index.status_flash = Some(format!("Sort failed: {e}"));
-                    }
-                }
-                CommandId::MarkDelete => app.index.toggle_mark_delete(),
-                CommandId::UnmarkDelete => app.index.unmark_delete(),
-                CommandId::Expunge => {
-                    handle_expunge(app, runtime_mgr, logger, store, sess_cfg).await;
-                }
-                _ => unreachable!(),
-            }
+        }
+        CommandId::MarkDelete => app.index.toggle_mark_delete(),
+        CommandId::UnmarkDelete => app.index.unmark_delete(),
+        CommandId::Expunge => {
+            handle_expunge(app, runtime_mgr, logger, store, sess_cfg).await;
         }
     }
     None
@@ -1392,31 +1398,16 @@ pub(crate) fn execute_runtime_rc_command(
                 });
             eval_runtime_rc_line(app, runtime_mgr, &line, msg);
         }
-        CommandId::Unset
-        | CommandId::Reset
-        | CommandId::Bind
-        | CommandId::Unbind
-        | CommandId::Command
-        | CommandId::Uncommand
-        | CommandId::Color
-        | CommandId::Source => {
-            let directive = match call.id {
-                CommandId::Unset => "unset",
-                CommandId::Reset => "reset",
-                CommandId::Bind => "bind",
-                CommandId::Unbind => "unbind",
-                CommandId::Command => "command",
-                CommandId::Uncommand => "uncommand",
-                CommandId::Color => "color",
-                CommandId::Source => "source",
-                _ => unreachable!(),
+        other => {
+            let Some(directive) = rc_directive_name(other) else {
+                return;
             };
             let mut line = directive.to_string();
             for arg in &call.args {
                 line.push(' ');
                 line.push_str(&quote_rc_arg(arg));
             }
-            let msg = if call.id == CommandId::Source {
+            let msg = if other == CommandId::Source {
                 call.args
                     .first()
                     .map(|p| format!("Sourced '{}'.", sanitize_single_line(p)))
@@ -1425,6 +1416,19 @@ pub(crate) fn execute_runtime_rc_command(
             };
             eval_runtime_rc_line(app, runtime_mgr, &line, msg);
         }
-        _ => {}
+    }
+}
+
+fn rc_directive_name(id: CommandId) -> Option<&'static str> {
+    match id {
+        CommandId::Unset => Some("unset"),
+        CommandId::Reset => Some("reset"),
+        CommandId::Bind => Some("bind"),
+        CommandId::Unbind => Some("unbind"),
+        CommandId::Command => Some("command"),
+        CommandId::Uncommand => Some("uncommand"),
+        CommandId::Color => Some("color"),
+        CommandId::Source => Some("source"),
+        _ => None,
     }
 }

@@ -67,12 +67,15 @@ tempfile = "3"
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
-# Deferred: clippy panic / indexing_slicing measured 2026-12 at ~113 /
-# ~1276 hits respectively; enabling them as warn + `-D warnings` breaks
-# CI. Migrate first, then ratchet here.
+# Deferred: clippy indexing_slicing measured 2026-12 at ~1276 hits;
+# enabling it as warn + `-D warnings` breaks CI. Migrate first, then
+# ratchet here.
 
 [lints.clippy]
 # Phase 1 of the lint migration (2026-12): unwrap/expect are enabled as
 # warn lints and enforced as errors by the CI clippy step (-D warnings).
 unwrap_used = "warn"
 expect_used = "warn"
+# Phase 3 (2026-12): panicking macros are eliminated from production code;
+# unit tests are exempted via clippy.toml.
+panic = "warn"

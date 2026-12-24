@@ -713,7 +713,7 @@ impl ToolRegistry {
                 let parsed: RepoMoveFileArgs = parse_args(normalized)?;
                 prepare_move_file(&reg.repo, parsed)
             }
-            _ => unreachable!(),
+            _ => Err(ToolError::UnknownTool(tool_name)),
         })
         .await
         .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;

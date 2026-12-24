@@ -1164,7 +1164,10 @@ impl SandboxSession {
             (SandboxDriverKind::Qemu, SandboxState::QemuRunning(_)) => {
                 let (out, needs_recreate) = {
                     let SandboxState::QemuRunning(inst) = &mut self.state else {
-                        unreachable!()
+                        return Err(anyhow!(
+                            "QEMU environment '{}' failed to enter running state",
+                            self.name
+                        ));
                     };
                     let out = inst.exec(&self.config, rel_cwd.as_deref(), req).await?;
                     let needs_recreate = out.timed_out || !inst.is_alive();

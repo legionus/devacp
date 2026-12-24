@@ -989,7 +989,7 @@ impl ToolRegistry {
             "repo_memory_delete" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_memory_delete(p)))
             }
-            _ => unreachable!("tool name validated above"),
+            _ => Err(ToolError::UnknownTool(name.to_string())),
         };
 
         if result.is_ok() && is_mutating_tool(name) {
