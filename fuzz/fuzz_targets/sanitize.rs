@@ -5,36 +5,17 @@
 
 #![no_main]
 
+use devacp_fuzz::{assert_sanitized_multiline, assert_sanitized_single_line};
 use libfuzzer_sys::fuzz_target;
-
-fn is_forbidden(c: char) -> bool {
-    let code = c as u32;
-    code <= 0x1F
-        || code == 0x7F
-        || (0x80..=0x9F).contains(&code)
-        || matches!(
-            c,
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{061C}' | '\u{200E}'
-                | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}'
-                | '\u{2029}'
-        )
-}
 
 fuzz_target!(|data: &[u8]| {
     let input = String::from_utf8_lossy(data);
 
     let out = devacp::sanitize::sanitize_terminal_text(&input);
-    assert!(
-        out.chars().all(|c| c == '\n' || !is_forbidden(c)),
-        "control/BiDi character survived sanitizing"
-    );
+    assert_sanitized_multiline(&out, "sanitize_terminal_text");
 
     let line = devacp::sanitize::sanitize_single_line(&input);
-    assert!(
-        !line.contains('\n'),
-        "newline survived single-line sanitizing"
-    );
-    assert!(line.chars().all(|c| !is_forbidden(c)));
+    assert_sanitized_single_line(&line, "sanitize_single_line");
 
     // Idempotence: re-sanitizing stable output must not change it.
     let again = devacp::sanitize::sanitize_terminal_text(&out);

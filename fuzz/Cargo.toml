@@ -11,10 +11,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 
 [dependencies.devacp]
 path = ".."
 default-features = false
+features = ["bundled-sqlite", "fuzzing"]
 
 [[bin]]
 name = "sanitize"
@@ -33,6 +35,48 @@ bench = false
 [[bin]]
 name = "rc_lexer"
 path = "fuzz_targets/rc_lexer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acp_elicitation"
+path = "fuzz_targets/acp_elicitation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acp_wire"
+path = "fuzz_targets/acp_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unified_diff"
+path = "fuzz_targets/unified_diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_gate"
+path = "fuzz_targets/mcp_gate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repo_path"
+path = "fuzz_targets/repo_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_symbols"
+path = "fuzz_targets/mcp_symbols.rs"
 test = false
 doc = false
 bench = false
