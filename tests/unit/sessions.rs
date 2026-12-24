@@ -1470,3 +1470,133 @@ fn startup_defaults_persist_repo_scope_and_sandbox() {
     );
     assert_eq!(store.load_session("2000-new").unwrap().last_sandbox, None);
 }
+
+#[test]
+fn persists_restores_and_forks_plans_without_polluting_transcript() {
+    use crate::acp::types::{PlanContent, PlanEntry, PlanPriority};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "plan-src".into(),
+            parent_session_id: None,
+            repo_root: "/repo".into(),
+            repo_name: "repo".into(),
+            git_branch: "main".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: "plan".into(),
+            sandbox: String::new(),
+            acp_session_id: "acp-plan".into(),
+            title: "Plan session".into(),
+            ts: 1000,
+        })
+        .unwrap();
+
+    let user_seq = store
+        .append_event(
+            "plan-src",
+            &SessionRecord::UserMessage {
+                ts: 1001,
+                text: "Build feature".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "plan-src",
+            &SessionRecord::PlanUpdate {
+                ts: 1002,
+                plan_id: "p1".into(),
+                content: PlanContent::Items {
+                    entries: vec![
+                        PlanEntry {
+                            content: "Parse schema".into(),
+                            status: Some("completed".into()),
+                            priority: Some(PlanPriority::High),
+                        },
+                        PlanEntry {
+                            content: "Render modal".into(),
+                            status: Some("in_progress".into()),
+                            priority: Some(PlanPriority::Medium),
+                        },
+                    ],
+                },
+            },
+        )
+        .unwrap();
+    let md_seq = store
+        .append_event(
+            "plan-src",
+            &SessionRecord::PlanUpdate {
+                ts: 1003,
+                plan_id: "impl".into(),
+                content: PlanContent::Markdown {
+                    path: Some("/repo/PLAN.md".into()),
+                    content: "# Plan\n- [x] Step A\n- [ ] Step B".into(),
+                },
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "plan-src",
+            &SessionRecord::PlanRemoved {
+                ts: 1004,
+                plan_id: "p1".into(),
+            },
+        )
+        .unwrap();
+
+    // Transcript window and loaded items must not contain plan records.
+    let window = store.load_session_window("plan-src", None, 50).unwrap();
+    assert_eq!(window.len(), 1);
+    assert!(matches!(&window[0], ChatItem::UserMessage { text, .. } if text == "Build feature"));
+
+    // load_session restores both plans, keeping p1 completed with its entries intact.
+    let loaded = store.load_session("plan-src").unwrap();
+    assert_eq!(loaded.items.len(), 1);
+    assert_eq!(loaded.plans.len(), 2);
+    assert_eq!(loaded.plans[0].plan_id, "p1");
+    assert!(loaded.plans[0].completed);
+    assert_eq!(loaded.plans[0].progress_counts(), Some((1, 2)));
+    assert_eq!(loaded.plans[1].plan_id, "impl");
+    assert!(!loaded.plans[1].completed);
+    assert_eq!(loaded.plans[1].progress_counts(), Some((1, 2)));
+
+    // Fork up to md_seq preserves p1 (still active!) and impl, excluding PlanRemoved at 1004.
+    let forked = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: "plan-src".into(),
+            new_session_id: "plan-fork".into(),
+            up_to_seq: Some(md_seq),
+            title: "Forked".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: "plan".into(),
+            sandbox: String::new(),
+            ts: 2000,
+        })
+        .unwrap();
+    assert_eq!(forked.plans.len(), 2);
+    assert!(!forked.plans[0].completed);
+    assert!(!forked.plans[1].completed);
+
+    // Fork up to user_seq excludes both later plan events.
+    let early_fork = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: "plan-src".into(),
+            new_session_id: "plan-early".into(),
+            up_to_seq: Some(user_seq),
+            title: "Early".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: "plan".into(),
+            sandbox: String::new(),
+            ts: 2001,
+        })
+        .unwrap();
+    assert!(early_fork.plans.is_empty());
+}

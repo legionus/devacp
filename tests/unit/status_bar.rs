@@ -286,3 +286,21 @@ fn renders_cost_variable_and_conditional() {
         .collect();
     assert_eq!(without_cost, "free");
 }
+
+#[test]
+fn renders_plan_variable_and_conditional() {
+    let mut ctx = sample_ctx();
+    let fmt = ChatStatusBarFormat::parse("#{?plan, | #{plan},}").unwrap();
+    let empty: String = fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(empty, "");
+
+    ctx.plan_summary = Some("plan:2/5(+1)");
+    let active: String = fmt.render_sections(&ctx, &Theme::default())[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(active, " | plan:2/5(+1)");
+}

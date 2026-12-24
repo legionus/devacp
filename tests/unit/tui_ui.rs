@@ -3417,3 +3417,109 @@ fn evicted_transcript_block_rerenders_when_scrolled_to_top() {
     let row0 = row_text(terminal.backend().buffer(), 0);
     assert!(row0.contains("msg-0"), "row 0 should show msg-0, got: {row0}");
 }
+
+#[test]
+fn renders_plan_banner_modes_and_plan_viewer_modal() {
+    use crate::acp::types::{PlanContent, PlanEntry, PlanPriority, PlanUpdate, SessionUpdate};
+    use crate::tui::app::PlanBannerMode;
+
+    let (_tmp, mut app) = make_test_app();
+
+    // Empty PlanViewer modal renders cleanly with simplified controls.
+    app.open_plan_viewer();
+    let mut empty_modal_term = Terminal::new(TestBackend::new(100, 14)).unwrap();
+    empty_modal_term.draw(|f| render(f, &mut app)).unwrap();
+    let empty_modal_text: String = (0..14)
+        .map(|y| row_text(empty_modal_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        empty_modal_text.contains("Plans (Esc/Enter/q=close)"),
+        "{empty_modal_text}"
+    );
+    assert!(
+        empty_modal_text.contains("No plans recorded in this session."),
+        "{empty_modal_text}"
+    );
+    app.modal = None;
+
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "main".into(),
+        content: PlanContent::Items {
+            entries: (1..=8)
+                .map(|i| PlanEntry {
+                    content: format!("Step {i}"),
+                    status: Some(
+                        if i < 5 {
+                            "completed"
+                        } else if i == 5 {
+                            "in_progress"
+                        } else {
+                            "pending"
+                        }
+                        .into(),
+                    ),
+                    priority: (i == 5).then_some(PlanPriority::High),
+                })
+                .collect(),
+        },
+    }));
+
+    // Compact mode renders 1 line with progress and active step preview.
+    app.plan_banner_mode = PlanBannerMode::Compact;
+    let mut term = Terminal::new(TestBackend::new(100, 14)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let compact_text: String = (0..14)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(compact_text.contains("Plan: main [4/8]"), "{compact_text}");
+    assert!(compact_text.contains("[~] Step 5"), "{compact_text}");
+
+    // Expanded mode windows around Step 5 with earlier/more indicators.
+    app.plan_banner_mode = PlanBannerMode::Expanded;
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let expanded_text: String = (0..14)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(expanded_text.contains("earlier"), "{expanded_text}");
+    assert!(expanded_text.contains("[~] [high] Step 5"), "{expanded_text}");
+    assert!(expanded_text.contains("more"), "{expanded_text}");
+
+    // Hidden mode removes the banner completely.
+    app.plan_banner_mode = PlanBannerMode::Hidden;
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let hidden_text: String = (0..14)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!hidden_text.contains("Plan: main"), "{hidden_text}");
+
+    // PlanViewer modal renders multi-plan tabs, markdown path, and completed badge.
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "docs".into(),
+        content: PlanContent::Markdown {
+            path: Some("/repo/PLAN.md".into()),
+            content: "## Heading\n- [x] Done\n- [ ] Todo".into(),
+        },
+    }));
+    app.apply_session_update(SessionUpdate::PlanRemoved {
+        plan_id: "main".into(),
+    });
+    app.modal = Some(ActiveModal::PlanViewer {
+        selected_plan: 1,
+        scroll: 0,
+    });
+    let mut modal_term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    modal_term.draw(|f| render(f, &mut app)).unwrap();
+    let modal_text: String = (0..24)
+        .map(|y| row_text(modal_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(modal_text.contains("[1] main [completed]"), "{modal_text}");
+    assert!(modal_text.contains("[2] PLAN.md [1/2]"), "{modal_text}");
+    assert!(modal_text.contains("Path: /repo/PLAN.md"), "{modal_text}");
+    assert!(modal_text.contains("Heading"), "{modal_text}");
+    assert!(modal_text.contains("Todo"), "{modal_text}");
+}

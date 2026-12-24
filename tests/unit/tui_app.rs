@@ -2927,3 +2927,92 @@ fn flushed_item_count_stays_aligned_on_cap_prepend_and_plan_removal() {
         [ChatItem::AssistantMessage { text, .. }] if text == "tail"
     ));
 }
+
+#[test]
+fn tracks_multiple_plans_completion_markdown_progress_and_viewer_modal() {
+    use crate::acp::types::{PlanContent, PlanEntry, PlanPriority, PlanUpdate};
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // Opening viewer with no plans still opens the empty PlanViewer modal.
+    app.open_plan_viewer();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 0,
+            scroll: 0
+        })
+    ));
+    assert!(app.items.is_empty());
+    app.modal = None;
+
+    // Add default items plan and markdown plan.
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "default".into(),
+        content: PlanContent::Items {
+            entries: vec![
+                PlanEntry {
+                    content: "Read".into(),
+                    status: Some("completed".into()),
+                    priority: Some(PlanPriority::High),
+                },
+                PlanEntry {
+                    content: "Edit".into(),
+                    status: Some("in_progress".into()),
+                    priority: None,
+                },
+            ],
+        },
+    }));
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "impl".into(),
+        content: PlanContent::Markdown {
+            path: Some("/repo/PLAN.md".into()),
+            content: "# Roadmap\n- [x] Done step\n- [ ] Open step\n* [ ] Next".into(),
+        },
+    }));
+    assert_eq!(app.active_plan_count(), 2);
+    assert_eq!(app.featured_active_plan().unwrap().plan_id, "impl");
+    assert_eq!(app.featured_active_plan().unwrap().progress_counts(), Some((1, 3)));
+    assert_eq!(app.status_bar_plan_summary().as_deref(), Some("plan:1/3(+1)"));
+
+    // Removing featured plan falls back to remaining active plan.
+    app.apply_session_update(SessionUpdate::PlanRemoved {
+        plan_id: "impl".into(),
+    });
+    assert_eq!(app.active_plan_count(), 1);
+    assert_eq!(app.featured_active_plan().unwrap().plan_id, "default");
+    assert_eq!(app.status_bar_plan_summary().as_deref(), Some("plan:1/2"));
+
+    // Empty v1 plan marks existing default plan completed without wiping entries.
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "default".into(),
+        content: PlanContent::Items { entries: vec![] },
+    }));
+    assert_eq!(app.active_plan_count(), 0);
+    assert!(app.featured_active_plan().is_none());
+    assert!(app.status_bar_plan_summary().is_none());
+    assert!(app.plans[0].completed);
+    assert!(matches!(
+        &app.plans[0].content,
+        PlanContent::Items { entries } if entries.len() == 2
+    ));
+
+    // Opening viewer still works when all plans are completed.
+    app.open_plan_viewer();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 1,
+            scroll: 0
+        })
+    ));
+}

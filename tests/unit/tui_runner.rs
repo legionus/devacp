@@ -3167,3 +3167,182 @@ fn handle_mouse_event_isolates_scroll_inside_open_modals() {
     assert_eq!(app.scroll_offset, 17);
     assert!(!app.auto_scroll);
 }
+
+#[tokio::test]
+async fn plan_viewer_keys_mouse_isolation_and_event_persistence() {
+    use crate::acp::client::AcpEvent;
+    use crate::acp::types::{PlanContent, PlanEntry, PlanUpdate, SessionUpdate};
+    use crate::sessions::{CreateSessionParams, SessionLogger};
+    use crate::tui::app::ActiveModal;
+    use crate::tui::runner::RunnerEnv;
+    use crate::tui::runner::keys_modal::handle_modal_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+    use std::collections::BTreeMap;
+
+    let (tmp, store, mut app, mut runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let mut logger = Some(
+        SessionLogger::create_new(
+            &store,
+            &CreateSessionParams {
+                id: "s-plan".into(),
+                parent_session_id: None,
+                repo_root: tmp.path().to_string_lossy().into_owned(),
+                repo_name: "repo".into(),
+                git_branch: "main".into(),
+                agent: "mock".into(),
+                model: "m1".into(),
+                mode: "plan".into(),
+                sandbox: String::new(),
+                acp_session_id: "acp-1".into(),
+                title: "Plan test".into(),
+                ts: 1000,
+            },
+        )
+        .unwrap(),
+    );
+    app.session_id = "acp-1".into();
+
+    // Events persist PlanUpdate and PlanRemoved into SQLite while updating app.plans.
+    super::events::handle_acp_event(
+        &mut app,
+        AcpEvent::SessionUpdate {
+            session_id: Some("acp-1".into()),
+            update: SessionUpdate::PlanUpdate(PlanUpdate {
+                plan_id: "p1".into(),
+                content: PlanContent::Items {
+                    entries: vec![PlanEntry {
+                        content: "Step A".into(),
+                        status: Some("in_progress".into()),
+                        priority: None,
+                    }],
+                },
+            }),
+        },
+        &mut logger,
+    );
+    super::events::handle_acp_event(
+        &mut app,
+        AcpEvent::SessionUpdate {
+            session_id: Some("acp-1".into()),
+            update: SessionUpdate::PlanUpdate(PlanUpdate {
+                plan_id: "p2".into(),
+                content: PlanContent::Markdown {
+                    path: Some("PLAN.md".into()),
+                    content: "- [ ] One".into(),
+                },
+            }),
+        },
+        &mut logger,
+    );
+    super::events::handle_acp_event(
+        &mut app,
+        AcpEvent::SessionUpdate {
+            session_id: Some("acp-1".into()),
+            update: SessionUpdate::PlanRemoved {
+                plan_id: "p1".into(),
+            },
+        },
+        &mut logger,
+    );
+    let loaded = store.load_session("s-plan").unwrap();
+    assert_eq!(loaded.plans.len(), 2);
+    assert!(loaded.plans[0].completed);
+    assert!(!loaded.plans[1].completed);
+
+    // PlanViewer key handling: Tab / BackTab / digit jump / q close.
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    app.open_plan_viewer();
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 1,
+            scroll: 0
+        })
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 0,
+            scroll: 0
+        })
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 1,
+            scroll: 0
+        })
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 0,
+            scroll: 0
+        })
+    ));
+
+    // Mouse wheel scrolls PlanViewer without touching transcript scroll_offset.
+    app.scroll_offset = 10;
+    app.auto_scroll = true;
+    let scroll_down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    };
+    super::handle_mouse_event(&mut app, scroll_down, &store);
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PlanViewer {
+            selected_plan: 0,
+            scroll: 3
+        })
+    ));
+    assert_eq!(app.scroll_offset, 10);
+    assert!(app.auto_scroll);
+
+    handle_modal_key(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+}
