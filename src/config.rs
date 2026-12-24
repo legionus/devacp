@@ -191,12 +191,11 @@ impl AgentDirMount {
         }
 
         const FORBIDDEN_TOP_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
-        if FORBIDDEN_TOP_DIRS.contains(&normal_comps[0])
-            || (normal_comps.len() >= 2
-                && normal_comps[0] == ".config"
-                && normal_comps[1] == "containers")
-            || normal_comps.contains(&".git")
-        {
+        let first_forbidden = normal_comps
+            .first()
+            .is_some_and(|top| FORBIDDEN_TOP_DIRS.contains(top));
+        let podman_config = matches!(normal_comps.as_slice(), [".config", "containers", ..]);
+        if first_forbidden || podman_config || normal_comps.contains(&".git") {
             return Err(anyhow!(
                 "{label} ('{raw}') points to a forbidden sensitive host directory"
             ));
@@ -1161,7 +1160,7 @@ pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>> {
 pub(crate) fn parse_command_words(raw: &str, label: &str) -> Result<(String, Vec<String>)> {
     validate_no_control_chars(raw, label)?;
     let mut words = split_shell_words(raw.trim())?;
-    if words.is_empty() || words[0].is_empty() {
+    if words.first().is_none_or(String::is_empty) {
         return Err(anyhow!("{label} is empty"));
     }
     let program = words.remove(0);

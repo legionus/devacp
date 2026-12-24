@@ -394,8 +394,11 @@ async fn read_sse_jsonrpc_response(
             .map_err(McpCallError::Other)?;
 
         let mut slice = &chunk[..];
-        while let Some(nl) = slice.iter().position(|&b| b == b'\n') {
-            let piece = &slice[..nl];
+        while let Some((piece, rest)) = slice
+            .iter()
+            .position(|&b| b == b'\n')
+            .and_then(|nl| Some((slice.get(..nl)?, slice.get(nl + 1..)?)))
+        {
             if line_buf.len() + piece.len() > MAX_SSE_LINE_BYTES {
                 return Err(McpCallError::Other(anyhow!(
                     "MCP SSE line exceeded {MAX_SSE_LINE_BYTES} bytes"
@@ -406,7 +409,7 @@ async fn read_sse_jsonrpc_response(
                 .trim_end_matches('\r')
                 .to_string();
             line_buf.clear();
-            slice = &slice[nl + 1..];
+            slice = rest;
 
             if line.is_empty() {
                 if let Some(matched) = flush_event(&mut data_lines)? {

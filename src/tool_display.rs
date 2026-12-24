@@ -231,13 +231,14 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
             if argv.is_empty() {
                 return None;
             }
-            let cmd = if argv.len() >= 3
-                && matches!(argv[0], "sh" | "/bin/sh" | "bash" | "/bin/bash")
-                && matches!(argv[1], "-c" | "-lc" | "-ec" | "-euc" | "-ce")
-            {
-                argv[2].trim().to_string()
-            } else {
-                argv.join(" ")
+            let cmd = match argv.as_slice() {
+                [
+                    "sh" | "/bin/sh" | "bash" | "/bin/bash",
+                    "-c" | "-lc" | "-ec" | "-euc" | "-ce",
+                    script,
+                    ..,
+                ] => script.trim().to_string(),
+                _ => argv.join(" "),
             };
             match str_field(map, "cwd") {
                 Some(cwd) => format!("{cmd} ({cwd})"),
@@ -498,6 +499,10 @@ fn diff_mid_lines<'a>(old_mid: &[&'a str], new_mid: &[&'a str]) -> Vec<MidDiffOp
 
     let cols = n + 1;
     let mut dp = vec![0u32; (m + 1) * cols];
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "i < m and j < n over an (m + 1) x (n + 1) LCS table"
+    )]
     for i in (0..m).rev() {
         for j in (0..n).rev() {
             dp[i * cols + j] = if old_mid[i] == new_mid[j] {
@@ -510,6 +515,10 @@ fn diff_mid_lines<'a>(old_mid: &[&'a str], new_mid: &[&'a str]) -> Vec<MidDiffOp
 
     let mut ops = Vec::with_capacity(m + n);
     let (mut i, mut j) = (0usize, 0usize);
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "loop guard enforces i < m and j < n over the (m + 1) x (n + 1) LCS table"
+    )]
     while i < m && j < n {
         if old_mid[i] == new_mid[j] {
             ops.push(MidDiffOp::Equal(old_mid[i]));
@@ -523,13 +532,11 @@ fn diff_mid_lines<'a>(old_mid: &[&'a str], new_mid: &[&'a str]) -> Vec<MidDiffOp
             j += 1;
         }
     }
-    while i < m {
-        ops.push(MidDiffOp::Remove(old_mid[i]));
-        i += 1;
+    if let Some(rest) = old_mid.get(i..) {
+        ops.extend(rest.iter().copied().map(MidDiffOp::Remove));
     }
-    while j < n {
-        ops.push(MidDiffOp::Add(new_mid[j]));
-        j += 1;
+    if let Some(rest) = new_mid.get(j..) {
+        ops.extend(rest.iter().copied().map(MidDiffOp::Add));
     }
     ops
 }
@@ -578,13 +585,21 @@ pub(crate) fn build_lcs_edit_diff(
         .take_while(|(a, b)| a == b)
         .count();
     let max_suffix = (old_lines.len() - prefix).min(new_lines.len() - prefix);
-    let suffix = (0..max_suffix)
-        .take_while(|&k| old_lines[old_lines.len() - 1 - k] == new_lines[new_lines.len() - 1 - k])
+    let suffix = old_lines
+        .iter()
+        .rev()
+        .zip(new_lines.iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
         .count();
 
     let mid_ops = diff_mid_lines(
-        &old_lines[prefix..old_lines.len() - suffix],
-        &new_lines[prefix..new_lines.len() - suffix],
+        old_lines
+            .get(prefix..old_lines.len() - suffix)
+            .unwrap_or_default(),
+        new_lines
+            .get(prefix..new_lines.len() - suffix)
+            .unwrap_or_default(),
     );
 
     enum RawEntry {
@@ -599,8 +614,8 @@ pub(crate) fn build_lcs_edit_diff(
     let mut added_count = 0usize;
     let mut eq_run: Vec<&str> = Vec::new();
     let flush_eq = |eq_run: &mut Vec<&str>, entries: &mut Vec<RawEntry>| {
-        if eq_run.len() == 1 {
-            entries.push(RawEntry::Context(sanitize_terminal_text(eq_run[0])));
+        if let [only] = eq_run.as_slice() {
+            entries.push(RawEntry::Context(sanitize_terminal_text(only)));
         } else if eq_run.len() > 1 {
             entries.push(RawEntry::Gap(eq_run.len()));
         }

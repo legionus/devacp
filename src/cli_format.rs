@@ -29,8 +29,8 @@ impl Template {
         let mut pieces: Vec<Piece> = Vec::new();
         let mut lit = String::new();
         let mut i = 0;
-        while i < chars.len() {
-            match chars[i] {
+        while let Some(&ch) = chars.get(i) {
+            match ch {
                 '\\' => {
                     let Some(&esc) = chars.get(i + 1) else {
                         return Err(anyhow!("Trailing backslash in format template '{fmt}'"));
@@ -59,13 +59,15 @@ impl Template {
                 '{' => {
                     let start = i + 1;
                     let mut j = start;
-                    while j < chars.len() && chars[j] != '}' {
+                    while let Some(&c) = chars.get(j)
+                        && c != '}'
+                    {
                         j += 1;
                     }
                     if j >= chars.len() {
                         return Err(anyhow!("Unclosed '{{' in format template '{fmt}'"));
                     }
-                    let name: String = chars[start..j].iter().collect();
+                    let name: String = chars.get(start..j).unwrap_or_default().iter().collect();
                     if !known.contains(&name.as_str()) {
                         return Err(anyhow!(
                             "Unknown format placeholder '{{{name}}}'; expected one of: {}",

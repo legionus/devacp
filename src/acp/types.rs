@@ -814,18 +814,18 @@ fn is_empty_plan_content(content: &PlanContent) -> bool {
 pub(crate) fn apply_plan_update(plans: &mut Vec<PlanState>, update: PlanUpdate) -> Option<String> {
     let plan_id = normalize_plan_id(&update.plan_id);
     let content = sanitize_plan_content(update.content);
-    let existing = plans.iter().position(|p| p.plan_id == plan_id);
+    let existing = plans.iter_mut().find(|p| p.plan_id == plan_id);
 
     if is_empty_plan_content(&content) {
-        if let Some(idx) = existing {
-            plans[idx].completed = true;
+        if let Some(plan) = existing {
+            plan.completed = true;
         }
         return None;
     }
 
-    if let Some(idx) = existing {
-        plans[idx].content = content;
-        plans[idx].completed = false;
+    if let Some(plan) = existing {
+        plan.content = content;
+        plan.completed = false;
         return Some(plan_id);
     }
 

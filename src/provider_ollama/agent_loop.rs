@@ -188,11 +188,13 @@ pub(crate) fn prune_context_if_needed(
     let protected_tail_start = messages.len().saturating_sub(PRUNE_KEEP_RECENT_MESSAGES);
     if protected_tail_start > 1 {
         // Pass 1: shrink oversized older tool outputs.
-        for msg in &mut messages[1..protected_tail_start] {
-            if msg.role == "tool" && msg.content.chars().count() > PRUNE_TOOL_HEAD_CHARS {
-                let (head, _) = truncate_chars_owned(&msg.content, PRUNE_TOOL_HEAD_CHARS);
-                msg.content = format!("{head}{TRUNCATED_NOTICE}");
-                changed = true;
+        if let Some(middle) = messages.get_mut(1..protected_tail_start) {
+            for msg in middle {
+                if msg.role == "tool" && msg.content.chars().count() > PRUNE_TOOL_HEAD_CHARS {
+                    let (head, _) = truncate_chars_owned(&msg.content, PRUNE_TOOL_HEAD_CHARS);
+                    msg.content = format!("{head}{TRUNCATED_NOTICE}");
+                    changed = true;
+                }
             }
         }
     }

@@ -707,8 +707,11 @@ impl OllamaClient {
             let chunk = chunk_res.context("Error reading Ollama /api/chat NDJSON stream")?;
 
             let mut slice = &chunk[..];
-            while let Some(nl) = slice.iter().position(|&b| b == b'\n') {
-                let piece = &slice[..nl];
+            while let Some((piece, rest)) = slice
+                .iter()
+                .position(|&b| b == b'\n')
+                .and_then(|nl| Some((slice.get(..nl)?, slice.get(nl + 1..)?)))
+            {
                 if line_buf.len() + piece.len() > MAX_NDJSON_LINE_BYTES {
                     return Err(anyhow!(
                         "Ollama NDJSON line exceeded {MAX_NDJSON_LINE_BYTES} bytes"
@@ -717,7 +720,7 @@ impl OllamaClient {
                 line_buf.extend_from_slice(piece);
                 let line = String::from_utf8_lossy(&line_buf).trim().to_string();
                 line_buf.clear();
-                slice = &slice[nl + 1..];
+                slice = rest;
 
                 if !line.is_empty() {
                     process_chat_line(

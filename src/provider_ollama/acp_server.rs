@@ -495,11 +495,11 @@ fn build_config_options(
     })];
 
     let thinking_choices = build_thinking_choices(info);
-    if !thinking_choices.is_empty() {
+    if let Some(first_choice) = thinking_choices.first() {
         let cur = current_thinking
             .map(str::to_string)
             .or_else(|| default_thinking_choice_id(info))
-            .unwrap_or_else(|| thinking_choices[0].id.clone());
+            .unwrap_or_else(|| first_choice.id.clone());
         let opts: Vec<Value> = thinking_choices
             .into_iter()
             .map(|c| {

@@ -321,12 +321,9 @@ impl RepoContext {
         let raw = self.run_git(&["status", "--porcelain=v1"]).ok()?;
         let mut status = GitWorktreeStatus::default();
         for line in raw.lines() {
-            let bytes = line.as_bytes();
-            if bytes.len() < 2 {
+            let &[x, y, ..] = line.as_bytes() else {
                 continue;
-            }
-            let x = bytes[0];
-            let y = bytes[1];
+            };
             if x == b'!' || y == b'!' {
                 continue;
             }

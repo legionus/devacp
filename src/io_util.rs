@@ -60,7 +60,9 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
                 reader.consume(chunk_len);
                 return Err(BoundedReadError::TooLong { max_bytes });
             }
-            buf.extend_from_slice(&available[..chunk_len]);
+            if let Some(chunk) = available.get(..chunk_len) {
+                buf.extend_from_slice(chunk);
+            }
             reader.consume(chunk_len);
             let text = String::from_utf8_lossy(&buf).into_owned();
             return Ok(Some(text));
@@ -211,7 +213,7 @@ pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
             return Ok((out, true));
         }
 
-        let data = &chunk[..n];
+        let data = chunk.get(..n).unwrap_or(&chunk);
         if let Some(ref log_file) = log
             && let Ok(mut guard) = log_file.lock()
         {
@@ -222,8 +224,10 @@ pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
         if !head_tail_enabled {
             let remaining = max_bytes.saturating_sub(head.len());
             let take = n.min(remaining);
-            if take > 0 {
-                head.extend_from_slice(&data[..take]);
+            if take > 0
+                && let Some(prefix) = data.get(..take)
+            {
+                head.extend_from_slice(prefix);
             }
             if take < n {
                 truncated = true;
@@ -242,15 +246,21 @@ pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
             let combined_tail_start = head_cap;
             let mut spill: Vec<u8> = Vec::new();
             if head.len() > combined_tail_start {
-                spill.extend_from_slice(&head[combined_tail_start..]);
+                if let Some(overflow) = head.get(combined_tail_start..) {
+                    spill.extend_from_slice(overflow);
+                }
                 head.truncate(combined_tail_start);
             }
             let head_rem = head_cap.saturating_sub(head.len());
             let take_head = n.min(head_rem);
-            if take_head > 0 {
-                head.extend_from_slice(&data[..take_head]);
+            if take_head > 0
+                && let Some(prefix) = data.get(..take_head)
+            {
+                head.extend_from_slice(prefix);
             }
-            spill.extend_from_slice(&data[take_head..]);
+            if let Some(rest) = data.get(take_head..) {
+                spill.extend_from_slice(rest);
+            }
             push_tail_ring(&mut tail, &spill, tail_cap, &mut omitted);
         } else {
             push_tail_ring(&mut tail, data, tail_cap, &mut omitted);
@@ -271,7 +281,9 @@ fn push_tail_ring(
     if data.len() >= tail_cap {
         *omitted += tail.len() + (data.len() - tail_cap);
         tail.clear();
-        tail.extend(&data[data.len() - tail_cap..]);
+        if let Some(suffix) = data.get(data.len() - tail_cap..) {
+            tail.extend(suffix);
+        }
         return;
     }
     let overflow = (tail.len() + data.len()).saturating_sub(tail_cap);

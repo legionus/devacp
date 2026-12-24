@@ -728,15 +728,16 @@ fn is_leap_year(year: u32) -> bool {
 }
 
 fn parse_iso_date(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    let &[y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = s.as_bytes() else {
         return false;
-    }
-    let (Ok(year), Ok(month), Ok(day)) = (
-        s[0..4].parse::<u32>(),
-        s[5..7].parse::<u32>(),
-        s[8..10].parse::<u32>(),
-    ) else {
+    };
+    let parse2 = |a: u8, b: u8| -> Option<u32> {
+        Some((a as char).to_digit(10)? * 10 + (b as char).to_digit(10)?)
+    };
+    let Some(year) = parse2(y0, y1).and_then(|hi| Some(hi * 100 + parse2(y2, y3)?)) else {
+        return false;
+    };
+    let (Some(month), Some(day)) = (parse2(m0, m1), parse2(d0, d1)) else {
         return false;
     };
     if !(1..=12).contains(&month) || day == 0 {
@@ -766,15 +767,13 @@ fn parse_iso_datetime(s: &str) -> bool {
     let Some(time_core) = after_sep.get(..8) else {
         return false;
     };
-    let tb = time_core.as_bytes();
-    if tb[2] != b':' || tb[5] != b':' {
+    let &[h0, h1, b':', m0, m1, b':', s0, s1] = time_core.as_bytes() else {
         return false;
-    }
-    let (Ok(hh), Ok(mm), Ok(ss)) = (
-        time_core[0..2].parse::<u32>(),
-        time_core[3..5].parse::<u32>(),
-        time_core[6..8].parse::<u32>(),
-    ) else {
+    };
+    let parse2 = |a: u8, b: u8| -> Option<u32> {
+        Some((a as char).to_digit(10)? * 10 + (b as char).to_digit(10)?)
+    };
+    let (Some(hh), Some(mm), Some(ss)) = (parse2(h0, h1), parse2(m0, m1), parse2(s0, s1)) else {
         return false;
     };
     if hh > 23 || mm > 59 || ss > 60 {
@@ -792,11 +791,10 @@ fn parse_iso_datetime(s: &str) -> bool {
         return true;
     }
     if let Some(tz) = tail.strip_prefix('+').or_else(|| tail.strip_prefix('-')) {
-        let tz_b = tz.as_bytes();
-        if tz_b.len() != 5 || tz_b[2] != b':' {
+        let &[th0, th1, b':', tm0, tm1] = tz.as_bytes() else {
             return false;
-        }
-        let (Ok(th), Ok(tm)) = (tz[0..2].parse::<u32>(), tz[3..5].parse::<u32>()) else {
+        };
+        let (Some(th), Some(tm)) = (parse2(th0, th1), parse2(tm0, tm1)) else {
             return false;
         };
         return th <= 23 && tm <= 59;

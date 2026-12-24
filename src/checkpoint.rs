@@ -176,15 +176,9 @@ impl CheckpointManager {
                 None,
             )?;
 
-            let fields: Vec<&[u8]> = diff_raw
-                .split(|&b| b == 0)
-                .filter(|s| !s.is_empty())
-                .collect();
-            let mut idx = 0usize;
-            while idx + 1 < fields.len() {
-                let status = fields[idx];
-                let path_str = String::from_utf8_lossy(fields[idx + 1]).into_owned();
-                idx += 2;
+            let mut iter = diff_raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+            while let (Some(status), Some(path_bytes)) = (iter.next(), iter.next()) {
+                let path_str = String::from_utf8_lossy(path_bytes).into_owned();
 
                 if status.starts_with(b"A") {
                     let candidate = self.repo.root.join(&path_str);

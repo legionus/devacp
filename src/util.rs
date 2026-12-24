@@ -62,9 +62,14 @@ impl Sha256 {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            if let (Some(dst), Some(src)) = (
+                self.buf.get_mut(self.buf_len..self.buf_len + take),
+                data.get(..take),
+            ) {
+                dst.copy_from_slice(src);
+            }
             self.buf_len += take;
-            data = &data[take..];
+            data = data.get(take..).unwrap_or_default();
             if self.buf_len == 64 {
                 let block = self.buf;
                 Self::compress(&mut self.h, &block);
@@ -76,22 +81,30 @@ impl Sha256 {
             Self::compress(&mut self.h, chunk);
         }
         if !rem.is_empty() {
-            self.buf[..rem.len()].copy_from_slice(rem);
+            if let Some(dst) = self.buf.get_mut(..rem.len()) {
+                dst.copy_from_slice(rem);
+            }
             self.buf_len = rem.len();
         }
     }
 
     pub(crate) fn finalize_hex(mut self) -> String {
         let bit_len = self.total_len.wrapping_mul(8);
-        self.buf[self.buf_len] = 0x80;
+        if let Some(slot) = self.buf.get_mut(self.buf_len) {
+            *slot = 0x80;
+        }
         self.buf_len += 1;
         if self.buf_len > 56 {
-            self.buf[self.buf_len..64].fill(0);
+            if let Some(tail) = self.buf.get_mut(self.buf_len..64) {
+                tail.fill(0);
+            }
             let block = self.buf;
             Self::compress(&mut self.h, &block);
             self.buf_len = 0;
         }
-        self.buf[self.buf_len..56].fill(0);
+        if let Some(pad) = self.buf.get_mut(self.buf_len..56) {
+            pad.fill(0);
+        }
         self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
         let block = self.buf;
         Self::compress(&mut self.h, &block);
@@ -111,6 +124,10 @@ impl Sha256 {
         for (slot, word_bytes) in w[..16].iter_mut().zip(chunk.as_chunks::<4>().0) {
             *slot = u32::from_be_bytes(*word_bytes);
         }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "i runs over 16..64 on fixed 64-word SHA-256 schedule"
+        )]
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
@@ -177,7 +194,9 @@ pub(crate) fn sha256_file_hex(path: &Path) -> Result<String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
     }
     Ok(hasher.finalize_hex())
 }
@@ -295,20 +314,24 @@ pub(crate) fn format_unix_iso8601(ts: u64) -> String {
 /// Encode arbitrary bytes as standard RFC 4648 base64 with `=` padding.
 pub(crate) fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b64 = |idx: usize| TABLE.get(idx & 0x3f).map_or('=', |&b| b as char);
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as usize;
+        let Some(&b0) = chunk.first() else {
+            continue;
+        };
+        let b0 = b0 as usize;
         let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
         let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        out.push(TABLE[b0 >> 2] as char);
-        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(b64(b0 >> 2));
+        out.push(b64(((b0 & 0x03) << 4) | (b1 >> 4)));
         if chunk.len() > 1 {
-            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+            out.push(b64(((b1 & 0x0f) << 2) | (b2 >> 6)));
         } else {
             out.push('=');
         }
         if chunk.len() > 2 {
-            out.push(TABLE[b2 & 0x3f] as char);
+            out.push(b64(b2));
         } else {
             out.push('=');
         }

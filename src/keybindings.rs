@@ -215,7 +215,7 @@ impl KeyChord {
     }
 
     pub(crate) fn matches_solo(&self, key: KeyEvent) -> bool {
-        self.0.len() == 1 && self.0[0].matches(key)
+        matches!(self.0.as_slice(), [only] if only.matches(key))
     }
 }
 
@@ -374,14 +374,12 @@ impl KeyMap {
 
     pub(crate) fn has_chord_start(&self, ctx: BindContext, combo: &KeyCombo) -> bool {
         self.iter_lookup(ctx)
-            .any(|b| b.chord.0.len() >= 2 && b.chord.0[0] == *combo)
+            .any(|b| b.chord.0.len() >= 2 && b.chord.0.first() == Some(combo))
     }
 
     pub(crate) fn has_chord_prefix(&self, ctx: BindContext, prefix: &[KeyCombo]) -> bool {
         self.iter_lookup(ctx).any(|b| {
-            b.chord.0.len() >= 2
-                && b.chord.0.len() > prefix.len()
-                && b.chord.0[..prefix.len()] == *prefix
+            b.chord.0.len() >= 2 && b.chord.0.len() > prefix.len() && b.chord.0.starts_with(prefix)
         })
     }
 

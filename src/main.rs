@@ -1509,8 +1509,7 @@ fn resolve_sandbox_log_dir(name: Option<&str>) -> Result<(String, PathBuf)> {
     if let [(n, dir, _)] = live.as_slice() {
         return Ok((n.clone(), dir.clone()));
     }
-    if entries.len() == 1 {
-        let (n, dir, _) = &entries[0];
+    if let [(n, dir, _)] = entries.as_slice() {
         return Ok((n.clone(), dir.clone()));
     }
     if entries.is_empty() {
@@ -1579,7 +1578,9 @@ fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String
             break;
         }
         *offset += n as u64;
-        out.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if let Some(chunk) = buf.get(..n) {
+            out.push_str(&String::from_utf8_lossy(chunk));
+        }
     }
     let _ = std::io::stdout().flush();
     Some(out)
