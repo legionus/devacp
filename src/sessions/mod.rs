@@ -347,7 +347,10 @@ impl SessionStore {
 
         match &bounded {
             SessionRecord::UserMessage { text, .. } => {
-                let preview = truncate_chars(&sanitize_single_line(text), 72);
+                // Keep the full single-line preview in the DB so display layers can
+                // truncate it to their actual width; text is already byte-bounded by
+                // `SessionRecord::bounded` (MAX_EVENT_TEXT_BYTES).
+                let preview = sanitize_single_line(text);
                 tx.execute(
                     "UPDATE sessions
                      SET updated_ts = MAX(updated_ts, ?2),

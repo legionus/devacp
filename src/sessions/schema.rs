@@ -656,9 +656,12 @@ pub(super) fn recompute_session_aggregates(
             |r| r.get(0),
         )
         .optional()?;
+    // Keep the full single-line preview so display layers truncate to their
+    // actual width instead of a fixed data-layer cap; the source text is already
+    // byte-bounded by `SessionRecord::bounded` (MAX_EVENT_TEXT_BYTES).
     let preview = first_user
         .as_deref()
-        .map(|s| truncate_chars(&sanitize_single_line(s), 72))
+        .map(sanitize_single_line)
         .unwrap_or_default();
 
     let (title, created_ts): (String, i64) = tx.query_row(
