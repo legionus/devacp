@@ -88,25 +88,34 @@ fn formats_copy_summary_across_backends() {
 fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
     let dir = tempfile::tempdir().unwrap();
     let out_path = dir.path().join("captured.txt");
-    let script_path = dir.path().join("clip.py");
-    std::fs::write(
-        &script_path,
-        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())\n",
-    )
-    .unwrap();
 
     let cmd = ClipboardCommand {
-        program: "python3".into(),
-        args: vec![
-            script_path.to_string_lossy().into_owned(),
-            out_path.to_string_lossy().into_owned(),
-        ],
+        program: "tee".into(),
+        args: vec![out_path.to_string_lossy().into_owned()],
     };
     let payload = "diff --git a/x b/x\n+Привет мир\n";
     let res = try_system_clipboard(payload, Some(&cmd));
-    assert_eq!(res.backend.as_deref(), Some("python3"));
+    assert_eq!(res.backend.as_deref(), Some("tee"));
     assert!(res.error.is_none(), "err: {:?}", res.error);
-    assert_eq!(std::fs::read_to_string(&out_path).unwrap(), payload);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let captured = loop {
+        if let Ok(content) = std::fs::read_to_string(&out_path)
+            && content == payload
+        {
+            break content;
+        }
+        if Instant::now() >= deadline {
+            break std::fs::read_to_string(&out_path).unwrap_or_else(|e| {
+                panic!(
+                    "clipboard command did not write '{}' within 5s: {e}",
+                    out_path.display()
+                )
+            });
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(captured, payload);
 
     let missing = ClipboardCommand {
         program: "definitely-nonexistent-clipboard-bin-xyz".into(),
