@@ -51,6 +51,13 @@ pub(super) use std::path::Path;
 
 pub(super) const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub(super) fn spinner_frame(tick: usize) -> &'static str {
+    SPINNER_FRAMES
+        .get(tick % SPINNER_FRAMES.len())
+        .copied()
+        .unwrap_or("⠋")
+}
+
 pub(crate) fn render(frame: &mut Frame, app: &mut AppState) {
     // The custom render pipeline reads the cursor position out-of-band after
     // rendering (Frame::cursor_position is not publicly readable), so reset
@@ -110,12 +117,12 @@ pub(super) fn render_status_sections(
             let right = sections.pop().unwrap_or_default();
             let left = sections.pop().unwrap_or_default();
             let right_w = spans_width(&right).min(area.width);
-            let cols = Layout::default()
+            let [left_area, right_area] = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Min(0), Constraint::Length(right_w)])
-                .split(area);
-            frame.render_widget(Paragraph::new(Line::from(left)), cols[0]);
-            frame.render_widget(Paragraph::new(Line::from(right)), cols[1]);
+                .areas(area);
+            frame.render_widget(Paragraph::new(Line::from(left)), left_area);
+            frame.render_widget(Paragraph::new(Line::from(right)), right_area);
         }
         _ => {
             let widths: Vec<usize> = sections.iter().map(|s| spans_width(s) as usize).collect();
@@ -141,12 +148,12 @@ pub(super) fn render_status_sections(
                 let right = sections.pop().unwrap_or_default();
                 let left: Vec<Span<'static>> = sections.into_iter().flatten().collect();
                 let right_w = spans_width(&right).min(area.width);
-                let cols = Layout::default()
+                let [left_area, right_area] = Layout::default()
                     .direction(Direction::Horizontal)
                     .constraints([Constraint::Min(0), Constraint::Length(right_w)])
-                    .split(area);
-                frame.render_widget(Paragraph::new(Line::from(left)), cols[0]);
-                frame.render_widget(Paragraph::new(Line::from(right)), cols[1]);
+                    .areas(area);
+                frame.render_widget(Paragraph::new(Line::from(left)), left_area);
+                frame.render_widget(Paragraph::new(Line::from(right)), right_area);
             }
         }
     }
@@ -250,22 +257,23 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     if inner.width == 0 || inner.height == 0 {
         return Rect::default();
     }
-    let v = Layout::default()
+    let [_, center_v, _] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Percentage((100 - percent_y) / 2),
             Constraint::Percentage(percent_y),
             Constraint::Percentage((100 - percent_y) / 2),
         ])
-        .split(inner);
-    Layout::default()
+        .areas(inner);
+    let [_, center, _] = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage((100 - percent_x) / 2),
             Constraint::Percentage(percent_x),
             Constraint::Percentage((100 - percent_x) / 2),
         ])
-        .split(v[1])[1]
+        .areas(center_v);
+    center
 }
 
 #[cfg(test)]

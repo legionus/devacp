@@ -116,29 +116,24 @@ pub(super) fn render_input_box(
         area,
     );
 
-    let mut constraints = vec![Constraint::Length(1), Constraint::Length(1)];
-    let prefix_col_idx = if layout.prefix_width > 0 {
-        constraints.push(Constraint::Length(layout.prefix_width));
-        Some(2usize)
-    } else {
-        None
-    };
-    let text_col_idx = constraints.len();
-    constraints.push(Constraint::Min(1));
-    if layout.has_scrollbar {
-        constraints.push(Constraint::Length(1));
-    }
-    let cols = Layout::default()
+    let scrollbar_w = u16::from(layout.has_scrollbar);
+    let [gutter_area, _, prefix_area, text_area, _] = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints(constraints)
-        .split(area);
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(layout.prefix_width),
+            Constraint::Min(1),
+            Constraint::Length(scrollbar_w),
+        ])
+        .areas(area);
 
     let gutter_lines: Vec<Line<'static>> = (0..area.height)
         .map(|_| Line::from(Span::styled(" ", Style::default().bg(spec.gutter_color))))
         .collect();
-    frame.render_widget(Paragraph::new(gutter_lines), cols[0]);
+    frame.render_widget(Paragraph::new(gutter_lines), gutter_area);
 
-    if let Some(pidx) = prefix_col_idx {
+    if layout.prefix_width > 0 {
         let label = truncate_chars(spec.prefix, layout.prefix_width as usize);
         let mut prefix_lines = Vec::with_capacity(area.height as usize);
         prefix_lines.push(Line::from(Span::styled(
@@ -148,10 +143,8 @@ pub(super) fn render_input_box(
         for _ in 1..area.height {
             prefix_lines.push(Line::default());
         }
-        frame.render_widget(Paragraph::new(prefix_lines), cols[pidx]);
+        frame.render_widget(Paragraph::new(prefix_lines), prefix_area);
     }
-
-    let text_area = cols[text_col_idx];
     let (cx, cy) = layout.wrapped.cursor_pos(spec.cursor_chars);
     let visible_height = text_area.height.max(1) as usize;
     let max_scroll = layout.wrapped.lines.len().saturating_sub(visible_height);

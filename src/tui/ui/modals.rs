@@ -114,7 +114,7 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     ])];
 
     if let Some(method_id) = view.in_progress {
-        let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+        let spinner = spinner_frame(app.tick);
         header_lines.push(Line::from(Span::styled(
             format!("{spinner} Authenticating with '{method_id}'..."),
             fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),
@@ -178,14 +178,14 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     let header_len = header_lines.len() as u16;
     if view.in_progress.is_some() {
         let max_hdr = inner.height.saturating_sub(2).max(1);
-        let chunks = Layout::default()
+        let [header_area, log_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(header_len.min(max_hdr)),
                 Constraint::Min(1),
             ])
-            .split(inner);
-        frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+            .areas(inner);
+        frame.render_widget(Paragraph::new(header_lines), header_area);
 
         let mut log_lines: Vec<Line<'static>> = Vec::new();
         for raw in view.output_lines {
@@ -196,26 +196,26 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
                 )));
             }
         }
-        let max_scroll = log_lines.len().saturating_sub(chunks[1].height as usize);
+        let max_scroll = log_lines.len().saturating_sub(log_area.height as usize);
         let clamped = view.scroll.min(max_scroll);
         frame.render_widget(
             Paragraph::new(log_lines).scroll((clamped as u16, 0)),
-            chunks[1],
+            log_area,
         );
         return;
     }
 
     let list_h = (view.methods.len() as u16).clamp(1, 6);
     let log_min = if view.output_lines.is_empty() { 0 } else { 2 };
-    let chunks = Layout::default()
+    let [header_area, list_area, log_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(header_len.min(inner.height.saturating_sub(list_h).max(1))),
             Constraint::Length(list_h),
             Constraint::Min(log_min),
         ])
-        .split(inner);
-    frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+        .areas(inner);
+    frame.render_widget(Paragraph::new(header_lines), header_area);
 
     let list_items: Vec<ListItem> = view
         .methods
@@ -223,9 +223,9 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
         .enumerate()
         .skip(
             view.selected
-                .saturating_sub(chunks[1].height.saturating_sub(1) as usize),
+                .saturating_sub(list_area.height.saturating_sub(1) as usize),
         )
-        .take(chunks[1].height as usize)
+        .take(list_area.height as usize)
         .map(|(i, m)| {
             let prefix = if i == view.selected { "▶ " } else { "  " };
             let style = if i == view.selected {
@@ -252,18 +252,18 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
             ListItem::new(label).style(style)
         })
         .collect();
-    frame.render_widget(List::new(list_items), chunks[1]);
+    frame.render_widget(List::new(list_items), list_area);
 
-    if !view.output_lines.is_empty() && chunks[2].height > 0 {
+    if !view.output_lines.is_empty() && log_area.height > 0 {
         let log_lines: Vec<Line<'static>> = view
             .output_lines
             .iter()
             .rev()
-            .take(chunks[2].height as usize)
+            .take(log_area.height as usize)
             .rev()
             .map(|l| Line::from(Span::styled(l.clone(), fg_style(theme.tool_output.color()))))
             .collect();
-        frame.render_widget(Paragraph::new(log_lines), chunks[2]);
+        frame.render_widget(Paragraph::new(log_lines), log_area);
     }
 }
 
@@ -474,10 +474,10 @@ fn render_permission_modal(
     } else {
         (req.options.len() as u16).clamp(2, 7)
     };
-    let chunks = Layout::default()
+    let [info_area, opts_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
-        .split(inner);
+        .areas(inner);
 
     let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
     let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
@@ -540,7 +540,7 @@ fn render_permission_modal(
     }
 
     let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
-    frame.render_widget(info, chunks[0]);
+    frame.render_widget(info, info_area);
 
     if let Some(buf) = view.reason_input {
         let prompt_lines = vec![
@@ -553,11 +553,11 @@ fn render_permission_modal(
                 Span::styled(buf.text.clone(), fg_style(theme.ui_text.color())),
             ]),
         ];
-        frame.render_widget(Paragraph::new(prompt_lines), chunks[1]);
+        frame.render_widget(Paragraph::new(prompt_lines), opts_area);
         let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
-        let max_x = chunks[1].x + chunks[1].width.saturating_sub(1);
-        let cx = (chunks[1].x + 2 + display_width(&before_cursor) as u16).min(max_x);
-        let cy = (chunks[1].y + 1).min(chunks[1].y + chunks[1].height.saturating_sub(1));
+        let max_x = opts_area.x + opts_area.width.saturating_sub(1);
+        let cx = (opts_area.x + 2 + display_width(&before_cursor) as u16).min(max_x);
+        let cy = (opts_area.y + 1).min(opts_area.y + opts_area.height.saturating_sub(1));
         Some((cx, cy))
     } else {
         let list_items: Vec<ListItem> = req
@@ -566,9 +566,9 @@ fn render_permission_modal(
             .enumerate()
             .skip(
                 view.selected
-                    .saturating_sub(chunks[1].height.saturating_sub(1) as usize),
+                    .saturating_sub(opts_area.height.saturating_sub(1) as usize),
             )
-            .take(chunks[1].height as usize)
+            .take(opts_area.height as usize)
             .map(|(i, opt)| {
                 let prefix = if i == view.selected { "▶ " } else { "  " };
                 let accent = permission_option_accent(opt.kind.as_ref(), theme);
@@ -597,7 +597,7 @@ fn render_permission_modal(
                     .style(style)
             })
             .collect();
-        frame.render_widget(List::new(list_items), chunks[1]);
+        frame.render_widget(List::new(list_items), opts_area);
         None
     }
 }
@@ -657,7 +657,9 @@ fn render_config_picker_modal(
     }
 
     let sel_opt = state.selected_option.min(app.config_options.len() - 1);
-    let opt = &app.config_options[sel_opt];
+    let Some(opt) = app.config_options.get(sel_opt) else {
+        return;
+    };
 
     if let Some(sel_val) = state.selecting_value {
         let opt_title = sanitize_single_line(opt.display_name());
@@ -666,10 +668,10 @@ fn render_config_picker_modal(
         if inner.width == 0 || inner.height == 0 {
             return;
         }
-        let chunks = Layout::default()
+        let [list_area, footer_area] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(3), Constraint::Length(3)])
-            .split(inner);
+            .areas(inner);
 
         let cur_raw = opt
             .current_value
@@ -757,7 +759,7 @@ fn render_config_picker_modal(
             }
         }
 
-        let vis_h = chunks[0].height as usize;
+        let vis_h = list_area.height as usize;
         let scroll = highlighted_row.saturating_sub(vis_h.saturating_sub(1));
         let list_items: Vec<ListItem> = rows
             .into_iter()
@@ -765,7 +767,7 @@ fn render_config_picker_modal(
             .take(vis_h)
             .map(|(text, style)| ListItem::new(text).style(style))
             .collect();
-        frame.render_widget(List::new(list_items), chunks[0]);
+        frame.render_widget(List::new(list_items), list_area);
 
         let choice_desc = flat_choice_descs
             .get(sel_val)
@@ -775,7 +777,7 @@ fn render_config_picker_modal(
             .unwrap_or("Select a value and press Enter to apply.");
         let footer = vec![
             Line::from(Span::styled(
-                "─".repeat(chunks[1].width as usize),
+                "─".repeat(footer_area.width as usize),
                 fg_style(theme.ui_divider.color()),
             )),
             Line::from(Span::styled(
@@ -783,7 +785,10 @@ fn render_config_picker_modal(
                 fg_style(theme.ui_muted.color()),
             )),
         ];
-        frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), chunks[1]);
+        frame.render_widget(
+            Paragraph::new(footer).wrap(Wrap { trim: false }),
+            footer_area,
+        );
         return;
     }
 
@@ -797,12 +802,12 @@ fn render_config_picker_modal(
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let chunks = Layout::default()
+    let [list_area, footer_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(3), Constraint::Length(4)])
-        .split(inner);
+        .areas(inner);
 
-    let vis_h = chunks[0].height as usize;
+    let vis_h = list_area.height as usize;
     let scroll = sel_opt.saturating_sub(vis_h.saturating_sub(1));
     let list_items: Vec<ListItem> = app
         .config_options
@@ -831,7 +836,7 @@ fn render_config_picker_modal(
             ListItem::new(format!("{prefix}{name}{cat}: {val}")).style(style)
         })
         .collect();
-    frame.render_widget(List::new(list_items), chunks[0]);
+    frame.render_widget(List::new(list_items), list_area);
 
     let kind_hint = if opt.is_boolean() {
         "Boolean toggle (press Enter or Space to toggle)"
@@ -846,7 +851,7 @@ fn render_config_picker_modal(
         .unwrap_or("No description provided by agent.");
     let footer = vec![
         Line::from(Span::styled(
-            "─".repeat(chunks[1].width as usize),
+            "─".repeat(footer_area.width as usize),
             fg_style(theme.ui_divider.color()),
         )),
         Line::from(Span::styled(
@@ -855,7 +860,10 @@ fn render_config_picker_modal(
         )),
         Line::from(Span::styled(kind_hint, fg_style(theme.ui_muted.color()))),
     ];
-    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), chunks[1]);
+    frame.render_widget(
+        Paragraph::new(footer).wrap(Wrap { trim: false }),
+        footer_area,
+    );
 }
 
 pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
@@ -1718,7 +1726,7 @@ fn render_elicitation_form_modal(
     let max_hdr = inner.height.saturating_sub(footer_h + err_h + 1).max(1);
     let hdr_h = (header_lines.len() as u16).min(max_hdr);
 
-    let chunks = Layout::default()
+    let [header_area, field_area, err_area, footer_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(hdr_h),
@@ -1726,15 +1734,14 @@ fn render_elicitation_form_modal(
             Constraint::Length(err_h),
             Constraint::Length(footer_h),
         ])
-        .split(inner);
+        .areas(inner);
 
-    frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+    frame.render_widget(Paragraph::new(header_lines), header_area);
 
     let fields = match &state.req.mode {
         ElicitationMode::Form { fields } => fields.as_slice(),
         ElicitationMode::Url { .. } => &[],
     };
-    let field_area = chunks[1];
     let mut cursor_pos = None;
     if fields.is_empty() {
         frame.render_widget(
@@ -1818,7 +1825,7 @@ fn render_elicitation_form_modal(
                 clean,
                 fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
             ))),
-            chunks[2],
+            err_area,
         );
     }
 
@@ -1826,7 +1833,7 @@ fn render_elicitation_form_modal(
         FormFocus::Action(a) => Some(a),
         FormFocus::Field(_) => None,
     };
-    render_elicitation_action_bar(frame, chunks[3], focused_action, theme);
+    render_elicitation_action_bar(frame, footer_area, focused_action, theme);
     cursor_pos
 }
 
@@ -1852,10 +1859,10 @@ fn render_elicitation_url_modal(
     }
     let wrap_w = inner.width.saturating_sub(1).max(1) as usize;
     let footer_h = if inner.height >= 4 { 2u16 } else { 1u16 };
-    let chunks = Layout::default()
+    let [body_area, footer_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(footer_h)])
-        .split(inner);
+        .areas(inner);
 
     let mut lines = vec![Line::from(Span::styled(
         "Agent requests an external URL. Verify the host before opening:",
@@ -1914,28 +1921,28 @@ fn render_elicitation_url_modal(
         )));
     }
 
-    let view_h = chunks[0].height as usize;
-    let has_scrollbar = lines.len() > view_h && chunks[0].width > 12;
+    let view_h = body_area.height as usize;
+    let has_scrollbar = lines.len() > view_h && body_area.width > 12;
     let max_scroll = lines.len().saturating_sub(view_h);
     let clamped = state.scroll.min(max_scroll);
     let text_area = if has_scrollbar {
         Rect {
-            width: chunks[0].width - 1,
-            ..chunks[0]
+            width: body_area.width - 1,
+            ..body_area
         }
     } else {
-        chunks[0]
+        body_area
     };
     frame.render_widget(Paragraph::new(lines).scroll((clamped as u16, 0)), text_area);
     if has_scrollbar {
         let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
         frame.render_stateful_widget(
             Scrollbar::new(ScrollbarOrientation::VerticalRight),
-            chunks[0],
+            body_area,
             &mut sb_state,
         );
     }
-    render_elicitation_action_bar(frame, chunks[1], Some(url_state.selected_action), theme);
+    render_elicitation_action_bar(frame, footer_area, Some(url_state.selected_action), theme);
 }
 
 fn render_plan_viewer_modal(
@@ -2412,49 +2419,54 @@ fn render_memory_editor(
         return None;
     }
 
-    let mut constraints = vec![
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(2),
-    ];
-    if ed.error.is_some() {
-        constraints.push(Constraint::Length(1));
-    }
-    let rows = Layout::default()
+    let err_h = u16::from(ed.error.is_some());
+    let [
+        key_area,
+        title_area,
+        tags_area,
+        hdr_area,
+        content_area,
+        err_area,
+    ] = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(constraints)
-        .split(inner);
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(2),
+            Constraint::Length(err_h),
+        ])
+        .areas(inner);
 
     let mut cursor_pos: Option<(u16, u16)> = None;
     let fields = [
         (
-            0usize,
+            key_area,
             "Key:   ",
             &ed.key,
             MemoryEditorField::Key,
             "e.g. build-quirks",
         ),
         (
-            1usize,
+            title_area,
             "Title: ",
             &ed.title,
             MemoryEditorField::Title,
             "short summary",
         ),
         (
-            2usize,
+            tags_area,
             "Tags:  ",
             &ed.tags,
             MemoryEditorField::Tags,
             "comma-separated",
         ),
     ];
-    for (row_idx, label, buf, field_id, placeholder) in fields {
+    for (row_area, label, buf, field_id, placeholder) in fields {
         if let Some(pos) = render_editor_field_row(
             frame,
-            rows[row_idx],
+            row_area,
             label,
             buf,
             ed.focus == field_id,
@@ -2481,10 +2493,8 @@ fn render_memory_editor(
             format!("{hdr_prefix}{}", "─".repeat(sep_len)),
             hdr_style,
         ))),
-        rows[3],
+        hdr_area,
     );
-
-    let content_area = rows[4];
     let visible_height = content_area.height.max(1) as usize;
     let full_width = content_area.width.max(1) as usize;
     let initial_layout = wrap_editor_text(&ed.content.text, full_width);
@@ -2558,7 +2568,7 @@ fn render_memory_editor(
                 clean,
                 fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
             ))),
-            rows[5],
+            err_area,
         );
     }
 
@@ -2575,19 +2585,19 @@ fn render_editor_field_row(
     theme: &Theme,
 ) -> Option<(u16, u16)> {
     let label_w = label.chars().count() as u16;
-    let cols = Layout::default()
+    let [label_area, val_area] = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(label_w), Constraint::Min(1)])
-        .split(area);
+        .areas(area);
 
     let label_style = if focused {
         fg_style(theme.modal_mode.color()).add_modifier(Modifier::BOLD)
     } else {
         fg_style(theme.ui_muted.color())
     };
-    frame.render_widget(Paragraph::new(label).style(label_style), cols[0]);
+    frame.render_widget(Paragraph::new(label).style(label_style), label_area);
 
-    let val_w = cols[1].width.max(1) as usize;
+    let val_w = val_area.width.max(1) as usize;
     let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
     let cursor_w = unicode_width::UnicodeWidthStr::width(before_cursor.as_str());
     let scroll_x = cursor_w.saturating_sub(val_w.saturating_sub(1));
@@ -2595,21 +2605,21 @@ fn render_editor_field_row(
     if buf.text.is_empty() && !focused {
         frame.render_widget(
             Paragraph::new(placeholder).style(fg_style(theme.ui_muted.color())),
-            cols[1],
+            val_area,
         );
     } else {
         frame.render_widget(
             Paragraph::new(buf.text.as_str())
                 .style(fg_style(theme.ui_text.color()))
                 .scroll((0, scroll_x as u16)),
-            cols[1],
+            val_area,
         );
     }
 
-    if focused && cols[1].width > 0 {
-        let cur_x = cols[1].x
-            + (cursor_w.saturating_sub(scroll_x) as u16).min(cols[1].width.saturating_sub(1));
-        Some((cur_x, cols[1].y))
+    if focused && val_area.width > 0 {
+        let cur_x = val_area.x
+            + (cursor_w.saturating_sub(scroll_x) as u16).min(val_area.width.saturating_sub(1));
+        Some((cur_x, val_area.y))
     } else {
         None
     }
@@ -2988,7 +2998,7 @@ fn render_agent_build_modal(
             )));
         }
         AgentBuildPhase::Building => {
-            let spin = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+            let spin = spinner_frame(app.tick);
             lines.push(Line::from(Span::styled(
                 format!("{spin} Running podman build..."),
                 fg_style(theme.status_running.color()).add_modifier(Modifier::BOLD),

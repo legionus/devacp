@@ -18,7 +18,7 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     // Unified 4-band layout matching Chat: table, divider, echo/command
     // minibuffer, and permanent index status bar.
-    let v_chunks = Layout::default()
+    let [table_area, divider_area, input_area, status_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(3),
@@ -26,25 +26,25 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
             Constraint::Length(input_height),
             Constraint::Length(1),
         ])
-        .split(area);
+        .areas(area);
 
     match app.index.mode {
-        IndexMode::Sessions => render_sessions_table(frame, v_chunks[0], app),
-        IndexMode::Memories => render_memories_table(frame, v_chunks[0], app),
+        IndexMode::Sessions => render_sessions_table(frame, table_area, app),
+        IndexMode::Memories => render_memories_table(frame, table_area, app),
     }
 
-    render_index_divider(frame, v_chunks[1], app, mb_kind);
+    render_index_divider(frame, divider_area, app, mb_kind);
 
     if let Some(layout) = active_layout {
-        if let Some(pos) = render_minibuffer_row(frame, v_chunks[2], app, &layout) {
+        if let Some(pos) = render_minibuffer_row(frame, input_area, app, &layout) {
             frame.set_cursor_position((pos.0, pos.1));
             app.cursor_pos = Some(pos);
         }
     } else {
-        render_index_echo_bar(frame, v_chunks[2], app);
+        render_index_echo_bar(frame, input_area, app);
     }
 
-    render_index_status_bar(frame, v_chunks[3], app);
+    render_index_status_bar(frame, status_area, app);
 
     if mb_kind == Some(MinibufferKind::Command)
         && app.modal.is_none()
@@ -53,7 +53,7 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
         render_command_popup(
             frame,
             area,
-            v_chunks[1].y,
+            divider_area.y,
             &app.theme,
             state,
             &app.command_matcher,
@@ -226,9 +226,14 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
             &mut app.index.scroll_offset,
             visible_rows,
         );
-        let end = (app.index.scroll_offset + visible_rows).min(app.index.rows.len());
-        for row_idx in app.index.scroll_offset..end {
-            let row = &app.index.rows[row_idx];
+        for (row_idx, row) in app
+            .index
+            .rows
+            .iter()
+            .enumerate()
+            .skip(app.index.scroll_offset)
+            .take(visible_rows)
+        {
             let s = &row.summary;
             let is_selected = row_idx == app.index.selected_row;
             let is_marked_del = app.index.marked_delete.contains(&s.id);
@@ -362,9 +367,14 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
             &mut app.index.memory_scroll_offset,
             visible_rows,
         );
-        let end = (app.index.memory_scroll_offset + visible_rows).min(app.index.memory_rows.len());
-        for row_idx in app.index.memory_scroll_offset..end {
-            let m = &app.index.memory_rows[row_idx];
+        for (row_idx, m) in app
+            .index
+            .memory_rows
+            .iter()
+            .enumerate()
+            .skip(app.index.memory_scroll_offset)
+            .take(visible_rows)
+        {
             let is_selected = row_idx == app.index.selected_memory_row;
             let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
             let repo_missing = !Path::new(&m.repo_root).exists();

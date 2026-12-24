@@ -27,7 +27,7 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let plan_height = measure_plan_banner_height(app, available_for_plan);
 
     let (transcript_rect, plan_rect, divider_rect, input_rect, status_rect) = if plan_height > 0 {
-        let chunks = Layout::default()
+        let [transcript, plan, divider, input, status] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(3),
@@ -36,10 +36,10 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 Constraint::Length(layout.height),
                 Constraint::Length(1),
             ])
-            .split(area);
-        (chunks[0], Some(chunks[1]), chunks[2], chunks[3], chunks[4])
+            .areas(area);
+        (transcript, Some(plan), divider, input, status)
     } else {
-        let chunks = Layout::default()
+        let [transcript, divider, input, status] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(3),
@@ -47,8 +47,8 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 Constraint::Length(layout.height),
                 Constraint::Length(1),
             ])
-            .split(area);
-        (chunks[0], None, chunks[1], chunks[2], chunks[3])
+            .areas(area);
+        (transcript, None, divider, input, status)
     };
 
     render_transcript(frame, transcript_rect, app);
@@ -268,7 +268,7 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
                         )],
                     ));
                 }
-                for entry in &entries[start..end] {
+                for entry in entries.get(start..end).unwrap_or_default() {
                     let (mark, mark_color) = plan_status_mark(entry.status.as_deref(), theme);
                     let prio_tag = plan_priority_tag(entry.priority, theme);
                     let prefix_w = mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
@@ -379,7 +379,7 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
             app.theme.ui_selected_gutter.color(),
         )
     } else if app.is_generating {
-        let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+        let spinner = spinner_frame(app.tick);
         let cancel = app
             .keymap
             .display_keys_for(BindContext::Chat, CommandId::Cancel);
@@ -538,8 +538,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     // longer separated by `─` rules; the background color does that job.
     let mut total_lines = 0usize;
     let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
-    for idx in 0..app.items.len() {
-        let item = &app.items[idx];
+    for (idx, item) in app.items.iter().enumerate() {
         if app.transcript_cache.count(idx).is_none() {
             let block = render_item_block(item, &block_opts);
             app.transcript_cache.store(idx, block);
@@ -558,11 +557,10 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let mut selected_line_range: Option<(usize, usize)> = None;
     if app.chat_focus == ChatFocus::Transcript
         && let Some(sel_idx) = app.selected_message_index()
-        && sel_idx < app.items.len()
+        && let Some(&abs_start) = item_offsets.get(sel_idx)
         && let Some(block) =
             get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
     {
-        let abs_start = item_offsets[sel_idx];
         selected_line_range = Some((abs_start + block.msg_start, abs_start + block.msg_end));
     }
 
@@ -620,7 +618,14 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .len()
                 .min(window_end.saturating_sub(line_cursor));
             // Clone lines to avoid borrow issues later.
-            visible.extend(block.lines[start..end].iter().cloned());
+            visible.extend(
+                block
+                    .lines
+                    .get(start..end)
+                    .unwrap_or_default()
+                    .iter()
+                    .cloned(),
+            );
         }
         line_cursor += n;
         if idx + 1 < app.items.len() {
@@ -1041,7 +1046,9 @@ fn push_sandbox_stream_tail(
                 fg_style(opts.theme.ui_muted.color()),
             )],
         ));
-        &stream_lines[stream_lines.len() - keep..]
+        stream_lines
+            .get(stream_lines.len() - keep..)
+            .unwrap_or_default()
     } else {
         stream_lines
     };
@@ -1698,7 +1705,7 @@ fn highlight_selected_message(
     // every span's background and append a full-width filler for the empty
     // tail (Paragraph clips it at the render area width).
     let bg = theme.ui_selected_bg.color();
-    for line in &mut lines[msg_start..msg_end] {
+    for line in lines.get_mut(msg_start..msg_end).unwrap_or_default() {
         let mut first_cell_kept = false;
         for span in &mut line.spans {
             if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0
@@ -1753,7 +1760,7 @@ fn render_input(
 }
 
 fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
-    let spinner = SPINNER_FRAMES[app.tick % SPINNER_FRAMES.len()];
+    let spinner = spinner_frame(app.tick);
     let cancel_label = app
         .keymap
         .primary_key_for(BindContext::Chat, CommandId::Cancel)
