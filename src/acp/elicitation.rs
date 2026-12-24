@@ -276,16 +276,22 @@ pub(crate) fn validate_elicitation_url(raw: &str) -> Result<String, String> {
         return Err("'url' must not contain whitespace or control characters".to_string());
     }
 
-    let rest = if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
-        &raw[8..]
-    } else if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
-        &raw[7..]
+    let rest = if let Some((scheme, after)) = raw.split_at_checked(8)
+        && scheme.eq_ignore_ascii_case("https://")
+    {
+        after
+    } else if let Some((scheme, after)) = raw.split_at_checked(7)
+        && scheme.eq_ignore_ascii_case("http://")
+    {
+        after
     } else {
         return Err("'url' must use http:// or https:// scheme".to_string());
     };
 
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
+    let authority = match rest.split_once(['/', '?', '#']) {
+        Some((auth, _)) => auth,
+        None => rest,
+    };
     if authority.is_empty() {
         return Err("'url' must include a non-empty host".to_string());
     }
@@ -299,14 +305,12 @@ pub(crate) fn validate_elicitation_url(raw: &str) -> Result<String, String> {
 
 fn parse_authority_host_display(authority: &str) -> Result<String, String> {
     if let Some(after_open) = authority.strip_prefix('[') {
-        let Some(close_idx) = after_open.find(']') else {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
             return Err("'url' has unclosed IPv6 host bracket".to_string());
         };
-        let ipv6 = &after_open[..close_idx];
         if ipv6.is_empty() {
             return Err("'url' has empty IPv6 host".to_string());
         }
-        let tail = &after_open[close_idx + 1..];
         if tail.is_empty() {
             return Ok(format!("[{ipv6}]"));
         }
@@ -754,17 +758,16 @@ fn parse_iso_date(s: &str) -> bool {
 }
 
 fn parse_iso_datetime(s: &str) -> bool {
-    let Some(date_part) = s.get(..10) else {
+    let Some((date_part, rest)) = s.split_at_checked(10) else {
         return false;
     };
     if !parse_iso_date(date_part) {
         return false;
     }
-    let rest = &s[10..];
     let Some(after_sep) = rest.strip_prefix('T').or_else(|| rest.strip_prefix('t')) else {
         return false;
     };
-    let Some(time_core) = after_sep.get(..8) else {
+    let Some((time_core, mut tail)) = after_sep.split_at_checked(8) else {
         return false;
     };
     let &[h0, h1, b':', m0, m1, b':', s0, s1] = time_core.as_bytes() else {
@@ -779,13 +782,15 @@ fn parse_iso_datetime(s: &str) -> bool {
     if hh > 23 || mm > 59 || ss > 60 {
         return false;
     }
-    let mut tail = &after_sep[8..];
     if let Some(frac) = tail.strip_prefix('.') {
         let digits = frac.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits == 0 {
             return false;
         }
-        tail = &frac[digits..];
+        let Some(after_frac) = frac.get(digits..) else {
+            return false;
+        };
+        tail = after_frac;
     }
     if tail == "Z" || tail == "z" {
         return true;

@@ -492,8 +492,10 @@ impl ThinkTagParser {
         loop {
             let tag = if self.in_think { CLOSE_TAG } else { OPEN_TAG };
             if let Some(pos) = self.pending.find(tag) {
-                if pos > 0 {
-                    let seg = self.pending[..pos].to_string();
+                if pos > 0
+                    && let Some(seg) = self.pending.get(..pos)
+                {
+                    let seg = seg.to_string();
                     out.push(if self.in_think {
                         StreamDelta::Thinking(seg)
                     } else {
@@ -507,8 +509,10 @@ impl ThinkTagParser {
 
             let hold = partial_tag_suffix_len(&self.pending, tag);
             let flush_len = self.pending.len().saturating_sub(hold);
-            if flush_len > 0 {
-                let seg = self.pending[..flush_len].to_string();
+            if flush_len > 0
+                && let Some(seg) = self.pending.get(..flush_len)
+            {
+                let seg = seg.to_string();
                 self.pending.drain(..flush_len);
                 out.push(if self.in_think {
                     StreamDelta::Thinking(seg)
@@ -538,7 +542,9 @@ impl ThinkTagParser {
 fn partial_tag_suffix_len(buf: &str, tag: &str) -> usize {
     let max_len = buf.len().min(tag.len().saturating_sub(1));
     for len in (1..=max_len).rev() {
-        if buf.is_char_boundary(buf.len() - len) && tag.starts_with(&buf[buf.len() - len..]) {
+        if let Some(suffix) = buf.get(buf.len() - len..)
+            && tag.starts_with(suffix)
+        {
             return len;
         }
     }

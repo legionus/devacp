@@ -286,9 +286,8 @@ pub(crate) const ALL_MCP_TOOLS: &[&str] = &[
 ];
 
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = s.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| &s[prefix.len()..])
+    let (head, tail) = s.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
 }
 
 /// Normalize an ACP tool-call `title` (or raw tool identifier) to its

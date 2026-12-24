@@ -284,17 +284,18 @@ pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Highlighted
     let mut out_lines = Vec::new();
 
     for line in LinesWithEndings::from(code) {
-        let display_len = line.trim_end_matches(['\r', '\n']).len();
+        let line_str = line.trim_end_matches(['\r', '\n']);
+        let display_len = line_str.len();
         if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
             let mut tokens = Vec::new();
-            push_merged_token(&mut tokens, &line[..display_len], TokenKind::Plain);
+            push_merged_token(&mut tokens, line_str, TokenKind::Plain);
             out_lines.push(tokens);
             continue;
         }
 
         let Ok(ops) = parse_state.parse_line(line, ss) else {
             let mut tokens = Vec::new();
-            push_merged_token(&mut tokens, &line[..display_len], TokenKind::Plain);
+            push_merged_token(&mut tokens, line_str, TokenKind::Plain);
             out_lines.push(tokens);
             continue;
         };
@@ -303,22 +304,22 @@ pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Highlighted
         let mut cursor = 0usize;
         for (idx, op) in ops {
             let end = idx.min(display_len);
-            if end > cursor && line.is_char_boundary(cursor) && line.is_char_boundary(end) {
+            if end > cursor
+                && let Some(segment) = line.get(cursor..end)
+            {
                 let kind = rules.classify(&scope_stack);
-                push_merged_token(&mut tokens, &line[cursor..end], kind);
+                push_merged_token(&mut tokens, segment, kind);
                 cursor = end;
             }
             let _ = scope_stack.apply(&op);
         }
         if display_len > cursor
-            && line.is_char_boundary(cursor)
-            && line.is_char_boundary(display_len)
+            && let Some(segment) = line.get(cursor..display_len)
         {
             let kind = rules.classify(&scope_stack);
-            push_merged_token(&mut tokens, &line[cursor..display_len], kind);
+            push_merged_token(&mut tokens, segment, kind);
         }
 
-        let line_str = &line[..display_len];
         if is_diff
             && (line_str.starts_with("commit ")
                 || line_str.starts_with("diff --git ")

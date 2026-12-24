@@ -1729,7 +1729,8 @@ pub(crate) fn prepared_cache_key(
     for cmd in commands {
         push(&mut hasher, cmd);
     }
-    hasher.finalize_hex()[..16].to_string()
+    let hex = hasher.finalize_hex();
+    hex.get(..16).unwrap_or(&hex).to_string()
 }
 
 #[cfg(test)]

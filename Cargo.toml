@@ -115,6 +115,7 @@ redundant_clone = "warn"
 manual_let_else = "warn"
 semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
+string_slice = "warn"
 
 [profile.release]
 # Catch silent integer wrap-around in local and downstream release builds

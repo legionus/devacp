@@ -992,7 +992,7 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
         if let Some(caps) = PY_REL_RE.captures(line) {
             let mod_spec = &caps[1];
             let dots = mod_spec.chars().take_while(|&c| c == '.').count();
-            let rest = &mod_spec[dots..];
+            let rest = mod_spec.trim_start_matches('.');
             let mut base = parent.to_path_buf();
             for _ in 1..dots {
                 if let Some(p) = base.parent() {

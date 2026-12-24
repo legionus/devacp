@@ -127,7 +127,7 @@ mod properties {
             if let Ok(url) = normalize_http_url(&s, "url") {
                 prop_assert!(url.starts_with("http://") || url.starts_with("https://"));
                 prop_assert!(!url.ends_with('/'));
-                prop_assert!(!url[7..].is_empty());
+                prop_assert!(url.get(7..).is_some_and(|rest| !rest.is_empty()));
             }
         }
 

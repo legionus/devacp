@@ -1652,7 +1652,10 @@ impl AppState {
         };
         let start_byte = char_to_byte(&self.input, state.token_start);
         let end_byte = char_to_byte(&self.input, state.token_end);
-        let add_space = !self.input[end_byte..].starts_with(char::is_whitespace);
+        let add_space = !self
+            .input
+            .get(end_byte..)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let replacement = if add_space { format!("{path} ") } else { path };
         self.input.replace_range(start_byte..end_byte, &replacement);
         self.cursor_chars = state.token_start + replacement.chars().count();

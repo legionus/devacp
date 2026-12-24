@@ -90,19 +90,32 @@ fn parse_hex_color(raw: &str, hex: &str) -> Result<Color> {
             "Invalid theme color '{raw}': non-hexadecimal character in color"
         ));
     }
-    match hex.len() {
-        6 => {
-            let r = u8::from_str_radix(&hex[0..2], 16)?;
-            let g = u8::from_str_radix(&hex[2..4], 16)?;
-            let b = u8::from_str_radix(&hex[4..6], 16)?;
-            Ok(Color::Rgb(r, g, b))
-        }
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1], 16)? * 17;
-            let g = u8::from_str_radix(&hex[1..2], 16)? * 17;
-            let b = u8::from_str_radix(&hex[2..3], 16)? * 17;
-            Ok(Color::Rgb(r, g, b))
-        }
+    let parse_hex_pair = |hi: u8, lo: u8| -> Result<u8> {
+        let hi = (hi as char)
+            .to_digit(16)
+            .ok_or_else(|| anyhow!("Invalid theme color '{raw}': non-hexadecimal digit"))?;
+        let lo = (lo as char)
+            .to_digit(16)
+            .ok_or_else(|| anyhow!("Invalid theme color '{raw}': non-hexadecimal digit"))?;
+        Ok((hi * 16 + lo) as u8)
+    };
+    let parse_hex_nibble = |d: u8| -> Result<u8> {
+        let v = (d as char)
+            .to_digit(16)
+            .ok_or_else(|| anyhow!("Invalid theme color '{raw}': non-hexadecimal digit"))?;
+        Ok((v * 17) as u8)
+    };
+    match *hex.as_bytes() {
+        [r0, r1, g0, g1, b0, b1] => Ok(Color::Rgb(
+            parse_hex_pair(r0, r1)?,
+            parse_hex_pair(g0, g1)?,
+            parse_hex_pair(b0, b1)?,
+        )),
+        [r, g, b] => Ok(Color::Rgb(
+            parse_hex_nibble(r)?,
+            parse_hex_nibble(g)?,
+            parse_hex_nibble(b)?,
+        )),
         _ => Err(anyhow!(
             "Invalid theme color '{raw}': expected #RRGGBB or #RGB hex"
         )),

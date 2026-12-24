@@ -145,7 +145,7 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 ## 12. Fix Warnings — Do Not Silence Checks (`#[allow]` / `#[expect]`)
 
 - **Fix the root cause, never paper over warnings.** When `rustc`, Clippy, tests, or `contrib/check-rules.py` report an issue, refactor the code (e.g., slice patterns, `.get()` / `.get_mut()`, `Layout::areas`, typed enums, proper error handling, `LazyLock`) instead of suppressing the check. Mass-adding `#[allow]` or `#[expect]` attributes to enable a lint is forbidden.
-- **Forbidden `#[allow(...)]` in `src/`.** Do not use `#[allow(...)]` or `#![allow(...)]` in `src/` for `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `unreachable_pub`, `dead_code`, `clippy::too_many_arguments`, or `unsafe_code`. File- or module-level inner lint suppressions (`#![allow(...)]` / `#![expect(...)]`) are forbidden in `src/`.
+- **Forbidden `#[allow(...)]` in `src/`.** Do not use `#[allow(...)]` or `#![allow(...)]` in `src/` for `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `string_slice`, `unreachable_pub`, `dead_code`, `clippy::too_many_arguments`, or `unsafe_code`. File- or module-level inner lint suppressions (`#![allow(...)]` / `#![expect(...)]`) are forbidden in `src/`.
 - **Narrow `#[expect(..., reason = "...")]` only as a last resort:**
   - Permitted in `src/` only for genuinely unavoidable invariants enforced by construction (such as compile-time static literals or fixed-size cryptographic / DP loops), never for `dead_code`, `clippy::too_many_arguments`, or `unsafe_code`.
   - Always use `#[expect(<lint>, reason = "<specific invariant>")]` — never `#[allow(...)]` — so `unfulfilled_lint_expectations` catches stale suppressions.

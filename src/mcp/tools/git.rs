@@ -1398,7 +1398,7 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
 
     if body.starts_with("commit ") {
         let (header_and_stat, diff_part) = match body.find("\ndiff --git ") {
-            Some(idx) => (&body[..idx], Some(&body[idx + 1..])),
+            Some(idx) => (body.get(..idx).unwrap_or(body), body.get(idx + 1..)),
             None => (body, None),
         };
         let mut lines = header_and_stat.lines();
@@ -1406,10 +1406,10 @@ fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDi
             && let Some(tok) = first
                 .strip_prefix("commit ")
                 .and_then(|s| s.split_whitespace().next())
-            && tok.len() >= 7
             && tok.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(prefix) = tok.get(..7)
         {
-            short_hash = Some(tok[..7].to_string());
+            short_hash = Some(prefix.to_string());
         }
         let mut in_headers = true;
         for line in lines {
@@ -1589,7 +1589,7 @@ fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
             }
         }
 
-        let short_oid = &oid[..8.min(oid.len())];
+        let short_oid = oid.get(..8).unwrap_or(oid);
         let is_uncommitted = oid.bytes().all(|b| b == b'0');
         let author = if entry.author.is_empty() {
             if is_uncommitted {

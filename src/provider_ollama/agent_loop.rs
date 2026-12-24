@@ -143,8 +143,10 @@ pub(crate) fn infer_tool_kind(tool_name: &str) -> &'static str {
 
 fn truncate_chars_owned(text: &str, max_chars: usize) -> (String, bool) {
     let mut iter = text.char_indices();
-    if let Some((byte_idx, _)) = iter.nth(max_chars) {
-        (text[..byte_idx].to_string(), true)
+    if let Some((byte_idx, _)) = iter.nth(max_chars)
+        && let Some(head) = text.get(..byte_idx)
+    {
+        (head.to_string(), true)
     } else {
         (text.to_string(), false)
     }

@@ -17,7 +17,7 @@ Rules enforced (all checks are filesystem-based, no git required):
      - No allow/expect for dead_code, clippy::too_many_arguments, or
        unsafe_code anywhere under src/ or tests/.
      - In src/: no inner #![allow(...)] or #![expect(...)], no #[allow(...)]
-       for unreachable_pub or clippy::{unwrap_used,expect_used,panic,indexing_slicing},
+       for unreachable_pub or clippy::{unwrap_used,expect_used,panic,indexing_slicing,string_slice},
        and every #[expect(...)] must specify a non-empty reason = "...".
      - In tests/unit/*.rs: no inner #![allow(...)] or #![expect(...)] for
        clippy::{unwrap_used,expect_used,panic,indexing_slicing} (configured
@@ -54,7 +54,7 @@ mod_tests_re = re.compile(r"mod tests\s*\{")
 attr_re = re.compile(r'#(!?)\[\s*(allow|expect)\s*\(((?:[^\]"]|"(?:\\.|[^"\\])*")*)\)\s*\]', re.S)
 always_forbidden_lint_re = re.compile(r"\b(dead_code|clippy::too_many_arguments|unsafe_code)\b")
 prod_forbidden_allow_re = re.compile(
-    r"\b(unreachable_pub|clippy::unwrap_used|clippy::expect_used|clippy::panic|clippy::indexing_slicing)\b"
+    r"\b(unreachable_pub|clippy::unwrap_used|clippy::expect_used|clippy::panic|clippy::indexing_slicing|clippy::string_slice)\b"
 )
 test_unit_lint_re = re.compile(
     r"\bclippy::(unwrap_used|expect_used|panic|indexing_slicing)\b"

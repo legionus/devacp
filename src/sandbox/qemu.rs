@@ -545,7 +545,8 @@ pub(crate) fn base_image_cache_path(cfg: &SandboxConfig) -> Result<PathBuf> {
         .unwrap_or_else(|| sha256_hex(url.as_bytes()));
     let dir = xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "images"])
         .unwrap_or_else(|| std::env::temp_dir().join("devacp-images"));
-    Ok(dir.join(format!("qemu-{}.qcow2", &key[..16])))
+    let short_key = key.get(..16).unwrap_or(&key);
+    Ok(dir.join(format!("qemu-{short_key}.qcow2")))
 }
 
 pub(crate) fn prepared_qcow2_path(
@@ -937,7 +938,8 @@ fn images_cache_dir() -> PathBuf {
 
 fn unpacked_local_image_cache_path(local_path: &Path, cfg: &SandboxConfig) -> Result<PathBuf> {
     let fp = base_image_fingerprint(local_path, cfg)?;
-    Ok(images_cache_dir().join(format!("unpacked-{}.qcow2", &fp[..16])))
+    let short_fp = fp.get(..16).unwrap_or(&fp);
+    Ok(images_cache_dir().join(format!("unpacked-{short_fp}.qcow2")))
 }
 
 pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {

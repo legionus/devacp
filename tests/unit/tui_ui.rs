@@ -2340,7 +2340,7 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
         "got: {header_line}"
     );
     let byte_idx = header_line.rfind("45ms").unwrap();
-    let col = header_line[..byte_idx].chars().count();
+    let col = header_line.get(..byte_idx).unwrap().chars().count();
     // Transcript gutter = 2 cols, content width = 77 -> ends at column 2 + 77 = 79 ("45ms" starts at 75).
     assert_eq!(
         col, 75,

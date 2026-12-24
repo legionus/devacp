@@ -306,7 +306,7 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
+        self.src.get(self.pos..).unwrap_or_default()
     }
 
     fn next_char(&mut self) -> Option<char> {
@@ -402,12 +402,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_variable<V: FormatVar>(&mut self) -> Result<FormatNode<V>> {
-        let Some(end_rel) = self.rest().find('}') else {
+        let Some((name, _)) = self.rest().split_once('}') else {
             return Err(anyhow!(
                 "Unclosed variable interpolation '#{{...' in status bar format"
             ));
         };
-        let name = &self.rest()[..end_rel];
+        let end_rel = name.len();
         self.pos += end_rel + 1;
         if name.trim().is_empty() {
             return Err(anyhow!("Empty variable name '#{{}}' in status bar format"));
@@ -434,7 +434,7 @@ impl<'a> Parser<'a> {
                 "Unclosed conditional '#{{?...' in status bar format"
             ));
         };
-        let cond_raw = self.rest()[..comma_idx].trim();
+        let cond_raw = self.rest().get(..comma_idx).unwrap_or_default().trim();
         self.pos += comma_idx + 1;
 
         let (negated, var_name) = if let Some(stripped) = cond_raw.strip_prefix('!') {

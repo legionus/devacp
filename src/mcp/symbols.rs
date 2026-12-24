@@ -525,11 +525,9 @@ fn format_symbol_signature(raw: &str) -> String {
         let first_line = trimmed.lines().next().unwrap_or("").trim();
         return truncate_chars(first_line, 160);
     }
-    let header = match (trimmed.find('{'), trimmed.find(';')) {
-        (Some(b), Some(s)) if s < b => &trimmed[..s],
-        (Some(b), _) => &trimmed[..b],
-        (None, Some(s)) => &trimmed[..s],
-        (None, None) => trimmed.lines().next().unwrap_or(""),
+    let header = match trimmed.split_once(['{', ';']) {
+        Some((head, _)) => head,
+        None => trimmed.lines().next().unwrap_or(""),
     };
     let collapsed = header.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_chars(&collapsed, 160)

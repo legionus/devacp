@@ -1055,7 +1055,9 @@ fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbo
     assert!(
         read_big.contains("output byte limit reached at line "),
         "got tail:\n{}",
-        &read_big[read_big.len().saturating_sub(200)..]
+        read_big
+            .get(read_big.len().saturating_sub(200)..)
+            .unwrap_or(&read_big)
     );
     assert!(read_big.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
 

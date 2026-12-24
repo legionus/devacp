@@ -47,11 +47,12 @@ fn is_shell_c_flag(flag: &str) -> bool {
     let Some(rest) = flag.strip_prefix('-') else {
         return false;
     };
-    !rest.is_empty()
-        && rest.ends_with('c')
-        && rest[..rest.len() - 1]
-            .chars()
-            .all(|c| matches!(c, 'e' | 'u' | 'x' | 'l' | 'i' | 's' | 'f' | 'v'))
+    let Some(flags) = rest.strip_suffix('c') else {
+        return false;
+    };
+    flags
+        .chars()
+        .all(|c| matches!(c, 'e' | 'u' | 'x' | 'l' | 'i' | 's' | 'f' | 'v'))
 }
 
 /// Format a `sandbox_exec` argv for human-readable permission prompts: unwrap

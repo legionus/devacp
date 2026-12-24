@@ -188,7 +188,13 @@ pub(crate) fn prepare_write_file(
 }
 
 fn line_number_at_offset(text: &str, byte_offset: usize) -> usize {
-    text[..byte_offset].bytes().filter(|&b| b == b'\n').count() + 1
+    text.as_bytes()
+        .get(..byte_offset)
+        .unwrap_or(text.as_bytes())
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
 }
 
 fn format_no_match_hint(current: &str, needle: &str) -> String {

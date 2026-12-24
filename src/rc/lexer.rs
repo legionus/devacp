@@ -59,7 +59,9 @@ pub fn join_continuation_lines(raw: &str) -> Vec<(usize, String)> {
 
         let trailing_backslashes = line.chars().rev().take_while(|&c| c == '\\').count();
         if trailing_backslashes % 2 == 1 {
-            buf.push_str(&line[..line.len() - 1]);
+            if let Some(prefix) = line.strip_suffix('\\') {
+                buf.push_str(prefix);
+            }
             continue;
         }
 

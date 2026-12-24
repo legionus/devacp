@@ -56,14 +56,12 @@ fn decode_chunked_body(raw: &str) -> String {
         if size == 0 {
             break;
         }
-        if after_size.len() < size {
+        let Some((chunk, tail)) = after_size.split_at_checked(size) else {
             out.push_str(after_size);
             break;
-        }
-        out.push_str(&after_size[..size]);
-        rest = after_size[size..]
-            .strip_prefix("\r\n")
-            .unwrap_or(&after_size[size..]);
+        };
+        out.push_str(chunk);
+        rest = tail.strip_prefix("\r\n").unwrap_or(tail);
     }
     out
 }

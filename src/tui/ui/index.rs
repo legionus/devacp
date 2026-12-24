@@ -257,8 +257,10 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let flags = format!("{f0}{f1}");
 
             let dt_full = format_unix_datetime(s.updated_ts);
-            let dt_str = if narrow && dt_full.len() >= 16 {
-                dt_full[5..16].to_string()
+            let dt_str = if narrow {
+                dt_full
+                    .get(5..16)
+                    .map_or_else(|| dt_full.clone(), str::to_string)
             } else {
                 dt_full
             };
@@ -391,8 +393,10 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let flags = format!("{f0}{f1}");
 
             let dt_full = format_unix_datetime(m.updated_ts);
-            let dt_str = if narrow && dt_full.len() >= 16 {
-                dt_full[5..16].to_string()
+            let dt_str = if narrow {
+                dt_full
+                    .get(5..16)
+                    .map_or_else(|| dt_full.clone(), str::to_string)
             } else {
                 dt_full
             };

@@ -222,7 +222,7 @@ pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    &s[..end]
+    s.get(..end).unwrap_or(s)
 }
 
 /// Resolve an XDG path using `env_var`, falling back to `$HOME/<home_fallback...>/<suffix...>`.
@@ -373,7 +373,7 @@ pub(crate) fn extract_http_url(line: &str) -> Option<String> {
         .into_iter()
         .chain(line.find("http://"))
         .min()?;
-    let rest = &line[start..];
+    let rest = line.get(start..)?;
     let raw: String = rest
         .chars()
         .take_while(|c| !c.is_whitespace() && !c.is_control())

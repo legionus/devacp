@@ -557,7 +557,7 @@ fn dedent_by(line: &str, indent: usize) -> String {
     if line.trim().is_empty() {
         String::new()
     } else {
-        line[indent.min(line.len())..].to_string()
+        line.get(indent..).unwrap_or_default().to_string()
     }
 }
 
