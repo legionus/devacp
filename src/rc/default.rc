@@ -32,7 +32,7 @@ bind chat "F4"          "%plan"             "Open session plans viewer"
 bind chat "Ctrl+E"      "%external-editor"  "Edit prompt in $VISUAL / $EDITOR"
 bind chat "Ctrl+D"      "%diff"             "View working tree git diff in $PAGER"
 bind chat "Ctrl+Z"      "%rollback"         "Roll back last agent checkpoint"
-bind chat "Ctrl+N"      "%brief"            "Edit task brief note in $VISUAL / $EDITOR"
+bind chat "Ctrl+N"      "%new-chat"        "Open a new empty chat session"
 bind chat "Tab"         "%focus-transcript" "Focus transcript for message selection"
 
 # ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ bind transcript "Ctrl+T" "%toggle show_thoughts"   "Toggle thinking/reasoning bl
 bind transcript "F4"     "%plan"                   "Open session plans viewer"
 bind transcript "Ctrl+D" "%diff"                   "View working tree git diff in $PAGER"
 bind transcript "Ctrl+Z" "%rollback"               "Roll back last agent checkpoint"
-bind transcript "Ctrl+N" "%brief"                  "Edit task brief note in $VISUAL / $EDITOR"
+bind transcript "Ctrl+N" "%new-chat"                "Open a new empty chat session"
 
 # ---------------------------------------------------------------------------
 # Sessions & Memories Index bindings
@@ -131,6 +131,7 @@ command permissions    "%permissions"    "List or revoke MCP permission rules [r
 command perms          "%permissions"    "List or revoke MCP permission rules [reset|remove <N>]"
 command attach         "%attach"         "Attach a repository file/image to next prompt <path|clear>"
 command brief          "%brief"          "Edit task-brief note in $EDITOR"
+command new-chat       "%new-chat"       "Open a new empty chat session"
 command mode           "%mode"           "Switch agent mode"
 command model          "%model"          "Switch model"
 command config         "%config"         "Inspect or change session config options"

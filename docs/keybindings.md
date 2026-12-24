@@ -93,7 +93,7 @@ popups consume keys before chords and bindings.
 - **Chat & session:**
   `%submit`, `%newline`, `%external-editor`, `%focus-transcript`,
   `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,
-  `%clear`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
+  `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
   `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
   `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`, `%thoughts`,
   `%message-format [markdown|raw]`, `%send <text>`

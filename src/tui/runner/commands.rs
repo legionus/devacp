@@ -368,6 +368,9 @@ async fn execute_command_call(
                 forward_prompt_to_agent(app, runtime_mgr, logger, env, text).await;
             }
         }
+        CommandId::NewChat => {
+            handle_new_chat(app, runtime_mgr, logger, env).await;
+        }
 
         // Transcript selection mode
         CommandId::ExitTranscript => app.exit_transcript_focus(),
@@ -1103,6 +1106,20 @@ async fn handle_index_new(
             )));
         }
     }
+}
+
+/// Start a brand-new empty chat session (used by `:new-chat` / Ctrl+N).
+async fn handle_new_chat(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    let Some(repo_ctx) = resolve_target_repo_for_new(app) else {
+        app.push_notice("No repository directory available for a new session.".to_string());
+        return;
+    };
+    start_new_chat_session(repo_ctx, app, runtime_mgr, logger, env).await;
 }
 
 fn handle_index_edit(

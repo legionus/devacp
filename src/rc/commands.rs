@@ -68,6 +68,7 @@ pub(crate) enum CommandId {
     PlanToggle,
     MessageFormat,
     Send,
+    NewChat,
 
     // Transcript selection mode
     ExitTranscript,
@@ -163,6 +164,7 @@ impl CommandId {
             "plan-toggle" => Some(Self::PlanToggle),
             "message-format" => Some(Self::MessageFormat),
             "send" => Some(Self::Send),
+            "new-chat" => Some(Self::NewChat),
 
             "exit-transcript" => Some(Self::ExitTranscript),
             "select-prev" => Some(Self::SelectPrev),
@@ -332,6 +334,7 @@ impl CommandId {
                 "Get or set message format markdown|raw",
             ),
             (Self::Send, "%send", "Send prompt text to active agent"),
+            (Self::NewChat, "%new-chat", "Open a new empty chat session"),
             (
                 Self::ExitTranscript,
                 "%exit-transcript",
