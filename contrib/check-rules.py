@@ -26,6 +26,8 @@ Rules enforced (all checks are filesystem-based, no git required):
   6. Theme palette keys stay in sync across src/theme.rs, config/theme.rc,
      and docs/theme.md.
   7. Relative markdown links in README.md, AGENTS.md, and docs/*.md resolve.
+  8. Clean stdout in src/mcp/: no print!/println!/dbg! macros.
+  9. No shell spawning outside src/tui/pipe.rs (Command::new("sh"|"bash"|...)).
 """
 
 from __future__ import annotations
@@ -103,9 +105,34 @@ for p in src_rs + test_rs:
 
 # 3. Orphan unit test files must be referenced from src/ via #[path].
 src_text = "\n".join(p.read_text(encoding="utf-8") for p in src_rs)
-for p in sorted((ROOT / "tests").glob("tests/unit/*.rs")):
+for p in sorted((ROOT / "tests" / "unit").glob("*.rs")):
     if f"tests/unit/{p.name}" not in src_text:
         err(f"tests/unit/{p.name}", "orphan unit test file (link it from src via #[path])")
+
+# 8. Clean stdout in src/mcp/: no print!/println!/dbg! macros (AGENTS.md §3.6).
+stdout_macro_re = re.compile(r"\b(print|println|dbg)!")
+for p in src_rs:
+    if not p.is_relative_to(ROOT / "src" / "mcp"):
+        continue
+    for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith("//"):
+            continue
+        if stdout_macro_re.search(line):
+            err(f"{p.relative_to(ROOT)}:{lineno}", f"forbidden stdout macro in src/mcp/: {stripped}")
+
+# 9. No shell spawning outside src/tui/pipe.rs (AGENTS.md §3.2).
+shell_spawn_re = re.compile(r'Command::new\(\s*"(?:/bin/)?(?:sh|bash)"\s*\)')
+pipe_rs = ROOT / "src" / "tui" / "pipe.rs"
+for p in src_rs:
+    if p == pipe_rs:
+        continue
+    for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith("//"):
+            continue
+        if shell_spawn_re.search(line):
+            err(f"{p.relative_to(ROOT)}:{lineno}", f"forbidden shell Command::new outside src/tui/pipe.rs: {stripped}")
 
 # 5. Hardcoded ratatui Color::* outside src/theme.rs.
 color_re = re.compile(r"\bColor::(?!Reset\b)[A-Za-z_][A-Za-z0-9_]*")
