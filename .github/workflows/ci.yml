@@ -197,13 +197,21 @@ jobs:
 
       - name: Release build
         if: matrix.build_release
+        env:
+          # Hardening: keep debug assertions on for CI release builds so
+          # overflow/contract violations surface instead of wrapping silently.
+          RUSTFLAGS: -C debug-assertions=on
         run: cargo build --release --locked
 
   podman-e2e:
-    name: Podman E2E (ACP, HTTP MCP & Sandbox)
+    name: Podman E2E (${{ matrix.e2e }})
     runs-on: ubuntu-latest
     needs: [rules, rust]
     timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        e2e: [sandbox, opencode-http, contrib-verify]
     steps:
       - uses: actions/checkout@v7
 
@@ -233,15 +241,24 @@ jobs:
           podman build -f contrib/agents/Containerfile.opencode -t localhost/devacp-opencode:ci contrib/agents
           podman run --rm localhost/devacp-opencode:ci --version
 
-      - name: Run Podman sandbox E2E test
+      - name: Run ignored e2e test (${{ matrix.e2e }})
+        if: matrix.e2e != 'contrib-verify'
         run: |
-          cargo test --locked --bin devacp podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
-
-      - name: Run Podman ACP + HTTP MCP + Sandbox E2E test
-        run: |
-          cargo test --locked --test e2e_cli podman_opencode_http_e2e_check -- --ignored --nocapture
+          case "${{ matrix.e2e }}" in
+            sandbox)
+              cargo test --locked --bin devacp podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
+              ;;
+            opencode-http)
+              cargo test --locked --test e2e_cli podman_opencode_http_e2e_check -- --ignored --nocapture
+              ;;
+            *)
+              echo "unknown e2e matrix entry: ${{ matrix.e2e }}" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Verify contrib Containerfile.opencode with stock config/devacprc
+        if: matrix.e2e == 'contrib-verify'
         run: |
           set -euo pipefail
           cargo build --locked
