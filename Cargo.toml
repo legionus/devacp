@@ -20,6 +20,7 @@ required-features = ["provider-ollama"]
 default = ["bundled-sqlite", "provider-ollama"]
 bundled-sqlite = ["rusqlite/bundled"]
 provider-ollama = ["dep:reqwest"]
+fuzzing = []
 
 [dependencies]
 anyhow = "1"

@@ -7,6 +7,7 @@ engineering rules live in [Contributing](contributing.md).
 | Path | Responsibility |
 |---|---|
 | `src/lib.rs` | Library crate root: `#![forbid(unsafe_code)]`, public utility modules (`cli_format`, `io_util`, `rc_lexer`, `sanitize`, `validate`), internal module tree, and `run()` entry point |
+| `src/fuzz_hooks.rs` | Feature-gated (`fuzzing`) facade exposing internal security-boundary and rendering parsers to `fuzz/` |
 | `src/main.rs` | Thin binary entry point invoking `devacp::run()` |
 | `src/cli.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`), signal handling |
 | `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (enabled by default via the `provider-ollama` cargo feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |

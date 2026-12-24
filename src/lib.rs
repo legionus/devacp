@@ -31,6 +31,9 @@ mod worktree;
 /// fuzz crate (`fuzz/`) can exercise it directly.
 pub use crate::rc::lexer as rc_lexer;
 
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_hooks;
+
 /// Entry point for the `devacp` CLI binary.
 pub async fn run() -> anyhow::Result<()> {
     cli::run().await

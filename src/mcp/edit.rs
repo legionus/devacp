@@ -987,6 +987,42 @@ fn apply_hunks_in_memory(
     Ok(joined)
 }
 
+/// Per-file parse and apply outcome returned to the out-of-tree fuzz crate.
+#[cfg(feature = "fuzzing")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffFileFuzzResult {
+    pub old_path: Option<String>,
+    pub new_path: Option<String>,
+    pub hunk_count: usize,
+    pub applied: Result<String, String>,
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_and_apply_unified_diff(
+    original: &str,
+    patch: &str,
+) -> Result<Vec<DiffFileFuzzResult>, String> {
+    let files = parse_unified_diff(patch).map_err(|e| e.to_string())?;
+    Ok(files
+        .iter()
+        .map(|fp| {
+            let rel = fp
+                .new_path
+                .as_deref()
+                .or(fp.old_path.as_deref())
+                .unwrap_or("fuzz.txt");
+            let applied =
+                apply_hunks_in_memory(rel, original, &fp.hunks).map_err(|e| e.to_string());
+            DiffFileFuzzResult {
+                old_path: fp.old_path.clone(),
+                new_path: fp.new_path.clone(),
+                hunk_count: fp.hunks.len(),
+                applied,
+            }
+        })
+        .collect())
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/mcp_edit.rs"]
 mod tests;
