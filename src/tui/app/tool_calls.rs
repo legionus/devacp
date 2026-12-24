@@ -49,8 +49,8 @@ impl AppState {
         let floor = self
             .flushed_item_count
             .max(self.items.len().saturating_sub(64));
-        for idx in (floor..self.items.len()).rev() {
-            match &self.items[idx] {
+        for (idx, item) in self.items.iter().enumerate().skip(floor).rev() {
+            match item {
                 ChatItem::UserMessage { .. } => break,
                 ChatItem::ToolCallBlock {
                     job_id: Some(jid), ..
@@ -91,10 +91,10 @@ impl AppState {
     fn find_matching_tail_block_for_event(&self, ev: &McpToolEvent) -> Option<(usize, u8)> {
         let start = self.items.len().saturating_sub(32);
         let mut best: Option<(usize, u8)> = None;
-        for idx in (start..self.items.len()).rev() {
+        for (idx, item) in self.items.iter().enumerate().skip(start).rev() {
             let ChatItem::ToolCallBlock {
                 id, display: None, ..
-            } = &self.items[idx]
+            } = item
             else {
                 continue;
             };
@@ -116,12 +116,12 @@ impl AppState {
     }
 
     fn apply_mcp_event_to_block(&mut self, idx: usize, ev: &McpToolEvent, is_poll: bool) {
-        if let ChatItem::ToolCallBlock {
+        if let Some(ChatItem::ToolCallBlock {
             status,
             display,
             job_id,
             ..
-        } = &mut self.items[idx]
+        }) = self.items.get_mut(idx)
         {
             *display = Some(Box::new(ev.display.clone()));
             if let Some(jid) = &ev.job_id {
@@ -156,12 +156,12 @@ impl AppState {
                 if let Some((stray_idx, _)) = self.find_matching_tail_block_for_event(&ev)
                     && stray_idx != exec_idx
                     && stray_idx >= self.flushed_item_count
-                    && let ChatItem::ToolCallBlock {
+                    && let Some(ChatItem::ToolCallBlock {
                         id: stray_id,
                         job_id: None,
                         status: stray_status,
                         ..
-                    } = &self.items[stray_idx]
+                    }) = self.items.get(stray_idx)
                 {
                     if !matches!(stray_status.as_str(), "completed" | "failed" | "error") {
                         if self.hidden_job_status_calls.len() >= 64 {
@@ -204,7 +204,7 @@ impl AppState {
             ),
             None => (false, inc.acp_display, None, inc.status),
         };
-        if let ChatItem::ToolCallBlock {
+        if let Some(ChatItem::ToolCallBlock {
             id: existing_id,
             title: existing_title,
             kind: existing_kind,
@@ -216,7 +216,7 @@ impl AppState {
             location: existing_location,
             mime_type: existing_mime,
             ..
-        } = &mut self.items[idx]
+        }) = self.items.get_mut(idx)
         {
             *existing_id = inc.id;
             if let Some(t) = inc.title
@@ -322,10 +322,10 @@ impl AppState {
                     updated_exec = true;
                 }
                 if inc.output_preview.is_some() {
-                    if let ChatItem::ToolCallBlock {
+                    if let Some(ChatItem::ToolCallBlock {
                         output_preview: exec_out,
                         ..
-                    } = &mut self.items[exec_idx]
+                    }) = self.items.get_mut(exec_idx)
                     {
                         *exec_out = inc.output_preview.clone();
                     }
@@ -369,9 +369,9 @@ impl AppState {
         // a large resident window; if not found in the tail, push a new block.
         const TOOL_SCAN_TAIL: usize = 64;
         let start = self.items.len().saturating_sub(TOOL_SCAN_TAIL);
-        for idx in (start..self.items.len()).rev() {
+        for (idx, item) in self.items.iter().enumerate().skip(start).rev() {
             let matches_block = matches!(
-                &self.items[idx],
+                item,
                 ChatItem::ToolCallBlock { id: existing_id, .. } if *existing_id == inc.id
             );
             if !matches_block {

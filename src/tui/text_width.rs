@@ -194,7 +194,9 @@ impl WrappedTextLayout {
             .iter()
             .rposition(|line| line.char_start <= cursor_chars)
             .unwrap_or(0);
-        let line = &self.lines[row];
+        let Some(line) = self.lines.get(row) else {
+            return (0, 0);
+        };
         let rel_chars = cursor_chars
             .saturating_sub(line.char_start)
             .min(line.char_end.saturating_sub(line.char_start));
@@ -227,9 +229,11 @@ impl WrappedTextLayout {
             r
         };
 
-        let target = &self.lines[target_row];
-        let is_soft_wrapped = target_row + 1 < self.lines.len()
-            && target.char_end == self.lines[target_row + 1].char_start;
+        let target = self.lines.get(target_row)?;
+        let is_soft_wrapped = self
+            .lines
+            .get(target_row + 1)
+            .is_some_and(|next| target.char_end == next.char_start);
 
         let mut col = 0usize;
         let mut chars = 0usize;

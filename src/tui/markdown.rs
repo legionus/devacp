@@ -543,21 +543,22 @@ impl<'a> MdRenderer<'a> {
         let mut col_widths = vec![3usize; ncols];
         for row in tbl.head.iter().chain(tbl.body.iter()) {
             for (c, cell) in row.iter().enumerate() {
-                col_widths[c] = col_widths[c].max(spans_display_width(cell));
+                if let Some(slot) = col_widths.get_mut(c) {
+                    *slot = (*slot).max(spans_display_width(cell));
+                }
             }
         }
 
         let sep_overhead = 3 * ncols.saturating_sub(1);
         let max_total = self.width.saturating_sub(sep_overhead).max(ncols);
         while col_widths.iter().sum::<usize>() > max_total {
-            let Some((widest_idx, &widest)) = col_widths.iter().enumerate().max_by_key(|(_, w)| *w)
-            else {
+            let Some(widest) = col_widths.iter_mut().max() else {
                 break;
             };
-            if widest <= 1 {
+            if *widest <= 1 {
                 break;
             }
-            col_widths[widest_idx] -= 1;
+            *widest -= 1;
         }
 
         for row in &tbl.head {
@@ -603,7 +604,11 @@ impl<'a> MdRenderer<'a> {
                 if c > 0 {
                     spans.push(Span::styled(" │ ", div_style));
                 }
-                let cell_line = wrapped_cols[c].get(line_i).cloned().unwrap_or_default();
+                let cell_line = wrapped_cols
+                    .get(c)
+                    .and_then(|col| col.get(line_i))
+                    .cloned()
+                    .unwrap_or_default();
                 let cell_w = spans_display_width(&cell_line);
                 let pad = col_w.saturating_sub(cell_w);
                 let align = alignments.get(c).copied().unwrap_or(Alignment::None);

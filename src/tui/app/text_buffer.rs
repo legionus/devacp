@@ -102,34 +102,43 @@ impl TextBuffer {
     pub(crate) fn move_line_home(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
-        self.cursor_chars = lines[i].0;
+        if let Some(&(start, _)) = lines.get(i) {
+            self.cursor_chars = start;
+        }
     }
 
     pub(crate) fn move_line_end(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
-        self.cursor_chars = lines[i].1;
+        if let Some(&(_, end)) = lines.get(i) {
+            self.cursor_chars = end;
+        }
     }
 
     pub(crate) fn move_up_line(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
-        if i == 0 {
+        let Some(prev_idx) = i.checked_sub(1) else {
             return;
-        }
-        let col = self.cursor_chars.saturating_sub(lines[i].0);
-        let (prev_start, prev_end) = lines[i - 1];
+        };
+        let (Some(&(cur_start, _)), Some(&(prev_start, prev_end))) =
+            (lines.get(i), lines.get(prev_idx))
+        else {
+            return;
+        };
+        let col = self.cursor_chars.saturating_sub(cur_start);
         self.cursor_chars = (prev_start + col).min(prev_end);
     }
 
     pub(crate) fn move_down_line(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
-        if i + 1 >= lines.len() {
+        let (Some(&(cur_start, _)), Some(&(next_start, next_end))) =
+            (lines.get(i), lines.get(i + 1))
+        else {
             return;
-        }
-        let col = self.cursor_chars.saturating_sub(lines[i].0);
-        let (next_start, next_end) = lines[i + 1];
+        };
+        let col = self.cursor_chars.saturating_sub(cur_start);
         self.cursor_chars = (next_start + col).min(next_end);
     }
 }

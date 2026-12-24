@@ -109,7 +109,9 @@ pub(crate) fn sandbox_options_from_presets(
         platform: cfg.effective_platform(),
         description: cfg.description.as_deref().map(sanitize_single_line),
     }));
-    out[1..].sort_by(|a, b| a.driver.cmp(&b.driver).then_with(|| a.name.cmp(&b.name)));
+    if let Some(rest) = out.get_mut(1..) {
+        rest.sort_by(|a, b| a.driver.cmp(&b.driver).then_with(|| a.name.cmp(&b.name)));
+    }
     out
 }
 

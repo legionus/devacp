@@ -140,7 +140,9 @@ fn full_redraw_updates(buf: &Buffer) -> Vec<(u16, u16, &Cell)> {
         let mut x = 0usize;
         while x < w {
             let idx = row_start + x;
-            let cell = &buf.content[idx];
+            let Some(cell) = buf.content.get(idx) else {
+                break;
+            };
             if is_skip(cell) {
                 x += 1;
                 continue;
@@ -153,7 +155,9 @@ fn full_redraw_updates(buf: &Buffer) -> Vec<(u16, u16, &Cell)> {
                 let trailing_end = (idx + cell_width).min(row_end);
                 let mut tx = x + 1;
                 while row_start + tx < trailing_end {
-                    let tcell = &buf.content[row_start + tx];
+                    let Some(tcell) = buf.content.get(row_start + tx) else {
+                        break;
+                    };
                     if !is_skip(tcell) {
                         updates.push((area.x + tx as u16, area.y + y as u16, tcell));
                     }

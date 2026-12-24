@@ -30,17 +30,23 @@ pub(crate) fn active_at_token(input: &str, cursor_chars: usize) -> Option<(usize
     let chars: Vec<char> = input.chars().collect();
     let cursor = cursor_chars.min(chars.len());
     let mut start = cursor;
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
+    while let Some(prev) = start.checked_sub(1)
+        && chars.get(prev).is_some_and(|c| !c.is_whitespace())
+    {
+        start = prev;
     }
-    if start >= cursor || chars[start] != '@' {
+    if start >= cursor || chars.get(start) != Some(&'@') {
         return None;
     }
     let mut token_end = cursor;
-    while token_end < chars.len() && !chars[token_end].is_whitespace() {
+    while chars.get(token_end).is_some_and(|c| !c.is_whitespace()) {
         token_end += 1;
     }
-    let query: String = chars[start + 1..cursor].iter().collect();
+    let query: String = chars
+        .get(start + 1..cursor)
+        .unwrap_or_default()
+        .iter()
+        .collect();
     Some((start, token_end, query))
 }
 

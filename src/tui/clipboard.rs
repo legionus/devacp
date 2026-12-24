@@ -17,24 +17,32 @@ pub(crate) struct SystemClipboardResult {
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+fn base64_char(idx: u32) -> char {
+    BASE64_TABLE
+        .get((idx & 0x3f) as usize)
+        .map_or('=', |&b| b as char)
+}
+
 /// Encode arbitrary bytes using standard RFC 4648 Base64 with `=` padding.
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
+        let Some(&b0) = chunk.first() else {
+            continue;
+        };
         let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
         let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
+        let triple = ((b0 as u32) << 16) | (b1 << 8) | b2;
 
-        out.push(BASE64_TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(BASE64_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(base64_char(triple >> 18));
+        out.push(base64_char(triple >> 12));
         if chunk.len() > 1 {
-            out.push(BASE64_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+            out.push(base64_char(triple >> 6));
         } else {
             out.push('=');
         }
         if chunk.len() > 2 {
-            out.push(BASE64_TABLE[(triple & 0x3f) as usize] as char);
+            out.push(base64_char(triple));
         } else {
             out.push('=');
         }

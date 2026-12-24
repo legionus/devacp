@@ -986,12 +986,12 @@ fn handle_delete_selected(
     let _ = app.index.refresh(store);
     if app.selected_message_key == deleted_key {
         let remaining = app.selectable_message_keys();
-        if remaining.is_empty() {
+        if let Some(&first_key) = remaining.first() {
+            app.selected_message_key = Some(first_key);
+            app.selection_pinned = true;
+        } else {
             app.selected_message_key = None;
             app.exit_transcript_focus();
-        } else {
-            app.selected_message_key = Some(remaining[0]);
-            app.selection_pinned = true;
         }
     }
 }

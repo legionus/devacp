@@ -2125,7 +2125,8 @@ impl AppState {
                     .copied()
                     .find(|&idx| idx > c)
             })
-            .unwrap_or(self.transcript_search_matches[0])
+            .or_else(|| self.transcript_search_matches.first().copied())
+            .unwrap_or(0)
         } else {
             cur.and_then(|c| {
                 self.transcript_search_matches
@@ -2359,7 +2360,9 @@ impl AppState {
             .and_then(|cur| keys.iter().position(|&k| k == cur))
             .unwrap_or(keys.len() - 1);
         let next_pos = (cur_pos as isize + delta).clamp(0, (keys.len() - 1) as isize) as usize;
-        self.selected_message_key = Some(keys[next_pos]);
+        if let Some(&key) = keys.get(next_pos) {
+            self.selected_message_key = Some(key);
+        }
         // Moving the selection re-pins the viewport to the selected message.
         self.selection_pinned = true;
     }
@@ -2551,8 +2554,8 @@ impl AppState {
     }
 
     fn find_turn_message_by_id(&self, message_id: &str, is_thought: bool) -> Option<usize> {
-        for idx in (0..self.items.len()).rev() {
-            match &self.items[idx] {
+        for (idx, item) in self.items.iter().enumerate().rev() {
+            match item {
                 ChatItem::UserMessage { .. } => break,
                 ChatItem::AssistantMessage {
                     message_id: Some(id),
@@ -2934,7 +2937,10 @@ impl AppState {
         let Some(idx) = self.selected_message_index() else {
             return false;
         };
-        match &self.items[idx] {
+        let Some(item) = self.items.get(idx) else {
+            return false;
+        };
+        match item {
             ChatItem::ToolCallBlock {
                 title,
                 kind,
@@ -3152,7 +3158,7 @@ fn format_all_locations(locations: &[ToolCallLocation]) -> Option<String> {
     } else {
         Some(format!(
             "{} (+{} more)",
-            formatted[..MAX_SHOWN].join(", "),
+            formatted.get(..MAX_SHOWN).unwrap_or(&formatted).join(", "),
             formatted.len() - MAX_SHOWN
         ))
     }
@@ -3276,7 +3282,7 @@ fn step_history(history: &[String], idx: &mut Option<usize>, up: bool) -> Option
             Some(i) => i - 1,
         };
         *idx = Some(next);
-        Some(history[next].clone())
+        history.get(next).cloned()
     } else {
         let cur = (*idx)?;
         if cur + 1 >= history.len() {
@@ -3285,7 +3291,7 @@ fn step_history(history: &[String], idx: &mut Option<usize>, up: bool) -> Option
         } else {
             let next = cur + 1;
             *idx = Some(next);
-            Some(history[next].clone())
+            history.get(next).cloned()
         }
     }
 }

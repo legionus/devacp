@@ -280,7 +280,8 @@ async fn handle_modal_key_inner(
             }
             state.selected_option = state.selected_option.min(app.config_options.len() - 1);
             if let Some(ref mut sel_idx) = state.selecting_value {
-                let choices: Vec<String> = app.config_options[state.selected_option]
+                let selected_opt = app.config_options.get(state.selected_option)?;
+                let choices: Vec<String> = selected_opt
                     .select_options()
                     .map(|c| c.value.clone())
                     .collect();
@@ -301,7 +302,10 @@ async fn handle_modal_key_inner(
                         && let Some(client) = runtime_mgr.ready_client()
                         && !app.session_id.is_empty()
                     {
-                        let config_id = app.config_options[state.selected_option].id.clone();
+                        let config_id = app
+                            .config_options
+                            .get(state.selected_option)
+                            .map(|o| o.id.clone())?;
                         apply_generic_config_option(
                             app,
                             &client,
@@ -333,7 +337,7 @@ async fn handle_modal_key_inner(
                 key.code,
                 KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right
             ) {
-                let opt = &app.config_options[state.selected_option];
+                let opt = app.config_options.get(state.selected_option)?;
                 if opt.is_boolean() {
                     let next_val = !opt
                         .current_value

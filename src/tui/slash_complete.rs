@@ -211,13 +211,12 @@ pub(crate) fn popup_active(input: &str, cursor_chars: usize) -> bool {
 /// Extract the filter query: text between `/` and the first whitespace (or
 /// end of string), clipped to the cursor position.
 pub(crate) fn extract_query(input: &str, cursor_chars: usize) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let end = chars
-        .iter()
-        .position(|&c| c.is_whitespace())
-        .unwrap_or(chars.len())
-        .min(cursor_chars);
-    chars[1..end].iter().collect()
+    input
+        .chars()
+        .take(cursor_chars)
+        .take_while(|c| !c.is_whitespace())
+        .skip(1)
+        .collect()
 }
 
 /// Determine whether the `:` command-line popup should auto-open for the
@@ -238,13 +237,11 @@ pub(crate) fn command_popup_active(input: &str, cursor_chars: usize) -> bool {
 
 /// Extract the command-name query before the first whitespace, clipped to `cursor_chars`.
 pub(crate) fn extract_command_query(input: &str, cursor_chars: usize) -> String {
-    let chars: Vec<char> = input.chars().collect();
-    let end = chars
-        .iter()
-        .position(|&c| c.is_whitespace())
-        .unwrap_or(chars.len())
-        .min(cursor_chars);
-    chars[..end].iter().collect()
+    input
+        .chars()
+        .take(cursor_chars)
+        .take_while(|c| !c.is_whitespace())
+        .collect()
 }
 
 #[cfg(test)]

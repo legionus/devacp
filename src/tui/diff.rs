@@ -122,17 +122,24 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
         {
             while *next_index < *end {
                 let j = *next_index;
+                let Some(next_cell) = self.next.get(j) else {
+                    break;
+                };
                 // Advance past this cell; if it is wide, also skip its own trailing column
                 // so the main loop does not emit a spurious EMPTY write over it.
-                let cell_width = self.next[j].cell_width().max(1) as usize;
+                let cell_width = next_cell.cell_width().max(1) as usize;
                 *next_index += cell_width;
                 *end = (*end).max(*next_index).min(len);
 
-                if !is_skip(&self.next[j])
-                    && (*force || self.prev[j].symbol() != self.next[j].symbol())
+                if !is_skip(next_cell)
+                    && (*force
+                        || self
+                            .prev
+                            .get(j)
+                            .is_none_or(|prev_cell| prev_cell.symbol() != next_cell.symbol()))
                 {
                     let (tx, ty) = self.pos_of(j);
-                    return Some((tx, ty, &self.next[j]));
+                    return Some((tx, ty, next_cell));
                 }
             }
 
@@ -140,9 +147,11 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
             self.pos = *end;
             let deferred_leading_cell = deferred_leading_cell.take();
             self.trailing = None;
-            if let Some(i) = deferred_leading_cell {
+            if let Some(i) = deferred_leading_cell
+                && let Some(cell) = self.next.get(i)
+            {
                 let (x, y) = self.pos_of(i);
-                return Some((x, y, &self.next[i]));
+                return Some((x, y, cell));
             }
         }
 
@@ -150,8 +159,9 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
             let i = self.pos;
             self.pos += 1;
 
-            let current = &self.next[i];
-            let previous = &self.prev[i];
+            let (Some(current), Some(previous)) = (self.next.get(i), self.prev.get(i)) else {
+                break;
+            };
 
             match current.diff_option {
                 CellDiffOption::Skip => {}
@@ -163,7 +173,7 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
                         .saturating_add(width.get().saturating_sub(1) as usize);
                     if current != previous {
                         let (x, y) = self.pos_of(i);
-                        return Some((x, y, &self.next[i]));
+                        return Some((x, y, current));
                     }
                 }
                 CellDiffOption::None | CellDiffOption::AlwaysUpdate => {
@@ -221,7 +231,7 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
                     }
 
                     let (x, y) = self.pos_of(i);
-                    return Some((x, y, &self.next[i]));
+                    return Some((x, y, current));
                 }
             }
         }

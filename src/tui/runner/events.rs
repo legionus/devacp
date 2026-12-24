@@ -23,7 +23,7 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
     };
     let start = app.flushed_item_count.min(app.items.len());
     let ts = unix_now();
-    for item in &mut app.items[start..] {
+    for item in app.items.iter_mut().skip(start) {
         let rec = match item {
             ChatItem::UserMessage {
                 ts: msg_ts, text, ..
