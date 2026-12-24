@@ -56,6 +56,14 @@ fn extract_query_strips_leading_slash_and_stops_at_whitespace() {
 }
 
 #[test]
+fn extract_query_handles_empty_zero_cursor_and_leading_whitespace() {
+    assert_eq!(extract_query("", 0), "");
+    assert_eq!(extract_query("/", 0), "");
+    assert_eq!(extract_query(" /foo", 3), "");
+    assert_eq!(extract_query("/foo", 2), "f");
+}
+
+#[test]
 fn command_popup_active_and_extract_query_work_for_colon_commands() {
     assert!(!command_popup_active("", 0));
     assert!(!command_popup_active("  foo", 2));
