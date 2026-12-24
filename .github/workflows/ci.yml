@@ -116,14 +116,53 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked --version 0.9.4
 
-      - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
+      - name: Ensure Podman is installed
         run: |
-          cargo llvm-cov --locked --no-report
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+          podman --version
+          podman info --format '{{.Store.GraphDriverName}}'
+
+      - name: Pull container images
+        run: |
+          podman pull docker.io/library/alpine:3.20
+          podman pull ghcr.io/anomalyco/opencode:latest
+
+      - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          # 1. Unit tests (src/lib.rs + devacp-provider-ollama) and integration tests (e2e_cli)
+          cargo llvm-cov test --locked --no-clean --no-report
+          # 2. Ignored Podman sandbox E2E test
+          cargo llvm-cov test --locked --no-clean --no-report --lib \
+            podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
+          # 3. Ignored Podman OpenCode HTTP MCP E2E test
+          cargo llvm-cov test --locked --no-clean --no-report --test e2e_cli \
+            podman_opencode_http_e2e_check -- --ignored --nocapture
+          # 4. Emit LCOV artifact, JSON summary, GitHub Annotation + Job Summary, and enforce ratchet floor
           cargo llvm-cov report --lcov --output-path lcov.info
-          cargo llvm-cov report --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+          python3 contrib/coverage-summary.py coverage-summary.json \
+            --floor "$COVERAGE_FAIL_UNDER_LINES" \
+            --repo-root "$PWD" \
+            --suites "unit (lib + devacp-provider-ollama), e2e_cli, podman-e2e (sandbox, opencode-http)" \
+            --github-annotations
+          cargo llvm-cov report --summary-only --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
 
       - name: Upload lcov report
         if: always()
