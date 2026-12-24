@@ -543,6 +543,36 @@ fn manages_session_tags_and_repo_scoped_session_search_and_read() {
 }
 
 #[test]
+fn untitled_memory_falls_back_to_full_content_not_capped_snippet() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/devacp");
+    let long: String = "x".repeat(160);
+
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "devacp".into(),
+            key: "untitled".into(),
+            title: "".into(),
+            content: long.clone(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec![],
+            max_memories_per_repo: 10,
+            max_memory_bytes: 4096,
+        })
+        .unwrap();
+
+    let rows = store.list_memories(None, "").unwrap();
+    assert_eq!(rows.len(), 1);
+    // The title falls back to the content snippet, which must keep the
+    // full text so display layers clip to their actual width instead of
+    // showing a data-layer 96-char ellipsis with dead space after it.
+    assert_eq!(rows[0].snippet, long);
+    assert_eq!(rows[0].display_title(), long);
+}
+
+#[test]
 fn stores_searches_tags_and_bounds_repo_memories() {
     let (_tmp, store) = open_temp_store();
     let repo_a = Path::new("/tmp/devacp");
