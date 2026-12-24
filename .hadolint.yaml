@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# hadolint policy for the contrib agent images.
+#
+# These rules are intentionally disabled: the agent Containerfiles track
+# floating upstream images (`:latest`) and rolling Ubuntu apt packages by
+# design, so they must rebuild against current agent CLIs without constant
+# maintenance. Everything else is gated at warning level in CI.
+
+ignored:
+  - DL3007 # latest image tags are the point for agent distribution images
+  - DL3008 # apt packages intentionally unpinned; images rebuild from rolling ubuntu

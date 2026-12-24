@@ -1,5 +1,7 @@
 FROM ghcr.io/anomalyco/opencode:latest
 
-RUN bin="`command -v opencode`" && [ -x "$bin" ] && { [ "$bin" = "/usr/local/bin/agent" ] || ln -vs -- "$bin" "/usr/local/bin/agent"; }
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN bin="$(command -v opencode)" && [ -x "$bin" ] && { [ "$bin" = "/usr/local/bin/agent" ] || ln -vs -- "$bin" "/usr/local/bin/agent"; }
 
 ENTRYPOINT ["/usr/local/bin/agent"]

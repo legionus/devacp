@@ -2,6 +2,7 @@ FROM docker.io/library/ubuntu:latest
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH=/root/bin:/root/.local/bin:$PATH
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN \
  apt-get -y -q update; \
@@ -11,6 +12,6 @@ RUN \
 
 RUN curl -fsSL "https://antigravity.google/cli/install.sh" | bash
 
-RUN bin="`command -v agy`" && [ -x "$bin" ] && { [ "$bin" = "/usr/local/bin/agent" ] || ln -vs -- "$bin" "/usr/local/bin/agent"; }
+RUN bin="$(command -v agy)" && [ -x "$bin" ] && { [ "$bin" = "/usr/local/bin/agent" ] || ln -vs -- "$bin" "/usr/local/bin/agent"; }
 
 ENTRYPOINT ["/usr/local/bin/agent"]

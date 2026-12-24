@@ -47,6 +47,34 @@ jobs:
           done < <(git rev-list --no-merges "${base}..${head}")
           exit "$failed"
 
+  infra-lint:
+    name: Infra lint (hadolint, actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HADOLINT_VERSION: v2.12.0
+      ACTIONLINT_VERSION: 1.7.7
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install hadolint
+        run: |
+          curl -fsSL -o /usr/local/bin/hadolint \
+            "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          chmod +x /usr/local/bin/hadolint
+
+      - name: Lint contrib Containerfiles
+        run: hadolint contrib/agents/Containerfile.*
+
+      - name: Install actionlint
+        run: |
+          curl -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar xz actionlint
+
+      - name: Lint GitHub Actions workflows
+        run: ./actionlint -color
+
   supply-chain:
     name: Supply chain (cargo-deny)
     runs-on: ubuntu-latest
