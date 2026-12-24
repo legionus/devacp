@@ -50,6 +50,7 @@ jobs:
   infra-lint:
     name: Infra lint (hadolint, actionlint)
     runs-on: ubuntu-latest
+    needs: [rules]
     timeout-minutes: 10
     env:
       HADOLINT_VERSION: v2.12.0
@@ -78,6 +79,7 @@ jobs:
   supply-chain:
     name: Supply chain (cargo-deny)
     runs-on: ubuntu-latest
+    needs: [rules]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -91,6 +93,7 @@ jobs:
   msrv:
     name: MSRV (rust 1.96)
     runs-on: ubuntu-latest
+    needs: [rules]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -108,6 +111,7 @@ jobs:
   coverage:
     name: Test coverage (cargo-llvm-cov)
     runs-on: ubuntu-latest
+    needs: [rules]
     timeout-minutes: 30
     env:
       # Ratchet floor: keep coverage from silently regressing. Raise it
@@ -175,6 +179,7 @@ jobs:
   fuzz-smoke:
     name: Fuzz smoke (cargo-fuzz)
     runs-on: ubuntu-latest
+    needs: [rust,podman-e2e]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -215,6 +220,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest
+    needs: [rules,infra-lint,supply-chain,msrv,coverage]
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -265,7 +271,7 @@ jobs:
   podman-e2e:
     name: Podman E2E (${{ matrix.e2e }})
     runs-on: ubuntu-latest
-    needs: [rules, rust]
+    needs: [rules,infra-lint,supply-chain,msrv,coverage]
     timeout-minutes: 25
     strategy:
       fail-fast: true
