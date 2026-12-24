@@ -66,3 +66,7 @@ tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"
+# Deferred: unreachable_pub / clippy unwrap_used / expect_used / panic /
+# indexing_slicing measured 2026-12 at ~1300 / ~1900 / ~220 / ~113 /
+# ~1276 hits respectively; enabling them as warn + `-D warnings` breaks
+# CI. Migrate first, then ratchet here.

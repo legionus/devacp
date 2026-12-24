@@ -6,12 +6,14 @@
 //! tools strictly over the attached HTTP MCP server, and drives Ollama's native
 //! `/api/tags`, `/api/show`, and streaming `/api/chat` endpoints.
 
-pub mod acp_server;
-pub mod agent_loop;
-pub mod cli;
-pub mod mcp_client;
-pub mod ollama;
-pub mod schema;
+// Module-private: the parent `provider_ollama` module is private to the
+// binary crate; `pub` items here were unreachable-public.
+mod acp_server;
+mod agent_loop;
+mod cli;
+mod mcp_client;
+mod ollama;
+mod schema;
 
 use anyhow::Result;
 use clap::Parser;
