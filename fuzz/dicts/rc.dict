@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# LibFuzzer dictionary for devacprc lexer.
+
+"set "
+"unset "
+"reset "
+"bind "
+"color "
+"source "
+"agent "
+"sandbox "
+"project "
+"{\n"
+"}\n"
+"\\\n"
+"="
+";"
+"#"
+"\""
+"'"

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# LibFuzzer dictionary for unified diff parsing and application.
+
+"--- a/"
+"+++ b/"
+"--- /dev/null"
+"+++ /dev/null"
+"@@ -1,1 +1,1 @@"
+"@@ -0,0 +1,2 @@"
+"@@ -1,2 +0,0 @@"
+"\\ No newline at end of file"
+"\n+"
+"\n-"
+"\n "
+"diff --git "

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# LibFuzzer dictionary for GFM Markdown rendering and wrapping.
+
+"```rust\n"
+"```python\n"
+"```\n"
+"| a | b |\n|---|---|\n"
+"- [x] "
+"- [ ] "
+"> "
+"# "
+"## "
+"**bold**"
+"~~strike~~"
+"[link](https://example.com)"
+"`inline`"
+"\n\n"

@@ -146,15 +146,32 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked
 
-      - name: Fuzz smoke (60s per target)
+      - name: Fuzz smoke (30s per target)
         working-directory: fuzz
+        shell: bash
         run: |
           set -euo pipefail
-          for target in sanitize validate rc_lexer; do
+          while IFS= read -r target; do
+            [[ -n "$target" ]] || continue
+            extra_args=()
+            case "$target" in
+              acp_elicitation | acp_wire) extra_args=(-dict=dicts/acp.dict) ;;
+              unified_diff) extra_args=(-dict=dicts/diff.dict) ;;
+              tui_markdown) extra_args=(-dict=dicts/markdown.dict) ;;
+              rc_lexer) extra_args=(-dict=dicts/rc.dict) ;;
+            esac
             echo "::group::fuzz $target"
-            cargo +nightly fuzz run "$target" -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048
+            cargo +nightly fuzz run "$target" -- "${extra_args[@]}" -max_total_time=30 -timeout=10 -rss_limit_mb=2048
             echo "::endgroup::"
-          done
+          done < <(cargo +nightly fuzz list)
+
+      - name: Upload fuzz crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
 
   rust:
     name: Rust (${{ matrix.name }})
