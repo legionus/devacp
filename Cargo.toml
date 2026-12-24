@@ -36,7 +36,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"], optional = true }
-rusqlite = { version = "0.43", default-features = false }
+rusqlite = { version = "0.44", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
