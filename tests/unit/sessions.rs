@@ -1668,3 +1668,37 @@ fn persists_restores_and_forks_plans_without_polluting_transcript() {
         .unwrap();
     assert!(early_fork.plans.is_empty());
 }
+
+#[test]
+fn long_first_user_message_keeps_full_subject_preview() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/repo-preview");
+    let mut logger = create_basic_session(
+        &store,
+        BasicSession {
+            id: "4000-dddd4444",
+            parent_session_id: None,
+            repo_root: repo,
+            repo_name: "repo-preview",
+            agent: "opencode",
+            model: "big",
+            ts: 4000,
+        },
+    );
+    // Far longer than the historical 72-char data-layer preview cap: the
+    // stored preview (and therefore the Sessions Index subject) must keep
+    // the full text without an appended "..." so the renderer can clip it
+    // to the actual column width.
+    let long = "x".repeat(200);
+    logger
+        .append(&SessionRecord::UserMessage {
+            ts: 4001,
+            text: long.clone(),
+        })
+        .unwrap();
+
+    let list = store.list_sessions(Some(repo), "").unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].preview, long);
+    assert_eq!(list[0].display_subject(), long.as_str());
+}
