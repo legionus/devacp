@@ -11,10 +11,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_CHECKPOINTS: usize = 32;
+pub(crate) const MAX_CHECKPOINTS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checkpoint {
+pub(crate) struct Checkpoint {
     pub id: u64,
     pub tree_oid: String,
     pub created_ts: u64,
@@ -22,14 +22,14 @@ pub struct Checkpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RollbackReport {
+pub(crate) struct RollbackReport {
     pub checkpoint_id: u64,
     pub restored_files: Vec<String>,
     pub removed_files: Vec<String>,
 }
 
 #[derive(Debug)]
-pub enum RollbackError {
+pub(crate) enum RollbackError {
     Empty,
     ExternalEditsDetected(Vec<String>),
     Other(anyhow::Error),
@@ -57,7 +57,7 @@ impl From<anyhow::Error> for RollbackError {
     }
 }
 
-pub struct CheckpointManager {
+pub(crate) struct CheckpointManager {
     repo: Arc<RepoContext>,
     entries: VecDeque<Checkpoint>,
     next_id: u64,
@@ -66,7 +66,7 @@ pub struct CheckpointManager {
 }
 
 impl CheckpointManager {
-    pub fn new(repo: Arc<RepoContext>) -> Self {
+    pub(crate) fn new(repo: Arc<RepoContext>) -> Self {
         Self {
             repo,
             entries: VecDeque::new(),
@@ -77,7 +77,7 @@ impl CheckpointManager {
     }
 
     /// Capture a working-tree snapshot once per agent turn before mutating files.
-    pub fn ensure_turn_checkpoint(&mut self, label: &str) -> Result<Checkpoint> {
+    pub(crate) fn ensure_turn_checkpoint(&mut self, label: &str) -> Result<Checkpoint> {
         if let Some(active_id) = self.active_turn_checkpoint
             && let Some(existing) = self.entries.iter().find(|c| c.id == active_id)
         {
@@ -108,14 +108,14 @@ impl CheckpointManager {
     }
 
     /// Seal the current turn so external edits made afterward (e.g. in vim) can be detected.
-    pub fn finish_turn(&mut self) {
+    pub(crate) fn finish_turn(&mut self) {
         if self.active_turn_checkpoint.take().is_some() {
             self.post_turn_tree = snapshot_working_tree(&self.repo).ok();
         }
     }
 
     /// Return paths modified externally since `finish_turn()` was called.
-    pub fn detect_external_edits(&self) -> Result<Vec<String>> {
+    pub(crate) fn detect_external_edits(&self) -> Result<Vec<String>> {
         let Some(post_tree) = self.post_turn_tree.as_deref() else {
             return Ok(Vec::new());
         };
@@ -144,7 +144,7 @@ impl CheckpointManager {
     }
 
     /// Restore the working tree to the latest checkpoint without altering HEAD or `.git/index`.
-    pub fn rollback_latest(
+    pub(crate) fn rollback_latest(
         &mut self,
         force: bool,
     ) -> std::result::Result<RollbackReport, RollbackError> {
@@ -247,7 +247,7 @@ impl CheckpointManager {
         })
     }
 
-    pub fn list(&self) -> &VecDeque<Checkpoint> {
+    pub(crate) fn list(&self) -> &VecDeque<Checkpoint> {
         &self.entries
     }
 }

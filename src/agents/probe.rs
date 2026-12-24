@@ -16,7 +16,7 @@ const PODMAN_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Availability status shown in `AgentPicker` and `devacp agent list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AgentAvailability {
+pub(crate) enum AgentAvailability {
     Available,
     Remote,
     Checking,
@@ -24,7 +24,7 @@ pub enum AgentAvailability {
 }
 
 impl AgentAvailability {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Available => "available",
             Self::Remote => "remote",
@@ -36,14 +36,14 @@ impl AgentAvailability {
 
 /// Snapshot of local Podman availability and present image references.
 #[derive(Debug, Clone, Default)]
-pub struct ProbeSnapshot {
+pub(crate) struct ProbeSnapshot {
     pub podman_installed: bool,
     pub podman_images: HashSet<String>,
 }
 
 /// Entry combining configured presets and built-in ACP recipes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogEntry {
+pub(crate) struct CatalogEntry {
     pub name: String,
     pub runtime: AgentRuntime,
     pub status: AgentAvailability,
@@ -54,7 +54,7 @@ pub struct CatalogEntry {
 }
 
 /// Locate an executable file in `$PATH` (or verify an explicit path).
-pub fn find_in_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     if program.trim().is_empty() {
         return None;
     }
@@ -92,7 +92,7 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// Run a single batched `podman images --format "{{.Repository}}:{{.Tag}}"`
 /// probe with a short timeout.
-pub async fn probe_podman_images() -> ProbeSnapshot {
+pub(crate) async fn probe_podman_images() -> ProbeSnapshot {
     if find_in_path("podman").is_none() {
         return ProbeSnapshot::default();
     }
@@ -168,7 +168,10 @@ fn has_explicit_tag(image_ref: &str) -> bool {
     last_segment.contains(':') || image_ref.contains('@')
 }
 
-pub fn check_preset_availability(preset: &AgentPreset, snap: &ProbeSnapshot) -> AgentAvailability {
+pub(crate) fn check_preset_availability(
+    preset: &AgentPreset,
+    snap: &ProbeSnapshot,
+) -> AgentAvailability {
     match preset.runtime {
         AgentRuntime::Host => {
             if find_in_path(&preset.command).is_some() {
@@ -260,7 +263,7 @@ fn recipe_already_configured_as_host(
 
 /// Merge configured presets with all built-in ACP recipes (`podman` and `host`)
 /// and sort them with `available` entries first and `missing` entries last.
-pub fn build_unified_agent_catalog(
+pub(crate) fn build_unified_agent_catalog(
     configured: &BTreeMap<String, AgentPreset>,
     build_cfg: &AgentBuildConfig,
     snap: Option<&ProbeSnapshot>,

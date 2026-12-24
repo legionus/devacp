@@ -8,13 +8,13 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct KeyCombo {
+pub(crate) struct KeyCombo {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
 }
 
 impl KeyCombo {
-    pub fn new(mut code: KeyCode, mut modifiers: KeyModifiers) -> Self {
+    pub(crate) fn new(mut code: KeyCode, mut modifiers: KeyModifiers) -> Self {
         modifiers &= KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT;
         if code == KeyCode::Tab && modifiers.contains(KeyModifiers::SHIFT) {
             code = KeyCode::BackTab;
@@ -30,7 +30,7 @@ impl KeyCombo {
         Self { code, modifiers }
     }
 
-    pub fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(anyhow!("Keybinding cannot be empty"));
@@ -94,7 +94,7 @@ impl KeyCombo {
         Ok(Self::new(code, modifiers))
     }
 
-    pub fn matches(&self, event: KeyEvent) -> bool {
+    pub(crate) fn matches(&self, event: KeyEvent) -> bool {
         let normalized = Self::new(event.code, event.modifiers);
         self == &normalized
     }
@@ -199,10 +199,10 @@ impl fmt::Display for KeyCombo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct KeyChord(pub Vec<KeyCombo>);
+pub(crate) struct KeyChord(pub Vec<KeyCombo>);
 
 impl KeyChord {
-    pub fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         let tokens: Vec<&str> = raw.split_whitespace().collect();
         if tokens.is_empty() {
             return Err(anyhow!("Keybinding cannot be empty"));
@@ -214,7 +214,7 @@ impl KeyChord {
         Ok(Self(combos))
     }
 
-    pub fn matches_solo(&self, key: KeyEvent) -> bool {
+    pub(crate) fn matches_solo(&self, key: KeyEvent) -> bool {
         self.0.len() == 1 && self.0[0].matches(key)
     }
 }
@@ -228,7 +228,7 @@ impl fmt::Display for KeyChord {
 
 /// Binding contexts checked in order: active context -> `Global`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum BindContext {
+pub(crate) enum BindContext {
     Chat,
     Transcript,
     Index,
@@ -237,7 +237,7 @@ pub enum BindContext {
 }
 
 impl BindContext {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Chat => "chat",
             Self::Transcript => "transcript",
@@ -249,7 +249,7 @@ impl BindContext {
 }
 
 /// Parse a comma-separated list of binding contexts (`all` expands to all view contexts).
-pub fn parse_context_list(raw: &str) -> Result<Vec<BindContext>> {
+pub(crate) fn parse_context_list(raw: &str) -> Result<Vec<BindContext>> {
     let mut out = Vec::new();
     for part in raw.split(',') {
         let norm = part.trim().to_ascii_lowercase();
@@ -286,7 +286,7 @@ pub fn parse_context_list(raw: &str) -> Result<Vec<BindContext>> {
 
 /// A single key or chord binding inside a [`BindContext`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBinding {
+pub(crate) struct KeyBinding {
     pub chord: KeyChord,
     pub commands: CommandSeq,
     pub description: String,
@@ -294,7 +294,7 @@ pub struct KeyBinding {
 
 /// Context-aware keymap holding all bindings and chord timeout configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyMap {
+pub(crate) struct KeyMap {
     bindings: BTreeMap<BindContext, Vec<KeyBinding>>,
     pub chord_timeout_ms: u64,
 }
@@ -309,7 +309,7 @@ impl Default for KeyMap {
 }
 
 impl KeyMap {
-    pub fn bind(
+    pub(crate) fn bind(
         &mut self,
         ctx: BindContext,
         chord: KeyChord,
@@ -329,17 +329,17 @@ impl KeyMap {
         }
     }
 
-    pub fn unbind(&mut self, ctx: BindContext, chord: &KeyChord) {
+    pub(crate) fn unbind(&mut self, ctx: BindContext, chord: &KeyChord) {
         if let Some(list) = self.bindings.get_mut(&ctx) {
             list.retain(|b| &b.chord != chord);
         }
     }
 
-    pub fn unbind_all(&mut self, ctx: BindContext) {
+    pub(crate) fn unbind_all(&mut self, ctx: BindContext) {
         self.bindings.remove(&ctx);
     }
 
-    pub fn entries_for(&self, ctx: BindContext) -> &[KeyBinding] {
+    pub(crate) fn entries_for(&self, ctx: BindContext) -> &[KeyBinding] {
         self.bindings.get(&ctx).map(Vec::as_slice).unwrap_or(&[])
     }
 
@@ -359,25 +359,25 @@ impl KeyMap {
     }
 
     /// Resolve a single key press in `ctx`, falling back to `Global`.
-    pub fn resolve_solo(&self, ctx: BindContext, key: KeyEvent) -> Option<&CommandSeq> {
+    pub(crate) fn resolve_solo(&self, ctx: BindContext, key: KeyEvent) -> Option<&CommandSeq> {
         self.iter_lookup(ctx)
             .find(|b| b.chord.matches_solo(key))
             .map(|b| &b.commands)
     }
 
     /// Resolve a completed multi-key chord sequence in `ctx`, falling back to `Global`.
-    pub fn resolve_chord(&self, ctx: BindContext, seq: &[KeyCombo]) -> Option<&CommandSeq> {
+    pub(crate) fn resolve_chord(&self, ctx: BindContext, seq: &[KeyCombo]) -> Option<&CommandSeq> {
         self.iter_lookup(ctx)
             .find(|b| b.chord.0.as_slice() == seq)
             .map(|b| &b.commands)
     }
 
-    pub fn has_chord_start(&self, ctx: BindContext, combo: &KeyCombo) -> bool {
+    pub(crate) fn has_chord_start(&self, ctx: BindContext, combo: &KeyCombo) -> bool {
         self.iter_lookup(ctx)
             .any(|b| b.chord.0.len() >= 2 && b.chord.0[0] == *combo)
     }
 
-    pub fn has_chord_prefix(&self, ctx: BindContext, prefix: &[KeyCombo]) -> bool {
+    pub(crate) fn has_chord_prefix(&self, ctx: BindContext, prefix: &[KeyCombo]) -> bool {
         self.iter_lookup(ctx).any(|b| {
             b.chord.0.len() >= 2
                 && b.chord.0.len() > prefix.len()
@@ -386,14 +386,14 @@ impl KeyMap {
     }
 
     /// Check whether `key` is bound as a solo trigger for the single command `cmd`.
-    pub fn matches_command(&self, ctx: BindContext, key: KeyEvent, cmd: CommandId) -> bool {
+    pub(crate) fn matches_command(&self, ctx: BindContext, key: KeyEvent, cmd: CommandId) -> bool {
         self.resolve_solo(ctx, key).and_then(CommandSeq::single_id) == Some(cmd)
     }
 
     /// Return the primary key label bound to single command `cmd` in `ctx` or `Global`.
     /// Searches the most recently added binding first within `ctx`, then `Global`,
     /// so user overrides appended after `default.rc` take display precedence.
-    pub fn primary_key_for(&self, ctx: BindContext, cmd: CommandId) -> Option<String> {
+    pub(crate) fn primary_key_for(&self, ctx: BindContext, cmd: CommandId) -> Option<String> {
         let order = Self::search_order(ctx);
         for c in order {
             if let Some(b) = self
@@ -412,7 +412,7 @@ impl KeyMap {
     }
 
     /// Return all key labels bound to single command `cmd` joined by ` / `.
-    pub fn display_keys_for(&self, ctx: BindContext, cmd: CommandId) -> String {
+    pub(crate) fn display_keys_for(&self, ctx: BindContext, cmd: CommandId) -> String {
         let labels: Vec<String> = self
             .iter_lookup(ctx)
             .filter(|b| b.commands.single_id() == Some(cmd))
@@ -427,14 +427,14 @@ impl KeyMap {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChordFeedResult {
+pub(crate) enum ChordFeedResult {
     Fired(CommandSeq),
     Consumed,
     Passthrough,
 }
 
 #[derive(Debug)]
-pub struct ChordMatcher {
+pub(crate) struct ChordMatcher {
     active_ctx: Option<BindContext>,
     buffer: Vec<KeyCombo>,
     last: Option<Instant>,
@@ -442,7 +442,7 @@ pub struct ChordMatcher {
 }
 
 impl ChordMatcher {
-    pub fn new(timeout: Duration) -> Self {
+    pub(crate) fn new(timeout: Duration) -> Self {
         Self {
             active_ctx: None,
             buffer: Vec::new(),
@@ -451,17 +451,17 @@ impl ChordMatcher {
         }
     }
 
-    pub fn set_timeout(&mut self, timeout: Duration) {
+    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }
 
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.active_ctx = None;
         self.buffer.clear();
         self.last = None;
     }
 
-    pub fn feed(&mut self, key: KeyEvent, ctx: BindContext, kb: &KeyMap) -> ChordFeedResult {
+    pub(crate) fn feed(&mut self, key: KeyEvent, ctx: BindContext, kb: &KeyMap) -> ChordFeedResult {
         let combo = KeyCombo::new(key.code, key.modifiers);
 
         if self.active_ctx != Some(ctx) {

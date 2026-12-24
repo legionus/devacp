@@ -70,7 +70,7 @@ pub(crate) fn parse_mcp_access(raw: &str) -> Result<McpAccessMode> {
 }
 
 /// Set a configuration option by name from a string value.
-pub fn set_option(
+pub(crate) fn set_option(
     cfg: &mut AppConfig,
     name: &str,
     value: &str,
@@ -277,7 +277,7 @@ pub fn set_option(
 }
 
 /// Enable a boolean option (`set <bool_option>`).
-pub fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> {
+pub(crate) fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> {
     match name.trim() {
         "show_thoughts" => cfg.show_thoughts = true,
         "mcp_enabled" => cfg.mcp.enabled = true,
@@ -297,7 +297,7 @@ pub fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> {
 }
 
 /// Disable a boolean option or clear an optional string/path option (`unset <option>`).
-pub fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
+pub(crate) fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
     match name.trim() {
         "show_thoughts" => cfg.show_thoughts = false,
         "mcp_enabled" => cfg.mcp.enabled = false,
@@ -325,7 +325,7 @@ pub fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
 }
 
 /// Reset an option to its built-in default (`reset <option>`).
-pub fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
+pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
     let def = AppConfig::default();
     match name.trim() {
         "default_agent" => cfg.default_agent = def.default_agent,
@@ -408,7 +408,7 @@ pub fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
 }
 
 /// Toggle a boolean configuration option and return its new value.
-pub fn toggle_option(cfg: &mut AppConfig, name: &str) -> Result<bool> {
+pub(crate) fn toggle_option(cfg: &mut AppConfig, name: &str) -> Result<bool> {
     let slot = match name.trim() {
         "show_thoughts" => &mut cfg.show_thoughts,
         "mcp_enabled" => &mut cfg.mcp.enabled,

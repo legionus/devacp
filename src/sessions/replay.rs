@@ -9,7 +9,7 @@ use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::sanitize_single_line;
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 
-pub fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<String> {
+pub(crate) fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<String> {
     if turns.is_empty() || max_bytes == 0 {
         return None;
     }
@@ -57,7 +57,7 @@ pub fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<St
     Some(out)
 }
 
-pub fn prepend_replay_context(replay: &str, prompt: &str) -> String {
+pub(crate) fn prepend_replay_context(replay: &str, prompt: &str) -> String {
     format!("{replay}\n\n{prompt}")
 }
 
@@ -65,7 +65,7 @@ pub fn prepend_replay_context(replay: &str, prompt: &str) -> String {
 /// whose local disk inside the runtime does not contain the repository source
 /// tree or git history, directing them to use the attached `devacp-repo` MCP
 /// tools on the first prompt of a session.
-pub fn build_isolated_workspace_hint(
+pub(crate) fn build_isolated_workspace_hint(
     runtime: AgentRuntime,
     access: McpAccessMode,
     has_refs: bool,
@@ -115,7 +115,7 @@ repo_git_status, repo_git_log, repo_git_show, repo_git_diff.{extra_line}\n\
 
 /// Build a one-time notice telling the agent that the user hot-swapped or
 /// disabled the active build/test sandbox mid-session.
-pub fn build_sandbox_changed_notice(
+pub(crate) fn build_sandbox_changed_notice(
     prev: Option<&str>,
     next: Option<(&str, SandboxDriverKind, Option<&str>)>,
 ) -> String {
@@ -149,7 +149,7 @@ Previous sandbox container/VM state and background jobs were terminated.\n\
 
 /// Join two optional prompt prefixes (such as workspace instructions and a
 /// hot-swap sandbox notice) with a blank line when both are present.
-pub fn combine_prompt_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
+pub(crate) fn combine_prompt_prefixes(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
         (Some(x), Some(y)) => Some(format!("{x}\n\n{y}")),
         (Some(x), None) | (None, Some(x)) => Some(x),
@@ -159,7 +159,7 @@ pub fn combine_prompt_prefixes(a: Option<String>, b: Option<String>) -> Option<S
 
 /// Compose the outgoing ACP prompt from optional one-time isolated workspace
 /// instructions, optional session replay context, and the user's message.
-pub fn compose_wire_prompt(
+pub(crate) fn compose_wire_prompt(
     workspace_hint: Option<String>,
     replay_context: Option<String>,
     user_prompt: String,
@@ -175,7 +175,7 @@ pub fn compose_wire_prompt(
 }
 
 /// Parameters for building a structured agent-to-agent handoff brief.
-pub struct HandoffContextParams<'a> {
+pub(crate) struct HandoffContextParams<'a> {
     pub from_agent: &'a str,
     pub to_agent: &'a str,
     pub repo_name: &'a str,
@@ -188,7 +188,10 @@ pub struct HandoffContextParams<'a> {
 
 /// Build a compact structured handoff brief for agent switching without dumping
 /// the entire raw conversation transcript.
-pub fn build_handoff_context(p: &HandoffContextParams<'_>, max_bytes: usize) -> Option<String> {
+pub(crate) fn build_handoff_context(
+    p: &HandoffContextParams<'_>,
+    max_bytes: usize,
+) -> Option<String> {
     if max_bytes == 0 {
         return None;
     }

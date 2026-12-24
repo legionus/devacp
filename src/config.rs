@@ -29,21 +29,21 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum MessageFormat {
+pub(crate) enum MessageFormat {
     #[default]
     Markdown,
     Raw,
 }
 
 impl MessageFormat {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Markdown => "markdown",
             Self::Raw => "raw",
         }
     }
 
-    pub fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "markdown" | "md" => Ok(Self::Markdown),
             "raw" | "plain" | "text" => Ok(Self::Raw),
@@ -56,7 +56,7 @@ impl MessageFormat {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum AgentRuntime {
+pub(crate) enum AgentRuntime {
     #[default]
     Host,
     Podman,
@@ -65,7 +65,7 @@ pub enum AgentRuntime {
 }
 
 impl AgentRuntime {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Host => "host",
             Self::Podman => "podman",
@@ -78,7 +78,7 @@ impl AgentRuntime {
 /// Configuration options specific to `runtime = "ollama"` agents launched via
 /// the native `devacp-provider-ollama` ACP provider binary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OllamaAgentConfig {
+pub(crate) struct OllamaAgentConfig {
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
@@ -98,7 +98,7 @@ pub struct OllamaAgentConfig {
 }
 
 impl OllamaAgentConfig {
-    pub fn validate(&self, agent_name: &str) -> Result<()> {
+    pub(crate) fn validate(&self, agent_name: &str) -> Result<()> {
         if let Some(url) = self.url.as_deref() {
             normalize_http_url(url, &format!("url of agent '{agent_name}'"))?;
         }
@@ -143,7 +143,7 @@ impl OllamaAgentConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentDirMount {
+pub(crate) struct AgentDirMount {
     pub path: PathBuf,
     pub read_only: bool,
 }
@@ -272,7 +272,7 @@ impl<'de> Deserialize<'de> for AgentDirMount {
 /// or sourced `projects/*.rc`). Allows binding a repository (and its linked git
 /// worktrees) to defaults, a sandbox, reference trees, and `prepare` commands.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectConfig {
+pub(crate) struct ProjectConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub default_agent: Option<String>,
@@ -297,7 +297,11 @@ pub struct ProjectConfig {
 }
 
 impl ProjectConfig {
-    pub fn validate(&self, name: &str, sandboxes: &BTreeMap<String, SandboxConfig>) -> Result<()> {
+    pub(crate) fn validate(
+        &self,
+        name: &str,
+        sandboxes: &BTreeMap<String, SandboxConfig>,
+    ) -> Result<()> {
         validate_identifier(name, "Project name")?;
         let raw_path = self
             .path
@@ -347,7 +351,7 @@ impl ProjectConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AgentPreset {
+pub(crate) struct AgentPreset {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -377,7 +381,7 @@ pub struct AgentPreset {
 }
 
 impl AgentPreset {
-    pub fn host(command: impl Into<String>, args: Vec<String>) -> Self {
+    pub(crate) fn host(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
             description: None,
             runtime: AgentRuntime::Host,
@@ -395,7 +399,7 @@ impl AgentPreset {
         }
     }
 
-    pub fn validate(&self, name: &str) -> Result<()> {
+    pub(crate) fn validate(&self, name: &str) -> Result<()> {
         validate_no_control_chars(&self.command, &format!("command of agent '{name}'"))?;
         if let Some(ver) = self.acp_version
             && crate::acp::AcpVersion::from_u32(ver).is_none()
@@ -476,7 +480,7 @@ impl AgentPreset {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub enum McpTransportMode {
+pub(crate) enum McpTransportMode {
     #[default]
     Auto,
     Http,
@@ -485,7 +489,7 @@ pub enum McpTransportMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub enum McpAccessMode {
+pub(crate) enum McpAccessMode {
     #[default]
     #[value(name = "readonly")]
     ReadOnly,
@@ -493,7 +497,7 @@ pub enum McpAccessMode {
 }
 
 impl McpAccessMode {
-    pub fn as_short_str(self) -> &'static str {
+    pub(crate) fn as_short_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "ro",
             Self::Edit => "edit",
@@ -502,7 +506,7 @@ impl McpAccessMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct McpConfig {
+pub(crate) struct McpConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -548,7 +552,7 @@ fn default_max_memory_bytes() -> usize {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MemoryConfig {
+pub(crate) struct MemoryConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_true")]
@@ -571,7 +575,7 @@ impl Default for MemoryConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SessionsConfig {
+pub(crate) struct SessionsConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -608,18 +612,18 @@ impl Default for McpConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClipboardCommand {
+pub(crate) struct ClipboardCommand {
     pub program: String,
     pub args: Vec<String>,
 }
 
 impl ClipboardCommand {
-    pub fn parse_str(raw: &str) -> Result<Self> {
+    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
         let (program, args) = parse_command_words(raw, "Clipboard command")?;
         Ok(Self { program, args })
     }
 
-    pub fn from_parts(mut parts: Vec<String>) -> Result<Self> {
+    pub(crate) fn from_parts(mut parts: Vec<String>) -> Result<Self> {
         if parts.is_empty() {
             return Err(anyhow!("Clipboard command cannot be empty"));
         }
@@ -682,7 +686,7 @@ impl<'de> Deserialize<'de> for ClipboardCommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct AppConfig {
+pub(crate) struct AppConfig {
     pub default_agent: Option<String>,
     pub message_format: MessageFormat,
     /// Maximum inline diff/content lines rendered for `repo_edit`,
@@ -720,8 +724,8 @@ pub struct AppConfig {
     pub sourced_globs: Vec<(PathBuf, String)>,
 }
 
-pub const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
-pub const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
+pub(crate) const DEFAULT_EDIT_PREVIEW_LINES: usize = 8;
+pub(crate) const DEFAULT_SEARCH_PREVIEW_LINES: usize = 6;
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -770,7 +774,7 @@ impl AppConfig {
     /// Load configuration from an explicit `devacprc` path, or from
     /// `/usr/share/devacp/devacprc` followed by `$XDG_CONFIG_HOME/devacp/devacprc`
     /// (falling back to built-in defaults if neither exists).
-    pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
+    pub(crate) fn load(explicit_path: Option<&Path>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::from_file(path);
         }
@@ -790,7 +794,7 @@ impl AppConfig {
         Ok(parsed)
     }
 
-    pub fn from_file(path: &Path) -> Result<Self> {
+    pub(crate) fn from_file(path: &Path) -> Result<Self> {
         let mut parsed = Self::default();
         let mut stack = Vec::new();
         eval_rc_file(&mut parsed, path, &mut stack)?;
@@ -800,7 +804,7 @@ impl AppConfig {
     }
 
     #[cfg(test)]
-    pub fn from_rc_str(raw: &str, base_dir: Option<&Path>) -> Result<Self> {
+    pub(crate) fn from_rc_str(raw: &str, base_dir: Option<&Path>) -> Result<Self> {
         let mut parsed = Self::default();
         let mut stack = Vec::new();
         eval_rc_str(&mut parsed, raw, "<test>", base_dir, &mut stack)?;
@@ -835,12 +839,12 @@ impl AppConfig {
         Ok(())
     }
 
-    pub fn xdg_config_path() -> Option<PathBuf> {
+    pub(crate) fn xdg_config_path() -> Option<PathBuf> {
         xdg_path("XDG_CONFIG_HOME", &[".config"], &["devacp", "devacprc"])
     }
 
     #[cfg(test)]
-    pub fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
+    pub(crate) fn effective_message_format(&self, preset: &AgentPreset) -> MessageFormat {
         preset.message_format.unwrap_or(self.message_format)
     }
 
@@ -876,7 +880,7 @@ impl AppConfig {
         ))
     }
 
-    pub fn resolve_agent(
+    pub(crate) fn resolve_agent(
         &self,
         agent_name: Option<&str>,
         agent_cmd: Option<&str>,
@@ -909,7 +913,7 @@ impl AppConfig {
         Err(self.missing_agent_error(self.default_agent.as_deref()))
     }
 
-    pub fn try_resolve_effective_agent(
+    pub(crate) fn try_resolve_effective_agent(
         &self,
         cli_agent: Option<&str>,
         cli_agent_cmd: Option<&str>,
@@ -950,11 +954,11 @@ impl AppConfig {
         Ok(None)
     }
 
-    pub fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {
+    pub(crate) fn match_project(&self, repo: &RepoContext) -> Option<(&str, &ProjectConfig)> {
         match_project_in(&self.projects, repo)
     }
 
-    pub fn resolve_effective_sandbox(
+    pub(crate) fn resolve_effective_sandbox(
         &self,
         cli_sandbox: Option<&str>,
         repo: Option<&RepoContext>,
@@ -968,7 +972,7 @@ impl AppConfig {
         )
     }
 
-    pub fn resolve_effective_refs(
+    pub(crate) fn resolve_effective_refs(
         &self,
         repo: Option<&RepoContext>,
         cli_refs: &[(String, PathBuf)],
@@ -976,7 +980,7 @@ impl AppConfig {
         resolve_refs_for_repo(&self.refs, &self.projects, cli_refs, repo)
     }
 
-    pub fn resolve_effective_agent(
+    pub(crate) fn resolve_effective_agent(
         &self,
         cli_agent: Option<&str>,
         cli_agent_cmd: Option<&str>,
@@ -988,7 +992,7 @@ impl AppConfig {
         }
     }
 
-    pub fn resolve_effective_mcp_access(
+    pub(crate) fn resolve_effective_mcp_access(
         &self,
         cli_access: Option<McpAccessMode>,
         repo: Option<&RepoContext>,
@@ -1001,13 +1005,16 @@ impl AppConfig {
             .unwrap_or(self.mcp.access)
     }
 
-    pub fn resolve_effective_message_format(&self, repo: Option<&RepoContext>) -> MessageFormat {
+    pub(crate) fn resolve_effective_message_format(
+        &self,
+        repo: Option<&RepoContext>,
+    ) -> MessageFormat {
         repo.and_then(|r| self.match_project(r))
             .and_then(|(_, p)| p.message_format)
             .unwrap_or(self.message_format)
     }
 
-    pub fn resolve_effective_sandbox_allow_commands(
+    pub(crate) fn resolve_effective_sandbox_allow_commands(
         &self,
         repo: Option<&RepoContext>,
     ) -> Vec<Vec<String>> {
@@ -1017,7 +1024,7 @@ impl AppConfig {
 
 /// Merge global `sandbox_allow_commands` prefixes with any matching project
 /// profile's entries, deduplicating while preserving order.
-pub fn resolve_sandbox_allow_commands_for_repo(
+pub(crate) fn resolve_sandbox_allow_commands_for_repo(
     base: &[Vec<String>],
     projects: &BTreeMap<String, ProjectConfig>,
     repo: Option<&RepoContext>,
@@ -1045,7 +1052,7 @@ fn normalize_match_path(path: &Path) -> PathBuf {
 
 /// Match `repo` (exact `repo.root` first, then `repo.common_root` for linked
 /// git worktrees) against configured project profiles.
-pub fn match_project_in<'a>(
+pub(crate) fn match_project_in<'a>(
     projects: &'a BTreeMap<String, ProjectConfig>,
     repo: &RepoContext,
 ) -> Option<(&'a str, &'a ProjectConfig)> {
@@ -1070,7 +1077,7 @@ pub fn match_project_in<'a>(
 
 /// Resolve the active sandbox preset and apply any matching project's
 /// `sandbox_prepare` / `sandbox_shell` / `commit_changes` overrides.
-pub fn resolve_sandbox_for_repo(
+pub(crate) fn resolve_sandbox_for_repo(
     sandboxes: &BTreeMap<String, SandboxConfig>,
     projects: &BTreeMap<String, ProjectConfig>,
     default_sandbox: Option<&str>,
@@ -1115,7 +1122,7 @@ pub fn resolve_sandbox_for_repo(
 
 /// Build the read-only reference registry merging base `[refs.*]`, any matching
 /// project's `refs`, and `--ref` CLI overrides.
-pub fn resolve_refs_for_repo(
+pub(crate) fn resolve_refs_for_repo(
     base_refs: &BTreeMap<String, RefRepoConfig>,
     projects: &BTreeMap<String, ProjectConfig>,
     cli_refs: &[(String, PathBuf)],
@@ -1131,7 +1138,7 @@ pub fn resolve_refs_for_repo(
 }
 
 /// Check whether `target_path` is matched by any recorded glob `source` directive.
-pub fn globs_match_path(sourced_globs: &[(PathBuf, String)], target_path: &Path) -> bool {
+pub(crate) fn globs_match_path(sourced_globs: &[(PathBuf, String)], target_path: &Path) -> bool {
     let Some(file_name) = target_path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -1146,12 +1153,12 @@ pub fn globs_match_path(sourced_globs: &[(PathBuf, String)], target_path: &Path)
 }
 
 /// Simple shell-like word splitting supporting single/double quotes and backslash escapes.
-pub fn split_shell_words(input: &str) -> Result<Vec<String>> {
+pub(crate) fn split_shell_words(input: &str) -> Result<Vec<String>> {
     crate::rc::lexer::split_words(input)
 }
 
 /// Parse a command string into `(program, args)` while rejecting control characters and empty input.
-pub fn parse_command_words(raw: &str, label: &str) -> Result<(String, Vec<String>)> {
+pub(crate) fn parse_command_words(raw: &str, label: &str) -> Result<(String, Vec<String>)> {
     validate_no_control_chars(raw, label)?;
     let mut words = split_shell_words(raw.trim())?;
     if words.is_empty() || words[0].is_empty() {

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-pub mod edit;
-pub mod gate;
-pub mod http;
-pub mod protocol;
-pub mod symbols;
-pub mod tools;
+pub(crate) mod edit;
+pub(crate) mod gate;
+pub(crate) mod http;
+pub(crate) mod protocol;
+pub(crate) mod symbols;
+pub(crate) mod tools;
 
 use regex::Regex;
 

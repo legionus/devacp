@@ -19,17 +19,17 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct RepoRefsListArgs {}
+pub(crate) struct RepoRefsListArgs {}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct RepoOverviewArgs {
+pub(crate) struct RepoOverviewArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoTreeArgs {
+pub(crate) struct RepoTreeArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -55,7 +55,7 @@ fn default_tree_entries() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoSearchArgs {
+pub(crate) struct RepoSearchArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -104,7 +104,7 @@ fn default_max_matches() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoSymbolsArgs {
+pub(crate) struct RepoSymbolsArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -136,7 +136,7 @@ fn default_symbol_max_files() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoReadContextArgs {
+pub(crate) struct RepoReadContextArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -170,7 +170,7 @@ fn default_max_read_lines() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoReadBatchItem {
+pub(crate) struct RepoReadBatchItem {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -194,7 +194,7 @@ pub struct RepoReadBatchItem {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoReadBatchArgs {
+pub(crate) struct RepoReadBatchArgs {
     /// List of targeted file ranges or symbols to read in a single call (1..=20 items).
     pub items: Vec<RepoReadBatchItem>,
     /// Maximum total lines returned across all items combined (default: 400, max: 800).
@@ -208,7 +208,7 @@ fn default_batch_total_lines() -> usize {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 
-pub struct RepoRelatedFilesArgs {
+pub(crate) struct RepoRelatedFilesArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,

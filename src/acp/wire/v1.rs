@@ -27,7 +27,7 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InitializeParams {
+pub(crate) struct InitializeParams {
     pub protocol_version: u32,
     pub client_capabilities: ClientCapabilities,
     pub client_info: ClientInfo,
@@ -35,14 +35,14 @@ pub struct InitializeParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ElicitationCapabilities {
+pub(crate) struct ElicitationCapabilities {
     pub form: Value,
     pub url: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClientCapabilities {
+pub(crate) struct ClientCapabilities {
     pub fs: FsCapabilities,
     pub terminal: bool,
     pub elicitation: ElicitationCapabilities,
@@ -50,14 +50,14 @@ pub struct ClientCapabilities {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FsCapabilities {
+pub(crate) struct FsCapabilities {
     pub read_text_file: bool,
     pub write_text_file: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClientInfo {
+pub(crate) struct ClientInfo {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -76,7 +76,7 @@ struct WireInitializeResult {
     auth_methods: Vec<AuthMethod>,
 }
 
-pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
+pub(crate) fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
     let mcp = raw.get("mcpCapabilities");
     let prompt = raw.get("promptCapabilities");
     let session = raw.get("sessionCapabilities");
@@ -104,7 +104,7 @@ pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireMcpServerStdio {
+pub(crate) struct WireMcpServerStdio {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
@@ -114,12 +114,12 @@ pub struct WireMcpServerStdio {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
-pub enum WireMcpServerConfig {
+pub(crate) enum WireMcpServerConfig {
     Stdio(WireMcpServerStdio),
     Http(WireMcpServerHttp),
 }
 
-pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfig {
+pub(crate) fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfig {
     match spec {
         McpServerSpec::Stdio {
             name,
@@ -139,13 +139,13 @@ pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfig {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthenticateParams {
+pub(crate) struct AuthenticateParams {
     pub method_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionNewParams {
+pub(crate) struct SessionNewParams {
     pub cwd: String,
     pub mcp_servers: Vec<WireMcpServerConfig>,
 }
@@ -187,7 +187,7 @@ struct WireSessionPromptResult {
     usage: Option<PromptUsage>,
 }
 
-pub fn encode_initialize() -> (&'static str, Value) {
+pub(crate) fn encode_initialize() -> (&'static str, Value) {
     let params = InitializeParams {
         protocol_version: AcpVersion::V1.as_u32(),
         client_capabilities: ClientCapabilities {
@@ -210,7 +210,7 @@ pub fn encode_initialize() -> (&'static str, Value) {
     ("initialize", to_value_unchecked(params))
 }
 
-pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
+pub(crate) fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
     let wire: WireInitializeResult =
         serde_json::from_value(val).context("Failed to decode response for 'initialize'")?;
     let Some(version) = AcpVersion::from_u32(wire.protocol_version) else {
@@ -228,14 +228,17 @@ pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
     ))
 }
 
-pub fn encode_authenticate(method_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_authenticate(method_id: String) -> (&'static str, Value) {
     (
         "authenticate",
         to_value_unchecked(AuthenticateParams { method_id }),
     )
 }
 
-pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'static str, Value) {
+pub(crate) fn encode_session_new(
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+) -> (&'static str, Value) {
     let params = SessionNewParams {
         cwd,
         mcp_servers: mcp_servers.into_iter().map(encode_mcp_server).collect(),
@@ -243,7 +246,7 @@ pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'st
     ("session/new", to_value_unchecked(params))
 }
 
-pub fn decode_session_new(val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_new(val: Value) -> Result<SessionInitState> {
     let wire: WireSessionNewResult =
         serde_json::from_value(val).context("Failed to decode response for 'session/new'")?;
     Ok(normalize_session_init(
@@ -269,7 +272,7 @@ fn encode_session_attach(
     (method, to_value_unchecked(params))
 }
 
-pub fn encode_session_load(
+pub(crate) fn encode_session_load(
     session_id: String,
     cwd: String,
     mcp_servers: Vec<McpServerSpec>,
@@ -277,11 +280,14 @@ pub fn encode_session_load(
     encode_session_attach("session/load", session_id, cwd, mcp_servers)
 }
 
-pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_load(
+    requested_session_id: &str,
+    val: Value,
+) -> Result<SessionInitState> {
     decode_session_attach_result("session/load", requested_session_id, val)
 }
 
-pub fn encode_session_resume(
+pub(crate) fn encode_session_resume(
     session_id: String,
     cwd: String,
     mcp_servers: Vec<McpServerSpec>,
@@ -289,32 +295,35 @@ pub fn encode_session_resume(
     encode_session_attach("session/resume", session_id, cwd, mcp_servers)
 }
 
-pub fn decode_session_resume(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_resume(
+    requested_session_id: &str,
+    val: Value,
+) -> Result<SessionInitState> {
     decode_session_attach_result("session/resume", requested_session_id, val)
 }
 
-pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_session_delete(session_id: String) -> (&'static str, Value) {
     (
         "session/delete",
         to_value_unchecked(SessionIdParams { session_id }),
     )
 }
 
-pub fn encode_session_close(session_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_session_close(session_id: String) -> (&'static str, Value) {
     (
         "session/close",
         to_value_unchecked(SessionIdParams { session_id }),
     )
 }
 
-pub fn encode_session_set_title(session_id: String, title: String) -> (&'static str, Value) {
+pub(crate) fn encode_session_set_title(session_id: String, title: String) -> (&'static str, Value) {
     (
         "session/set_title",
         to_value_unchecked(SessionSetTitleParams { session_id, title }),
     )
 }
 
-pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
+pub(crate) fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
     let params = SessionPromptParams {
         session_id,
         prompt: prompt.into_iter().map(encode_prompt_block).collect(),
@@ -322,7 +331,7 @@ pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static 
     ("session/prompt", to_value_unchecked(params))
 }
 
-pub fn decode_prompt_result(val: Value) -> Result<TurnOutcome> {
+pub(crate) fn decode_prompt_result(val: Value) -> Result<TurnOutcome> {
     let wire: WireSessionPromptResult =
         serde_json::from_value(val).context("Failed to decode response for 'session/prompt'")?;
     Ok(TurnOutcome {
@@ -331,14 +340,14 @@ pub fn decode_prompt_result(val: Value) -> Result<TurnOutcome> {
     })
 }
 
-pub fn encode_cancel(session_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_cancel(session_id: String) -> (&'static str, Value) {
     (
         "session/cancel",
         to_value_unchecked(SessionCancelParams { session_id }),
     )
 }
 
-pub fn encode_set_mode(session_id: String, mode_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_set_mode(session_id: String, mode_id: String) -> (&'static str, Value) {
     (
         "session/set_mode",
         to_value_unchecked(SessionSetModeParams {
@@ -348,7 +357,7 @@ pub fn encode_set_mode(session_id: String, mode_id: String) -> (&'static str, Va
     )
 }
 
-pub fn encode_set_model(session_id: String, model_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_set_model(session_id: String, model_id: String) -> (&'static str, Value) {
     (
         "session/set_model",
         to_value_unchecked(SessionSetModelParams {
@@ -358,7 +367,7 @@ pub fn encode_set_model(session_id: String, model_id: String) -> (&'static str, 
     )
 }
 
-pub fn encode_set_config_option(
+pub(crate) fn encode_set_config_option(
     session_id: String,
     config_id: String,
     value: ConfigOptionValue,
@@ -373,18 +382,18 @@ pub fn encode_set_config_option(
     )
 }
 
-pub fn decode_set_config_option(val: Value) -> Result<SetSessionConfigOptionResult> {
+pub(crate) fn decode_set_config_option(val: Value) -> Result<SetSessionConfigOptionResult> {
     if val.is_null() {
         return Ok(SetSessionConfigOptionResult::default());
     }
     serde_json::from_value(val).context("Failed to decode response for 'session/set_config_option'")
 }
 
-pub fn encode_permission_outcome(outcome: &PermissionOutcome) -> Value {
+pub(crate) fn encode_permission_outcome(outcome: &PermissionOutcome) -> Value {
     crate::acp::wire::common::encode_permission_outcome(outcome)
 }
 
-pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
+pub(crate) fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     match rpc {
         IncomingRpc::Request { id, method, params } => decode_incoming_request(id, method, params),
         IncomingRpc::Notification { method, params } => {
@@ -434,7 +443,7 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     }
 }
 
-pub fn parse_session_update(update: &Value) -> SessionUpdate {
+pub(crate) fn parse_session_update(update: &Value) -> SessionUpdate {
     let kind = update
         .get("sessionUpdate")
         .and_then(|v| v.as_str())

@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 
-pub const LOOP_WARN_PREFIX: &str = "Note (loop guard):";
-pub const LOOP_ERROR_PREFIX: &str = "Loop detected:";
+pub(crate) const LOOP_WARN_PREFIX: &str = "Note (loop guard):";
+pub(crate) const LOOP_ERROR_PREFIX: &str = "Loop detected:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum LoopGuardMode {
+pub(crate) enum LoopGuardMode {
     Off,
     #[default]
     Warn,
@@ -19,7 +19,7 @@ pub enum LoopGuardMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct LoopGuardConfig {
+pub(crate) struct LoopGuardConfig {
     pub mode: LoopGuardMode,
     /// Sliding window capacity of recent read-only calls.
     pub window_size: usize,
@@ -44,7 +44,7 @@ impl Default for LoopGuardConfig {
 }
 
 impl LoopGuardConfig {
-    pub fn validate(&self) -> anyhow::Result<()> {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
         if self.mode == LoopGuardMode::Off {
             return Ok(());
         }
@@ -68,7 +68,7 @@ impl LoopGuardConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopVerdict {
+pub(crate) enum LoopVerdict {
     Allow,
     /// `count` is the total occurrences including this call (e.g. 2),
     /// `ago` is how many calls back the previous matching call occurred.
@@ -89,31 +89,31 @@ struct CallFingerprint {
 }
 
 #[derive(Debug, Clone)]
-pub struct ReadOnlyLoopTracker {
+pub(crate) struct ReadOnlyLoopTracker {
     cfg: LoopGuardConfig,
     recent: VecDeque<CallFingerprint>,
 }
 
 impl ReadOnlyLoopTracker {
-    pub fn new(cfg: LoopGuardConfig) -> Self {
+    pub(crate) fn new(cfg: LoopGuardConfig) -> Self {
         Self {
             cfg,
             recent: VecDeque::new(),
         }
     }
 
-    pub fn update_config(&mut self, cfg: LoopGuardConfig) {
+    pub(crate) fn update_config(&mut self, cfg: LoopGuardConfig) {
         self.cfg = cfg;
         self.trim_to_window();
     }
 
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.recent.clear();
     }
 
     /// Record a completed read-only tool call with its raw output.
     /// Returns `(verdict, occurrences_in_window)`.
-    pub fn record_read_only(
+    pub(crate) fn record_read_only(
         &mut self,
         tool_name: &str,
         args: &Value,
@@ -154,7 +154,7 @@ impl ReadOnlyLoopTracker {
     /// with `Loop detected:...`, match by `in_hash` against the most recent
     /// entry in the window with the same `in_hash` so repeated warned/blocked
     /// calls continue increasing the count.
-    pub fn record_tui_observation(
+    pub(crate) fn record_tui_observation(
         &mut self,
         tool_name: &str,
         args: &Value,
@@ -200,7 +200,7 @@ impl ReadOnlyLoopTracker {
     }
 }
 
-pub fn fingerprint_input(tool_name: &str, args: &Value) -> String {
+pub(crate) fn fingerprint_input(tool_name: &str, args: &Value) -> String {
     let canonical = canonicalize_json(args);
     let serialized = serde_json::to_string(&canonical).unwrap_or_default();
     sha256_hex(format!("{tool_name}\0{serialized}").as_bytes())
@@ -223,13 +223,13 @@ pub(crate) fn canonicalize_json(val: &Value) -> Value {
 /// Returns `true` for read-only repository/session/memory tools tracked by the
 /// loop guard. Excludes `sandbox_job_status` because agents legitimately poll it
 /// with identical `job_id` arguments.
-pub fn is_tracked_read_only_tool(name: &str) -> bool {
+pub(crate) fn is_tracked_read_only_tool(name: &str) -> bool {
     crate::mcp::tools::READ_ONLY_MCP_TOOLS.contains(&name)
 }
 
 /// Returns `true` for state-mutating tools whose execution invalidates the
 /// read-only loop window. Excludes `sandbox_job_status`.
-pub fn is_mutating_tool(name: &str) -> bool {
+pub(crate) fn is_mutating_tool(name: &str) -> bool {
     crate::mcp::tools::MUTATING_MCP_TOOLS.contains(&name)
 }
 

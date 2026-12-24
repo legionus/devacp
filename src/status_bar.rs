@@ -8,19 +8,19 @@ use ratatui::text::Span;
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}";
-pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
+pub(crate) const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}";
+pub(crate) const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
 const MAX_PARSE_DEPTH: usize = 8;
 
 /// Template variable contract shared by chat and index status bar formats.
-pub trait FormatVar: Copy + Eq + std::fmt::Debug {
+pub(crate) trait FormatVar: Copy + Eq + std::fmt::Debug {
     const DEFAULT_FORMAT: &'static str;
     fn parse_var(name: &str) -> Result<Self>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusVar {
+pub(crate) enum StatusVar {
     Status,
     Spinner,
     Busy,
@@ -58,7 +58,7 @@ pub enum StatusVar {
 }
 
 impl StatusVar {
-    pub fn parse(name: &str) -> Result<Self> {
+    pub(crate) fn parse(name: &str) -> Result<Self> {
         match name.trim() {
             "status" => Ok(Self::Status),
             "spinner" => Ok(Self::Spinner),
@@ -100,7 +100,7 @@ impl StatusVar {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexStatusVar {
+pub(crate) enum IndexStatusVar {
     Mode,
     Messages,
     Folder,
@@ -114,7 +114,7 @@ pub enum IndexStatusVar {
 }
 
 impl IndexStatusVar {
-    pub fn parse(name: &str) -> Result<Self> {
+    pub(crate) fn parse(name: &str) -> Result<Self> {
         match name.trim() {
             "mode" => Ok(Self::Mode),
             "messages" => Ok(Self::Messages),
@@ -148,7 +148,7 @@ impl FormatVar for IndexStatusVar {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormatNode<V> {
+pub(crate) enum FormatNode<V> {
     Literal(String),
     Var(V),
     Conditional {
@@ -161,16 +161,16 @@ pub enum FormatNode<V> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FormatTemplate<V> {
+pub(crate) struct FormatTemplate<V> {
     raw: String,
     nodes: Vec<FormatNode<V>>,
 }
 
-pub type ChatStatusBarFormat = FormatTemplate<StatusVar>;
-pub type IndexStatusBarFormat = FormatTemplate<IndexStatusVar>;
+pub(crate) type ChatStatusBarFormat = FormatTemplate<StatusVar>;
+pub(crate) type IndexStatusBarFormat = FormatTemplate<IndexStatusVar>;
 
 impl<V: FormatVar> FormatTemplate<V> {
-    pub fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         if raw.chars().any(|c| c.is_control()) {
             return Err(anyhow!(
                 "Invalid status bar format: control characters are not allowed"
@@ -189,7 +189,7 @@ impl<V: FormatVar> FormatTemplate<V> {
         })
     }
 
-    pub fn render_sections_with<F>(&self, theme: &Theme, eval: F) -> Vec<Vec<Span<'static>>>
+    pub(crate) fn render_sections_with<F>(&self, theme: &Theme, eval: F) -> Vec<Vec<Span<'static>>>
     where
         F: Fn(V) -> (String, Style),
     {
@@ -201,7 +201,7 @@ impl<V: FormatVar> FormatTemplate<V> {
 }
 
 impl ChatStatusBarFormat {
-    pub fn render_sections(
+    pub(crate) fn render_sections(
         &self,
         ctx: &StatusBarContext<'_>,
         theme: &Theme,
@@ -211,7 +211,7 @@ impl ChatStatusBarFormat {
 }
 
 impl IndexStatusBarFormat {
-    pub fn render_sections(
+    pub(crate) fn render_sections(
         &self,
         ctx: &IndexStatusBarContext<'_>,
         theme: &Theme,
@@ -244,14 +244,14 @@ impl<'de, V: FormatVar> Deserialize<'de> for FormatTemplate<V> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct StatusBarConfig {
+pub(crate) struct StatusBarConfig {
     #[serde(default)]
     pub chat_format: ChatStatusBarFormat,
     #[serde(default)]
     pub index_format: IndexStatusBarFormat,
 }
 
-pub struct StatusBarContext<'a> {
+pub(crate) struct StatusBarContext<'a> {
     pub is_generating: bool,
     pub spinner: &'a str,
     pub cancel_label: &'a str,
@@ -281,7 +281,7 @@ pub struct StatusBarContext<'a> {
     pub show_thoughts: bool,
 }
 
-pub struct IndexStatusBarContext<'a> {
+pub(crate) struct IndexStatusBarContext<'a> {
     pub mode: &'a str,
     pub folder_name: &'a str,
     pub messages: usize,
@@ -838,7 +838,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
     }
 }
 
-pub fn fg_style(color: Color) -> Style {
+pub(crate) fn fg_style(color: Color) -> Style {
     if color == Color::Reset {
         Style::default()
     } else {
@@ -846,7 +846,7 @@ pub fn fg_style(color: Color) -> Style {
     }
 }
 
-pub fn format_compact_tokens(tokens: u64) -> String {
+pub(crate) fn format_compact_tokens(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         format!("{:.1}M", tokens as f64 / 1_000_000.0)
     } else if tokens >= 1_000 {

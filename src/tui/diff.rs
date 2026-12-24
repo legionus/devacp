@@ -30,7 +30,7 @@ use ratatui::style::{Color, Modifier};
 /// in `prev`. Handles multi-width characters (including VS16 emoji trailing cells) and
 /// [`CellDiffOption`] directives.
 #[derive(Debug)]
-pub struct BufferDiff<'prev, 'next> {
+pub(crate) struct BufferDiff<'prev, 'next> {
     /// The next (current) buffer's cells.
     next: &'next [Cell],
     /// The previous buffer's cells.
@@ -73,7 +73,7 @@ impl<'prev, 'next> BufferDiff<'prev, 'next> {
     /// # Panics
     ///
     /// Panics if the buffers have different `x`, `y`, or `width` values.
-    pub fn new(prev: &'prev Buffer, next: &'next Buffer) -> Self {
+    pub(crate) fn new(prev: &'prev Buffer, next: &'next Buffer) -> Self {
         assert!(
             prev.area.x == next.area.x
                 && prev.area.y == next.area.y

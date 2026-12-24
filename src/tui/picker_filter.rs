@@ -15,7 +15,7 @@ use std::borrow::Cow;
 /// rows to their original index in the picker's full list; `selected` indexes
 /// into `matches`. Mirrors [`crate::tui::slash_complete::SlashCompleteState`].
 #[derive(Debug, Clone)]
-pub struct PickerFilter {
+pub(crate) struct PickerFilter {
     /// Whether `/` has been pressed: typed characters go to the query instead
     /// of acting as picker shortcuts.
     pub active: bool,
@@ -30,7 +30,7 @@ pub struct PickerFilter {
 impl PickerFilter {
     /// Fresh filter over a list of `total` items with no query: every item is
     /// visible in its original order.
-    pub fn new(total: usize) -> Self {
+    pub(crate) fn new(total: usize) -> Self {
         Self {
             active: false,
             query: String::new(),
@@ -40,25 +40,30 @@ impl PickerFilter {
     }
 
     /// The original index of the highlighted row, if any.
-    pub fn selected_original(&self) -> Option<usize> {
+    pub(crate) fn selected_original(&self) -> Option<usize> {
         self.matches.get(self.selected).copied()
     }
 
     /// Move the highlight down within the filtered list (clamped).
-    pub fn next(&mut self) {
+    pub(crate) fn next(&mut self) {
         if !self.matches.is_empty() {
             self.selected = (self.selected + 1).min(self.matches.len() - 1);
         }
     }
 
     /// Move the highlight up within the filtered list (clamped).
-    pub fn prev(&mut self) {
+    pub(crate) fn prev(&mut self) {
         self.selected = self.selected.saturating_sub(1);
     }
 
     /// Append a typed character to the query and re-filter. `label_at` yields
     /// the label of each row in the picker's full list (original order).
-    pub fn push_char(&mut self, c: char, total: usize, label_at: &dyn Fn(usize) -> Option<String>) {
+    pub(crate) fn push_char(
+        &mut self,
+        c: char,
+        total: usize,
+        label_at: &dyn Fn(usize) -> Option<String>,
+    ) {
         self.query.push(c);
         self.refilter(total, label_at);
         // Keep the highlight on the first match after a query change.
@@ -66,7 +71,7 @@ impl PickerFilter {
     }
 
     /// Remove the last query character and re-filter (no-op when empty).
-    pub fn pop_char(&mut self, total: usize, label_at: &dyn Fn(usize) -> Option<String>) {
+    pub(crate) fn pop_char(&mut self, total: usize, label_at: &dyn Fn(usize) -> Option<String>) {
         if self.query.pop().is_none() {
             return;
         }
@@ -76,7 +81,7 @@ impl PickerFilter {
 
     /// Leave filter mode and restore the full unfiltered list. `total` is the
     /// picker's full row count (the current `matches` may be filtered).
-    pub fn clear(&mut self, total: usize) {
+    pub(crate) fn clear(&mut self, total: usize) {
         self.active = false;
         self.query.clear();
         self.selected = 0;
@@ -98,14 +103,14 @@ impl PickerFilter {
 /// [`crate::tui::slash_complete::SlashMatcher`]: strict prefix matches win
 /// outright, otherwise fuzzy scoring against the base name (text before any
 /// space), with an optional full-label fallback.
-pub struct PickerMatcher {
+pub(crate) struct PickerMatcher {
     matcher: Matcher,
     needle_buf: Vec<char>,
     haystack_buf: Vec<char>,
 }
 
 impl PickerMatcher {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             matcher: Matcher::new(Config::DEFAULT),
             needle_buf: Vec::new(),
@@ -118,7 +123,7 @@ impl PickerMatcher {
     /// the query, *only* those prefix matches are returned (fuzzy noise is
     /// deliberately excluded). Otherwise fuzzy-score against each label's base
     /// name (text before the first space), best score first.
-    pub fn match_indices_with(
+    pub(crate) fn match_indices_with(
         &mut self,
         query: &str,
         total: usize,
@@ -141,7 +146,7 @@ impl PickerMatcher {
     /// Fuzzy fallback for queries that produced no matches at all: score the
     /// query against the *full* label so e.g. `pickle` can still find a row
     /// whose base name does not contain it.
-    pub fn fuzzy_fallback_with(
+    pub(crate) fn fuzzy_fallback_with(
         &mut self,
         query: &str,
         total: usize,

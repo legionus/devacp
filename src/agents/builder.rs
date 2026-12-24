@@ -23,13 +23,13 @@ const MAX_CONTAINERFILE_BYTES: u64 = 256 * 1024;
 const MAX_BUILD_LOG_LINE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContainerfileSource {
+pub(crate) enum ContainerfileSource {
     Generated,
     Custom(PathBuf),
 }
 
 impl ContainerfileSource {
-    pub fn display_label(&self) -> String {
+    pub(crate) fn display_label(&self) -> String {
         match self {
             Self::Generated => "generated from recipe".to_string(),
             Self::Custom(path) => format!("custom ({})", path.display()),
@@ -38,27 +38,27 @@ impl ContainerfileSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderedContainerfile {
+pub(crate) struct RenderedContainerfile {
     pub content: String,
     pub source: ContainerfileSource,
     pub hash: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct BuildOptions {
+pub(crate) struct BuildOptions {
     pub upgrade: bool,
     pub config_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
-pub struct BuildOutcome {
+pub(crate) struct BuildOutcome {
     pub image: String,
     pub log_path: PathBuf,
     pub source: ContainerfileSource,
 }
 
 /// Destination log file for streaming `podman build` output.
-pub fn build_log_path(recipe_id: &str) -> PathBuf {
+pub(crate) fn build_log_path(recipe_id: &str) -> PathBuf {
     xdg_path(
         "XDG_STATE_HOME",
         &[".local", "state"],
@@ -118,7 +118,7 @@ fn render_agent_install_run(recipe: &AgentRecipe, cfg: &AgentBuildConfig) -> Res
 
 /// Resolve either a user-provided `<containerfiles_dir>/Containerfile.<id>` or
 /// render a `Containerfile` from `recipe` and `cfg`.
-pub fn resolve_containerfile(
+pub(crate) fn resolve_containerfile(
     recipe: &AgentRecipe,
     cfg: &AgentBuildConfig,
     config_dir: Option<&Path>,
@@ -276,7 +276,7 @@ async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
 /// Build the Podman image for `recipe` using an empty isolated context
 /// directory, streaming sanitized output lines to `line_tx` and writing raw
 /// output to [`build_log_path`].
-pub async fn build_agent_image(
+pub(crate) async fn build_agent_image(
     recipe: &'static AgentRecipe,
     cfg: &AgentBuildConfig,
     opts: BuildOptions,

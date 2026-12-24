@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Build the sorted agent catalog including any ad-hoc CLI agent.
-pub fn build_agent_catalog(
+pub(crate) fn build_agent_catalog(
     agents: std::collections::HashMap<String, AgentPreset>,
     active: Option<(&str, &AgentPreset)>,
 ) -> BTreeMap<String, AgentPreset> {

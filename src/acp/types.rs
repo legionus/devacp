@@ -9,31 +9,31 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 /// ACP JSON-RPC error code: authentication is required before proceeding.
-pub const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
+pub(crate) const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
 /// ACP JSON-RPC error code: requested resource (e.g. session) was not found.
-pub const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
+pub(crate) const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
 /// ACP JSON-RPC error code: unsupported protocol version during `initialize`.
-pub const ACP_ERROR_UNSUPPORTED_VERSION: i64 = -32022;
+pub(crate) const ACP_ERROR_UNSUPPORTED_VERSION: i64 = -32022;
 /// Standard JSON-RPC error code: requested method does not exist / is not supported.
-pub const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 /// LSP/ACP JSON-RPC error code: request cancelled by peer via `$/cancel_request`.
-pub const JSON_RPC_REQUEST_CANCELLED: i64 = -32800;
+pub(crate) const JSON_RPC_REQUEST_CANCELLED: i64 = -32800;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct McpCapabilities {
+pub(crate) struct McpCapabilities {
     pub http: bool,
     pub sse: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PromptCapabilities {
+pub(crate) struct PromptCapabilities {
     pub image: bool,
     pub audio: bool,
     pub embedded_context: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SessionCapabilities {
+pub(crate) struct SessionCapabilities {
     pub list: bool,
     pub fork: bool,
     pub resume: bool,
@@ -43,7 +43,7 @@ pub struct SessionCapabilities {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AgentCapabilities {
+pub(crate) struct AgentCapabilities {
     pub load_session: bool,
     pub mcp: McpCapabilities,
     pub prompt: PromptCapabilities,
@@ -51,7 +51,7 @@ pub struct AgentCapabilities {
 }
 
 impl AgentCapabilities {
-    pub fn summary_labels(&self) -> Vec<&'static str> {
+    pub(crate) fn summary_labels(&self) -> Vec<&'static str> {
         let checks = [
             (self.load_session, "loadSession"),
             (self.mcp.http, "mcp.http"),
@@ -74,7 +74,7 @@ impl AgentCapabilities {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum AuthMethodKind {
+pub(crate) enum AuthMethodKind {
     #[default]
     Agent,
     Terminal,
@@ -93,11 +93,11 @@ impl<'de> Deserialize<'de> for AuthMethodKind {
 }
 
 impl AuthMethodKind {
-    pub fn is_terminal(&self) -> bool {
+    pub(crate) fn is_terminal(&self) -> bool {
         matches!(self, Self::Terminal)
     }
 
-    pub fn badge(&self) -> Option<String> {
+    pub(crate) fn badge(&self) -> Option<String> {
         match self {
             Self::Agent => None,
             Self::Terminal => Some("terminal".to_string()),
@@ -112,7 +112,7 @@ impl AuthMethodKind {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthMethod {
+pub(crate) struct AuthMethod {
     #[serde(alias = "methodId")]
     pub id: String,
     #[serde(default)]
@@ -124,7 +124,7 @@ pub struct AuthMethod {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthSelectionAction {
+pub(crate) enum AuthSelectionAction {
     RpcAuthenticate(String),
     RunTerminalLogin { method_id: String },
     NeedsTerminalLoginInstruction { method_id: String },
@@ -138,7 +138,7 @@ fn terminal_auth_action(method_id: String, has_terminal_login: bool) -> AuthSele
     }
 }
 
-pub fn resolve_auth_action(
+pub(crate) fn resolve_auth_action(
     requested_method: &str,
     auth_methods: &[AuthMethod],
     has_terminal_login: bool,
@@ -161,7 +161,7 @@ pub fn resolve_auth_action(
     Ok(AuthSelectionAction::RpcAuthenticate(first.id.clone()))
 }
 
-pub fn format_terminal_login_instruction(method_id: &str, agent_label: &str) -> String {
+pub(crate) fn format_terminal_login_instruction(method_id: &str, agent_label: &str) -> String {
     let clean_method = crate::sanitize::sanitize_single_line(method_id);
     let clean_agent = crate::sanitize::sanitize_single_line(agent_label);
     let method_display = if clean_method.trim().is_empty() {
@@ -181,7 +181,7 @@ pub fn format_terminal_login_instruction(method_id: &str, agent_label: &str) -> 
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentInfo {
+pub(crate) struct AgentInfo {
     pub name: String,
     #[serde(default)]
     pub title: Option<String>,
@@ -192,7 +192,7 @@ pub struct AgentInfo {
 impl AgentInfo {
     /// Preferred sanitized display name per ACP `Implementation`: uses `title`
     /// when non-empty after sanitization, otherwise falls back to `name`.
-    pub fn display_name(&self) -> Option<String> {
+    pub(crate) fn display_name(&self) -> Option<String> {
         let clean_non_blank = |raw: &str| {
             let clean = crate::sanitize::sanitize_single_line(raw);
             let trimmed = clean.trim();
@@ -206,7 +206,7 @@ impl AgentInfo {
 }
 
 #[derive(Debug, Clone)]
-pub struct InitializeResult {
+pub(crate) struct InitializeResult {
     pub protocol_version: u32,
     pub agent_info: Option<AgentInfo>,
     pub agent_capabilities: AgentCapabilities,
@@ -214,39 +214,39 @@ pub struct InitializeResult {
 }
 
 impl InitializeResult {
-    pub fn supports_http_mcp(&self) -> bool {
+    pub(crate) fn supports_http_mcp(&self) -> bool {
         self.agent_capabilities.mcp.http
     }
 
-    pub fn supports_load_session(&self) -> bool {
+    pub(crate) fn supports_load_session(&self) -> bool {
         self.agent_capabilities.load_session
     }
 
-    pub fn supports_session_delete(&self) -> bool {
+    pub(crate) fn supports_session_delete(&self) -> bool {
         self.agent_capabilities.session.delete
     }
 
-    pub fn supports_session_close(&self) -> bool {
+    pub(crate) fn supports_session_close(&self) -> bool {
         self.agent_capabilities.session.close
     }
 
-    pub fn supports_session_resume(&self) -> bool {
+    pub(crate) fn supports_session_resume(&self) -> bool {
         self.agent_capabilities.session.resume
     }
 
-    pub fn supports_session_title(&self) -> bool {
+    pub(crate) fn supports_session_title(&self) -> bool {
         self.agent_capabilities.session.title
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpHttpHeader {
+pub(crate) struct McpHttpHeader {
     pub name: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpServerSpec {
+pub(crate) enum McpServerSpec {
     Stdio {
         name: String,
         command: String,
@@ -261,7 +261,7 @@ pub enum McpServerSpec {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelInfo {
+pub(crate) struct ModelInfo {
     pub model_id: String,
     pub name: String,
     #[serde(default)]
@@ -270,7 +270,7 @@ pub struct ModelInfo {
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ModeInfo {
+pub(crate) struct ModeInfo {
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -279,7 +279,7 @@ pub struct ModeInfo {
 
 /// Discriminator for `SessionConfigOption.type` in the ACP wire protocol.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ConfigOptionType {
+pub(crate) enum ConfigOptionType {
     Select,
     Boolean,
     /// Any other (or missing/non-string) `type` value; treated as a select-like option.
@@ -300,7 +300,7 @@ impl<'de> Deserialize<'de> for ConfigOptionType {
 
 /// `currentValue` of a session config option: a string for `select`, a bool for `boolean`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigOptionValue {
+pub(crate) enum ConfigOptionValue {
     String(String),
     Bool(bool),
 }
@@ -339,7 +339,7 @@ fn deserialize_tolerant_opt_string<'de, D: Deserializer<'de>>(
 
 impl ConfigOptionValue {
     /// Borrow the value as a string, if it is one.
-    pub fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             ConfigOptionValue::String(s) => Some(s),
             ConfigOptionValue::Bool(_) => None,
@@ -347,7 +347,7 @@ impl ConfigOptionValue {
     }
 
     /// Extract the value as a boolean, if it is one.
-    pub fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             ConfigOptionValue::Bool(b) => Some(*b),
             ConfigOptionValue::String(_) => None,
@@ -366,7 +366,7 @@ impl Serialize for ConfigOptionValue {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionConfigOption {
+pub(crate) struct SessionConfigOption {
     pub id: String,
     #[serde(default, deserialize_with = "deserialize_tolerant_string")]
     pub name: String,
@@ -384,13 +384,13 @@ pub struct SessionConfigOption {
 
 impl SessionConfigOption {
     /// Human-readable option title for UI rendering, falling back to `id`.
-    pub fn display_name(&self) -> &str {
+    pub(crate) fn display_name(&self) -> &str {
         let name = self.name.trim();
         if !name.is_empty() { name } else { &self.id }
     }
 
     /// Flat iteration over select options, flattening `SessionConfigSelectGroup`s.
-    pub fn select_options(&self) -> impl Iterator<Item = &SessionConfigSelectOption> {
+    pub(crate) fn select_options(&self) -> impl Iterator<Item = &SessionConfigSelectOption> {
         self.options.iter().flat_map(|entry| match entry {
             SessionConfigOptionEntry::Option(opt) => std::slice::from_ref(opt).iter(),
             SessionConfigOptionEntry::Group(group) => group.options.iter(),
@@ -398,12 +398,12 @@ impl SessionConfigOption {
     }
 
     /// Whether this option is a boolean toggle.
-    pub fn is_boolean(&self) -> bool {
+    pub(crate) fn is_boolean(&self) -> bool {
         self.option_type == ConfigOptionType::Boolean
     }
 
     /// Extract selectable choices as `ModeInfo` entries.
-    pub fn to_mode_infos(&self) -> Vec<ModeInfo> {
+    pub(crate) fn to_mode_infos(&self) -> Vec<ModeInfo> {
         self.select_options()
             .map(|c| ModeInfo {
                 id: c.value.clone(),
@@ -414,7 +414,7 @@ impl SessionConfigOption {
     }
 
     /// Extract selectable choices as `ModelInfo` entries.
-    pub fn to_model_infos(&self) -> Vec<ModelInfo> {
+    pub(crate) fn to_model_infos(&self) -> Vec<ModelInfo> {
         self.select_options()
             .map(|c| ModelInfo {
                 model_id: c.value.clone(),
@@ -427,7 +427,7 @@ impl SessionConfigOption {
 
 /// Find the select-type config option matching `category`, falling back to
 /// `id == category` only when `category` is absent or empty.
-pub fn find_select_config_option<'a>(
+pub(crate) fn find_select_config_option<'a>(
     options: &'a [SessionConfigOption],
     category: &str,
 ) -> Option<&'a SessionConfigOption> {
@@ -444,7 +444,7 @@ pub fn find_select_config_option<'a>(
 }
 
 /// Return the real wire `configId` for the select config option matching `category`.
-pub fn select_config_option_id<'a>(
+pub(crate) fn select_config_option_id<'a>(
     options: &'a [SessionConfigOption],
     category: &str,
 ) -> Option<&'a str> {
@@ -454,7 +454,7 @@ pub fn select_config_option_id<'a>(
 /// A single selectable value of a `select`-type config option.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionConfigSelectOption {
+pub(crate) struct SessionConfigSelectOption {
     pub value: String,
     #[serde(default, deserialize_with = "deserialize_tolerant_string")]
     pub name: String,
@@ -465,7 +465,7 @@ pub struct SessionConfigSelectOption {
 /// A named group of select options (`SessionConfigSelectGroup` in the ACP spec).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionConfigSelectGroup {
+pub(crate) struct SessionConfigSelectGroup {
     #[serde(default, deserialize_with = "deserialize_tolerant_opt_string")]
     pub group: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tolerant_string")]
@@ -505,7 +505,7 @@ fn deserialize_select_options<'de, D: Deserializer<'de>>(
 
 impl SessionConfigSelectGroup {
     /// Group label for UI rendering; falls back to the `group` field when `name` is empty.
-    pub fn display_name(&self) -> Option<&str> {
+    pub(crate) fn display_name(&self) -> Option<&str> {
         let name = self.name.trim();
         if !name.is_empty() {
             return Some(name);
@@ -519,7 +519,7 @@ impl SessionConfigSelectGroup {
 
 /// One element of `SessionConfigOption.options`: either a flat option or a group.
 #[derive(Debug, Clone)]
-pub enum SessionConfigOptionEntry {
+pub(crate) enum SessionConfigOptionEntry {
     Option(SessionConfigSelectOption),
     Group(SessionConfigSelectGroup),
 }
@@ -569,21 +569,21 @@ pub(crate) fn parse_config_options(value: &Value, context: &str) -> Vec<SessionC
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetSessionConfigOptionResult {
+pub(crate) struct SetSessionConfigOptionResult {
     #[serde(default, deserialize_with = "deserialize_config_options")]
     pub config_options: Vec<SessionConfigOption>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct AvailableCommandInput {
+pub(crate) struct AvailableCommandInput {
     #[serde(default)]
     pub hint: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct AvailableCommand {
+pub(crate) struct AvailableCommand {
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -592,12 +592,12 @@ pub struct AvailableCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionReplayFrom {
+pub(crate) enum SessionReplayFrom {
     Start,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct SessionInitState {
+pub(crate) struct SessionInitState {
     pub session_id: String,
     pub current_mode: String,
     pub available_modes: Vec<ModeInfo>,
@@ -631,7 +631,7 @@ where
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct PromptUsage {
+pub(crate) struct PromptUsage {
     #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
     pub total_tokens: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_opt_u64_tolerant")]
@@ -649,7 +649,7 @@ pub struct PromptUsage {
 impl PromptUsage {
     /// Returns total used tokens reported in `PromptResponse.usage` as a fallback
     /// when no `usage_update` notification was received during the turn.
-    pub fn fallback_used_tokens(&self) -> Option<u64> {
+    pub(crate) fn fallback_used_tokens(&self) -> Option<u64> {
         if let Some(total) = self.total_tokens
             && total > 0
         {
@@ -667,14 +667,14 @@ impl PromptUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnOutcome {
+pub(crate) struct TurnOutcome {
     pub stop_reason: String,
     pub usage: Option<PromptUsage>,
 }
 
 /// Foreground session state reported by ACP v2 `session/update` (`state_update`).
 #[derive(Debug, Clone)]
-pub enum V2SessionState {
+pub(crate) enum V2SessionState {
     Running,
     RequiresAction,
     Unknown,
@@ -685,23 +685,23 @@ pub enum V2SessionState {
     },
 }
 
-pub const MAX_PLAN_ENTRIES: usize = 500;
-pub const MAX_PLAN_MARKDOWN_BYTES: usize = 256 * 1024;
-pub const MAX_SESSION_PLANS: usize = 64;
+pub(crate) const MAX_PLAN_ENTRIES: usize = 500;
+pub(crate) const MAX_PLAN_MARKDOWN_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_SESSION_PLANS: usize = 64;
 const MAX_PLAN_ID_CHARS: usize = 128;
 const MAX_PLAN_ENTRY_CHARS: usize = 1024;
 const MAX_PLAN_PATH_CHARS: usize = 512;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum PlanPriority {
+pub(crate) enum PlanPriority {
     High,
     Medium,
     Low,
 }
 
 impl PlanPriority {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::High => "high",
             Self::Medium => "med",
@@ -727,7 +727,7 @@ fn deserialize_opt_plan_priority<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct PlanEntry {
+pub(crate) struct PlanEntry {
     pub content: String,
     #[serde(default)]
     pub status: Option<String>,
@@ -737,7 +737,7 @@ pub struct PlanEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum PlanContent {
+pub(crate) enum PlanContent {
     Items {
         entries: Vec<PlanEntry>,
     },
@@ -749,19 +749,19 @@ pub enum PlanContent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanUpdate {
+pub(crate) struct PlanUpdate {
     pub plan_id: String,
     pub content: PlanContent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanState {
+pub(crate) struct PlanState {
     pub plan_id: String,
     pub content: PlanContent,
     pub completed: bool,
 }
 
-pub fn normalize_plan_id(raw: &str) -> String {
+pub(crate) fn normalize_plan_id(raw: &str) -> String {
     let clean = truncate_chars(sanitize_single_line(raw).trim(), MAX_PLAN_ID_CHARS);
     if clean.is_empty() {
         "default".to_string()
@@ -770,7 +770,7 @@ pub fn normalize_plan_id(raw: &str) -> String {
     }
 }
 
-pub fn sanitize_plan_content(content: PlanContent) -> PlanContent {
+pub(crate) fn sanitize_plan_content(content: PlanContent) -> PlanContent {
     match content {
         PlanContent::Items { entries } => PlanContent::Items {
             entries: entries
@@ -811,7 +811,7 @@ fn is_empty_plan_content(content: &PlanContent) -> bool {
 /// plan as `completed` without wiping its entries/markdown so users can still
 /// inspect it in the plan viewer modal. Returns `Some(plan_id)` when an active
 /// plan was inserted or updated.
-pub fn apply_plan_update(plans: &mut Vec<PlanState>, update: PlanUpdate) -> Option<String> {
+pub(crate) fn apply_plan_update(plans: &mut Vec<PlanState>, update: PlanUpdate) -> Option<String> {
     let plan_id = normalize_plan_id(&update.plan_id);
     let content = sanitize_plan_content(update.content);
     let existing = plans.iter().position(|p| p.plan_id == plan_id);
@@ -843,7 +843,7 @@ pub fn apply_plan_update(plans: &mut Vec<PlanState>, update: PlanUpdate) -> Opti
 
 /// Mark the plan matching `plan_id` as completed while keeping its content for
 /// inspection in the plan viewer modal.
-pub fn apply_plan_removed(plans: &mut [PlanState], plan_id: &str) {
+pub(crate) fn apply_plan_removed(plans: &mut [PlanState], plan_id: &str) {
     let norm = normalize_plan_id(plan_id);
     if let Some(plan) = plans.iter_mut().find(|p| p.plan_id == norm) {
         plan.completed = true;
@@ -869,7 +869,7 @@ fn parse_markdown_checkbox_prefix(trimmed: &str) -> Option<(bool, &str)> {
 }
 
 impl PlanState {
-    pub fn progress_counts(&self) -> Option<(usize, usize)> {
+    pub(crate) fn progress_counts(&self) -> Option<(usize, usize)> {
         match &self.content {
             PlanContent::Items { entries } => {
                 let done = entries
@@ -894,7 +894,7 @@ impl PlanState {
         }
     }
 
-    pub fn display_title(&self) -> String {
+    pub(crate) fn display_title(&self) -> String {
         if let PlanContent::Markdown { path: Some(p), .. } = &self.content {
             let base = std::path::Path::new(p)
                 .file_name()
@@ -910,7 +910,7 @@ impl PlanState {
         }
     }
 
-    pub fn current_step_preview(&self) -> Option<(Option<&'static str>, String)> {
+    pub(crate) fn current_step_preview(&self) -> Option<(Option<&'static str>, String)> {
         match &self.content {
             PlanContent::Items { entries } => {
                 let entry = entries
@@ -963,7 +963,7 @@ impl PlanState {
         }
     }
 
-    pub fn copyable_text(&self) -> String {
+    pub(crate) fn copyable_text(&self) -> String {
         match &self.content {
             PlanContent::Items { entries } => entries
                 .iter()
@@ -992,13 +992,13 @@ impl PlanState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct UsageCost {
+pub(crate) struct UsageCost {
     pub amount: f64,
     pub currency: String,
 }
 
 impl UsageCost {
-    pub fn format_compact(&self) -> String {
+    pub(crate) fn format_compact(&self) -> String {
         let cur = crate::sanitize::sanitize_single_line(&self.currency);
         let cur_trim = cur.trim();
         let formatted_amount = if self.amount > 0.0 && self.amount < 0.01 {
@@ -1015,14 +1015,14 @@ impl UsageCost {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct PromptAnnotations {
+pub(crate) struct PromptAnnotations {
     pub audience: Option<Vec<String>>,
     pub priority: Option<f64>,
     pub last_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EmbeddedResourceContent {
+pub(crate) enum EmbeddedResourceContent {
     Text {
         uri: String,
         mime_type: Option<String>,
@@ -1036,7 +1036,7 @@ pub enum EmbeddedResourceContent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum PromptBlock {
+pub(crate) enum PromptBlock {
     Text {
         text: String,
         annotations: Option<PromptAnnotations>,
@@ -1068,7 +1068,7 @@ pub enum PromptBlock {
 }
 
 impl PromptBlock {
-    pub fn text(text: impl Into<String>) -> Self {
+    pub(crate) fn text(text: impl Into<String>) -> Self {
         Self::Text {
             text: text.into(),
             annotations: None,
@@ -1078,7 +1078,7 @@ impl PromptBlock {
 
 /// Drop prompt content blocks whose types are not enabled in `caps`, returning
 /// the kept blocks alongside human-readable drop reasons.
-pub fn filter_prompt_blocks_for_capabilities(
+pub(crate) fn filter_prompt_blocks_for_capabilities(
     blocks: Vec<PromptBlock>,
     caps: &PromptCapabilities,
 ) -> (Vec<PromptBlock>, Vec<String>) {
@@ -1104,20 +1104,20 @@ pub fn filter_prompt_blocks_for_capabilities(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCallLocation {
+pub(crate) struct ToolCallLocation {
     pub path: String,
     pub line: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcpDiffContent {
+pub(crate) struct AcpDiffContent {
     pub path: String,
     pub old_text: Option<String>,
     pub new_text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeSeverity {
+pub(crate) enum NoticeSeverity {
     Info,
     Warning,
     Error,
@@ -1125,7 +1125,7 @@ pub enum NoticeSeverity {
 }
 
 #[derive(Debug, Clone)]
-pub enum SessionUpdate {
+pub(crate) enum SessionUpdate {
     AgentMessageChunk(String),
     AgentMessageChunkWithId {
         message_id: String,
@@ -1207,7 +1207,7 @@ pub enum SessionUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PermissionOptionKind {
+pub(crate) enum PermissionOptionKind {
     AllowOnce,
     AllowAlways,
     RejectOnce,
@@ -1216,15 +1216,15 @@ pub enum PermissionOptionKind {
 }
 
 impl PermissionOptionKind {
-    pub fn is_allow(&self) -> bool {
+    pub(crate) fn is_allow(&self) -> bool {
         matches!(self, Self::AllowOnce | Self::AllowAlways)
     }
 
-    pub fn is_reject(&self) -> bool {
+    pub(crate) fn is_reject(&self) -> bool {
         matches!(self, Self::RejectOnce | Self::RejectAlways)
     }
 
-    pub fn marker(&self) -> &'static str {
+    pub(crate) fn marker(&self) -> &'static str {
         match self {
             Self::AllowOnce => "[+]",
             Self::AllowAlways => "[++]",
@@ -1234,7 +1234,7 @@ impl PermissionOptionKind {
         }
     }
 
-    pub fn badge(&self) -> Option<String> {
+    pub(crate) fn badge(&self) -> Option<String> {
         match self {
             Self::Unknown(raw) => {
                 let clean = crate::sanitize::sanitize_single_line(raw);
@@ -1262,7 +1262,7 @@ fn deserialize_opt_permission_option_kind<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct PermissionOption {
+pub(crate) struct PermissionOption {
     pub option_id: String,
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_opt_permission_option_kind")]
@@ -1270,7 +1270,7 @@ pub struct PermissionOption {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct PermissionToolCall {
+pub(crate) struct PermissionToolCall {
     pub tool_call_id: Option<String>,
     pub title: Option<String>,
     pub kind: Option<String>,
@@ -1282,20 +1282,20 @@ pub struct PermissionToolCall {
 }
 
 #[derive(Debug, Clone)]
-pub struct PermissionRequest {
+pub(crate) struct PermissionRequest {
     pub session_id: Option<String>,
     pub tool_call: PermissionToolCall,
     pub options: Vec<PermissionOption>,
 }
 
 #[derive(Debug, Clone)]
-pub enum PermissionOutcome {
+pub(crate) enum PermissionOutcome {
     Selected(String),
     Cancelled,
 }
 
 #[derive(Debug)]
-pub enum AcpEvent {
+pub(crate) enum AcpEvent {
     SessionUpdate {
         session_id: Option<String>,
         update: SessionUpdate,
@@ -1343,7 +1343,7 @@ fn format_rpc_error_data(data: &Value) -> Option<String> {
 }
 
 #[derive(Debug, Clone)]
-pub struct JsonRpcError {
+pub(crate) struct JsonRpcError {
     pub code: i64,
     pub message: String,
     pub data: Option<Value>,
@@ -1362,7 +1362,7 @@ impl std::fmt::Display for JsonRpcError {
 impl std::error::Error for JsonRpcError {}
 
 #[derive(Debug, Clone)]
-pub struct AcpRpcError {
+pub(crate) struct AcpRpcError {
     pub method: String,
     pub error: JsonRpcError,
 }
@@ -1410,7 +1410,7 @@ fn json_value_has_auth_hint(val: &Value, depth: usize) -> bool {
 }
 
 /// Returns `true` when `err` represents an ACP `Authentication required` error.
-pub fn is_auth_required_error(err: &anyhow::Error) -> bool {
+pub(crate) fn is_auth_required_error(err: &anyhow::Error) -> bool {
     if let Some(rpc) = err
         .chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
@@ -1430,14 +1430,14 @@ pub fn is_auth_required_error(err: &anyhow::Error) -> bool {
 }
 
 /// Returns `true` when `err` represents an ACP `Resource not found` (`-32002`) error.
-pub fn is_resource_not_found_error(err: &anyhow::Error) -> bool {
+pub(crate) fn is_resource_not_found_error(err: &anyhow::Error) -> bool {
     err.chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
         .is_some_and(|rpc| rpc.code == ACP_ERROR_RESOURCE_NOT_FOUND)
 }
 
 /// Returns `true` when `err` represents a JSON-RPC `Method not found` (`-32601`) error.
-pub fn is_method_not_found_error(err: &anyhow::Error) -> bool {
+pub(crate) fn is_method_not_found_error(err: &anyhow::Error) -> bool {
     err.chain()
         .find_map(|cause| cause.downcast_ref::<JsonRpcError>())
         .is_some_and(|rpc| rpc.code == JSON_RPC_METHOD_NOT_FOUND)

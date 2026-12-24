@@ -9,8 +9,8 @@ use devacp::validate::{
     validate_temperature, validate_thinking_level,
 };
 
-pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
-pub const DEFAULT_MAX_STEPS: usize = 40;
+pub(crate) const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
+pub(crate) const DEFAULT_MAX_STEPS: usize = 40;
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -18,7 +18,7 @@ pub const DEFAULT_MAX_STEPS: usize = 40;
     version,
     about = "Native Ollama ACP v1 provider bridging stdio ACP and HTTP MCP to Ollama /api/*"
 )]
-pub struct ProviderCli {
+pub(crate) struct ProviderCli {
     #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "DEVACP_OLLAMA_URL")]
     pub url: String,
 
@@ -48,7 +48,7 @@ pub struct ProviderCli {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProviderConfig {
+pub(crate) struct ProviderConfig {
     pub url: String,
     pub model: Option<String>,
     pub num_ctx: Option<u32>,
@@ -60,16 +60,16 @@ pub struct ProviderConfig {
     pub log_level: Option<String>,
 }
 
-pub fn normalize_ollama_url(raw: &str) -> Result<String> {
+pub(crate) fn normalize_ollama_url(raw: &str) -> Result<String> {
     normalize_http_url(raw, "Ollama URL")
 }
 
-pub fn validate_thinking_setting(raw: &str) -> Result<String> {
+pub(crate) fn validate_thinking_setting(raw: &str) -> Result<String> {
     validate_thinking_level(raw)
 }
 
 impl ProviderCli {
-    pub fn into_config(self) -> Result<ProviderConfig> {
+    pub(crate) fn into_config(self) -> Result<ProviderConfig> {
         let url = normalize_ollama_url(&self.url)?;
 
         let model = match self.model {

@@ -5,7 +5,7 @@
 use super::schema::{SessionSort, SessionSummary, ThreadedSessionRow};
 use std::collections::{HashMap, HashSet};
 
-pub fn build_threaded_rows(
+pub(crate) fn build_threaded_rows(
     mut sessions: Vec<SessionSummary>,
     sort: SessionSort,
 ) -> Vec<ThreadedSessionRow> {

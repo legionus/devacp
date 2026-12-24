@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use tree_sitter::{Language, Node, Parser};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SymbolInfo {
+pub(crate) struct SymbolInfo {
     pub name: String,
     pub kind: String,
     pub start_line: usize,
@@ -70,12 +70,12 @@ fn ts_language(lang: LangKind) -> Option<Language> {
     }
 }
 
-pub fn is_supported_symbol_file(path: &Path) -> bool {
+pub(crate) fn is_supported_symbol_file(path: &Path) -> bool {
     detect_language(path).is_some()
 }
 
 /// Extract structural symbols from a source/documentation file.
-pub fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
+pub(crate) fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
     let Some(lang) = detect_language(path) else {
         return Vec::new();
     };
@@ -87,7 +87,11 @@ pub fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
 
 /// Find all symbols matching a query (exact matches if any exist, otherwise
 /// case-insensitive matches), returning `(qualified_name, SymbolInfo)`.
-pub fn find_symbols_in_file(path: &Path, content: &str, symbol: &str) -> Vec<(String, SymbolInfo)> {
+pub(crate) fn find_symbols_in_file(
+    path: &Path,
+    content: &str,
+    symbol: &str,
+) -> Vec<(String, SymbolInfo)> {
     let symbols = extract_file_symbols(path, content);
     let query = symbol.trim();
     if query.is_empty() {
@@ -108,7 +112,7 @@ pub fn find_symbols_in_file(path: &Path, content: &str, symbol: &str) -> Vec<(St
 
 /// Find a symbol by exact or partial (case-insensitive) name match.
 #[cfg(test)]
-pub fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
+pub(crate) fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
     find_symbols_in_file(path, content, symbol)
         .into_iter()
         .next()

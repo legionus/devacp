@@ -9,12 +9,12 @@ use crate::util::{sha256_hex, truncate_chars};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const MAX_DISPLAY_DIFF_LINES: usize = 200;
-pub const MAX_DISPLAY_ROWS: usize = 50;
-pub const MAX_DISPLAY_STREAM_LINES: usize = 64;
+pub(crate) const MAX_DISPLAY_DIFF_LINES: usize = 200;
+pub(crate) const MAX_DISPLAY_ROWS: usize = 50;
+pub(crate) const MAX_DISPLAY_STREAM_LINES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffPreviewLine {
+pub(crate) enum DiffPreviewLine {
     Added(String),
     Removed(String),
     Context(String),
@@ -23,7 +23,7 @@ pub enum DiffPreviewLine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DisplayTone {
+pub(crate) enum DisplayTone {
     Muted,
     Accent,
     Text,
@@ -35,13 +35,13 @@ pub enum DisplayTone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolBadge {
+pub(crate) struct ToolBadge {
     pub text: String,
     pub tone: DisplayTone,
 }
 
 impl ToolBadge {
-    pub fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
+    pub(crate) fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
         Self {
             text: text.into(),
             tone,
@@ -50,13 +50,13 @@ impl ToolBadge {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolDisplaySpan {
+pub(crate) struct ToolDisplaySpan {
     pub text: String,
     pub tone: DisplayTone,
 }
 
 impl ToolDisplaySpan {
-    pub fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
+    pub(crate) fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
         Self {
             text: text.into(),
             tone,
@@ -66,7 +66,7 @@ impl ToolDisplaySpan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ToolDisplayBody {
+pub(crate) enum ToolDisplayBody {
     None,
     Lines {
         rows: Vec<Vec<ToolDisplaySpan>>,
@@ -98,7 +98,7 @@ pub enum ToolDisplayBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolDisplay {
+pub(crate) struct ToolDisplay {
     pub tool: String,
     #[serde(default)]
     pub summary: Option<String>,
@@ -110,7 +110,7 @@ pub struct ToolDisplay {
 }
 
 impl ToolDisplay {
-    pub fn minimal(tool: &str) -> Self {
+    pub(crate) fn minimal(tool: &str) -> Self {
         Self {
             tool: sanitize_single_line(tool),
             summary: None,
@@ -120,7 +120,7 @@ impl ToolDisplay {
         }
     }
 
-    pub fn with_summary(tool: &str, summary: Option<String>) -> Self {
+    pub(crate) fn with_summary(tool: &str, summary: Option<String>) -> Self {
         Self {
             summary,
             ..Self::minimal(tool)
@@ -129,7 +129,7 @@ impl ToolDisplay {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpToolEvent {
+pub(crate) struct McpToolEvent {
     pub status_override: Option<String>,
     pub args_hash: String,
     pub output_hash: Option<String>,
@@ -138,7 +138,7 @@ pub struct McpToolEvent {
     pub display: ToolDisplay,
 }
 
-pub fn fingerprint_json_args(args: &Value) -> String {
+pub(crate) fn fingerprint_json_args(args: &Value) -> String {
     let owned;
     let normalized = match args {
         Value::Null => {
@@ -160,20 +160,20 @@ pub fn fingerprint_json_args(args: &Value) -> String {
     sha256_hex(serialized.as_bytes())
 }
 
-pub fn fingerprint_output_prefix(output: &str) -> String {
+pub(crate) fn fingerprint_output_prefix(output: &str) -> String {
     let clean = sanitize_terminal_text(output);
     let prefix: String = clean.trim().chars().take(256).collect();
     sha256_hex(prefix.as_bytes())
 }
 
-pub fn str_field<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn str_field<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
     map.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-pub fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Option<String> {
+pub(crate) fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Option<String> {
     if map.is_empty() {
         return None;
     }
@@ -215,7 +215,7 @@ pub fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Opti
     }
 }
 
-pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
+pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
     let Value::Object(map) = args else {
         return None;
     };
@@ -565,7 +565,7 @@ fn cap_diff_lines(mut lines: Vec<DiffPreviewLine>) -> Vec<DiffPreviewLine> {
     lines
 }
 
-pub fn build_lcs_edit_diff(
+pub(crate) fn build_lcs_edit_diff(
     old_text: &str,
     new_text: &str,
     replace_all: bool,
@@ -646,7 +646,7 @@ pub fn build_lcs_edit_diff(
     (stats, lines)
 }
 
-pub fn build_write_file_diff(content: &str) -> (String, Vec<DiffPreviewLine>) {
+pub(crate) fn build_write_file_diff(content: &str) -> (String, Vec<DiffPreviewLine>) {
     let lines: Vec<DiffPreviewLine> = content
         .lines()
         .map(|l| DiffPreviewLine::Added(sanitize_terminal_text(l)))
@@ -670,7 +670,7 @@ fn extract_diff_git_dest(line: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-pub fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
+pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
     let mut files: Vec<String> = Vec::new();
     let mut stanza_dst: Option<&str> = None;
     let mut stanza_recorded = false;
@@ -778,7 +778,7 @@ pub fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLin
     (file_count, added, removed, cap_diff_lines(diff_lines))
 }
 
-pub fn build_git_stat_row(path: &str, summary: &str) -> Vec<ToolDisplaySpan> {
+pub(crate) fn build_git_stat_row(path: &str, summary: &str) -> Vec<ToolDisplaySpan> {
     let mut spans = vec![
         ToolDisplaySpan {
             text: format!("{} ", sanitize_single_line(path)),

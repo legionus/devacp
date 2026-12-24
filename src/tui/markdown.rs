@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Render GFM Markdown `text` into left-guttered terminal `Line`s wrapped to `width`.
-pub fn render_markdown_lines(
+pub(crate) fn render_markdown_lines(
     text: &str,
     width: usize,
     theme: &Theme,
@@ -809,7 +809,7 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
 }
 
 /// Extract the last non-empty fenced or indented code block from Markdown text.
-pub fn extract_last_code_block(md: &str) -> Option<String> {
+pub(crate) fn extract_last_code_block(md: &str) -> Option<String> {
     let parser = Parser::new_ext(
         md,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,

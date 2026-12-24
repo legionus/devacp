@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 
-pub const MAX_TOOL_OUTPUT_CHARS: usize = 65_536;
+pub(crate) const MAX_TOOL_OUTPUT_CHARS: usize = 65_536;
 const PRUNE_KEEP_RECENT_MESSAGES: usize = 6;
 const PRUNE_TOOL_HEAD_CHARS: usize = 1_000;
 const TRUNCATED_NOTICE: &str = "\n\n[truncated to fit context window]";
 
-pub struct SessionState {
+pub(crate) struct SessionState {
     pub session_id: String,
     pub cwd: String,
     pub model: String,
@@ -35,7 +35,7 @@ pub struct SessionState {
 }
 
 impl SessionState {
-    pub fn rebuild_system_prompt(&mut self, mcp_instructions: Option<&str>) {
+    pub(crate) fn rebuild_system_prompt(&mut self, mcp_instructions: Option<&str>) {
         let prompt = build_system_prompt(&self.cwd, mcp_instructions, !self.tools.is_empty());
         if let Some(first) = self.messages.first_mut()
             && first.role == "system"
@@ -48,14 +48,18 @@ impl SessionState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnOutcome {
+pub(crate) struct TurnOutcome {
     pub stop_reason: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
 }
 
-pub fn build_system_prompt(cwd: &str, mcp_instructions: Option<&str>, has_tools: bool) -> String {
+pub(crate) fn build_system_prompt(
+    cwd: &str,
+    mcp_instructions: Option<&str>,
+    has_tools: bool,
+) -> String {
     let mut parts = vec![format!(
         "You are a concise, careful coding assistant running inside devacp.\nWorking directory: {cwd}"
     )];
@@ -77,7 +81,7 @@ pub fn build_system_prompt(cwd: &str, mcp_instructions: Option<&str>, has_tools:
 }
 
 /// Convert ACP `session/prompt` content blocks into a single user message string.
-pub fn prompt_blocks_to_text(blocks: &[Value]) -> String {
+pub(crate) fn prompt_blocks_to_text(blocks: &[Value]) -> String {
     let mut parts = Vec::new();
     for block in blocks {
         match block.get("type").and_then(Value::as_str) {
@@ -121,7 +125,7 @@ pub fn prompt_blocks_to_text(blocks: &[Value]) -> String {
     parts.join("\n\n")
 }
 
-pub fn infer_tool_kind(tool_name: &str) -> &'static str {
+pub(crate) fn infer_tool_kind(tool_name: &str) -> &'static str {
     match tool_name {
         "repo_overview" | "repo_tree" | "repo_read_context" | "repo_read_batch"
         | "repo_symbols" | "repo_refs_list" | "repo_related_files" | "repo_memory_list"
@@ -166,7 +170,7 @@ fn estimate_tokens(messages: &[OllamaMessage]) -> u64 {
 /// Prune old tool outputs (and, if still over budget, oldest turn groups)
 /// while always preserving the system prompt at index 0 and the most recent
 /// `PRUNE_KEEP_RECENT_MESSAGES` messages.
-pub fn prune_context_if_needed(
+pub(crate) fn prune_context_if_needed(
     messages: &mut Vec<OllamaMessage>,
     last_prompt_eval_count: u64,
     num_ctx: u32,
@@ -236,7 +240,7 @@ fn emit_text_chunk(
     );
 }
 
-pub async fn run_prompt_turn(
+pub(crate) async fn run_prompt_turn(
     ollama: &OllamaClient,
     state: &mut SessionState,
     user_text: String,

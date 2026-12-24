@@ -13,7 +13,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 /// A single slash command offered by the autocomplete popup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlashCommand {
+pub(crate) struct SlashCommand {
     /// Full command name including the leading `/`, e.g. `/model`.
     pub name: String,
     /// Short human-readable description shown next to the name.
@@ -25,7 +25,7 @@ pub struct SlashCommand {
 }
 
 /// Build the agent-advertised `/slash` command list for Chat input.
-pub fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashCommand> {
+pub(crate) fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashCommand> {
     let mut cmds = Vec::with_capacity(agent_commands.len());
     for acmd in agent_commands {
         let clean_name = sanitize_single_line(&acmd.name);
@@ -51,7 +51,7 @@ pub fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashCommand> {
 
 /// Build the `:` command-line completion catalog from registered aliases,
 /// `devacprc` directives, and internal `%`-commands.
-pub fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand> {
+pub(crate) fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand> {
     let mut cmds: Vec<SlashCommand> = commands
         .iter()
         .map(|entry| SlashCommand {
@@ -105,7 +105,7 @@ fn bare_for_query<'a>(name: &'a str, query: &str) -> &'a str {
 /// Fuzzy matcher over a command list. The list is kept sorted alphabetically
 /// (see [`SlashMatcher::new`]); it is rebuilt when the command set changes and
 /// queries are cheap (synchronous, no worker threads).
-pub struct SlashMatcher {
+pub(crate) struct SlashMatcher {
     commands: Vec<SlashCommand>,
     matcher: Matcher,
     /// Scratch buffers for non-ASCII grapheme conversion (needle and haystack
@@ -115,7 +115,7 @@ pub struct SlashMatcher {
 }
 
 impl SlashMatcher {
-    pub fn new(mut commands: Vec<SlashCommand>) -> Self {
+    pub(crate) fn new(mut commands: Vec<SlashCommand>) -> Self {
         commands.sort_by_cached_key(|cmd| cmd.name.trim_start_matches('/').to_lowercase());
         Self {
             commands,
@@ -126,7 +126,7 @@ impl SlashMatcher {
     }
 
     /// Match `query` against commands, preferring strict prefixes over fuzzy hits.
-    pub fn match_indices(&mut self, query: &str) -> Vec<usize> {
+    pub(crate) fn match_indices(&mut self, query: &str) -> Vec<usize> {
         if query.is_empty() {
             return (0..self.commands.len()).collect();
         }
@@ -157,7 +157,7 @@ impl SlashMatcher {
     }
 
     /// Fuzzy fallback for queries that produced no matches at all.
-    pub fn fuzzy_fallback(&mut self, query: &str) -> Vec<usize> {
+    pub(crate) fn fuzzy_fallback(&mut self, query: &str) -> Vec<usize> {
         let needle_str = Utf32Str::new(query, &mut self.needle_buf);
         let mut scored: Vec<(u16, usize)> = Vec::new();
         for (idx, cmd) in self.commands.iter().enumerate() {
@@ -171,34 +171,34 @@ impl SlashMatcher {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.commands.len()
     }
 
-    pub fn command(&self, idx: usize) -> Option<&SlashCommand> {
+    pub(crate) fn command(&self, idx: usize) -> Option<&SlashCommand> {
         self.commands.get(idx)
     }
 }
 
 /// Live autocomplete state attached to `AppState` while the popup is visible.
 #[derive(Debug, Clone)]
-pub struct SlashCompleteState {
+pub(crate) struct SlashCompleteState {
     pub query: String,
     pub selected: usize,
     pub matches: Vec<usize>,
 }
 
 impl SlashCompleteState {
-    pub fn visible_count(&self) -> usize {
+    pub(crate) fn visible_count(&self) -> usize {
         self.matches.len().min(MAX_POPUP_ROWS)
     }
 }
 
-pub const MAX_POPUP_ROWS: usize = 8;
+pub(crate) const MAX_POPUP_ROWS: usize = 8;
 
 /// Determine whether the autocomplete popup should be active for the current
 /// input text and cursor position.
-pub fn popup_active(input: &str, cursor_chars: usize) -> bool {
+pub(crate) fn popup_active(input: &str, cursor_chars: usize) -> bool {
     if !input.starts_with('/') {
         return false;
     }
@@ -210,7 +210,7 @@ pub fn popup_active(input: &str, cursor_chars: usize) -> bool {
 
 /// Extract the filter query: text between `/` and the first whitespace (or
 /// end of string), clipped to the cursor position.
-pub fn extract_query(input: &str, cursor_chars: usize) -> String {
+pub(crate) fn extract_query(input: &str, cursor_chars: usize) -> String {
     let chars: Vec<char> = input.chars().collect();
     let end = chars
         .iter()
@@ -222,7 +222,7 @@ pub fn extract_query(input: &str, cursor_chars: usize) -> String {
 
 /// Determine whether the `:` command-line popup should auto-open for the
 /// current buffer text and cursor position (non-empty first token).
-pub fn command_popup_active(input: &str, cursor_chars: usize) -> bool {
+pub(crate) fn command_popup_active(input: &str, cursor_chars: usize) -> bool {
     if input.is_empty() {
         return false;
     }
@@ -237,7 +237,7 @@ pub fn command_popup_active(input: &str, cursor_chars: usize) -> bool {
 }
 
 /// Extract the command-name query before the first whitespace, clipped to `cursor_chars`.
-pub fn extract_command_query(input: &str, cursor_chars: usize) -> String {
+pub(crate) fn extract_command_query(input: &str, cursor_chars: usize) -> String {
     let chars: Vec<char> = input.chars().collect();
     let end = chars
         .iter()

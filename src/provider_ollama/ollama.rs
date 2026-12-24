@@ -10,20 +10,20 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::sync::watch;
 
-pub const MIN_DEFAULT_NUM_CTX: u32 = 32_768;
-pub const MAX_NDJSON_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MIN_DEFAULT_NUM_CTX: u32 = 32_768;
+pub(crate) const MAX_NDJSON_LINE_BYTES: usize = 4 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
-pub struct OllamaClient {
+pub(crate) struct OllamaClient {
     http: reqwest::Client,
     base_url: String,
     bearer_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-pub struct OllamaTagDetails {
+pub(crate) struct OllamaTagDetails {
     #[serde(default)]
     pub parameter_size: Option<String>,
     #[serde(default)]
@@ -33,7 +33,7 @@ pub struct OllamaTagDetails {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-pub struct OllamaTagModel {
+pub(crate) struct OllamaTagModel {
     pub name: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -44,19 +44,19 @@ pub struct OllamaTagModel {
 }
 
 impl OllamaTagModel {
-    pub fn supports_tools(&self) -> bool {
+    pub(crate) fn supports_tools(&self) -> bool {
         self.capabilities.iter().any(|c| c == "tools")
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThinkingSpec {
+pub(crate) struct ThinkingSpec {
     pub values: Vec<Value>,
     pub default: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OllamaModelInfo {
+pub(crate) struct OllamaModelInfo {
     pub capabilities: Vec<String>,
     pub thinking: Option<ThinkingSpec>,
     pub serving_context_length: Option<u32>,
@@ -64,15 +64,15 @@ pub struct OllamaModelInfo {
 }
 
 impl OllamaModelInfo {
-    pub fn supports_tools(&self) -> bool {
+    pub(crate) fn supports_tools(&self) -> bool {
         self.capabilities.iter().any(|c| c == "tools")
     }
 
-    pub fn supports_thinking(&self) -> bool {
+    pub(crate) fn supports_thinking(&self) -> bool {
         self.thinking.is_some() || self.capabilities.iter().any(|c| c == "thinking")
     }
 
-    pub fn from_show_json(val: &Value) -> Self {
+    pub(crate) fn from_show_json(val: &Value) -> Self {
         let capabilities = val
             .get("capabilities")
             .and_then(Value::as_array)
@@ -134,13 +134,13 @@ impl OllamaModelInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThinkingChoice {
+pub(crate) struct ThinkingChoice {
     pub id: String,
     pub label: String,
 }
 
 /// Build deduplicated ACP select options for `thought_level` from model metadata.
-pub fn build_thinking_choices(info: &OllamaModelInfo) -> Vec<ThinkingChoice> {
+pub(crate) fn build_thinking_choices(info: &OllamaModelInfo) -> Vec<ThinkingChoice> {
     let Some(spec) = &info.thinking else {
         return Vec::new();
     };
@@ -172,7 +172,7 @@ pub fn build_thinking_choices(info: &OllamaModelInfo) -> Vec<ThinkingChoice> {
     out
 }
 
-pub fn default_thinking_choice_id(info: &OllamaModelInfo) -> Option<String> {
+pub(crate) fn default_thinking_choice_id(info: &OllamaModelInfo) -> Option<String> {
     let spec = info.thinking.as_ref()?;
     if let Some(def) = &spec.default {
         match def {
@@ -198,7 +198,7 @@ fn capitalize(s: &str) -> String {
 /// Explicit user choices are respected as-is (with warnings if small/large).
 /// When omitted, defaults to at least `MIN_DEFAULT_NUM_CTX` (32768) or the
 /// model's `serving_context_length` if higher, capped at `max_context_length`.
-pub fn resolve_effective_num_ctx(explicit: Option<u32>, info: &OllamaModelInfo) -> u32 {
+pub(crate) fn resolve_effective_num_ctx(explicit: Option<u32>, info: &OllamaModelInfo) -> u32 {
     if let Some(n) = explicit {
         if n < MIN_DEFAULT_NUM_CTX {
             tracing::warn!(
@@ -225,7 +225,7 @@ pub fn resolve_effective_num_ctx(explicit: Option<u32>, info: &OllamaModelInfo) 
 
 /// Map a user-facing thinking setting onto the exact JSON value supported by
 /// the model's `/api/show` `thinking.values` list.
-pub fn resolve_thinking_wire_value(
+pub(crate) fn resolve_thinking_wire_value(
     requested: Option<&str>,
     info: &OllamaModelInfo,
 ) -> Option<Value> {
@@ -288,7 +288,7 @@ fn is_thinking_off(v: &Value) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OllamaToolFunction {
+pub(crate) struct OllamaToolFunction {
     pub name: String,
     #[serde(default = "empty_object")]
     pub arguments: Value,
@@ -299,14 +299,14 @@ fn empty_object() -> Value {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OllamaToolCall {
+pub(crate) struct OllamaToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub function: OllamaToolFunction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OllamaMessage {
+pub(crate) struct OllamaMessage {
     pub role: String,
     #[serde(default)]
     pub content: String,
@@ -321,7 +321,7 @@ pub struct OllamaMessage {
 }
 
 impl OllamaMessage {
-    pub fn system(content: String) -> Self {
+    pub(crate) fn system(content: String) -> Self {
         Self {
             role: "system".to_string(),
             content,
@@ -332,7 +332,7 @@ impl OllamaMessage {
         }
     }
 
-    pub fn user(content: String) -> Self {
+    pub(crate) fn user(content: String) -> Self {
         Self {
             role: "user".to_string(),
             content,
@@ -343,7 +343,7 @@ impl OllamaMessage {
         }
     }
 
-    pub fn assistant(
+    pub(crate) fn assistant(
         content: String,
         thinking: Option<String>,
         tool_calls: Vec<OllamaToolCall>,
@@ -358,7 +358,7 @@ impl OllamaMessage {
         }
     }
 
-    pub fn tool(tool_name: String, tool_call_id: Option<String>, content: String) -> Self {
+    pub(crate) fn tool(tool_name: String, tool_call_id: Option<String>, content: String) -> Self {
         Self {
             role: "tool".to_string(),
             content,
@@ -371,7 +371,7 @@ impl OllamaMessage {
 }
 
 #[derive(Debug, Clone)]
-pub struct OllamaChatRequest<'a> {
+pub(crate) struct OllamaChatRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [OllamaMessage],
     pub tools: &'a [Value],
@@ -382,13 +382,13 @@ pub struct OllamaChatRequest<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamDelta {
+pub(crate) enum StreamDelta {
     Thinking(String),
     Text(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct OllamaTurnResult {
+pub(crate) struct OllamaTurnResult {
     pub content: String,
     pub thinking: String,
     pub tool_calls: Vec<OllamaToolCall>,
@@ -472,7 +472,7 @@ fn normalize_raw_tool_call(raw: RawToolCall, seq: usize) -> OllamaToolCall {
 /// Stateful splitter for models that emit `<think>...</think>` inside
 /// `message.content` instead of a dedicated `message.thinking` field.
 #[derive(Debug, Default)]
-pub struct ThinkTagParser {
+pub(crate) struct ThinkTagParser {
     in_think: bool,
     pending: String,
 }
@@ -481,11 +481,11 @@ const OPEN_TAG: &str = "<think>";
 const CLOSE_TAG: &str = "</think>";
 
 impl ThinkTagParser {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn push(&mut self, chunk: &str) -> Vec<StreamDelta> {
+    pub(crate) fn push(&mut self, chunk: &str) -> Vec<StreamDelta> {
         self.pending.push_str(chunk);
         let mut out = Vec::new();
 
@@ -522,7 +522,7 @@ impl ThinkTagParser {
         out
     }
 
-    pub fn finish(mut self) -> Option<StreamDelta> {
+    pub(crate) fn finish(mut self) -> Option<StreamDelta> {
         if self.pending.is_empty() {
             return None;
         }
@@ -546,7 +546,7 @@ fn partial_tag_suffix_len(buf: &str, tag: &str) -> usize {
 }
 
 impl OllamaClient {
-    pub fn new(base_url: String, bearer_token: Option<String>) -> Result<Self> {
+    pub(crate) fn new(base_url: String, bearer_token: Option<String>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
@@ -569,7 +569,7 @@ impl OllamaClient {
         Ok(headers)
     }
 
-    pub async fn list_models(&self) -> Result<Vec<OllamaTagModel>> {
+    pub(crate) async fn list_models(&self) -> Result<Vec<OllamaTagModel>> {
         let url = format!("{}/api/tags", self.base_url);
         let resp = self
             .http
@@ -591,7 +591,7 @@ impl OllamaClient {
         Ok(parsed.models)
     }
 
-    pub async fn show_model(&self, model: &str) -> Result<OllamaModelInfo> {
+    pub(crate) async fn show_model(&self, model: &str) -> Result<OllamaModelInfo> {
         let url = format!("{}/api/show", self.base_url);
         let resp = self
             .http
@@ -616,7 +616,7 @@ impl OllamaClient {
         Ok(OllamaModelInfo::from_show_json(&val))
     }
 
-    pub async fn chat_stream(
+    pub(crate) async fn chat_stream(
         &self,
         req: OllamaChatRequest<'_>,
         mut cancel_rx: watch::Receiver<bool>,

@@ -6,14 +6,14 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct GitWorktreeStatus {
+pub(crate) struct GitWorktreeStatus {
     pub modified: usize,
     pub deleted: usize,
 }
 
 impl GitWorktreeStatus {
     /// Format non-zero counts compactly (`+M/-D`, `+M`, or `-D`).
-    pub fn format_compact(self) -> Option<String> {
+    pub(crate) fn format_compact(self) -> Option<String> {
         match (self.modified, self.deleted) {
             (0, 0) => None,
             (m, 0) => Some(format!("+{m}")),
@@ -24,7 +24,7 @@ impl GitWorktreeStatus {
 }
 
 #[derive(Debug, Clone)]
-pub struct RepoContext {
+pub(crate) struct RepoContext {
     pub root: PathBuf,
     pub is_git: bool,
     pub branch: Option<String>,
@@ -37,7 +37,7 @@ impl RepoContext {
     /// Discover the repository root starting at `path` (or current working directory).
     /// If inside a git repository, resolves the git toplevel and reads branch/HEAD metadata.
     /// Otherwise falls back to the canonicalized target directory with `is_git = false`.
-    pub fn discover(path: Option<&Path>) -> Result<Self> {
+    pub(crate) fn discover(path: Option<&Path>) -> Result<Self> {
         let start = match path {
             Some(p) => p.to_path_buf(),
             None => std::env::current_dir().context("Failed to determine current directory")?,
@@ -84,7 +84,7 @@ impl RepoContext {
         })
     }
 
-    pub fn refresh_git_meta(&mut self) {
+    pub(crate) fn refresh_git_meta(&mut self) {
         if !self.is_git {
             return;
         }
@@ -102,7 +102,7 @@ impl RepoContext {
 
     /// Resolve a path relative to `self.root` (or an absolute path inside `self.root`),
     /// rejecting any traversal outside `self.root` (including via symlinks).
-    pub fn resolve_safe_path(&self, raw: &str) -> Result<PathBuf> {
+    pub(crate) fn resolve_safe_path(&self, raw: &str) -> Result<PathBuf> {
         if raw.contains('\0') {
             return Err(anyhow!("Path contains NUL byte"));
         }
@@ -175,14 +175,14 @@ impl RepoContext {
     }
 
     /// Returns true if `path` points to `.git` or anything inside `.git/`.
-    pub fn is_git_internal_path(&self, path: &Path) -> bool {
+    pub(crate) fn is_git_internal_path(&self, path: &Path) -> bool {
         let rel = path.strip_prefix(&self.root).unwrap_or(path);
         rel.components()
             .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
     }
 
     /// Validate a git revision/range string supplied by an untrusted client.
-    pub fn validate_git_rev(rev: &str) -> Result<()> {
+    pub(crate) fn validate_git_rev(rev: &str) -> Result<()> {
         if rev.is_empty() {
             return Err(anyhow!("Git revision cannot be empty"));
         }
@@ -201,7 +201,7 @@ impl RepoContext {
         Ok(())
     }
 
-    pub fn relative_display(&self, path: &Path) -> String {
+    pub(crate) fn relative_display(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .map(|p| {
                 let s = p.to_string_lossy();
@@ -214,7 +214,7 @@ impl RepoContext {
             .unwrap_or_else(|_| path.to_string_lossy().into_owned())
     }
 
-    pub fn repo_name(&self) -> String {
+    pub(crate) fn repo_name(&self) -> String {
         self.root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -222,7 +222,7 @@ impl RepoContext {
     }
 
     /// Return a filesystem-safe, collision-resistant identifier for this worktree.
-    pub fn worktree_slug(&self) -> String {
+    pub(crate) fn worktree_slug(&self) -> String {
         const FNV_OFFSET: u32 = 0x811c_9dc5;
         const FNV_PRIME: u32 = 0x0100_0193;
         let mut hash = FNV_OFFSET;
@@ -237,13 +237,17 @@ impl RepoContext {
     }
 
     /// Execute `git -C <root> <args...>` and return stdout on success.
-    pub fn run_git(&self, args: &[&str]) -> Result<String> {
+    pub(crate) fn run_git(&self, args: &[&str]) -> Result<String> {
         self.run_git_with_stdin(args, None)
     }
 
     /// Execute `git -C <root> <args...>` non-interactively, optionally piping
     /// `stdin_data` to `stdin`, and return stdout on success.
-    pub fn run_git_with_stdin(&self, args: &[&str], stdin_data: Option<&[u8]>) -> Result<String> {
+    pub(crate) fn run_git_with_stdin(
+        &self,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+    ) -> Result<String> {
         if !self.is_git {
             return Err(anyhow!(
                 "Directory '{}' is not a git repository",
@@ -313,7 +317,7 @@ impl RepoContext {
     }
 
     /// Count modified/untracked and deleted working-tree entries via `git status --porcelain=v1`.
-    pub fn query_worktree_status(&self) -> Option<GitWorktreeStatus> {
+    pub(crate) fn query_worktree_status(&self) -> Option<GitWorktreeStatus> {
         let raw = self.run_git(&["status", "--porcelain=v1"]).ok()?;
         let mut status = GitWorktreeStatus::default();
         for line in raw.lines() {
@@ -336,7 +340,7 @@ impl RepoContext {
     }
 
     /// Return `git diff --stat` against `HEAD` (or unstaged diff if `HEAD` does not exist yet).
-    pub fn git_diff_stat(&self) -> Option<String> {
+    pub(crate) fn git_diff_stat(&self) -> Option<String> {
         if !self.is_git {
             return None;
         }

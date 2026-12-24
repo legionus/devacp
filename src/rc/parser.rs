@@ -16,10 +16,10 @@ use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
 
 /// Maximum nested `source` recursion depth.
-pub const MAX_SOURCE_DEPTH: usize = 16;
+pub(crate) const MAX_SOURCE_DEPTH: usize = 16;
 
 /// Evaluate a `devacprc` file, tracking active includes for cycle and depth limits.
-pub fn eval_rc_file(
+pub(crate) fn eval_rc_file(
     cfg: &mut AppConfig,
     path: &Path,
     include_stack: &mut Vec<PathBuf>,
@@ -53,7 +53,7 @@ pub fn eval_rc_file(
 }
 
 /// Evaluate `devacprc` directives and named blocks (`agent`/`sandbox`/`project`) from a string.
-pub fn eval_rc_str(
+pub(crate) fn eval_rc_str(
     cfg: &mut AppConfig,
     raw: &str,
     source_name: &str,

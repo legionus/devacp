@@ -147,7 +147,7 @@ impl AppState {
 
     /// Record a structured event emitted directly by `ToolRegistry` and correlate it
     /// with an existing or upcoming ACP `ToolCallBlock` independently of its `title`.
-    pub fn record_mcp_tool_event(&mut self, ev: McpToolEvent) {
+    pub(crate) fn record_mcp_tool_event(&mut self, ev: McpToolEvent) {
         if ev.is_job_status_poll {
             if let Some(ref jid) = ev.job_id
                 && let Some(exec_idx) = self.find_unflushed_job_block_by_job_id(jid)
@@ -504,6 +504,6 @@ pub(crate) fn compact_json_preview_bounded(
     }
 }
 
-pub fn compact_json_preview(val: &Value) -> String {
+pub(crate) fn compact_json_preview(val: &Value) -> String {
     compact_json_preview_bounded(val, 160, false)
 }

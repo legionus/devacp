@@ -60,7 +60,7 @@ fn cap_default_true(v: Option<&Value>) -> bool {
     !matches!(v, Some(Value::Bool(false)))
 }
 
-pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
+pub(crate) fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
     let mcp = raw
         .pointer("/session/mcp")
         .or_else(|| raw.get("mcp"))
@@ -96,7 +96,7 @@ pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
     }
 }
 
-pub fn encode_initialize() -> (&'static str, Value) {
+pub(crate) fn encode_initialize() -> (&'static str, Value) {
     let params = InitializeParamsV2 {
         protocol_version: AcpVersion::V2.as_u32(),
         capabilities: json!({
@@ -114,17 +114,17 @@ pub fn encode_initialize() -> (&'static str, Value) {
     ("initialize", to_value_unchecked(params))
 }
 
-pub fn encode_authenticate(method_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_authenticate(method_id: String) -> (&'static str, Value) {
     ("auth/login", json!({ "methodId": method_id }))
 }
 
-pub fn encode_logout() -> (&'static str, Value) {
+pub(crate) fn encode_logout() -> (&'static str, Value) {
     ("auth/logout", json!({}))
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireMcpServerStdioV2 {
+pub(crate) struct WireMcpServerStdioV2 {
     #[serde(rename = "type")]
     pub transport_type: String,
     pub name: String,
@@ -135,12 +135,12 @@ pub struct WireMcpServerStdioV2 {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
-pub enum WireMcpServerConfigV2 {
+pub(crate) enum WireMcpServerConfigV2 {
     Stdio(WireMcpServerStdioV2),
     Http(WireMcpServerHttp),
 }
 
-pub fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfigV2 {
+pub(crate) fn encode_mcp_server(spec: McpServerSpec) -> WireMcpServerConfigV2 {
     match spec {
         McpServerSpec::Stdio {
             name,
@@ -190,7 +190,10 @@ struct SessionResumeParamsV2 {
     replay_from: Option<WireReplayFrom>,
 }
 
-pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'static str, Value) {
+pub(crate) fn encode_session_new(
+    cwd: String,
+    mcp_servers: Vec<McpServerSpec>,
+) -> (&'static str, Value) {
     let params = SessionNewParamsV2 {
         cwd,
         mcp_servers: mcp_servers.into_iter().map(encode_mcp_server).collect(),
@@ -198,11 +201,11 @@ pub fn encode_session_new(cwd: String, mcp_servers: Vec<McpServerSpec>) -> (&'st
     ("session/new", to_value_unchecked(params))
 }
 
-pub fn decode_session_new(val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_new(val: Value) -> Result<SessionInitState> {
     v1::decode_session_new(val)
 }
 
-pub fn encode_session_resume(
+pub(crate) fn encode_session_resume(
     session_id: String,
     cwd: String,
     mcp_servers: Vec<McpServerSpec>,
@@ -217,12 +220,15 @@ pub fn encode_session_resume(
     ("session/resume", to_value_unchecked(params))
 }
 
-pub fn decode_session_resume(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_resume(
+    requested_session_id: &str,
+    val: Value,
+) -> Result<SessionInitState> {
     decode_session_attach_result("session/resume", requested_session_id, val)
 }
 
 /// ACP v2 removes `session/load`; map it to `session/resume` with `replayFrom: {"type": "start"}`.
-pub fn encode_session_load(
+pub(crate) fn encode_session_load(
     session_id: String,
     cwd: String,
     mcp_servers: Vec<McpServerSpec>,
@@ -230,18 +236,21 @@ pub fn encode_session_load(
     encode_session_resume(session_id, cwd, mcp_servers, Some(SessionReplayFrom::Start))
 }
 
-pub fn decode_session_load(requested_session_id: &str, val: Value) -> Result<SessionInitState> {
+pub(crate) fn decode_session_load(
+    requested_session_id: &str,
+    val: Value,
+) -> Result<SessionInitState> {
     decode_session_resume(requested_session_id, val)
 }
 
-pub fn encode_session_close(session_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_session_close(session_id: String) -> (&'static str, Value) {
     (
         "session/close",
         to_value_unchecked(SessionIdParams { session_id }),
     )
 }
 
-pub fn encode_session_delete(session_id: String) -> (&'static str, Value) {
+pub(crate) fn encode_session_delete(session_id: String) -> (&'static str, Value) {
     (
         "session/delete",
         to_value_unchecked(SessionIdParams { session_id }),
@@ -256,7 +265,7 @@ struct SessionPromptParamsV2 {
     idempotency_key: String,
 }
 
-pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
+pub(crate) fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static str, Value) {
     let params = SessionPromptParamsV2 {
         session_id,
         prompt: prompt.into_iter().map(encode_prompt_block).collect(),
@@ -265,7 +274,7 @@ pub fn encode_prompt(session_id: String, prompt: Vec<PromptBlock>) -> (&'static 
     ("session/prompt", to_value_unchecked(params))
 }
 
-pub fn decode_prompt_ack(val: Value) -> Result<Option<String>> {
+pub(crate) fn decode_prompt_ack(val: Value) -> Result<Option<String>> {
     match val {
         Value::Null => Ok(None),
         Value::Object(map) => Ok(map
@@ -279,7 +288,7 @@ pub fn decode_prompt_ack(val: Value) -> Result<Option<String>> {
     }
 }
 
-pub fn parse_state_update(update: &Value) -> V2SessionState {
+pub(crate) fn parse_state_update(update: &Value) -> V2SessionState {
     let (state_kind, container) = match update.get("state") {
         Some(Value::String(s)) => (s.as_str(), update),
         Some(obj @ Value::Object(_)) => (
@@ -373,7 +382,7 @@ fn parse_plan_update(update: &Value) -> PlanUpdate {
     }
 }
 
-pub fn parse_session_update(update: &Value) -> SessionUpdate {
+pub(crate) fn parse_session_update(update: &Value) -> SessionUpdate {
     let kind = update
         .get("sessionUpdate")
         .and_then(|v| v.as_str())
@@ -440,7 +449,7 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
     }
 }
 
-pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
+pub(crate) fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     match rpc {
         IncomingRpc::Request { id, method, params } => decode_incoming_request(id, method, params),
         IncomingRpc::Notification { method, params } => {
@@ -510,7 +519,7 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
     }
 }
 
-pub fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
+pub(crate) fn decode_initialize(val: Value) -> Result<(AcpVersion, InitializeResult)> {
     if let Some(ver) = val
         .get("protocolVersion")
         .and_then(Value::as_u64)

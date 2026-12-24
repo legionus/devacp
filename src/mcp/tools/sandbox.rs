@@ -26,13 +26,13 @@ const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_SANDBOX_EXEC_TIMEOUT_SEC: u64 = 3600;
 /// Bounded initial wait inside `sandbox_exec` for user approval before
 /// returning `status=pending_approval` well below typical 60s MCP client timeouts.
-pub const DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT: Duration = Duration::from_secs(20);
+pub(crate) const DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT: Duration = Duration::from_secs(20);
 /// Default wait after approval inside `sandbox_exec` so fast commands complete
 /// in a single round-trip while long builds stay asynchronous.
-pub const DEFAULT_SANDBOX_EXEC_RUN_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_SANDBOX_EXEC_RUN_WAIT: Duration = Duration::from_secs(5);
 const MAX_SANDBOX_EXEC_WAIT_SEC: u64 = 20;
 /// Default server-side long-poll duration inside `sandbox_job_status`.
-pub const DEFAULT_SANDBOX_JOB_STATUS_WAIT: Duration = Duration::from_secs(25);
+pub(crate) const DEFAULT_SANDBOX_JOB_STATUS_WAIT: Duration = Duration::from_secs(25);
 const MAX_SANDBOX_JOB_STATUS_WAIT_SEC: u64 = 25;
 
 fn is_shell_binary(token: &str) -> bool {
@@ -98,10 +98,10 @@ fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, Stri
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct SandboxInfoArgs {}
+pub(crate) struct SandboxInfoArgs {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SandboxExecArgs {
+pub(crate) struct SandboxExecArgs {
     /// Command and arguments to execute inside the configured build/test environment (never via a host shell).
     pub argv: Vec<String>,
     /// Optional working directory relative to the repository root.
@@ -120,13 +120,13 @@ fn default_sandbox_exec_timeout() -> u64 {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SandboxJobIdArgs {
+pub(crate) struct SandboxJobIdArgs {
     /// Job id returned by sandbox_exec.
     pub job_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SandboxJobStatusArgs {
+pub(crate) struct SandboxJobStatusArgs {
     /// Job id returned by sandbox_exec.
     pub job_id: String,
     /// Optional server-side long-poll wait in seconds while pending_approval or running (default: 25, max: 25, 0 for immediate snapshot).

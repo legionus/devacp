@@ -21,7 +21,7 @@ const MAX_PATCH_BYTES: usize = 512 * 1024;
 const MAX_PREVIEW_LINES: usize = 80;
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoWriteFileArgs {
+pub(crate) struct RepoWriteFileArgs {
     /// Target file path relative to the primary repository root.
     pub path: String,
     /// Full UTF-8 file contents to write (max 1 MiB, no NUL bytes).
@@ -29,7 +29,7 @@ pub struct RepoWriteFileArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoEditOp {
+pub(crate) struct RepoEditOp {
     /// Exact existing text snippet to replace.
     pub old_text: String,
     /// Replacement text snippet.
@@ -40,7 +40,7 @@ pub struct RepoEditOp {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoEditArgs {
+pub(crate) struct RepoEditArgs {
     /// Target file path relative to the primary repository root.
     pub path: String,
     /// Exact existing text snippet to replace (for single edit; omit when passing `edits`).
@@ -58,19 +58,19 @@ pub struct RepoEditArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoApplyPatchArgs {
+pub(crate) struct RepoApplyPatchArgs {
     /// Standard unified diff targeting primary repository files (max 512 KiB).
     pub patch: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoDeleteFileArgs {
+pub(crate) struct RepoDeleteFileArgs {
     /// Regular file path relative to the primary repository root to delete.
     pub path: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMoveFileArgs {
+pub(crate) struct RepoMoveFileArgs {
     /// Source file path relative to the primary repository root.
     pub from: String,
     /// Destination file path relative to the primary repository root.
@@ -81,7 +81,7 @@ pub struct RepoMoveFileArgs {
 }
 
 #[derive(Debug, Clone)]
-pub enum PreparedFileOp {
+pub(crate) enum PreparedFileOp {
     Write {
         abs_path: PathBuf,
         rel_path: String,
@@ -101,7 +101,7 @@ pub enum PreparedFileOp {
 }
 
 #[derive(Debug, Clone)]
-pub struct PreparedWrite {
+pub(crate) struct PreparedWrite {
     pub ops: Vec<PreparedFileOp>,
     pub approval_title: String,
     pub diff_preview: String,

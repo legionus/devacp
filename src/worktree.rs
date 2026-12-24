@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorktreeEntry {
+pub(crate) struct WorktreeEntry {
     pub path: PathBuf,
     pub head: Option<String>,
     pub branch: Option<String>,
@@ -18,7 +18,7 @@ pub struct WorktreeEntry {
 }
 
 /// Parse `git worktree list --porcelain` output into structured entries.
-pub fn parse_worktree_list_porcelain(output: &str) -> Vec<WorktreeEntry> {
+pub(crate) fn parse_worktree_list_porcelain(output: &str) -> Vec<WorktreeEntry> {
     let mut entries = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
 
@@ -67,7 +67,7 @@ pub fn parse_worktree_list_porcelain(output: &str) -> Vec<WorktreeEntry> {
 }
 
 /// List all worktrees belonging to the same git repository as `repo`.
-pub fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
+pub(crate) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
     let out = repo.run_git(&["worktree", "list", "--porcelain"])?;
     Ok(parse_worktree_list_porcelain(&out))
 }
@@ -98,7 +98,7 @@ fn validate_worktree_branch_name(raw: &str) -> Result<&str> {
 
 /// Create a linked git worktree on a new branch `name` (optionally based on
 /// `base_ref`) without cloning the repository.
-pub fn create_worktree(
+pub(crate) fn create_worktree(
     repo: &RepoContext,
     name: &str,
     base_ref: Option<&str>,

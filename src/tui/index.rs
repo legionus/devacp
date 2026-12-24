@@ -9,19 +9,19 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppView {
+pub(crate) enum AppView {
     Index,
     Chat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum IndexMode {
+pub(crate) enum IndexMode {
     #[default]
     Sessions,
     Memories,
 }
 
-pub struct IndexState {
+pub(crate) struct IndexState {
     pub mode: IndexMode,
     pub folders: Vec<RepoFolderSummary>,
     pub selected_folder: usize,
@@ -41,7 +41,7 @@ pub struct IndexState {
 }
 
 impl IndexState {
-    pub fn new(initial_repo: Option<PathBuf>) -> Self {
+    pub(crate) fn new(initial_repo: Option<PathBuf>) -> Self {
         Self {
             mode: IndexMode::Sessions,
             folders: Vec::new(),
@@ -62,7 +62,7 @@ impl IndexState {
         }
     }
 
-    pub fn refresh(&mut self, store: &SessionStore) -> Result<()> {
+    pub(crate) fn refresh(&mut self, store: &SessionStore) -> Result<()> {
         let prev_selected_id = self.selected_session().map(|s| s.id.clone());
         let prev_selected_mem = self.selected_memory().map(|m| m.id);
 
@@ -121,12 +121,12 @@ impl IndexState {
         Ok(())
     }
 
-    pub fn set_mode(&mut self, mode: IndexMode) {
+    pub(crate) fn set_mode(&mut self, mode: IndexMode) {
         self.mode = mode;
         self.status_flash = None;
     }
 
-    pub fn toggle_mode(&mut self) {
+    pub(crate) fn toggle_mode(&mut self) {
         let next = match self.mode {
             IndexMode::Sessions => IndexMode::Memories,
             IndexMode::Memories => IndexMode::Sessions,
@@ -134,40 +134,40 @@ impl IndexState {
         self.set_mode(next);
     }
 
-    pub fn selected_session(&self) -> Option<&SessionSummary> {
+    pub(crate) fn selected_session(&self) -> Option<&SessionSummary> {
         self.rows.get(self.selected_row).map(|r| &r.summary)
     }
 
-    pub fn selected_memory(&self) -> Option<&MemorySummary> {
+    pub(crate) fn selected_memory(&self) -> Option<&MemorySummary> {
         self.memory_rows.get(self.selected_memory_row)
     }
 
-    pub fn active_row_count(&self) -> usize {
+    pub(crate) fn active_row_count(&self) -> usize {
         match self.mode {
             IndexMode::Sessions => self.rows.len(),
             IndexMode::Memories => self.memory_rows.len(),
         }
     }
 
-    pub fn active_sort_label(&self) -> &'static str {
+    pub(crate) fn active_sort_label(&self) -> &'static str {
         match self.mode {
             IndexMode::Sessions => self.sort.label(),
             IndexMode::Memories => self.memory_sort.label(),
         }
     }
 
-    pub fn active_marked_count(&self) -> usize {
+    pub(crate) fn active_marked_count(&self) -> usize {
         match self.mode {
             IndexMode::Sessions => self.marked_delete.len(),
             IndexMode::Memories => self.marked_delete_memories.len(),
         }
     }
 
-    pub fn folder_count(&self) -> usize {
+    pub(crate) fn folder_count(&self) -> usize {
         1 + self.folders.len()
     }
 
-    pub fn folder_path_at(&self, idx: usize) -> Option<PathBuf> {
+    pub(crate) fn folder_path_at(&self, idx: usize) -> Option<PathBuf> {
         if idx == 0 {
             None
         } else {
@@ -177,7 +177,11 @@ impl IndexState {
         }
     }
 
-    pub fn select_folder(&mut self, idx: usize, store: &SessionStore) -> Result<Option<PathBuf>> {
+    pub(crate) fn select_folder(
+        &mut self,
+        idx: usize,
+        store: &SessionStore,
+    ) -> Result<Option<PathBuf>> {
         let clamped = idx.min(self.folder_count().saturating_sub(1));
         self.active_repo_filter = self.folder_path_at(clamped);
         self.selected_folder = clamped;
@@ -189,7 +193,7 @@ impl IndexState {
         Ok(self.active_repo_filter.clone())
     }
 
-    pub fn toggle_mark_delete(&mut self) {
+    pub(crate) fn toggle_mark_delete(&mut self) {
         match self.mode {
             IndexMode::Sessions => {
                 let Some(id) = self.selected_session().map(|s| s.id.clone()) else {
@@ -218,7 +222,7 @@ impl IndexState {
         }
     }
 
-    pub fn unmark_delete(&mut self) {
+    pub(crate) fn unmark_delete(&mut self) {
         match self.mode {
             IndexMode::Sessions => {
                 if let Some(id) = self.selected_session().map(|s| s.id.clone()) {
@@ -233,7 +237,7 @@ impl IndexState {
         }
     }
 
-    pub fn expunge_marked(&mut self, store: &SessionStore) -> Result<Vec<String>> {
+    pub(crate) fn expunge_marked(&mut self, store: &SessionStore) -> Result<Vec<String>> {
         match self.mode {
             IndexMode::Sessions => {
                 if self.marked_delete.is_empty() {
@@ -272,7 +276,7 @@ impl IndexState {
         }
     }
 
-    pub fn cycle_sort(&mut self, store: &SessionStore) -> Result<()> {
+    pub(crate) fn cycle_sort(&mut self, store: &SessionStore) -> Result<()> {
         let label = match self.mode {
             IndexMode::Sessions => {
                 self.sort = self.sort.next();
@@ -288,7 +292,7 @@ impl IndexState {
         Ok(())
     }
 
-    pub fn selected_tags_draft(&mut self) -> Option<String> {
+    pub(crate) fn selected_tags_draft(&mut self) -> Option<String> {
         let existing = match self.mode {
             IndexMode::Sessions => self.selected_session().map(|s| s.tags.join(", ")),
             IndexMode::Memories => self.selected_memory().map(|m| m.tags.join(", ")),
@@ -299,7 +303,7 @@ impl IndexState {
         existing
     }
 
-    pub fn apply_tag_edit(&mut self, store: &SessionStore, raw_tags: &str) -> Result<()> {
+    pub(crate) fn apply_tag_edit(&mut self, store: &SessionStore, raw_tags: &str) -> Result<()> {
         let tags = parse_tag_list(raw_tags)?;
         match self.mode {
             IndexMode::Sessions => {
@@ -330,30 +334,30 @@ impl IndexState {
         }
     }
 
-    pub fn move_up(&mut self) {
+    pub(crate) fn move_up(&mut self) {
         self.move_cursor_by(-1);
     }
 
-    pub fn move_down(&mut self) {
+    pub(crate) fn move_down(&mut self) {
         self.move_cursor_by(1);
     }
 
-    pub fn page_up(&mut self, n: usize) {
+    pub(crate) fn page_up(&mut self, n: usize) {
         self.move_cursor_by(-(n as isize));
     }
 
-    pub fn page_down(&mut self, n: usize) {
+    pub(crate) fn page_down(&mut self, n: usize) {
         self.move_cursor_by(n as isize);
     }
 
-    pub fn jump_top(&mut self) {
+    pub(crate) fn jump_top(&mut self) {
         match self.mode {
             IndexMode::Sessions => self.selected_row = 0,
             IndexMode::Memories => self.selected_memory_row = 0,
         }
     }
 
-    pub fn jump_bottom(&mut self) {
+    pub(crate) fn jump_bottom(&mut self) {
         match self.mode {
             IndexMode::Sessions => self.selected_row = self.rows.len().saturating_sub(1),
             IndexMode::Memories => {

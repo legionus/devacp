@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Generate `num_bytes` random bytes encoded as lowercase hex.
-pub fn random_hex(num_bytes: usize) -> Result<String> {
+pub(crate) fn random_hex(num_bytes: usize) -> Result<String> {
     let mut raw = vec![0u8; num_bytes];
     getrandom::fill(&mut raw).map_err(|e| anyhow!("Failed to generate random bytes: {e}"))?;
     let mut hex = String::with_capacity(num_bytes * 2);
@@ -25,7 +25,7 @@ fn hex_nibble(v: u8) -> char {
 }
 
 /// Streaming FIPS 180-4 SHA-256 hasher.
-pub struct Sha256 {
+pub(crate) struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
@@ -46,7 +46,7 @@ impl Sha256 {
         0xc67178f2,
     ];
 
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             h: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -58,7 +58,7 @@ impl Sha256 {
         }
     }
 
-    pub fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -81,7 +81,7 @@ impl Sha256 {
         }
     }
 
-    pub fn finalize_hex(mut self) -> String {
+    pub(crate) fn finalize_hex(mut self) -> String {
         let bit_len = self.total_len.wrapping_mul(8);
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -161,14 +161,14 @@ impl Default for Sha256 {
 }
 
 /// Compute standard FIPS 180-4 SHA-256 digest encoded as 64 lowercase hex chars.
-pub fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hasher.finalize_hex()
 }
 
 /// Compute streaming SHA-256 hex digest of a file on disk in 64 KiB chunks.
-pub fn sha256_file_hex(path: &Path) -> Result<String> {
+pub(crate) fn sha256_file_hex(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -183,7 +183,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String> {
 }
 
 /// Truncate a string cleanly along Unicode scalar boundaries, appending `"..."` if cut.
-pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
     } else if max_chars <= 3 {
@@ -195,7 +195,7 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 /// Return the longest valid UTF-8 prefix of `s` with byte length `<= max_bytes`.
-pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
@@ -207,7 +207,7 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Resolve an XDG path using `env_var`, falling back to `$HOME/<home_fallback...>/<suffix...>`.
-pub fn xdg_path(env_var: &str, home_fallback: &[&str], suffix: &[&str]) -> Option<PathBuf> {
+pub(crate) fn xdg_path(env_var: &str, home_fallback: &[&str], suffix: &[&str]) -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var(env_var)
         && !xdg.is_empty()
     {
@@ -233,13 +233,13 @@ pub fn xdg_path(env_var: &str, home_fallback: &[&str], suffix: &[&str]) -> Optio
 }
 
 /// Format a UNIX timestamp (seconds) in UTC as `"YYYY-MM-DD HH:MM"`.
-pub fn format_unix_datetime(ts: u64) -> String {
+pub(crate) fn format_unix_datetime(ts: u64) -> String {
     let (year, month, day, hour, min) = unix_to_utc_parts(ts);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{min:02}")
 }
 
 /// Format an elapsed duration concisely without collapsing sub-second runs to `0s`.
-pub fn format_duration_compact(d: std::time::Duration) -> String {
+pub(crate) fn format_duration_compact(d: std::time::Duration) -> String {
     if d.is_zero() {
         return "0ms".to_string();
     }
@@ -286,14 +286,14 @@ fn unix_to_utc_parts(ts: u64) -> (i64, u32, u32, u64, u64) {
 }
 
 /// Format a Unix timestamp in seconds as RFC 3339 / ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
-pub fn format_unix_iso8601(ts: u64) -> String {
+pub(crate) fn format_unix_iso8601(ts: u64) -> String {
     let (year, month, day, hour, min) = unix_to_utc_parts(ts);
     let sec = ts % 60;
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 /// Encode arbitrary bytes as standard RFC 4648 base64 with `=` padding.
-pub fn encode_base64(input: &[u8]) -> String {
+pub(crate) fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -317,13 +317,13 @@ pub fn encode_base64(input: &[u8]) -> String {
 }
 
 /// Reusable `SIGTERM` watcher that registers the OS signal handler once.
-pub struct SigtermWatcher {
+pub(crate) struct SigtermWatcher {
     #[cfg(unix)]
     inner: Option<tokio::signal::unix::Signal>,
 }
 
 impl SigtermWatcher {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         #[cfg(unix)]
         let inner = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
         Self {
@@ -332,7 +332,7 @@ impl SigtermWatcher {
         }
     }
 
-    pub async fn recv(&mut self) {
+    pub(crate) async fn recv(&mut self) {
         #[cfg(unix)]
         if let Some(sig) = self.inner.as_mut() {
             sig.recv().await;
@@ -344,7 +344,7 @@ impl SigtermWatcher {
 
 /// Extract the first `http://` or `https://` URL from a text line, trimming
 /// surrounding quotes or trailing punctuation.
-pub fn extract_http_url(line: &str) -> Option<String> {
+pub(crate) fn extract_http_url(line: &str) -> Option<String> {
     let start = line
         .find("https://")
         .into_iter()

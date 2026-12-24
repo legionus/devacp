@@ -9,12 +9,12 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 
-pub const MAX_PIPE_INPUT_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_PIPE_OUTPUT_BYTES: usize = 4096;
-pub const PIPE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const MAX_PIPE_INPUT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_PIPE_OUTPUT_BYTES: usize = 4096;
+pub(crate) const PIPE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PipeOutcome {
+pub(crate) struct PipeOutcome {
     pub command: String,
     pub exit_code: Option<i32>,
     pub success: bool,
@@ -76,7 +76,7 @@ async fn read_bounded_stream<R: AsyncRead + Unpin>(
 }
 
 /// Pipe `text` into an interactive user-provided shell command via `sh -c` non-interactively.
-pub async fn pipe_text_to_shell(
+pub(crate) async fn pipe_text_to_shell(
     command: &str,
     text: &str,
     cwd: &Path,
@@ -177,7 +177,7 @@ fn format_preview(raw: &str, truncated: bool) -> Option<String> {
     }
 }
 
-pub fn format_pipe_summary(outcome: &PipeOutcome) -> String {
+pub(crate) fn format_pipe_summary(outcome: &PipeOutcome) -> String {
     let cmd = sanitize_single_line(&outcome.command);
     if let Some(ref err) = outcome.spawn_error {
         return format!("Pipe '{cmd}' failed: {}.", sanitize_single_line(err));

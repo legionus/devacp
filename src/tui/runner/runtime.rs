@@ -129,7 +129,7 @@ pub(crate) struct PipeDoneMsg {
 /// automatically select sandboxes, `sandbox_prepare` overrides, and reference
 /// trees when connecting or switching repositories in the cockpit.
 #[derive(Clone, Default)]
-pub struct ProjectRuntimeDefaults {
+pub(crate) struct ProjectRuntimeDefaults {
     pub projects: BTreeMap<String, ProjectConfig>,
     pub sandboxes: BTreeMap<String, SandboxConfig>,
     pub default_sandbox: Option<String>,

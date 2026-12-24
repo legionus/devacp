@@ -21,7 +21,7 @@ use cli::ProviderCli;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
-pub async fn run_main() -> Result<()> {
+pub(crate) async fn run_main() -> Result<()> {
     let args = ProviderCli::parse();
     let cfg = args.into_config()?;
 

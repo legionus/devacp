@@ -9,12 +9,12 @@ use std::sync::{Mutex, OnceLock};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
-pub const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
-pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenKind {
+pub(crate) enum TokenKind {
     Plain,
     Comment,
     Keyword,
@@ -31,9 +31,9 @@ pub enum TokenKind {
     DiffHeader,
 }
 
-pub type HighlightedLines = Vec<Vec<(String, TokenKind)>>;
+pub(crate) type HighlightedLines = Vec<Vec<(String, TokenKind)>>;
 
-pub fn style_for_token(kind: TokenKind, theme: &Theme) -> Style {
+pub(crate) fn style_for_token(kind: TokenKind, theme: &Theme) -> Style {
     match kind {
         TokenKind::Plain | TokenKind::Operator => fg_style(theme.syntax_plain.color()),
         TokenKind::Comment => fg_style(theme.syntax_comment.color()).add_modifier(Modifier::ITALIC),
@@ -255,7 +255,7 @@ fn push_merged_token(out: &mut Vec<(String, TokenKind)>, text: &str, kind: Token
 
 /// Highlight a fenced code block into styled token spans per source line.
 /// Returns `None` if `lang` is empty/unsupported or `code` exceeds [`MAX_HIGHLIGHT_BYTES`].
-pub fn highlight_code_block(lang: &str, code: &str) -> Option<HighlightedLines> {
+pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<HighlightedLines> {
     if code.len() > MAX_HIGHLIGHT_BYTES {
         return None;
     }

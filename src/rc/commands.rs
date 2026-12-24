@@ -7,11 +7,11 @@ use anyhow::{Result, anyhow};
 use std::collections::BTreeMap;
 
 /// Default description shown when `bind` or `command` omits the optional description argument.
-pub const DEFAULT_DESCRIPTION: &str = "without description";
+pub(crate) const DEFAULT_DESCRIPTION: &str = "without description";
 
 /// Internal action identifiers executable from keybindings, slash commands, and command chains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommandId {
+pub(crate) enum CommandId {
     // Global / pickers / runtime configuration
     Quit,
     QuitOrCancel,
@@ -106,7 +106,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Parse an internal `%`-command name (must start with `%`).
-    pub fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         let bare = raw.strip_prefix('%')?;
         match bare {
             "quit" => Some(Self::Quit),
@@ -201,7 +201,7 @@ impl CommandId {
 
     /// Return metadata `(id, name, description)` for every internal `%`-command,
     /// used to populate `:` command-line autocomplete.
-    pub const fn all_metadata() -> &'static [(Self, &'static str, &'static str)] {
+    pub(crate) const fn all_metadata() -> &'static [(Self, &'static str, &'static str)] {
         &[
             (Self::Quit, "%quit", "Exit devacp"),
             (
@@ -446,7 +446,7 @@ impl CommandId {
     }
 
     /// Return true for commands whose trailing slash argument should be passed as a single string.
-    pub const fn takes_raw_rest_arg(self) -> bool {
+    pub(crate) const fn takes_raw_rest_arg(self) -> bool {
         matches!(
             self,
             Self::Title | Self::Send | Self::Tag | Self::Attach | Self::MessageFormat
@@ -456,17 +456,17 @@ impl CommandId {
 
 /// A single compiled internal command invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandCall {
+pub(crate) struct CommandCall {
     pub id: CommandId,
     pub args: Vec<String>,
 }
 
 /// One or more internal commands executed sequentially (separated by `;` in config).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandSeq(pub Vec<CommandCall>);
+pub(crate) struct CommandSeq(pub Vec<CommandCall>);
 
 impl CommandSeq {
-    pub fn single_id(&self) -> Option<CommandId> {
+    pub(crate) fn single_id(&self) -> Option<CommandId> {
         if self.0.len() == 1 {
             Some(self.0[0].id)
         } else {
@@ -476,7 +476,11 @@ impl CommandSeq {
 }
 
 /// Compile a `;`-separated sequence of `%`-commands at config load time.
-pub fn parse_command_seq(raw: &str, source_name: &str, line_no: usize) -> Result<CommandSeq> {
+pub(crate) fn parse_command_seq(
+    raw: &str,
+    source_name: &str,
+    line_no: usize,
+) -> Result<CommandSeq> {
     let tokens = tokenize_line(raw, source_name, line_no, true)?;
     if tokens.is_empty() {
         return Err(anyhow!(
@@ -538,7 +542,7 @@ pub(crate) fn quote_rc_arg(arg: &str) -> String {
 
 /// Parsed action from the interactive `:` command minibuffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandLineAction {
+pub(crate) enum CommandLineAction {
     Empty,
     EvalRc(String),
     RunCommands(CommandSeq),
@@ -561,7 +565,7 @@ fn append_command_rest_args(seq: &mut CommandSeq, rest: &str) {
 
 /// Parse a `:` command-line input into a direct `devacprc` directive, an internal
 /// `%`-command sequence, or a registered bare command alias.
-pub fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<CommandLineAction> {
+pub(crate) fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<CommandLineAction> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(CommandLineAction::Empty);
@@ -627,7 +631,7 @@ pub fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<CommandL
 
 /// A user-visible `:` command registered with `command <name> "%..." [description]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredCommand {
+pub(crate) struct RegisteredCommand {
     /// Bare command name without leading prefix, e.g. `sessions`.
     pub name: String,
     pub commands: CommandSeq,
@@ -636,12 +640,12 @@ pub struct RegisteredCommand {
 
 /// Registry of bare commands exposed in `:` command-line completion and dispatch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CommandTable {
+pub(crate) struct CommandTable {
     entries: BTreeMap<String, RegisteredCommand>,
 }
 
 impl CommandTable {
-    pub fn register(
+    pub(crate) fn register(
         &mut self,
         name: &str,
         commands: CommandSeq,
@@ -678,7 +682,7 @@ impl CommandTable {
         Ok(())
     }
 
-    pub fn unregister(&mut self, name: &str) -> Result<bool> {
+    pub(crate) fn unregister(&mut self, name: &str) -> Result<bool> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(anyhow!("Command name cannot be empty"));
@@ -691,15 +695,15 @@ impl CommandTable {
         Ok(self.entries.remove(&trimmed.to_ascii_lowercase()).is_some())
     }
 
-    pub fn get(&self, name: &str) -> Option<&RegisteredCommand> {
+    pub(crate) fn get(&self, name: &str) -> Option<&RegisteredCommand> {
         self.entries.get(&name.to_ascii_lowercase())
     }
 
-    pub fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(&name.to_ascii_lowercase())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &RegisteredCommand> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &RegisteredCommand> {
         self.entries.values()
     }
 }

@@ -14,7 +14,7 @@ const MAX_COMMIT_PATHS: usize = 512;
 const MAX_COMMIT_PREVIEW_LINES: usize = 80;
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitStatusArgs {
+pub(crate) struct RepoGitStatusArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -28,7 +28,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitDiffArgs {
+pub(crate) struct RepoGitDiffArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -60,7 +60,7 @@ fn default_diff_lines() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitShowArgs {
+pub(crate) struct RepoGitShowArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -86,7 +86,7 @@ fn default_git_rev() -> String {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitLogArgs {
+pub(crate) struct RepoGitLogArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -121,7 +121,7 @@ fn default_log_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitBlameArgs {
+pub(crate) struct RepoGitBlameArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -143,7 +143,7 @@ fn default_blame_start() -> usize {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct RepoGitRefsArgs {
+pub(crate) struct RepoGitRefsArgs {
     /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
     #[serde(default)]
     pub repo: Option<String>,
@@ -157,7 +157,7 @@ fn default_refs_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoGitCommitArgs {
+pub(crate) struct RepoGitCommitArgs {
     /// Commit message (subject and optional body/trailers). Required unless `amend=true` (when omitted with `amend=true`, keeps the existing commit message via `--no-edit`).
     #[serde(default)]
     pub message: Option<String>,

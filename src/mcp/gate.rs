@@ -14,7 +14,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum McpApprovalTarget {
+pub(crate) enum McpApprovalTarget {
     SandboxExec {
         sandbox_name: String,
         driver: SandboxDriverKind,
@@ -29,7 +29,7 @@ pub enum McpApprovalTarget {
 }
 
 #[derive(Debug, Clone)]
-pub struct McpApprovalRequest {
+pub(crate) struct McpApprovalRequest {
     pub tool_name: String,
     pub title: String,
     pub preview: String,
@@ -37,7 +37,7 @@ pub struct McpApprovalRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpApprovalDecision {
+pub(crate) enum McpApprovalDecision {
     Approved,
     Denied(String),
 }
@@ -57,7 +57,7 @@ fn format_shell_arg(arg: &str) -> String {
 
 /// Render an argv slice cleanly as a single shell-escaped command line for UI
 /// prompts and rule descriptions.
-pub fn format_argv_inline(argv: &[String]) -> String {
+pub(crate) fn format_argv_inline(argv: &[String]) -> String {
     argv.iter()
         .map(|a| format_shell_arg(a))
         .collect::<Vec<_>>()
@@ -67,7 +67,7 @@ pub fn format_argv_inline(argv: &[String]) -> String {
 /// Return `true` when `token` invokes a shell, command wrapper, or scripting
 /// interpreter whose arguments could smuggle arbitrary subcommands past an
 /// argv prefix allowlist.
-pub fn is_shell_or_interpreter_bin(token: &str) -> bool {
+pub(crate) fn is_shell_or_interpreter_bin(token: &str) -> bool {
     let base = Path::new(token.trim())
         .file_name()
         .and_then(|s| s.to_str())
@@ -117,7 +117,10 @@ pub fn is_shell_or_interpreter_bin(token: &str) -> bool {
 }
 
 /// Validate `sandbox_allow_commands` prefix entries read from trusted configs.
-pub fn validate_sandbox_allow_commands(prefixes: &[Vec<String>], context: &str) -> Result<()> {
+pub(crate) fn validate_sandbox_allow_commands(
+    prefixes: &[Vec<String>],
+    context: &str,
+) -> Result<()> {
     for (idx, entry) in prefixes.iter().enumerate() {
         if entry.is_empty() || entry[0].trim().is_empty() {
             return Err(anyhow!(
@@ -139,7 +142,7 @@ pub fn validate_sandbox_allow_commands(prefixes: &[Vec<String>], context: &str) 
 
 /// Suggest a safe non-shell command prefix for session-scoped prefix approval.
 /// Returns `None` when the command invokes a shell/wrapper/interpreter.
-pub fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>> {
+pub(crate) fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>> {
     let first = argv.first()?;
     if first.trim().is_empty() || is_shell_or_interpreter_bin(first) {
         return None;
@@ -188,7 +191,7 @@ pub fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionPermissionRule {
+pub(crate) enum SessionPermissionRule {
     SandboxExact {
         sandbox_name: String,
         driver: SandboxDriverKind,
@@ -211,7 +214,7 @@ pub enum SessionPermissionRule {
 }
 
 impl SessionPermissionRule {
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::SandboxExact {
                 sandbox_name,
@@ -252,44 +255,47 @@ impl SessionPermissionRule {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct McpPermissionPolicy {
+pub(crate) struct McpPermissionPolicy {
     configured_sandbox_prefixes: Vec<Vec<String>>,
     session_rules: Vec<SessionPermissionRule>,
 }
 
 impl McpPermissionPolicy {
-    pub fn new(configured_sandbox_prefixes: Vec<Vec<String>>) -> Self {
+    pub(crate) fn new(configured_sandbox_prefixes: Vec<Vec<String>>) -> Self {
         Self {
             configured_sandbox_prefixes,
             session_rules: Vec::new(),
         }
     }
 
-    pub fn set_configured_prefixes(&mut self, prefixes: Vec<Vec<String>>) {
+    pub(crate) fn set_configured_prefixes(&mut self, prefixes: Vec<Vec<String>>) {
         self.configured_sandbox_prefixes = prefixes;
     }
 
-    pub fn configured_prefixes(&self) -> &[Vec<String>] {
+    pub(crate) fn configured_prefixes(&self) -> &[Vec<String>] {
         &self.configured_sandbox_prefixes
     }
 
-    pub fn session_rules(&self) -> &[SessionPermissionRule] {
+    pub(crate) fn session_rules(&self) -> &[SessionPermissionRule] {
         &self.session_rules
     }
 
-    pub fn add_session_rule(&mut self, rule: SessionPermissionRule) {
+    pub(crate) fn add_session_rule(&mut self, rule: SessionPermissionRule) {
         if !self.session_rules.contains(&rule) {
             self.session_rules.push(rule);
         }
     }
 
-    pub fn clear_session_rules(&mut self) -> usize {
+    pub(crate) fn clear_session_rules(&mut self) -> usize {
         let count = self.session_rules.len();
         self.session_rules.clear();
         count
     }
 
-    pub fn remove_session_rule(&mut self, one_based_index: usize) -> Option<SessionPermissionRule> {
+    pub(crate) fn remove_session_rule(
+        &mut self,
+        one_based_index: usize,
+    ) -> Option<SessionPermissionRule> {
         let idx = one_based_index.checked_sub(1)?;
         if idx < self.session_rules.len() {
             Some(self.session_rules.remove(idx))
@@ -298,7 +304,7 @@ impl McpPermissionPolicy {
         }
     }
 
-    pub fn check(&self, target: &McpApprovalTarget) -> Option<String> {
+    pub(crate) fn check(&self, target: &McpApprovalTarget) -> Option<String> {
         match target {
             McpApprovalTarget::SandboxExec {
                 sandbox_name,
@@ -379,7 +385,7 @@ fn argv_matches_prefix(argv: &[String], prefix: &[String]) -> bool {
         && argv[..prefix.len()] == prefix[..]
 }
 
-pub trait McpPermissionGate: Send + Sync {
+pub(crate) trait McpPermissionGate: Send + Sync {
     fn request_approval<'a>(
         &'a self,
         req: McpApprovalRequest,
@@ -388,7 +394,7 @@ pub trait McpPermissionGate: Send + Sync {
 
 /// Fail-closed default permission gate for non-interactive contexts.
 #[derive(Debug, Default)]
-pub struct DenyAllGate;
+pub(crate) struct DenyAllGate;
 
 impl McpPermissionGate for DenyAllGate {
     fn request_approval<'a>(
@@ -404,20 +410,20 @@ impl McpPermissionGate for DenyAllGate {
 }
 
 /// Channel-backed permission gate forwarding approval prompts to the TUI event loop.
-pub type McpApprovalEnvelope = (McpApprovalRequest, oneshot::Sender<McpApprovalDecision>);
+pub(crate) type McpApprovalEnvelope = (McpApprovalRequest, oneshot::Sender<McpApprovalDecision>);
 
-pub struct ChannelPermissionGate {
+pub(crate) struct ChannelPermissionGate {
     tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
     policy: Arc<RwLock<McpPermissionPolicy>>,
 }
 
 impl ChannelPermissionGate {
     #[cfg(test)]
-    pub fn new(tx: mpsc::UnboundedSender<McpApprovalEnvelope>) -> Self {
+    pub(crate) fn new(tx: mpsc::UnboundedSender<McpApprovalEnvelope>) -> Self {
         Self::with_policy(tx, Arc::new(RwLock::new(McpPermissionPolicy::default())))
     }
 
-    pub fn with_policy(
+    pub(crate) fn with_policy(
         tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
         policy: Arc<RwLock<McpPermissionPolicy>>,
     ) -> Self {

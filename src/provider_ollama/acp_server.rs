@@ -26,7 +26,7 @@ const ERR_BUSY: i64 = -32000;
 const ERR_NOT_FOUND: i64 = -32002;
 
 #[derive(Debug, Clone, Default)]
-pub struct ProviderDefaults {
+pub(crate) struct ProviderDefaults {
     pub model: Option<String>,
     pub num_ctx: Option<u32>,
     pub thinking: Option<String>,
@@ -55,13 +55,16 @@ struct ServerState {
     sessions: HashMap<String, Arc<SessionEntry>>,
 }
 
-pub async fn run_stdio_server(ollama: Arc<OllamaClient>, defaults: ProviderDefaults) -> Result<()> {
+pub(crate) async fn run_stdio_server(
+    ollama: Arc<OllamaClient>,
+    defaults: ProviderDefaults,
+) -> Result<()> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
     run_io_server(BufReader::new(stdin), stdout, ollama, defaults).await
 }
 
-pub async fn run_io_server<R, W>(
+pub(crate) async fn run_io_server<R, W>(
     mut reader: R,
     mut writer: W,
     ollama: Arc<OllamaClient>,

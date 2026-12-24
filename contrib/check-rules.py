@@ -80,7 +80,7 @@ for p in src_rs:
 
 # 6. Theme palette keys must match across src/theme.rs, config/theme.rc, docs/theme.md.
 theme_rs = theme.read_text(encoding="utf-8")
-set_color_block = theme_rs.split("pub fn set_color", 1)[1]
+set_color_block = re.split(r"\bpub(?:\(crate\))?\s+fn set_color\b", theme_rs, maxsplit=1)[1]
 rs_keys = set(re.findall(r'"([a-z0-9_]+)"\s*=>\s*&mut self\.', set_color_block))
 rc_keys = set(
     re.findall(r"^color\s+([a-z0-9_]+)\s+", (ROOT / "config/theme.rc").read_text(encoding="utf-8"), re.M)

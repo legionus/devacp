@@ -44,14 +44,14 @@ pub(super) fn cap_present(v: Option<&Value>) -> bool {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireMcpHttpHeader {
+pub(crate) struct WireMcpHttpHeader {
     pub name: String,
     pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireMcpServerHttp {
+pub(crate) struct WireMcpServerHttp {
     #[serde(rename = "type")]
     pub transport_type: String,
     pub name: String,
@@ -82,7 +82,7 @@ pub(super) fn encode_mcp_http(
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionIdParams {
+pub(crate) struct SessionIdParams {
     pub session_id: String,
 }
 
@@ -95,27 +95,27 @@ pub(super) struct SessionSetTitleParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionCancelParams {
+pub(crate) struct SessionCancelParams {
     pub session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionSetModeParams {
+pub(crate) struct SessionSetModeParams {
     pub session_id: String,
     pub mode_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionSetModelParams {
+pub(crate) struct SessionSetModelParams {
     pub session_id: String,
     pub model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionSetConfigOptionParams {
+pub(crate) struct SessionSetConfigOptionParams {
     pub session_id: String,
     pub config_id: String,
     pub value: ConfigOptionValue,
@@ -123,7 +123,7 @@ pub struct SessionSetConfigOptionParams {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireSessionModelsState {
+pub(crate) struct WireSessionModelsState {
     #[serde(default)]
     pub available_models: Vec<ModelInfo>,
     #[serde(default)]
@@ -132,7 +132,7 @@ pub struct WireSessionModelsState {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WireSessionModesState {
+pub(crate) struct WireSessionModesState {
     #[serde(default)]
     pub current_mode_id: Option<String>,
     #[serde(default)]
@@ -186,7 +186,7 @@ fn resolve_models_from_wire(
     (String::new(), Vec::new())
 }
 
-pub fn normalize_session_init(
+pub(crate) fn normalize_session_init(
     session_id: String,
     modes: Option<WireSessionModesState>,
     models: Option<WireSessionModelsState>,

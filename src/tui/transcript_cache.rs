@@ -27,7 +27,7 @@ struct CacheKey {
 }
 
 /// One cached rendered block for a single `ChatItem`.
-pub struct CachedBlock {
+pub(crate) struct CachedBlock {
     /// Rendered lines of the item body.
     pub lines: Vec<Line<'static>>,
     /// Inclusive start of the selectable message body inside `lines`
@@ -37,7 +37,7 @@ pub struct CachedBlock {
     pub msg_end: usize,
 }
 
-pub struct TranscriptRenderCache {
+pub(crate) struct TranscriptRenderCache {
     key: Option<CacheKey>,
     /// Cached blocks aligned with `AppState::items` by index.
     blocks: Vec<Option<CachedBlock>>,
@@ -50,7 +50,7 @@ pub struct TranscriptRenderCache {
 }
 
 impl TranscriptRenderCache {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             key: None,
             blocks: Vec::new(),
@@ -61,7 +61,7 @@ impl TranscriptRenderCache {
 
     /// Drop every cached block. Called when render-affecting settings
     /// change or when `items` is replaced wholesale.
-    pub fn invalidate_all(&mut self) {
+    pub(crate) fn invalidate_all(&mut self) {
         self.key = None;
         self.blocks.clear();
         self.cached_len = 0;
@@ -70,7 +70,7 @@ impl TranscriptRenderCache {
 
     /// Reset the cache if render-affecting settings changed since the last
     /// draw. Returns whether the cache was reset.
-    pub fn sync_key(
+    pub(crate) fn sync_key(
         &mut self,
         width: usize,
         show_thoughts: bool,
@@ -98,7 +98,7 @@ impl TranscriptRenderCache {
     /// Ensure the block and count lists have a slot for every current item,
     /// preserving already-cached blocks. Shrinks (after removals) drop
     /// trailing slots.
-    pub fn sync_len(&mut self, items_len: usize) {
+    pub(crate) fn sync_len(&mut self, items_len: usize) {
         if self.blocks.len() > items_len {
             self.cached_len -= self.blocks[items_len..]
                 .iter()
@@ -113,7 +113,7 @@ impl TranscriptRenderCache {
     }
 
     /// Store a freshly rendered block for item `idx`.
-    pub fn store(&mut self, idx: usize, block: CachedBlock) {
+    pub(crate) fn store(&mut self, idx: usize, block: CachedBlock) {
         if idx >= self.blocks.len() {
             return;
         }
@@ -151,18 +151,18 @@ impl TranscriptRenderCache {
     }
 
     /// Borrow the cached block for item `idx`, if present.
-    pub fn get(&self, idx: usize) -> Option<&CachedBlock> {
+    pub(crate) fn get(&self, idx: usize) -> Option<&CachedBlock> {
         self.blocks.get(idx)?.as_ref()
     }
 
     /// Known rendered line count for item `idx`, or `None` when unknown.
-    pub fn count(&self, idx: usize) -> Option<usize> {
+    pub(crate) fn count(&self, idx: usize) -> Option<usize> {
         self.counts.get(idx).copied().flatten()
     }
 
     /// Mark the block at `idx` as needing a re-render (in-place mutation of
     /// that item). The line count becomes unknown until it is re-stored.
-    pub fn invalidate_item(&mut self, idx: usize) {
+    pub(crate) fn invalidate_item(&mut self, idx: usize) {
         if idx < self.blocks.len() && self.blocks[idx].take().is_some() {
             self.cached_len -= 1;
         }
@@ -174,7 +174,7 @@ impl TranscriptRenderCache {
     /// Remove the slot for item `idx`, shifting later slots down. Used after
     /// `items.remove(idx)`; the caller must then invalidate the item that
     /// shifted into position `idx` (its separator may change).
-    pub fn remove_item(&mut self, idx: usize) {
+    pub(crate) fn remove_item(&mut self, idx: usize) {
         if idx < self.blocks.len() {
             if self.blocks.remove(idx).is_some() {
                 self.cached_len -= 1;

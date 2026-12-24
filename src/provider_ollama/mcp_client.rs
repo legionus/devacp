@@ -21,14 +21,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
-pub struct McpToolDef {
+pub(crate) struct McpToolDef {
     pub name: String,
     pub description: String,
     pub parameters: Value,
 }
 
 impl McpToolDef {
-    pub fn to_ollama_tool(&self) -> Value {
+    pub(crate) fn to_ollama_tool(&self) -> Value {
         json!({
             "type": "function",
             "function": {
@@ -41,13 +41,13 @@ impl McpToolDef {
 }
 
 #[derive(Debug, Clone)]
-pub struct McpToolOutput {
+pub(crate) struct McpToolOutput {
     pub text: String,
     pub is_error: bool,
 }
 
 #[derive(Debug)]
-pub enum McpCallError {
+pub(crate) enum McpCallError {
     Cancelled,
     Other(anyhow::Error),
 }
@@ -61,7 +61,7 @@ impl std::fmt::Display for McpCallError {
     }
 }
 
-pub struct McpHttpClient {
+pub(crate) struct McpHttpClient {
     http: reqwest::Client,
     url: String,
     extra_headers: HeaderMap,
@@ -71,7 +71,7 @@ pub struct McpHttpClient {
 }
 
 impl McpHttpClient {
-    pub fn new(name: String, url: String, headers: Vec<(String, String)>) -> Result<Self> {
+    pub(crate) fn new(name: String, url: String, headers: Vec<(String, String)>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
@@ -110,7 +110,7 @@ impl McpHttpClient {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub async fn initialize(&mut self) -> Result<()> {
+    pub(crate) async fn initialize(&mut self) -> Result<()> {
         let id = self.alloc_id();
         let payload = json!({
             "jsonrpc": "2.0",
@@ -170,7 +170,7 @@ impl McpHttpClient {
         Ok(())
     }
 
-    pub async fn list_tools(&self) -> Result<Vec<McpToolDef>> {
+    pub(crate) async fn list_tools(&self) -> Result<Vec<McpToolDef>> {
         let id = self.alloc_id();
         let payload = json!({
             "jsonrpc": "2.0",
@@ -229,7 +229,7 @@ impl McpHttpClient {
         Ok(out)
     }
 
-    pub async fn call_tool(
+    pub(crate) async fn call_tool(
         &self,
         name: &str,
         arguments: Value,

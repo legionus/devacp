@@ -8,23 +8,23 @@ use crate::util::{truncate_chars, truncate_utf8_bytes};
 use serde_json::{Map, Number, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-pub const MAX_ELICITATION_FIELDS: usize = 32;
-pub const MAX_ELICITATION_ENUM_OPTIONS: usize = 64;
-pub const MAX_ELICITATION_MESSAGE_CHARS: usize = 2048;
-pub const MAX_ELICITATION_FIELD_LABEL_CHARS: usize = 128;
-pub const MAX_ELICITATION_FIELD_DESC_CHARS: usize = 512;
-pub const MAX_ELICITATION_STRING_VALUE_BYTES: usize = 8192;
-pub const MAX_ELICITATION_URL_CHARS: usize = 2048;
-pub const MAX_ELICITATION_ID_CHARS: usize = 256;
+pub(crate) const MAX_ELICITATION_FIELDS: usize = 32;
+pub(crate) const MAX_ELICITATION_ENUM_OPTIONS: usize = 64;
+pub(crate) const MAX_ELICITATION_MESSAGE_CHARS: usize = 2048;
+pub(crate) const MAX_ELICITATION_FIELD_LABEL_CHARS: usize = 128;
+pub(crate) const MAX_ELICITATION_FIELD_DESC_CHARS: usize = 512;
+pub(crate) const MAX_ELICITATION_STRING_VALUE_BYTES: usize = 8192;
+pub(crate) const MAX_ELICITATION_URL_CHARS: usize = 2048;
+pub(crate) const MAX_ELICITATION_ID_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ElicitationOption {
+pub(crate) struct ElicitationOption {
     pub value: String,
     pub label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ElicitationStringFormat {
+pub(crate) enum ElicitationStringFormat {
     Email,
     Uri,
     Date,
@@ -32,7 +32,7 @@ pub enum ElicitationStringFormat {
 }
 
 impl ElicitationStringFormat {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Email => "email",
             Self::Uri => "uri",
@@ -53,7 +53,7 @@ impl ElicitationStringFormat {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ElicitationFieldKind {
+pub(crate) enum ElicitationFieldKind {
     Text {
         format: Option<ElicitationStringFormat>,
         min_length: Option<usize>,
@@ -82,7 +82,7 @@ pub enum ElicitationFieldKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ElicitationField {
+pub(crate) struct ElicitationField {
     pub name: String,
     pub title: String,
     pub description: Option<String>,
@@ -91,7 +91,7 @@ pub struct ElicitationField {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ElicitationMode {
+pub(crate) enum ElicitationMode {
     Form {
         fields: Vec<ElicitationField>,
     },
@@ -103,7 +103,7 @@ pub enum ElicitationMode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ElicitationRequest {
+pub(crate) struct ElicitationRequest {
     pub session_id: Option<String>,
     pub tool_call_id: Option<String>,
     pub request_id: Option<Value>,
@@ -112,7 +112,7 @@ pub struct ElicitationRequest {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ElicitationValue {
+pub(crate) enum ElicitationValue {
     String(String),
     Number(f64),
     Integer(i64),
@@ -121,7 +121,7 @@ pub enum ElicitationValue {
 }
 
 impl ElicitationValue {
-    pub fn to_json_value(&self) -> Value {
+    pub(crate) fn to_json_value(&self) -> Value {
         match self {
             Self::String(s) => Value::String(s.clone()),
             Self::Number(n) => Number::from_f64(*n)
@@ -137,7 +137,7 @@ impl ElicitationValue {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ElicitationOutcome {
+pub(crate) enum ElicitationOutcome {
     Accept {
         content: Option<BTreeMap<String, ElicitationValue>>,
     },
@@ -145,7 +145,7 @@ pub enum ElicitationOutcome {
     Cancel,
 }
 
-pub fn encode_elicitation_outcome(outcome: &ElicitationOutcome) -> Value {
+pub(crate) fn encode_elicitation_outcome(outcome: &ElicitationOutcome) -> Value {
     match outcome {
         ElicitationOutcome::Accept { content: Some(map) } => {
             let mut obj = Map::with_capacity(map.len());
@@ -163,7 +163,7 @@ pub fn encode_elicitation_outcome(outcome: &ElicitationOutcome) -> Value {
     }
 }
 
-pub fn sanitize_elicitation_id(raw: &str) -> String {
+pub(crate) fn sanitize_elicitation_id(raw: &str) -> String {
     truncate_chars(sanitize_single_line(raw).trim(), MAX_ELICITATION_ID_CHARS)
 }
 
@@ -178,7 +178,7 @@ fn parse_optional_scoped_id(obj: &Map<String, Value>, key: &str) -> Result<Optio
     }
 }
 
-pub fn parse_elicitation_request(params: Value) -> Result<ElicitationRequest, String> {
+pub(crate) fn parse_elicitation_request(params: Value) -> Result<ElicitationRequest, String> {
     let obj = params
         .as_object()
         .ok_or_else(|| "params must be a JSON object".to_string())?;
@@ -260,7 +260,7 @@ pub fn parse_elicitation_request(params: Value) -> Result<ElicitationRequest, St
     })
 }
 
-pub fn validate_elicitation_url(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_elicitation_url(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("'url' must not be empty".to_string());
     }
@@ -804,7 +804,10 @@ fn parse_iso_datetime(s: &str) -> bool {
     false
 }
 
-pub fn validate_string_format(format: ElicitationStringFormat, value: &str) -> Result<(), String> {
+pub(crate) fn validate_string_format(
+    format: ElicitationStringFormat,
+    value: &str,
+) -> Result<(), String> {
     match format {
         ElicitationStringFormat::Email => {
             if value.chars().any(char::is_whitespace) {
@@ -863,7 +866,7 @@ pub fn validate_string_format(format: ElicitationStringFormat, value: &str) -> R
     }
 }
 
-pub fn validate_text_input(
+pub(crate) fn validate_text_input(
     field: &ElicitationField,
     raw: &str,
 ) -> Result<Option<ElicitationValue>, String> {
@@ -964,7 +967,7 @@ pub fn validate_text_input(
     }
 }
 
-pub fn validate_single_select(
+pub(crate) fn validate_single_select(
     field: &ElicitationField,
     selected: Option<usize>,
 ) -> Result<Option<ElicitationValue>, String> {
@@ -988,7 +991,7 @@ pub fn validate_single_select(
     }
 }
 
-pub fn validate_multi_select(
+pub(crate) fn validate_multi_select(
     field: &ElicitationField,
     checked: &[bool],
 ) -> Result<Option<ElicitationValue>, String> {

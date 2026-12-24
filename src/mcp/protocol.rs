@@ -13,7 +13,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 #[cfg(test)]
-pub use crate::io_util::MAX_LINE_BYTES as MAX_RPC_LINE_BYTES;
+pub(crate) use crate::io_util::MAX_LINE_BYTES as MAX_RPC_LINE_BYTES;
 
 #[derive(Debug, Deserialize)]
 struct JsonRpcIncoming {
@@ -24,14 +24,14 @@ struct JsonRpcIncoming {
     params: Option<Value>,
 }
 
-pub async fn run_mcp_stdio(repo: Arc<RepoContext>, tool_ctx: McpToolContext) -> Result<()> {
+pub(crate) async fn run_mcp_stdio(repo: Arc<RepoContext>, tool_ctx: McpToolContext) -> Result<()> {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
     run_mcp_io_with_context(repo, tool_ctx, BufReader::new(stdin), stdout).await
 }
 
 #[cfg(test)]
-pub async fn run_mcp_io<R, W>(repo: RepoContext, reader: R, writer: W) -> Result<()>
+pub(crate) async fn run_mcp_io<R, W>(repo: RepoContext, reader: R, writer: W) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -39,7 +39,7 @@ where
     run_mcp_io_with_context(Arc::new(repo), McpToolContext::default(), reader, writer).await
 }
 
-pub async fn run_mcp_io_with_context<R, W>(
+pub(crate) async fn run_mcp_io_with_context<R, W>(
     repo: Arc<RepoContext>,
     tool_ctx: McpToolContext,
     mut reader: R,
@@ -85,7 +85,10 @@ where
 
 /// Process a single JSON-RPC 2.0 request/notification payload.
 /// Returns `None` for notifications (requests without `id`), or `Some(response)` for requests/errors.
-pub async fn process_jsonrpc_message(registry: Arc<ToolRegistry>, raw: &str) -> Option<Value> {
+pub(crate) async fn process_jsonrpc_message(
+    registry: Arc<ToolRegistry>,
+    raw: &str,
+) -> Option<Value> {
     let req: JsonRpcIncoming = match serde_json::from_str(raw) {
         Ok(r) => r,
         Err(e) => {
@@ -110,7 +113,7 @@ pub async fn process_jsonrpc_message(registry: Arc<ToolRegistry>, raw: &str) -> 
 
 /// Extract `params._meta.progressToken` from a `tools/call` JSON-RPC request
 /// when present as a string or number (per MCP progress specification).
-pub fn extract_tools_call_progress_token(raw: &str) -> Option<Value> {
+pub(crate) fn extract_tools_call_progress_token(raw: &str) -> Option<Value> {
     let req: JsonRpcIncoming = serde_json::from_str(raw).ok()?;
     req.id.as_ref().filter(|v| !v.is_null())?;
     if req.method != "tools/call" {

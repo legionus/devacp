@@ -7,7 +7,7 @@ use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole};
 use crate::util::format_unix_datetime;
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoSessionSearchArgs {
+pub(crate) struct RepoSessionSearchArgs {
     /// Full-text search query across past session titles and messages for this repository.
     #[serde(default)]
     pub query: Option<String>,
@@ -24,7 +24,7 @@ fn default_session_search_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoSessionReadArgs {
+pub(crate) struct RepoSessionReadArgs {
     /// Target devacp session ID (from repo_session_search).
     pub session_id: String,
     /// Zero-based conversation turn offset to start reading from (default: 0).
@@ -40,7 +40,7 @@ fn default_session_read_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMemoryListArgs {
+pub(crate) struct RepoMemoryListArgs {
     /// Optional tag filter (e.g. "build" or "architecture").
     #[serde(default)]
     pub tag: Option<String>,
@@ -54,7 +54,7 @@ fn default_memory_list_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMemorySearchArgs {
+pub(crate) struct RepoMemorySearchArgs {
     /// Full-text search query (FTS5) across memory keys, titles, and contents for this repository.
     #[serde(default)]
     pub query: Option<String>,
@@ -71,13 +71,13 @@ fn default_memory_search_limit() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMemoryGetArgs {
+pub(crate) struct RepoMemoryGetArgs {
     /// Exact memory key to retrieve for this repository (from repo_memory_list).
     pub key: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMemorySaveArgs {
+pub(crate) struct RepoMemorySaveArgs {
     /// Stable lowercase identifier key (ASCII [a-z0-9._/-], e.g. "build-quirks" or "arch/mcp").
     pub key: String,
     /// Optional short human-readable title.
@@ -91,7 +91,7 @@ pub struct RepoMemorySaveArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct RepoMemoryDeleteArgs {
+pub(crate) struct RepoMemoryDeleteArgs {
     /// Memory key to delete for this repository.
     pub key: String,
 }

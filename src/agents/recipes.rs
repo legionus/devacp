@@ -11,7 +11,7 @@ use std::path::PathBuf;
 /// How an agent is installed inside a generated container image (and shown as a
 /// manual installation hint for host runtimes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallMethod {
+pub(crate) enum InstallMethod {
     Scr {
         url: &'static str,
         env: &'static [(&'static str, &'static str)],
@@ -25,7 +25,7 @@ pub enum InstallMethod {
 }
 
 impl InstallMethod {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Scr { .. } => "scr",
             Self::Npm { .. } => "npm",
@@ -37,14 +37,14 @@ impl InstallMethod {
 /// Relative directory under `$HOME` prepared before agent launch and mounted
 /// into Podman agent containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentDirSpec {
+pub(crate) struct AgentDirSpec {
     pub path: &'static str,
     pub read_only: bool,
 }
 
 /// Declarative recipe for an ACP-compatible coding agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentRecipe {
+pub(crate) struct AgentRecipe {
     pub id: &'static str,
     pub description: &'static str,
     pub install: InstallMethod,
@@ -126,7 +126,7 @@ static VIBE_DIRS: &[AgentDirSpec] = &[AgentDirSpec {
 }];
 
 /// Built-in catalog of ACP-capable agent recipes.
-pub static ACP_RECIPES: &[AgentRecipe] = &[
+pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
     AgentRecipe {
         id: "opencode",
         description: "OpenCode CLI",
@@ -254,23 +254,23 @@ pub static ACP_RECIPES: &[AgentRecipe] = &[
 ];
 
 impl AgentRecipe {
-    pub fn all() -> &'static [AgentRecipe] {
+    pub(crate) fn all() -> &'static [AgentRecipe] {
         ACP_RECIPES
     }
 
-    pub fn find(id: &str) -> Option<&'static AgentRecipe> {
+    pub(crate) fn find(id: &str) -> Option<&'static AgentRecipe> {
         ACP_RECIPES.iter().find(|r| r.id == id)
     }
 
-    pub fn preset_name(&self, runtime: AgentRuntime) -> String {
+    pub(crate) fn preset_name(&self, runtime: AgentRuntime) -> String {
         format!("{}-{}", self.id, runtime.as_str())
     }
 
-    pub fn image_name(&self, cfg: &AgentBuildConfig) -> String {
+    pub(crate) fn image_name(&self, cfg: &AgentBuildConfig) -> String {
         format!("{}-{}:latest", cfg.image_prefix, self.id)
     }
 
-    pub fn to_preset(self, runtime: AgentRuntime, cfg: &AgentBuildConfig) -> AgentPreset {
+    pub(crate) fn to_preset(self, runtime: AgentRuntime, cfg: &AgentBuildConfig) -> AgentPreset {
         let description = match runtime {
             AgentRuntime::Podman => format!("{} (podman)", self.description),
             AgentRuntime::Host => format!("{} (host)", self.description),
@@ -303,7 +303,7 @@ impl AgentRecipe {
 
     /// Human-readable command users can run manually to install this agent on
     /// the host without `devacp` executing arbitrary remote scripts.
-    pub fn host_install_hint(&self) -> String {
+    pub(crate) fn host_install_hint(&self) -> String {
         match self.install {
             InstallMethod::Scr { url, env } => {
                 let env_prefix = format_env_assignments(env);

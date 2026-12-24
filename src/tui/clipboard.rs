@@ -6,11 +6,11 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_OSC52_BYTES: usize = 100_000;
+pub(crate) const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_OSC52_BYTES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SystemClipboardResult {
+pub(crate) struct SystemClipboardResult {
     pub backend: Option<String>,
     pub error: Option<String>,
 }
@@ -43,7 +43,7 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
 }
 
 /// Format an OSC 52 terminal clipboard escape sequence, enforcing [`MAX_OSC52_BYTES`].
-pub fn format_osc52_sequence(text: &str) -> Option<String> {
+pub(crate) fn format_osc52_sequence(text: &str) -> Option<String> {
     if text.len() > MAX_OSC52_BYTES {
         return None;
     }
@@ -51,7 +51,7 @@ pub fn format_osc52_sequence(text: &str) -> Option<String> {
 }
 
 /// Emit an OSC 52 clipboard sequence directly to `stdout` (useful over SSH/tmux).
-pub fn write_osc52_stdout(text: &str) -> bool {
+pub(crate) fn write_osc52_stdout(text: &str) -> bool {
     let Some(seq) = format_osc52_sequence(text) else {
         return false;
     };
@@ -121,7 +121,7 @@ fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(
 }
 
 /// Attempt to copy `text` via configured `clipboard_command` (if set) or auto-detected tools.
-pub fn try_system_clipboard(
+pub(crate) fn try_system_clipboard(
     text: &str,
     configured: Option<&ClipboardCommand>,
 ) -> SystemClipboardResult {
@@ -166,7 +166,7 @@ fn format_byte_size(bytes: usize) -> String {
     }
 }
 
-pub fn format_copy_summary(
+pub(crate) fn format_copy_summary(
     label: &str,
     text: &str,
     sys: &SystemClipboardResult,

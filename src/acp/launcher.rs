@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Name of the native Ollama ACP provider binary built with `--features provider-ollama`.
-pub const OLLAMA_PROVIDER_BIN: &str = "devacp-provider-ollama";
+pub(crate) const OLLAMA_PROVIDER_BIN: &str = "devacp-provider-ollama";
 
 /// Default Podman network mode for containerized ACP agents (`host` allows
 /// loopback HTTP MCP on `127.0.0.1` and OAuth loopback callbacks during
@@ -25,7 +25,7 @@ pub(crate) fn effective_podman_network(network: Option<&str>) -> &str {
 
 /// Resolved OS process specification for spawning an ACP agent.
 #[derive(Debug, Clone)]
-pub struct AgentLaunchSpec {
+pub(crate) struct AgentLaunchSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
@@ -46,7 +46,7 @@ pub(crate) fn home_dir_from_env() -> Option<PathBuf> {
 
 /// Locate the `devacp-provider-ollama` executable for an Ollama preset:
 /// explicit `preset.command`, sibling of the running `devacp` binary, then `$PATH`.
-pub fn resolve_ollama_provider_binary(preset: &AgentPreset) -> Option<PathBuf> {
+pub(crate) fn resolve_ollama_provider_binary(preset: &AgentPreset) -> Option<PathBuf> {
     if !preset.command.trim().is_empty() {
         return crate::agents::probe::find_in_path(&preset.command);
     }
@@ -63,7 +63,7 @@ pub fn resolve_ollama_provider_binary(preset: &AgentPreset) -> Option<PathBuf> {
 
 /// Build an `AgentLaunchSpec` for `AgentRuntime::Ollama` invoking
 /// `devacp-provider-ollama` with typed CLI flags.
-pub fn build_ollama_launch_spec(
+pub(crate) fn build_ollama_launch_spec(
     agent_label: &str,
     preset: &AgentPreset,
     repo_root: &Path,
@@ -136,7 +136,7 @@ pub(crate) fn build_ollama_launch_spec_with_program(
 /// `ssh -R 127.0.0.1:<port>:127.0.0.1:<port>` reverse tunnel with
 /// `ExitOnForwardFailure=yes` so the remote agent reaches the host's
 /// embedded HTTP MCP server over loopback.
-pub fn build_agent_launch_spec(
+pub(crate) fn build_agent_launch_spec(
     agent_label: &str,
     preset: &AgentPreset,
     repo_root: &Path,
@@ -163,7 +163,7 @@ pub fn build_agent_launch_spec(
 /// Ensure all configured `dirs` host paths exist before launching or logging
 /// into a host or Podman agent (so `podman -v ...` does not fail on first run
 /// and host agents have their directories ready).
-pub fn ensure_agent_dirs_exist(preset: &AgentPreset) -> Result<()> {
+pub(crate) fn ensure_agent_dirs_exist(preset: &AgentPreset) -> Result<()> {
     let home = home_dir_from_env();
     ensure_agent_dirs_exist_in(preset, home.as_deref())
 }
@@ -192,7 +192,10 @@ pub(crate) fn ensure_agent_dirs_exist_in(
 }
 
 /// Build an interactive login `AgentLaunchSpec` using `preset.login_args`.
-pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result<AgentLaunchSpec> {
+pub(crate) fn build_agent_login_spec(
+    agent_label: &str,
+    preset: &AgentPreset,
+) -> Result<AgentLaunchSpec> {
     if preset.login_args.is_empty() {
         return Err(anyhow!(
             "Agent '{agent_label}' does not configure 'login_args' in its preset"
@@ -220,7 +223,7 @@ pub fn build_agent_login_spec(agent_label: &str, preset: &AgentPreset) -> Result
 
 /// Execute `preset.login_args` interactively inheriting stdio, returning whether
 /// the login command exited with status `0`.
-pub fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) -> Result<bool> {
+pub(crate) fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) -> Result<bool> {
     ensure_agent_dirs_exist(preset)?;
     let spec = build_agent_login_spec(agent_label, preset)?;
     let status = std::process::Command::new(&spec.program)

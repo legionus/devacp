@@ -3,8 +3,8 @@
 //! ACP agent recipe registry, customizable Podman container builds,
 //! availability probing, and non-destructive rc preset persistence.
 
-pub mod build_config;
-pub mod builder;
-pub mod persist;
-pub mod probe;
-pub mod recipes;
+pub(crate) mod build_config;
+pub(crate) mod builder;
+pub(crate) mod persist;
+pub(crate) mod probe;
+pub(crate) mod recipes;

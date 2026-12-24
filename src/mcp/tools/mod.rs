@@ -28,15 +28,15 @@ use crate::tool_display::{
     format_mcp_arg_summary,
 };
 use crate::util::truncate_chars;
-pub use git::{
+pub(crate) use git::{
     RepoGitBlameArgs, RepoGitCommitArgs, RepoGitDiffArgs, RepoGitLogArgs, RepoGitRefsArgs,
     RepoGitShowArgs, RepoGitStatusArgs,
 };
-pub use repo::{
+pub(crate) use repo::{
     RepoOverviewArgs, RepoReadBatchArgs, RepoReadContextArgs, RepoRefsListArgs,
     RepoRelatedFilesArgs, RepoSearchArgs, RepoSymbolsArgs, RepoTreeArgs,
 };
-pub use sandbox::{
+pub(crate) use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
     DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs, SandboxInfoArgs, SandboxJobIdArgs,
     SandboxJobStatusArgs,
@@ -51,7 +51,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-pub use store::{
+pub(crate) use store::{
     RepoMemoryDeleteArgs, RepoMemoryGetArgs, RepoMemoryListArgs, RepoMemorySaveArgs,
     RepoMemorySearchArgs, RepoSessionReadArgs, RepoSessionSearchArgs,
 };
@@ -60,7 +60,7 @@ const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolAnnotations {
+pub(crate) struct ToolAnnotations {
     pub read_only_hint: bool,
     pub destructive_hint: bool,
     pub idempotent_hint: bool,
@@ -68,7 +68,7 @@ pub struct ToolAnnotations {
 }
 
 impl ToolAnnotations {
-    pub const fn read_only() -> Self {
+    pub(crate) const fn read_only() -> Self {
         Self {
             read_only_hint: true,
             destructive_hint: false,
@@ -77,7 +77,7 @@ impl ToolAnnotations {
         }
     }
 
-    pub const fn mutating_destructive() -> Self {
+    pub(crate) const fn mutating_destructive() -> Self {
         Self {
             read_only_hint: false,
             destructive_hint: true,
@@ -86,7 +86,7 @@ impl ToolAnnotations {
         }
     }
 
-    pub const fn mutating_idempotent(destructive: bool) -> Self {
+    pub(crate) const fn mutating_idempotent(destructive: bool) -> Self {
         Self {
             read_only_hint: false,
             destructive_hint: destructive,
@@ -95,7 +95,7 @@ impl ToolAnnotations {
         }
     }
 
-    pub const fn sandbox_exec() -> Self {
+    pub(crate) const fn sandbox_exec() -> Self {
         Self {
             read_only_hint: false,
             destructive_hint: true,
@@ -106,7 +106,7 @@ impl ToolAnnotations {
 }
 
 #[derive(Debug, Clone)]
-pub struct ToolDescriptor {
+pub(crate) struct ToolDescriptor {
     pub name: &'static str,
     pub description: &'static str,
     pub input_schema: Value,
@@ -114,7 +114,7 @@ pub struct ToolDescriptor {
 }
 
 #[derive(Debug)]
-pub enum ToolError {
+pub(crate) enum ToolError {
     UnknownTool(String),
     InvalidArgs(String),
     Execution(String),
@@ -133,7 +133,7 @@ impl fmt::Display for ToolError {
 impl std::error::Error for ToolError {}
 
 #[derive(Clone)]
-pub struct McpStoreContext {
+pub(crate) struct McpStoreContext {
     pub store: SessionStore,
     pub sessions_enabled: bool,
     pub memory: MemoryConfig,
@@ -141,7 +141,7 @@ pub struct McpStoreContext {
 }
 
 impl McpStoreContext {
-    pub fn with_agent_label(
+    pub(crate) fn with_agent_label(
         store: SessionStore,
         sessions_enabled: bool,
         memory: MemoryConfig,
@@ -155,14 +155,14 @@ impl McpStoreContext {
         }
     }
 
-    pub fn current_agent_label(&self) -> String {
+    pub(crate) fn current_agent_label(&self) -> String {
         self.agent_label
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
     }
 
-    pub fn set_agent_label(&self, label: &str) {
+    pub(crate) fn set_agent_label(&self, label: &str) {
         if let Ok(mut g) = self.agent_label.write() {
             *g = label.to_string();
         }
@@ -170,7 +170,7 @@ impl McpStoreContext {
 }
 
 #[derive(Clone)]
-pub struct McpToolContext {
+pub(crate) struct McpToolContext {
     pub store: Option<McpStoreContext>,
     pub refs: Arc<RefRepoRegistry>,
     pub access_mode: McpAccessMode,
@@ -204,7 +204,7 @@ impl Default for McpToolContext {
 
 /// Read-only `devacp-repo` MCP tools tracked by the loop guard and rendered
 /// with compact read-only headers in the TUI.
-pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
+pub(crate) const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_overview",
     "repo_tree",
     "repo_search",
@@ -228,7 +228,7 @@ pub const READ_ONLY_MCP_TOOLS: &[&str] = &[
 ];
 
 /// Repository file-editing MCP tools gated by approval and rendered with diff previews.
-pub const EDIT_MCP_TOOLS: &[&str] = &[
+pub(crate) const EDIT_MCP_TOOLS: &[&str] = &[
     "repo_write_file",
     "repo_edit",
     "repo_apply_patch",
@@ -237,7 +237,7 @@ pub const EDIT_MCP_TOOLS: &[&str] = &[
 ];
 
 /// State-mutating `devacp-repo` MCP tools that reset the read-only loop window.
-pub const MUTATING_MCP_TOOLS: &[&str] = &[
+pub(crate) const MUTATING_MCP_TOOLS: &[&str] = &[
     "repo_write_file",
     "repo_edit",
     "repo_apply_patch",
@@ -251,7 +251,7 @@ pub const MUTATING_MCP_TOOLS: &[&str] = &[
 ];
 
 /// Complete canonical list of `devacp-repo` MCP tool names.
-pub const ALL_MCP_TOOLS: &[&str] = &[
+pub(crate) const ALL_MCP_TOOLS: &[&str] = &[
     "repo_overview",
     "repo_tree",
     "repo_search",
@@ -295,7 +295,7 @@ fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
 /// canonical `devacp-repo` MCP tool name when possible, stripping client
 /// wrapper prefixes (`"MCP Tool ..."`) and server prefixes (`devacp-repo_`,
 /// `mcp__devacp-repo__`, etc.).
-pub fn normalize_mcp_tool_title(title: &str) -> &str {
+pub(crate) fn normalize_mcp_tool_title(title: &str) -> &str {
     let mut s = title.trim();
 
     if let Some(rest) = strip_ascii_prefix_ignore_case(s, "mcp tool")
@@ -355,7 +355,7 @@ pub fn normalize_mcp_tool_title(title: &str) -> &str {
 
 /// Return the canonical `devacp-repo` MCP tool name if `raw` normalizes to a
 /// known tool in [`ALL_MCP_TOOLS`].
-pub fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
+pub(crate) fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
     let normalized = normalize_mcp_tool_title(raw);
     ALL_MCP_TOOLS.iter().copied().find(|&t| t == normalized)
 }
@@ -384,7 +384,7 @@ impl ToolExecOutput {
     }
 }
 
-pub struct ToolRegistry {
+pub(crate) struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
     store_ctx: Option<McpStoreContext>,
@@ -410,12 +410,12 @@ struct ActiveSandboxHandle {
 
 impl ToolRegistry {
     #[cfg(test)]
-    pub fn new(repo: RepoContext) -> Self {
+    pub(crate) fn new(repo: RepoContext) -> Self {
         Self::with_context(repo, None)
     }
 
     #[cfg(test)]
-    pub fn with_context(repo: RepoContext, store_ctx: Option<McpStoreContext>) -> Self {
+    pub(crate) fn with_context(repo: RepoContext, store_ctx: Option<McpStoreContext>) -> Self {
         Self::with_tool_context(
             Arc::new(repo),
             McpToolContext {
@@ -425,7 +425,7 @@ impl ToolRegistry {
         )
     }
 
-    pub fn with_tool_context(repo: Arc<RepoContext>, ctx: McpToolContext) -> Self {
+    pub(crate) fn with_tool_context(repo: Arc<RepoContext>, ctx: McpToolContext) -> Self {
         Self {
             repo,
             refs: ctx.refs,
@@ -585,18 +585,18 @@ impl ToolRegistry {
             .filter(|c| c.memory.enabled && c.memory.allow_agent_write)
     }
 
-    pub fn call_count_handle(&self) -> Arc<AtomicU64> {
+    pub(crate) fn call_count_handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.call_count)
     }
 
     #[cfg(test)]
-    pub fn call_count(&self) -> u64 {
+    pub(crate) fn call_count(&self) -> u64 {
         self.call_count.load(Ordering::Relaxed)
     }
 
     /// Build dynamic server `instructions` advertising only the capabilities
     /// currently enabled in this registry instance.
-    pub fn instructions(&self) -> String {
+    pub(crate) fn instructions(&self) -> String {
         let mut steps = vec![
             "orient with repo_overview or repo_tree before any code change".to_string(),
             "locate code with repo_search and repo_symbols".to_string(),
@@ -642,7 +642,7 @@ impl ToolRegistry {
         out
     }
 
-    pub fn descriptors(&self) -> Vec<ToolDescriptor> {
+    pub(crate) fn descriptors(&self) -> Vec<ToolDescriptor> {
         let mut list = vec![
             ToolDescriptor {
                 name: "repo_overview",
@@ -852,7 +852,7 @@ impl ToolRegistry {
     }
 
     /// Execute a tool asynchronously, gating mutating operations behind user approval.
-    pub async fn call_tool_async(
+    pub(crate) async fn call_tool_async(
         self: &Arc<Self>,
         name: &str,
         args: Value,
@@ -903,7 +903,7 @@ impl ToolRegistry {
             .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
     }
 
-    pub fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
+    pub(crate) fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
         let normalized_args = if args.is_null() { json!({}) } else { args };
         let known_refs_list = !self.refs.is_empty() && name == "repo_refs_list";
         let known_session_tool = self.session_store_enabled().is_some()

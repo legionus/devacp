@@ -7,10 +7,10 @@ mod replay;
 mod schema;
 mod threads;
 
-pub use memory::*;
-pub use replay::*;
-pub use schema::*;
-pub use threads::*;
+pub(crate) use memory::*;
+pub(crate) use replay::*;
+pub(crate) use schema::*;
+pub(crate) use threads::*;
 
 use crate::acp::types::{PlanState, PlanUpdate, apply_plan_removed, apply_plan_update};
 use crate::config::SessionsConfig;
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
-pub struct SessionStore {
+pub(crate) struct SessionStore {
     db_path: PathBuf,
     pub(super) conn: Arc<Mutex<Connection>>,
 }
@@ -103,12 +103,12 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
 }
 
 impl SessionStore {
-    pub fn from_config(cfg: &SessionsConfig) -> Result<Self> {
+    pub(crate) fn from_config(cfg: &SessionsConfig) -> Result<Self> {
         let db_path = cfg.db_path.clone().unwrap_or_else(default_sessions_db_path);
         Self::open(db_path)
     }
 
-    pub fn open(db_path: PathBuf) -> Result<Self> {
+    pub(crate) fn open(db_path: PathBuf) -> Result<Self> {
         ensure_parent_dir(&db_path)?;
         let conn = Connection::open(&db_path)
             .with_context(|| format!("Failed to open sessions database {}", db_path.display()))?;
@@ -131,11 +131,11 @@ impl SessionStore {
     }
 
     #[cfg(test)]
-    pub fn db_path(&self) -> &Path {
+    pub(crate) fn db_path(&self) -> &Path {
         &self.db_path
     }
 
-    pub fn create_session(&self, p: &CreateSessionParams) -> Result<()> {
+    pub(crate) fn create_session(&self, p: &CreateSessionParams) -> Result<()> {
         validate_session_id(&p.id)?;
         if let Some(ref parent_id) = p.parent_session_id {
             validate_session_id(parent_id)?;
@@ -229,7 +229,7 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn attach_resume_meta(&self, p: ResumeMetaParams<'_>) -> Result<()> {
+    pub(crate) fn attach_resume_meta(&self, p: ResumeMetaParams<'_>) -> Result<()> {
         let ResumeMetaParams {
             session_id,
             agent,
@@ -306,7 +306,7 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn session_exists(&self, session_id: &str) -> bool {
+    pub(crate) fn session_exists(&self, session_id: &str) -> bool {
         if validate_session_id(session_id).is_err() {
             return false;
         }
@@ -324,7 +324,7 @@ impl SessionStore {
         .is_some()
     }
 
-    pub fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<i64> {
+    pub(crate) fn append_event(&self, session_id: &str, record: &SessionRecord) -> Result<i64> {
         validate_session_id(session_id)?;
         let bounded = record.clone().bounded();
         let ts = bounded.ts() as i64;
@@ -443,7 +443,7 @@ impl SessionStore {
         Ok(seq)
     }
 
-    pub fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
+    pub(crate) fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
         let clean = truncate_chars(&sanitize_single_line(title), 200);
         self.append_event(
             session_id,
@@ -455,7 +455,11 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn mark_session_end(&self, session_id: &str, agent_session_deleted: bool) -> Result<()> {
+    pub(crate) fn mark_session_end(
+        &self,
+        session_id: &str,
+        agent_session_deleted: bool,
+    ) -> Result<()> {
         self.append_event(
             session_id,
             &SessionRecord::SessionEnd {
@@ -466,7 +470,7 @@ impl SessionStore {
         Ok(())
     }
 
-    pub fn set_event_excluded(
+    pub(crate) fn set_event_excluded(
         &self,
         session_id: &str,
         event_seq: i64,
@@ -487,7 +491,7 @@ impl SessionStore {
         Ok(affected > 0)
     }
 
-    pub fn delete_event(&self, session_id: &str, event_seq: i64) -> Result<bool> {
+    pub(crate) fn delete_event(&self, session_id: &str, event_seq: i64) -> Result<bool> {
         validate_session_id(session_id)?;
         let mut conn = self
             .conn
@@ -507,7 +511,7 @@ impl SessionStore {
         Ok(affected > 0)
     }
 
-    pub fn fork_session_from_seq(&self, p: &ForkSessionParams) -> Result<LoadedSession> {
+    pub(crate) fn fork_session_from_seq(&self, p: &ForkSessionParams) -> Result<LoadedSession> {
         validate_session_id(&p.source_session_id)?;
         validate_session_id(&p.new_session_id)?;
 
@@ -638,7 +642,7 @@ impl SessionStore {
         self.load_session(&p.new_session_id)
     }
 
-    pub fn list_all_repos(&self) -> Result<Vec<RepoFolderSummary>> {
+    pub(crate) fn list_all_repos(&self) -> Result<Vec<RepoFolderSummary>> {
         let conn = self
             .conn
             .lock()
@@ -682,7 +686,7 @@ impl SessionStore {
         Ok(out)
     }
 
-    pub fn list_sessions(
+    pub(crate) fn list_sessions(
         &self,
         repo_root: Option<&Path>,
         filter_query: &str,
@@ -792,7 +796,7 @@ impl SessionStore {
         Ok(out)
     }
 
-    pub fn get_session_tags(&self, session_id: &str) -> Result<Vec<String>> {
+    pub(crate) fn get_session_tags(&self, session_id: &str) -> Result<Vec<String>> {
         validate_session_id(session_id)?;
         let conn = self
             .conn
@@ -801,7 +805,11 @@ impl SessionStore {
         query_session_tags(&conn, session_id)
     }
 
-    pub fn set_session_tags(&self, session_id: &str, tags: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn set_session_tags(
+        &self,
+        session_id: &str,
+        tags: &[String],
+    ) -> Result<Vec<String>> {
         validate_session_id(session_id)?;
         let clean = normalize_tag_vec(tags)?;
         let mut conn = self
@@ -835,7 +843,7 @@ impl SessionStore {
         Ok(clean)
     }
 
-    pub fn modify_session_tags(
+    pub(crate) fn modify_session_tags(
         &self,
         session_id: &str,
         add: &[String],
@@ -860,7 +868,7 @@ impl SessionStore {
         self.set_session_tags(session_id, &current)
     }
 
-    pub fn search_sessions_for_repo(
+    pub(crate) fn search_sessions_for_repo(
         &self,
         repo_root: &Path,
         query: &str,
@@ -961,7 +969,7 @@ impl SessionStore {
         Ok(out)
     }
 
-    pub fn read_session_turns_for_repo(
+    pub(crate) fn read_session_turns_for_repo(
         &self,
         repo_root: &Path,
         session_id: &str,
@@ -1054,7 +1062,7 @@ impl SessionStore {
         })
     }
 
-    pub fn latest_session_defaults(
+    pub(crate) fn latest_session_defaults(
         &self,
         repo_root: Option<&Path>,
     ) -> Result<Option<SessionStartupDefaults>> {
@@ -1105,7 +1113,11 @@ impl SessionStore {
         )
     }
 
-    pub fn resolve_session(&self, repo_root: Option<&Path>, query: Option<&str>) -> Result<String> {
+    pub(crate) fn resolve_session(
+        &self,
+        repo_root: Option<&Path>,
+        query: Option<&str>,
+    ) -> Result<String> {
         let list = self.list_sessions(repo_root, "")?;
         if list.is_empty() {
             return match repo_root {
@@ -1140,7 +1152,7 @@ impl SessionStore {
         }
     }
 
-    pub fn load_session(&self, session_id: &str) -> Result<LoadedSession> {
+    pub(crate) fn load_session(&self, session_id: &str) -> Result<LoadedSession> {
         validate_session_id(session_id)?;
         let conn = self
             .conn
@@ -1388,7 +1400,7 @@ impl SessionStore {
     /// (user/assistant messages, thoughts, tool calls); meta and bookkeeping
     /// records are skipped. Used by the TUI to lazily page older history into
     /// memory instead of keeping the full transcript resident.
-    pub fn load_session_window(
+    pub(crate) fn load_session_window(
         &self,
         session_id: &str,
         before_seq: Option<i64>,
@@ -1429,7 +1441,7 @@ impl SessionStore {
         Ok(items)
     }
 
-    pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+    pub(crate) fn delete_session(&self, session_id: &str) -> Result<bool> {
         validate_session_id(session_id)?;
         let mut conn = self
             .conn
@@ -1445,7 +1457,7 @@ impl SessionStore {
         Ok(affected > 0)
     }
 
-    pub fn export_jsonl(&self, session_id: &str, writer: &mut impl Write) -> Result<()> {
+    pub(crate) fn export_jsonl(&self, session_id: &str, writer: &mut impl Write) -> Result<()> {
         validate_session_id(session_id)?;
         let conn = self
             .conn
@@ -1478,7 +1490,7 @@ impl SessionStore {
 }
 
 #[derive(Debug, Clone)]
-pub struct SessionLogger {
+pub(crate) struct SessionLogger {
     store: SessionStore,
     session_id: String,
     pending_create: Option<CreateSessionParams>,
@@ -1487,7 +1499,7 @@ pub struct SessionLogger {
 
 impl SessionLogger {
     #[cfg(test)]
-    pub fn create_new(store: &SessionStore, params: &CreateSessionParams) -> Result<Self> {
+    pub(crate) fn create_new(store: &SessionStore, params: &CreateSessionParams) -> Result<Self> {
         store.create_session(params)?;
         Ok(Self {
             store: store.clone(),
@@ -1499,7 +1511,10 @@ impl SessionLogger {
 
     /// Defer creating the SQLite session row until the first real conversation
     /// message (`UserMessage` or `AssistantMessage`) is logged.
-    pub fn create_deferred(store: &SessionStore, params: CreateSessionParams) -> Result<Self> {
+    pub(crate) fn create_deferred(
+        store: &SessionStore,
+        params: CreateSessionParams,
+    ) -> Result<Self> {
         validate_session_id(&params.id)?;
         if let Some(ref parent_id) = params.parent_session_id {
             validate_session_id(parent_id)?;
@@ -1513,7 +1528,7 @@ impl SessionLogger {
         })
     }
 
-    pub fn from_existing(store: &SessionStore, session_id: String) -> Result<Self> {
+    pub(crate) fn from_existing(store: &SessionStore, session_id: String) -> Result<Self> {
         validate_session_id(&session_id)?;
         Ok(Self {
             store: store.clone(),
@@ -1523,15 +1538,15 @@ impl SessionLogger {
         })
     }
 
-    pub fn is_persisted(&self) -> bool {
+    pub(crate) fn is_persisted(&self) -> bool {
         self.pending_create.is_none()
     }
 
-    pub fn pending_tags(&self) -> &[String] {
+    pub(crate) fn pending_tags(&self) -> &[String] {
         &self.pending_tags
     }
 
-    pub fn append(&mut self, record: &SessionRecord) -> Result<Option<i64>> {
+    pub(crate) fn append(&mut self, record: &SessionRecord) -> Result<Option<i64>> {
         if self.pending_create.is_some() {
             if matches!(
                 record,
@@ -1580,7 +1595,7 @@ impl SessionLogger {
         self.store.append_event(&self.session_id, record).map(Some)
     }
 
-    pub fn update_title(&mut self, title: &str) -> Result<()> {
+    pub(crate) fn update_title(&mut self, title: &str) -> Result<()> {
         let clean = truncate_chars(&sanitize_single_line(title), 200);
         if let Some(pending) = self.pending_create.as_mut() {
             pending.title = clean;
@@ -1589,7 +1604,7 @@ impl SessionLogger {
         self.store.update_title(&self.session_id, &clean)
     }
 
-    pub fn mark_end(&mut self, agent_session_deleted: bool) -> Result<()> {
+    pub(crate) fn mark_end(&mut self, agent_session_deleted: bool) -> Result<()> {
         if self.pending_create.is_some() {
             return Ok(());
         }
@@ -1597,14 +1612,14 @@ impl SessionLogger {
             .mark_session_end(&self.session_id, agent_session_deleted)
     }
 
-    pub fn get_tags(&self) -> Result<Vec<String>> {
+    pub(crate) fn get_tags(&self) -> Result<Vec<String>> {
         if self.pending_create.is_some() {
             return Ok(self.pending_tags.clone());
         }
         self.store.get_session_tags(&self.session_id)
     }
 
-    pub fn modify_tags(&mut self, add: &[String], remove: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn modify_tags(&mut self, add: &[String], remove: &[String]) -> Result<Vec<String>> {
         if self.pending_create.is_some() {
             for r in remove {
                 let norm = normalize_tag(r)?;

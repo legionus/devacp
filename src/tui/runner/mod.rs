@@ -59,7 +59,7 @@ use crossterm::event::{Event, EventStream, KeyEventKind, MouseEvent, MouseEventK
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-pub use runtime::ProjectRuntimeDefaults;
+pub(crate) use runtime::ProjectRuntimeDefaults;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -68,7 +68,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone)]
-pub struct TuiMcpOptions {
+pub(crate) struct TuiMcpOptions {
     pub enabled: bool,
     pub transport: McpTransportMode,
     pub access: McpAccessMode,
@@ -77,7 +77,7 @@ pub struct TuiMcpOptions {
     pub loop_guard: crate::loop_guard::LoopGuardConfig,
 }
 
-pub struct TuiUiConfig {
+pub(crate) struct TuiUiConfig {
     pub keymap: crate::keybindings::KeyMap,
     pub commands: crate::rc::commands::CommandTable,
     pub theme: Theme,
@@ -96,12 +96,12 @@ pub struct TuiUiConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResumeTarget {
+pub(crate) enum ResumeTarget {
     Latest,
     Id(String),
 }
 
-pub enum TuiStartMode {
+pub(crate) enum TuiStartMode {
     Index {
         initial_repo: Option<RepoContext>,
     },
@@ -120,7 +120,7 @@ pub enum TuiStartMode {
 }
 
 /// Resolve the initial TUI entry mode from CLI flags and repository context.
-pub fn resolve_tui_start_mode(
+pub(crate) fn resolve_tui_start_mode(
     force_new: bool,
     force_index: bool,
     resume: Option<&str>,
@@ -176,7 +176,7 @@ pub fn resolve_tui_start_mode(
 /// cross-agent resume) never sends another agent's model or mode IDs.
 /// An explicit CLI `--mode` (`cli_mode`) applies regardless of the active agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InitialSessionDefaults {
+pub(crate) struct InitialSessionDefaults {
     pub cli_mode: Option<String>,
     pub defaults_agent: Option<String>,
     pub saved_mode: Option<String>,
@@ -184,7 +184,7 @@ pub struct InitialSessionDefaults {
 }
 
 impl InitialSessionDefaults {
-    pub fn from_startup(
+    pub(crate) fn from_startup(
         cli_mode: Option<String>,
         session_defaults: crate::sessions::SessionStartupDefaults,
         active_agent: Option<&str>,
@@ -210,7 +210,7 @@ impl InitialSessionDefaults {
         }
     }
 
-    pub fn mode_for_agent(&self, agent_label: &str) -> Option<&str> {
+    pub(crate) fn mode_for_agent(&self, agent_label: &str) -> Option<&str> {
         self.cli_mode.as_deref().or_else(|| {
             (self.defaults_agent.as_deref() == Some(agent_label))
                 .then_some(self.saved_mode.as_deref())
@@ -218,14 +218,14 @@ impl InitialSessionDefaults {
         })
     }
 
-    pub fn model_for_agent(&self, agent_label: &str) -> Option<&str> {
+    pub(crate) fn model_for_agent(&self, agent_label: &str) -> Option<&str> {
         (self.defaults_agent.as_deref() == Some(agent_label))
             .then_some(self.saved_model.as_deref())
             .flatten()
     }
 }
 
-pub struct TuiSessionOptions {
+pub(crate) struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
     pub refs: Arc<RefRepoRegistry>,
@@ -275,7 +275,7 @@ fn mcp_label_hint(mcp: &TuiMcpOptions) -> String {
     }
 }
 
-pub async fn run_tui(
+pub(crate) async fn run_tui(
     initial_agent: Option<(String, AgentPreset)>,
     mcp_opts: TuiMcpOptions,
     ui_cfg: TuiUiConfig,

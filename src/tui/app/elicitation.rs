@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ElicitationAction {
+pub(crate) enum ElicitationAction {
     Accept,
     Decline,
     Cancel,
 }
 
 impl ElicitationAction {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Accept => Self::Decline,
             Self::Decline => Self::Cancel,
@@ -26,7 +26,7 @@ impl ElicitationAction {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         match self {
             Self::Accept => Self::Cancel,
             Self::Decline => Self::Accept,
@@ -36,13 +36,13 @@ impl ElicitationAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FormFocus {
+pub(crate) enum FormFocus {
     Field(usize),
     Action(ElicitationAction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormFieldInput {
+pub(crate) enum FormFieldInput {
     Text(TextBuffer),
     Boolean(bool),
     SingleSelect { selected: Option<usize> },
@@ -50,13 +50,13 @@ pub enum FormFieldInput {
 }
 
 #[derive(Debug, Clone)]
-pub struct ElicitationFormState {
+pub(crate) struct ElicitationFormState {
     pub fields: Vec<FormFieldInput>,
     pub focus: FormFocus,
 }
 
 #[derive(Debug, Clone)]
-pub struct ElicitationUrlState {
+pub(crate) struct ElicitationUrlState {
     pub elicitation_id: String,
     pub url: String,
     pub host_display: String,
@@ -66,12 +66,12 @@ pub struct ElicitationUrlState {
 }
 
 #[derive(Debug, Clone)]
-pub enum ElicitationModalKind {
+pub(crate) enum ElicitationModalKind {
     Form(ElicitationFormState),
     Url(ElicitationUrlState),
 }
 
-pub struct ElicitationModalState {
+pub(crate) struct ElicitationModalState {
     pub req: ElicitationRequest,
     pub reply: Option<oneshot::Sender<ElicitationOutcome>>,
     pub kind: ElicitationModalKind,
@@ -88,7 +88,7 @@ fn format_default_number(n: f64, integer_only: bool) -> String {
 }
 
 impl ElicitationModalState {
-    pub fn from_request(
+    pub(crate) fn from_request(
         req: ElicitationRequest,
         reply: oneshot::Sender<ElicitationOutcome>,
     ) -> Self {
@@ -163,17 +163,17 @@ impl ElicitationModalState {
         }
     }
 
-    pub fn is_reply_closed(&self) -> bool {
+    pub(crate) fn is_reply_closed(&self) -> bool {
         self.reply.as_ref().is_some_and(oneshot::Sender::is_closed)
     }
 
-    pub fn submit_outcome(&mut self, outcome: ElicitationOutcome) {
+    pub(crate) fn submit_outcome(&mut self, outcome: ElicitationOutcome) {
         if let Some(tx) = self.reply.take() {
             let _ = tx.send(outcome);
         }
     }
 
-    pub fn focus_next(&mut self) {
+    pub(crate) fn focus_next(&mut self) {
         let ElicitationModalKind::Form(form) = &mut self.kind else {
             return;
         };
@@ -197,7 +197,7 @@ impl ElicitationModalState {
         };
     }
 
-    pub fn focus_prev(&mut self) {
+    pub(crate) fn focus_prev(&mut self) {
         let ElicitationModalKind::Form(form) = &mut self.kind else {
             return;
         };
@@ -221,7 +221,7 @@ impl ElicitationModalState {
         };
     }
 
-    pub fn focused_text_buffer_mut(&mut self) -> Option<&mut TextBuffer> {
+    pub(crate) fn focused_text_buffer_mut(&mut self) -> Option<&mut TextBuffer> {
         let ElicitationModalKind::Form(form) = &mut self.kind else {
             return None;
         };
@@ -234,7 +234,7 @@ impl ElicitationModalState {
         }
     }
 
-    pub fn build_form_content(
+    pub(crate) fn build_form_content(
         &self,
     ) -> Result<BTreeMap<String, ElicitationValue>, (usize, String)> {
         let (ElicitationMode::Form { fields }, ElicitationModalKind::Form(form)) =

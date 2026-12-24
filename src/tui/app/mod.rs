@@ -6,16 +6,16 @@ mod elicitation;
 mod text_buffer;
 mod tool_calls;
 
-pub use elicitation::{
+pub(crate) use elicitation::{
     ElicitationAction, ElicitationFormState, ElicitationModalKind, ElicitationModalState,
     ElicitationUrlState, FormFieldInput, FormFocus,
 };
-pub use text_buffer::TextBuffer;
+pub(crate) use text_buffer::TextBuffer;
 use text_buffer::{
     buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte,
     move_wrapped_vertical,
 };
-pub use tool_calls::compact_json_preview;
+pub(crate) use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{ToolCallIncoming, compact_json_preview_bounded, display_tool_title};
 
 use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest};
@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ChatFocus {
+pub(crate) enum ChatFocus {
     #[default]
     Input,
     Transcript,
@@ -67,7 +67,7 @@ pub enum ChatFocus {
 
 /// Cached geometry and vertical scroll state for the chat prompt input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InputViewport {
+pub(crate) struct InputViewport {
     pub scroll: usize,
     pub max_scroll: usize,
     pub follow_cursor: bool,
@@ -94,7 +94,7 @@ impl Default for InputViewport {
 }
 
 impl InputViewport {
-    pub fn contains(&self, col: u16, row: u16) -> bool {
+    pub(crate) fn contains(&self, col: u16, row: u16) -> bool {
         self.width > 0
             && self.height > 0
             && col >= self.x
@@ -105,7 +105,7 @@ impl InputViewport {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PlanBannerMode {
+pub(crate) enum PlanBannerMode {
     #[default]
     Compact,
     Expanded,
@@ -113,7 +113,7 @@ pub enum PlanBannerMode {
 }
 
 impl PlanBannerMode {
-    pub fn cycle(self) -> Self {
+    pub(crate) fn cycle(self) -> Self {
         match self {
             Self::Compact => Self::Expanded,
             Self::Expanded => Self::Hidden,
@@ -121,7 +121,7 @@ impl PlanBannerMode {
         }
     }
 
-    pub fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "compact" => Some(Self::Compact),
             "expanded" | "expand" => Some(Self::Expanded),
@@ -130,7 +130,7 @@ impl PlanBannerMode {
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Compact => "compact",
             Self::Expanded => "expanded",
@@ -140,7 +140,7 @@ impl PlanBannerMode {
 }
 
 #[derive(Debug, Clone)]
-pub enum ChatItem {
+pub(crate) enum ChatItem {
     UserMessage {
         seq: Option<i64>,
         excluded: bool,
@@ -176,7 +176,7 @@ pub enum ChatItem {
 
 impl ChatItem {
     #[cfg(test)]
-    pub fn user(text: String) -> Self {
+    pub(crate) fn user(text: String) -> Self {
         Self::UserMessage {
             seq: None,
             excluded: false,
@@ -185,7 +185,7 @@ impl ChatItem {
         }
     }
 
-    pub fn user_with_ts(text: String, ts: u64) -> Self {
+    pub(crate) fn user_with_ts(text: String, ts: u64) -> Self {
         Self::UserMessage {
             seq: None,
             excluded: false,
@@ -195,7 +195,7 @@ impl ChatItem {
     }
 
     #[cfg(test)]
-    pub fn assistant(text: String) -> Self {
+    pub(crate) fn assistant(text: String) -> Self {
         Self::AssistantMessage {
             seq: None,
             excluded: false,
@@ -205,7 +205,7 @@ impl ChatItem {
     }
 
     #[cfg(test)]
-    pub fn thought(text: String) -> Self {
+    pub(crate) fn thought(text: String) -> Self {
         Self::ThoughtBlock {
             seq: None,
             message_id: None,
@@ -213,7 +213,7 @@ impl ChatItem {
         }
     }
 
-    pub fn is_selectable(&self, show_thoughts: bool) -> bool {
+    pub(crate) fn is_selectable(&self, show_thoughts: bool) -> bool {
         match self {
             Self::UserMessage { .. }
             | Self::AssistantMessage { .. }
@@ -223,7 +223,7 @@ impl ChatItem {
         }
     }
 
-    pub fn is_in_replay_context(&self) -> bool {
+    pub(crate) fn is_in_replay_context(&self) -> bool {
         matches!(
             self,
             Self::UserMessage {
@@ -236,7 +236,7 @@ impl ChatItem {
         )
     }
 
-    pub fn event_seq(&self) -> Option<i64> {
+    pub(crate) fn event_seq(&self) -> Option<i64> {
         match self {
             Self::UserMessage { seq, .. }
             | Self::AssistantMessage { seq, .. }
@@ -246,7 +246,7 @@ impl ChatItem {
         }
     }
 
-    pub fn set_event_seq(&mut self, new_seq: i64) {
+    pub(crate) fn set_event_seq(&mut self, new_seq: i64) {
         match self {
             Self::UserMessage { seq, .. }
             | Self::AssistantMessage { seq, .. }
@@ -258,7 +258,7 @@ impl ChatItem {
         }
     }
 
-    pub fn is_excluded(&self) -> bool {
+    pub(crate) fn is_excluded(&self) -> bool {
         match self {
             Self::UserMessage { excluded, .. } | Self::AssistantMessage { excluded, .. } => {
                 *excluded
@@ -267,7 +267,7 @@ impl ChatItem {
         }
     }
 
-    pub fn set_excluded(&mut self, value: bool) {
+    pub(crate) fn set_excluded(&mut self, value: bool) {
         match self {
             Self::UserMessage { excluded, .. } | Self::AssistantMessage { excluded, .. } => {
                 *excluded = value;
@@ -276,7 +276,7 @@ impl ChatItem {
         }
     }
 
-    pub fn copyable_text(&self) -> Option<String> {
+    pub(crate) fn copyable_text(&self) -> Option<String> {
         match self {
             Self::UserMessage { text, .. }
             | Self::AssistantMessage { text, .. }
@@ -307,27 +307,27 @@ impl ChatItem {
     }
 }
 
-pub const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
-pub const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
+pub(crate) const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
+pub(crate) const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
 const MAX_ACTIVE_URL_ELICITATIONS: usize = 64;
 
-pub struct PendingAcpPermission {
+pub(crate) struct PendingAcpPermission {
     pub req: PermissionRequest,
     pub reply: oneshot::Sender<PermissionOutcome>,
 }
 
-pub struct PendingAcpElicitation {
+pub(crate) struct PendingAcpElicitation {
     pub req: ElicitationRequest,
     pub reply: oneshot::Sender<ElicitationOutcome>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ConfigPickerState {
+pub(crate) struct ConfigPickerState {
     pub selected_option: usize,
     pub selecting_value: Option<usize>,
 }
 
-pub enum ActiveModal {
+pub(crate) enum ActiveModal {
     Permission {
         req: PermissionRequest,
         reply: Option<oneshot::Sender<PermissionOutcome>>,
@@ -398,12 +398,12 @@ pub enum ActiveModal {
 /// Vertical scroll offset (in wrapped lines) for the full-screen help modal.
 /// Kept outside `ActiveModal` so opening/closing help always starts at the top.
 #[derive(Debug, Default)]
-pub struct HelpScroll {
+pub(crate) struct HelpScroll {
     pub offset: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryEditorField {
+pub(crate) enum MemoryEditorField {
     Key,
     Title,
     Tags,
@@ -411,7 +411,7 @@ pub enum MemoryEditorField {
 }
 
 impl MemoryEditorField {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Key => Self::Title,
             Self::Title => Self::Tags,
@@ -420,7 +420,7 @@ impl MemoryEditorField {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         match self {
             Self::Key => Self::Content,
             Self::Title => Self::Key,
@@ -431,7 +431,7 @@ impl MemoryEditorField {
 }
 
 #[derive(Debug, Clone)]
-pub struct MemoryEditorState {
+pub(crate) struct MemoryEditorState {
     pub repo_root: PathBuf,
     pub repo_name: String,
     pub original_key: Option<String>,
@@ -444,7 +444,7 @@ pub struct MemoryEditorState {
 }
 
 impl MemoryEditorState {
-    pub fn new_blank(repo_root: PathBuf, repo_name: String) -> Self {
+    pub(crate) fn new_blank(repo_root: PathBuf, repo_name: String) -> Self {
         Self {
             repo_root,
             repo_name,
@@ -458,7 +458,7 @@ impl MemoryEditorState {
         }
     }
 
-    pub fn from_entry(entry: &MemoryEntry) -> Self {
+    pub(crate) fn from_entry(entry: &MemoryEntry) -> Self {
         Self {
             repo_root: PathBuf::from(&entry.summary.repo_root),
             repo_name: entry.summary.repo_name.clone(),
@@ -472,7 +472,7 @@ impl MemoryEditorState {
         }
     }
 
-    pub fn active_buffer_mut(&mut self) -> &mut TextBuffer {
+    pub(crate) fn active_buffer_mut(&mut self) -> &mut TextBuffer {
         match self.focus {
             MemoryEditorField::Key => &mut self.key,
             MemoryEditorField::Title => &mut self.title,
@@ -483,14 +483,14 @@ impl MemoryEditorState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentBuildPhase {
+pub(crate) enum AgentBuildPhase {
     Confirm,
     Building,
     Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentBuildModalState {
+pub(crate) struct AgentBuildModalState {
     pub recipe_id: &'static str,
     pub preset_name: String,
     pub image: String,
@@ -503,7 +503,7 @@ pub struct AgentBuildModalState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentOption {
+pub(crate) struct AgentOption {
     pub name: String,
     pub runtime: AgentRuntime,
     pub status: AgentAvailability,
@@ -514,7 +514,7 @@ pub struct AgentOption {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxOption {
+pub(crate) struct SandboxOption {
     pub name: Option<String>,
     pub driver: Option<SandboxDriverKind>,
     pub platform: Option<String>,
@@ -525,7 +525,7 @@ pub struct SandboxOption {
 /// Snapshotted from the `RefRepoRegistry` when the picker opens so rendering
 /// never touches the registry lock and all strings are pre-sanitized.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefOption {
+pub(crate) struct RefOption {
     pub name: String,
     pub description: Option<String>,
     /// Git summary line, e.g. `git branch=main HEAD=abc1234` or `not a git repo`.
@@ -535,20 +535,20 @@ pub struct RefOption {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PermissionsCommand {
+pub(crate) enum PermissionsCommand {
     List,
     Reset,
     Remove(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PendingAttachment {
+pub(crate) struct PendingAttachment {
     pub label: String,
     pub block: PromptBlock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MinibufferKind {
+pub(crate) enum MinibufferKind {
     Command,
     TranscriptSearch,
     Pipe,
@@ -557,7 +557,7 @@ pub enum MinibufferKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct MinibufferState {
+pub(crate) struct MinibufferState {
     pub kind: MinibufferKind,
     pub buf: TextBuffer,
     pub viewport: InputViewport,
@@ -565,7 +565,7 @@ pub struct MinibufferState {
 }
 
 impl MinibufferState {
-    pub fn new(kind: MinibufferKind, text: String) -> Self {
+    pub(crate) fn new(kind: MinibufferKind, text: String) -> Self {
         Self {
             kind,
             buf: TextBuffer::new(text),
@@ -575,7 +575,7 @@ impl MinibufferState {
     }
 }
 
-pub struct AppState {
+pub(crate) struct AppState {
     pub view: AppView,
     pub index: IndexState,
     pub agent_status: String,
@@ -711,7 +711,7 @@ pub struct AppState {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AppliedConfigOptions {
+pub(crate) struct AppliedConfigOptions {
     pub updated_mode: bool,
     pub updated_model: bool,
 }
@@ -846,7 +846,7 @@ fn sanitize_init_and_sess(
 
 impl AppState {
     #[cfg(test)]
-    pub fn new(
+    pub(crate) fn new(
         repo: RepoContext,
         agent_label: String,
         init: &InitializeResult,
@@ -869,7 +869,7 @@ impl AppState {
         app
     }
 
-    pub fn new_standalone(
+    pub(crate) fn new_standalone(
         initial_repo: Option<RepoContext>,
         cwd_repo: Option<RepoContext>,
         agent_label: String,
@@ -1013,12 +1013,12 @@ impl AppState {
         }
     }
 
-    pub fn set_loop_guard(&mut self, cfg: LoopGuardConfig) {
+    pub(crate) fn set_loop_guard(&mut self, cfg: LoopGuardConfig) {
         self.loop_guard = cfg.clone();
         self.loop_tracker.update_config(cfg);
     }
 
-    pub fn attach_agent_session(
+    pub(crate) fn attach_agent_session(
         &mut self,
         repo: RepoContext,
         init: &InitializeResult,
@@ -1039,7 +1039,11 @@ impl AppState {
         self.apply_session_metadata(init, sess);
     }
 
-    pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionInitState) {
+    pub(crate) fn apply_session_metadata(
+        &mut self,
+        init: &InitializeResult,
+        sess: &SessionInitState,
+    ) {
         self.cancel_acp_interactions();
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
@@ -1056,7 +1060,7 @@ impl AppState {
         self.rebuild_slash_matcher();
     }
 
-    pub fn config_option_id(&self, category: &str) -> Option<&str> {
+    pub(crate) fn config_option_id(&self, category: &str) -> Option<&str> {
         select_config_option_id(&self.config_options, category)
     }
 
@@ -1067,7 +1071,10 @@ impl AppState {
         self.current_model = clean;
     }
 
-    pub fn apply_config_options(&mut self, opts: Vec<SessionConfigOption>) -> AppliedConfigOptions {
+    pub(crate) fn apply_config_options(
+        &mut self,
+        opts: Vec<SessionConfigOption>,
+    ) -> AppliedConfigOptions {
         self.config_options = sanitize_config_options(opts);
         let mut applied = AppliedConfigOptions::default();
         let mut catalog_changed = false;
@@ -1111,7 +1118,7 @@ impl AppState {
         applied
     }
 
-    pub fn apply_mode_result(
+    pub(crate) fn apply_mode_result(
         &mut self,
         requested_mode: &str,
         result: Option<SetSessionConfigOptionResult>,
@@ -1125,7 +1132,7 @@ impl AppState {
         }
     }
 
-    pub fn apply_model_result(
+    pub(crate) fn apply_model_result(
         &mut self,
         requested_model: &str,
         result: Option<SetSessionConfigOptionResult>,
@@ -1139,7 +1146,7 @@ impl AppState {
         }
     }
 
-    pub fn apply_config_option_result(
+    pub(crate) fn apply_config_option_result(
         &mut self,
         config_id: &str,
         value: &ConfigOptionValue,
@@ -1166,7 +1173,7 @@ impl AppState {
         }
     }
 
-    pub fn detach_agent_runtime(&mut self, status: String) {
+    pub(crate) fn detach_agent_runtime(&mut self, status: String) {
         self.cancel_acp_interactions();
         self.session_id.clear();
         self.available_commands.clear();
@@ -1183,7 +1190,7 @@ impl AppState {
         self.agent_status = status;
     }
 
-    pub fn matches_active_session(&self, session_id: Option<&str>) -> bool {
+    pub(crate) fn matches_active_session(&self, session_id: Option<&str>) -> bool {
         if self.session_id.is_empty() {
             return false;
         }
@@ -1207,7 +1214,7 @@ impl AppState {
         }
     }
 
-    pub fn enqueue_acp_permission(
+    pub(crate) fn enqueue_acp_permission(
         &mut self,
         req: PermissionRequest,
         reply: oneshot::Sender<PermissionOutcome>,
@@ -1248,7 +1255,7 @@ impl AppState {
             .push_back(PendingAcpPermission { req, reply });
     }
 
-    pub fn promote_next_acp_permission(&mut self) -> bool {
+    pub(crate) fn promote_next_acp_permission(&mut self) -> bool {
         if self.modal.is_some() {
             return false;
         }
@@ -1272,7 +1279,7 @@ impl AppState {
         false
     }
 
-    pub fn promote_pending_sandbox_error(&mut self) -> bool {
+    pub(crate) fn promote_pending_sandbox_error(&mut self) -> bool {
         if self.modal.is_some() {
             return false;
         }
@@ -1290,7 +1297,7 @@ impl AppState {
         false
     }
 
-    pub fn matches_elicitation_scope(&self, req: &ElicitationRequest) -> bool {
+    pub(crate) fn matches_elicitation_scope(&self, req: &ElicitationRequest) -> bool {
         if req.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
             self.matches_active_session(req.session_id.as_deref())
         } else if req.request_id.is_some() {
@@ -1314,7 +1321,7 @@ impl AppState {
         }
     }
 
-    pub fn enqueue_acp_elicitation(
+    pub(crate) fn enqueue_acp_elicitation(
         &mut self,
         req: ElicitationRequest,
         reply: oneshot::Sender<ElicitationOutcome>,
@@ -1349,7 +1356,7 @@ impl AppState {
             .push_back(PendingAcpElicitation { req, reply });
     }
 
-    pub fn promote_next_acp_elicitation(&mut self) -> bool {
+    pub(crate) fn promote_next_acp_elicitation(&mut self) -> bool {
         if self.modal.is_some() {
             return false;
         }
@@ -1369,11 +1376,11 @@ impl AppState {
         false
     }
 
-    pub fn promote_next_acp_modal(&mut self) -> bool {
+    pub(crate) fn promote_next_acp_modal(&mut self) -> bool {
         self.promote_next_acp_permission() || self.promote_next_acp_elicitation()
     }
 
-    pub fn cancel_acp_elicitations(&mut self) {
+    pub(crate) fn cancel_acp_elicitations(&mut self) {
         for pending in self.pending_acp_elicitations.drain(..) {
             let _ = pending.reply.send(ElicitationOutcome::Cancel);
         }
@@ -1384,13 +1391,13 @@ impl AppState {
         }
     }
 
-    pub fn cancel_acp_interactions(&mut self) {
+    pub(crate) fn cancel_acp_interactions(&mut self) {
         self.cancel_acp_permissions();
         self.cancel_acp_elicitations();
         self.active_url_elicitations.clear();
     }
 
-    pub fn record_accepted_url_elicitation(&mut self, elicitation_id: String) {
+    pub(crate) fn record_accepted_url_elicitation(&mut self, elicitation_id: String) {
         if elicitation_id.is_empty() {
             return;
         }
@@ -1402,7 +1409,7 @@ impl AppState {
         self.active_url_elicitations.insert(elicitation_id);
     }
 
-    pub fn handle_elicitation_complete(&mut self, elicitation_id: &str) {
+    pub(crate) fn handle_elicitation_complete(&mut self, elicitation_id: &str) {
         let clean = crate::acp::elicitation::sanitize_elicitation_id(elicitation_id);
         if clean.is_empty() {
             return;
@@ -1421,7 +1428,7 @@ impl AppState {
         }
     }
 
-    pub fn cancel_acp_permissions(&mut self) {
+    pub(crate) fn cancel_acp_permissions(&mut self) {
         for pending in self.pending_acp_permissions.drain(..) {
             let _ = pending.reply.send(PermissionOutcome::Cancelled);
         }
@@ -1436,14 +1443,14 @@ impl AppState {
     }
 
     /// Clear cached context-window token usage counters.
-    pub fn reset_usage(&mut self) {
+    pub(crate) fn reset_usage(&mut self) {
         self.usage_used = 0;
         self.usage_size = 0;
         self.usage_cost = None;
         self.turn_received_usage_update = false;
     }
 
-    pub fn push_notice(&mut self, msg: String) {
+    pub(crate) fn push_notice(&mut self, msg: String) {
         if self.view == AppView::Index {
             self.index.status_flash = Some(msg);
         } else {
@@ -1451,32 +1458,32 @@ impl AppState {
         }
     }
 
-    pub fn open_folder_picker(&mut self) {
+    pub(crate) fn open_folder_picker(&mut self) {
         let total = self.index.folder_count();
         let mut filter = PickerFilter::new(total);
         filter.selected = self.index.selected_folder.min(total.saturating_sub(1));
         self.modal = Some(ActiveModal::FolderPicker { filter });
     }
 
-    pub fn current_sandbox_state(&self) -> SandboxLiveState {
+    pub(crate) fn current_sandbox_state(&self) -> SandboxLiveState {
         self.sandbox_state_handle
             .as_ref()
             .map_or(self.sandbox_state, |h| h.load())
     }
 
-    pub fn current_sandbox_platform(&self) -> SandboxPlatform {
+    pub(crate) fn current_sandbox_platform(&self) -> SandboxPlatform {
         self.sandbox_platform_handle
             .as_ref()
             .map_or_else(|| self.sandbox_platform.clone(), |h| h.load())
     }
 
-    pub fn mcp_calls(&self) -> Option<u64> {
+    pub(crate) fn mcp_calls(&self) -> Option<u64> {
         self.mcp_call_count
             .as_ref()
             .map(|c| c.load(Ordering::Relaxed))
     }
 
-    pub fn start_turn(&mut self) {
+    pub(crate) fn start_turn(&mut self) {
         self.is_generating = true;
         self.turn_started_at = Some(std::time::Instant::now());
         self.auto_scroll = true;
@@ -1485,7 +1492,7 @@ impl AppState {
         self.reset_loop_guard();
     }
 
-    pub fn stop_turn(&mut self) {
+    pub(crate) fn stop_turn(&mut self) {
         self.is_generating = false;
         self.turn_started_at = None;
         self.reset_loop_guard();
@@ -1497,7 +1504,7 @@ impl AppState {
         self.loop_warning = None;
     }
 
-    pub fn reset_stream_sanitizers(&mut self) {
+    pub(crate) fn reset_stream_sanitizers(&mut self) {
         self.msg_sanitizer.reset();
         self.thought_sanitizer.reset();
         self.hidden_job_status_calls.clear();
@@ -1505,7 +1512,7 @@ impl AppState {
         self.tool_call_hashes.clear();
     }
 
-    pub fn set_commands(&mut self, table: CommandTable) {
+    pub(crate) fn set_commands(&mut self, table: CommandTable) {
         self.commands = table;
         self.command_matcher =
             SlashMatcher::new(slash_complete::command_line_entries(&self.commands));
@@ -1515,7 +1522,7 @@ impl AppState {
     }
 
     /// Rebuild the slash-command matcher after agent-advertised commands change.
-    pub fn rebuild_slash_matcher(&mut self) {
+    pub(crate) fn rebuild_slash_matcher(&mut self) {
         let cmds = slash_complete::all_commands(&self.available_commands);
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
@@ -1526,7 +1533,7 @@ impl AppState {
 
     /// Recompute the slash popup state from the current input and cursor.
     /// Closes the popup when the activation rules no longer hold.
-    pub fn refresh_slash_popup(&mut self) {
+    pub(crate) fn refresh_slash_popup(&mut self) {
         if !slash_complete::popup_active(&self.input, self.cursor_chars) {
             self.slash_popup = None;
             self.refresh_file_popup();
@@ -1574,7 +1581,7 @@ impl AppState {
     }
 
     /// Recompute `@path` file autocomplete state from the current input/cursor.
-    pub fn refresh_file_popup(&mut self) {
+    pub(crate) fn refresh_file_popup(&mut self) {
         if self.slash_popup.is_some() {
             self.file_popup = None;
             return;
@@ -1613,7 +1620,7 @@ impl AppState {
         });
     }
 
-    pub fn file_popup_next(&mut self) {
+    pub(crate) fn file_popup_next(&mut self) {
         if let Some(state) = &mut self.file_popup
             && !state.matches.is_empty()
         {
@@ -1621,7 +1628,7 @@ impl AppState {
         }
     }
 
-    pub fn file_popup_prev(&mut self) {
+    pub(crate) fn file_popup_prev(&mut self) {
         if let Some(state) = &mut self.file_popup
             && !state.matches.is_empty()
         {
@@ -1633,7 +1640,7 @@ impl AppState {
         }
     }
 
-    pub fn file_popup_substitute(&mut self) -> bool {
+    pub(crate) fn file_popup_substitute(&mut self) -> bool {
         let Some(state) = self.file_popup.take() else {
             return false;
         };
@@ -1654,7 +1661,7 @@ impl AppState {
     }
 
     /// Move the popup highlight down (wrapping). No-op when closed.
-    pub fn slash_popup_next(&mut self) {
+    pub(crate) fn slash_popup_next(&mut self) {
         if let Some(state) = &mut self.slash_popup
             && !state.matches.is_empty()
         {
@@ -1663,7 +1670,7 @@ impl AppState {
     }
 
     /// Move the popup highlight up (wrapping). No-op when closed.
-    pub fn slash_popup_prev(&mut self) {
+    pub(crate) fn slash_popup_prev(&mut self) {
         if let Some(state) = &mut self.slash_popup
             && !state.matches.is_empty()
         {
@@ -1676,7 +1683,7 @@ impl AppState {
     }
 
     /// The command currently highlighted in the popup, if any.
-    pub fn slash_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
+    pub(crate) fn slash_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
         let state = self.slash_popup.as_ref()?;
         state
             .matches
@@ -1686,7 +1693,7 @@ impl AppState {
 
     /// Substitute the highlighted popup command into the input, placing the
     /// cursor after it. Closes the popup.
-    pub fn slash_popup_substitute(&mut self) {
+    pub(crate) fn slash_popup_substitute(&mut self) {
         if let Some(cmd) = self.slash_popup_selected().cloned() {
             self.input = cmd.name;
             self.cursor_chars = self.input.chars().count();
@@ -1695,37 +1702,37 @@ impl AppState {
         self.slash_popup = None;
     }
 
-    pub fn insert_char(&mut self, c: char) {
+    pub(crate) fn insert_char(&mut self, c: char) {
         buf_insert_char(&mut self.input, &mut self.cursor_chars, c);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn insert_str(&mut self, s: &str) {
+    pub(crate) fn insert_str(&mut self, s: &str) {
         buf_insert_str(&mut self.input, &mut self.cursor_chars, s);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn backspace(&mut self) {
+    pub(crate) fn backspace(&mut self) {
         buf_backspace(&mut self.input, &mut self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn delete_char(&mut self) {
+    pub(crate) fn delete_char(&mut self) {
         buf_delete_char(&mut self.input, self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn move_left(&mut self) {
+    pub(crate) fn move_left(&mut self) {
         self.cursor_chars = self.cursor_chars.saturating_sub(1);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn move_right(&mut self) {
+    pub(crate) fn move_right(&mut self) {
         let max = self.input.chars().count();
         if self.cursor_chars < max {
             self.cursor_chars += 1;
@@ -1734,13 +1741,13 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
-    pub fn move_home(&mut self) {
+    pub(crate) fn move_home(&mut self) {
         self.cursor_chars = 0;
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub fn move_end(&mut self) {
+    pub(crate) fn move_end(&mut self) {
         self.cursor_chars = self.input.chars().count();
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
@@ -1748,7 +1755,7 @@ impl AppState {
 
     /// Move the input cursor up by one wrapped visual row. Returns `false` when
     /// already on the top visual row so callers can fall back to history.
-    pub fn move_input_up(&mut self) -> bool {
+    pub(crate) fn move_input_up(&mut self) -> bool {
         if !move_wrapped_vertical(
             &self.input,
             &mut self.cursor_chars,
@@ -1763,7 +1770,7 @@ impl AppState {
 
     /// Move the input cursor down by one wrapped visual row. Returns `false`
     /// when already on the bottom visual row so callers can fall back to history.
-    pub fn move_input_down(&mut self) -> bool {
+    pub(crate) fn move_input_down(&mut self) -> bool {
         if !move_wrapped_vertical(
             &self.input,
             &mut self.cursor_chars,
@@ -1776,12 +1783,12 @@ impl AppState {
         true
     }
 
-    pub fn scroll_input_up(&mut self, lines: usize) {
+    pub(crate) fn scroll_input_up(&mut self, lines: usize) {
         self.input_viewport.scroll = self.input_viewport.scroll.saturating_sub(lines);
         self.input_viewport.follow_cursor = false;
     }
 
-    pub fn scroll_input_down(&mut self, lines: usize) {
+    pub(crate) fn scroll_input_down(&mut self, lines: usize) {
         self.input_viewport.scroll = self
             .input_viewport
             .scroll
@@ -1790,7 +1797,7 @@ impl AppState {
         self.input_viewport.follow_cursor = false;
     }
 
-    pub fn take_input(&mut self) -> String {
+    pub(crate) fn take_input(&mut self) -> String {
         let taken = std::mem::take(&mut self.input);
         self.cursor_chars = 0;
         self.input_viewport.scroll = 0;
@@ -1806,7 +1813,7 @@ impl AppState {
         taken
     }
 
-    pub fn history_up(&mut self) {
+    pub(crate) fn history_up(&mut self) {
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, true) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
@@ -1815,7 +1822,7 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
-    pub fn history_down(&mut self) {
+    pub(crate) fn history_down(&mut self) {
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, false) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
@@ -1824,7 +1831,7 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
-    pub fn open_command_minibuffer(&mut self) {
+    pub(crate) fn open_command_minibuffer(&mut self) {
         self.slash_popup = None;
         self.file_popup = None;
         self.command_popup = None;
@@ -1832,12 +1839,12 @@ impl AppState {
         self.minibuffer = Some(MinibufferState::new(MinibufferKind::Command, String::new()));
     }
 
-    pub fn open_pipe_prompt(&mut self) {
+    pub(crate) fn open_pipe_prompt(&mut self) {
         self.command_popup = None;
         self.minibuffer = Some(MinibufferState::new(MinibufferKind::Pipe, String::new()));
     }
 
-    pub fn open_transcript_search(&mut self) {
+    pub(crate) fn open_transcript_search(&mut self) {
         self.command_popup = None;
         self.minibuffer = Some(MinibufferState::new(
             MinibufferKind::TranscriptSearch,
@@ -1845,7 +1852,7 @@ impl AppState {
         ));
     }
 
-    pub fn open_index_limit(&mut self) {
+    pub(crate) fn open_index_limit(&mut self) {
         self.command_popup = None;
         self.index.status_flash = None;
         self.minibuffer = Some(MinibufferState::new(
@@ -1854,7 +1861,7 @@ impl AppState {
         ));
     }
 
-    pub fn open_index_tag(&mut self) -> bool {
+    pub(crate) fn open_index_tag(&mut self) -> bool {
         let Some(draft) = self.index.selected_tags_draft() else {
             return false;
         };
@@ -1864,19 +1871,19 @@ impl AppState {
         true
     }
 
-    pub fn close_minibuffer(&mut self) {
+    pub(crate) fn close_minibuffer(&mut self) {
         self.minibuffer = None;
         self.command_popup = None;
     }
 
-    pub fn record_command_history(&mut self, cmd: &str) {
+    pub(crate) fn record_command_history(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
         if !trimmed.is_empty() && self.command_history.last().map(String::as_str) != Some(trimmed) {
             self.command_history.push(trimmed.to_string());
         }
     }
 
-    pub fn minibuffer_move_up(&mut self) -> bool {
+    pub(crate) fn minibuffer_move_up(&mut self) -> bool {
         let Some(mb) = self.minibuffer.as_mut() else {
             return false;
         };
@@ -1889,7 +1896,7 @@ impl AppState {
         moved
     }
 
-    pub fn minibuffer_move_down(&mut self) -> bool {
+    pub(crate) fn minibuffer_move_down(&mut self) -> bool {
         let Some(mb) = self.minibuffer.as_mut() else {
             return false;
         };
@@ -1902,14 +1909,14 @@ impl AppState {
         moved
     }
 
-    pub fn scroll_minibuffer_up(&mut self, lines: usize) {
+    pub(crate) fn scroll_minibuffer_up(&mut self, lines: usize) {
         if let Some(mb) = self.minibuffer.as_mut() {
             mb.viewport.scroll = mb.viewport.scroll.saturating_sub(lines);
             mb.viewport.follow_cursor = false;
         }
     }
 
-    pub fn scroll_minibuffer_down(&mut self, lines: usize) {
+    pub(crate) fn scroll_minibuffer_down(&mut self, lines: usize) {
         if let Some(mb) = self.minibuffer.as_mut() {
             mb.viewport.scroll = mb
                 .viewport
@@ -1920,11 +1927,11 @@ impl AppState {
         }
     }
 
-    pub fn minibuffer_history_up(&mut self) {
+    pub(crate) fn minibuffer_history_up(&mut self) {
         self.step_minibuffer_history(true);
     }
 
-    pub fn minibuffer_history_down(&mut self) {
+    pub(crate) fn minibuffer_history_down(&mut self) {
         self.step_minibuffer_history(false);
     }
 
@@ -1947,7 +1954,7 @@ impl AppState {
         }
     }
 
-    pub fn refresh_command_popup(&mut self) {
+    pub(crate) fn refresh_command_popup(&mut self) {
         let Some(mb) = self
             .minibuffer
             .as_ref()
@@ -2001,7 +2008,7 @@ impl AppState {
         }
     }
 
-    pub fn open_command_popup_all(&mut self) {
+    pub(crate) fn open_command_popup_all(&mut self) {
         let matches = self.command_matcher.match_indices("");
         if matches.is_empty() {
             self.command_popup = None;
@@ -2014,7 +2021,7 @@ impl AppState {
         });
     }
 
-    pub fn command_popup_next(&mut self) {
+    pub(crate) fn command_popup_next(&mut self) {
         if let Some(state) = &mut self.command_popup
             && !state.matches.is_empty()
         {
@@ -2022,7 +2029,7 @@ impl AppState {
         }
     }
 
-    pub fn command_popup_prev(&mut self) {
+    pub(crate) fn command_popup_prev(&mut self) {
         if let Some(state) = &mut self.command_popup
             && !state.matches.is_empty()
         {
@@ -2034,7 +2041,7 @@ impl AppState {
         }
     }
 
-    pub fn command_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
+    pub(crate) fn command_popup_selected(&self) -> Option<&slash_complete::SlashCommand> {
         let state = self.command_popup.as_ref()?;
         state
             .matches
@@ -2042,7 +2049,7 @@ impl AppState {
             .and_then(|&idx| self.command_matcher.command(idx))
     }
 
-    pub fn command_popup_substitute(&mut self) {
+    pub(crate) fn command_popup_substitute(&mut self) {
         if let Some(cmd) = self.command_popup_selected().cloned()
             && let Some(mb) = self
                 .minibuffer
@@ -2063,7 +2070,7 @@ impl AppState {
         self.command_popup = None;
     }
 
-    pub fn recompute_transcript_search_matches(&mut self) {
+    pub(crate) fn recompute_transcript_search_matches(&mut self) {
         self.transcript_search_matches.clear();
         let needle = self.transcript_search_query.trim().to_lowercase();
         if needle.is_empty() {
@@ -2081,7 +2088,7 @@ impl AppState {
         }
     }
 
-    pub fn update_transcript_search(&mut self, query: String) {
+    pub(crate) fn update_transcript_search(&mut self, query: String) {
         self.transcript_search_query = query;
         self.recompute_transcript_search_matches();
         if self.transcript_search_matches.is_empty() {
@@ -2105,7 +2112,7 @@ impl AppState {
         self.selection_pinned = true;
     }
 
-    pub fn jump_transcript_search(&mut self, forward: bool) -> bool {
+    pub(crate) fn jump_transcript_search(&mut self, forward: bool) -> bool {
         self.recompute_transcript_search_matches();
         if self.transcript_search_matches.is_empty() {
             return false;
@@ -2135,14 +2142,14 @@ impl AppState {
         true
     }
 
-    pub fn record_pipe_history(&mut self, cmd: &str) {
+    pub(crate) fn record_pipe_history(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
         if !trimmed.is_empty() && self.pipe_history.last().map(String::as_str) != Some(trimmed) {
             self.pipe_history.push(trimmed.to_string());
         }
     }
 
-    pub fn scroll_up(&mut self, lines: usize) {
+    pub(crate) fn scroll_up(&mut self, lines: usize) {
         // Manual scrolling releases the selection pin so a tall selected
         // message can be scrolled through line by line.
         self.selection_pinned = false;
@@ -2153,7 +2160,7 @@ impl AppState {
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
     }
 
-    pub fn scroll_down(&mut self, lines: usize) {
+    pub(crate) fn scroll_down(&mut self, lines: usize) {
         self.selection_pinned = false;
         self.scroll_offset = self
             .scroll_offset
@@ -2171,7 +2178,7 @@ impl AppState {
     /// current window start. Returns the number of items prepended. The
     /// caller is responsible for updating `window_start_seq` and invalidating
     /// the render cache (indices shift by `older.len()`).
-    pub fn prepend_window_items(&mut self, older: Vec<ChatItem>) -> usize {
+    pub(crate) fn prepend_window_items(&mut self, older: Vec<ChatItem>) -> usize {
         let n = older.len();
         if n == 0 {
             return 0;
@@ -2186,7 +2193,7 @@ impl AppState {
 
     /// Minimum seq among persisted items currently in memory, or `None` when
     /// no persisted item is resident (full transcript or empty window).
-    pub fn min_resident_seq(&self) -> Option<i64> {
+    pub(crate) fn min_resident_seq(&self) -> Option<i64> {
         self.items.iter().filter_map(ChatItem::event_seq).min()
     }
 
@@ -2198,7 +2205,7 @@ impl AppState {
     /// from the front (they are informational only). Persisted items and the
     /// streaming tail are never touched. Returns the number of items removed;
     /// the caller must invalidate the render cache when > 0.
-    pub fn cap_ephemeral_items(&mut self) -> usize {
+    pub(crate) fn cap_ephemeral_items(&mut self) -> usize {
         const MAX_EPHEMERAL_ITEMS: usize = 50;
         let ephemeral_count = self
             .items
@@ -2258,7 +2265,7 @@ impl AppState {
     /// Stable selection key for the item at `idx`: persisted messages use their
     /// event seq; unflushed items use a negative synthetic key `-(idx+1)` that
     /// cannot collide with real (positive) seqs.
-    pub fn selection_key_at(&self, idx: usize) -> Option<i64> {
+    pub(crate) fn selection_key_at(&self, idx: usize) -> Option<i64> {
         self.items.get(idx).map(|item| match item.event_seq() {
             Some(seq) => seq,
             None => -(idx as i64 + 1),
@@ -2267,7 +2274,7 @@ impl AppState {
 
     /// Resolve a selection key back to the current item index, or `None` if the
     /// selected message is no longer in memory.
-    pub fn selected_message_index(&self) -> Option<usize> {
+    pub(crate) fn selected_message_index(&self) -> Option<usize> {
         let key = self.selected_message_key?;
         if key < 0 {
             let idx = (-key - 1) as usize;
@@ -2278,7 +2285,7 @@ impl AppState {
             .position(|item| item.event_seq() == Some(key))
     }
 
-    pub fn selectable_message_indices(&self) -> Vec<usize> {
+    pub(crate) fn selectable_message_indices(&self) -> Vec<usize> {
         self.items
             .iter()
             .enumerate()
@@ -2287,14 +2294,14 @@ impl AppState {
     }
 
     /// Selectable keys in transcript order (same ordering as indices).
-    pub fn selectable_message_keys(&self) -> Vec<i64> {
+    pub(crate) fn selectable_message_keys(&self) -> Vec<i64> {
         self.selectable_message_indices()
             .iter()
             .filter_map(|&idx| self.selection_key_at(idx))
             .collect()
     }
 
-    pub fn sync_selection_after_visibility_change(&mut self) {
+    pub(crate) fn sync_selection_after_visibility_change(&mut self) {
         if self.chat_focus != ChatFocus::Transcript {
             return;
         }
@@ -2321,7 +2328,7 @@ impl AppState {
         self.selection_pinned = true;
     }
 
-    pub fn enter_transcript_focus(&mut self) -> bool {
+    pub(crate) fn enter_transcript_focus(&mut self) -> bool {
         let keys = self.selectable_message_keys();
         if keys.is_empty() {
             return false;
@@ -2334,7 +2341,7 @@ impl AppState {
         true
     }
 
-    pub fn exit_transcript_focus(&mut self) {
+    pub(crate) fn exit_transcript_focus(&mut self) {
         self.chat_focus = ChatFocus::Input;
         self.auto_scroll = true;
         self.has_unseen_output = false;
@@ -2357,25 +2364,25 @@ impl AppState {
         self.selection_pinned = true;
     }
 
-    pub fn select_prev_message(&mut self) {
+    pub(crate) fn select_prev_message(&mut self) {
         self.shift_selected_message(-1);
     }
 
-    pub fn select_next_message(&mut self) {
+    pub(crate) fn select_next_message(&mut self) {
         self.shift_selected_message(1);
     }
 
-    pub fn select_first_message(&mut self) {
+    pub(crate) fn select_first_message(&mut self) {
         self.selected_message_key = self.selectable_message_keys().first().copied();
         self.selection_pinned = true;
     }
 
-    pub fn select_last_message(&mut self) {
+    pub(crate) fn select_last_message(&mut self) {
         self.selected_message_key = self.selectable_message_keys().last().copied();
         self.selection_pinned = true;
     }
 
-    pub fn active_replay_turns(&self) -> Vec<ReplayTurn> {
+    pub(crate) fn active_replay_turns(&self) -> Vec<ReplayTurn> {
         self.items
             .iter()
             .filter_map(|item| match item {
@@ -2400,7 +2407,7 @@ impl AppState {
             .collect()
     }
 
-    pub fn open_mode_picker(&mut self) {
+    pub(crate) fn open_mode_picker(&mut self) {
         if self.available_modes.is_empty() {
             self.items.push(ChatItem::SystemNotice(
                 "No selectable modes advertised by this agent.".to_string(),
@@ -2417,7 +2424,7 @@ impl AppState {
         self.modal = Some(ActiveModal::ModePicker { filter });
     }
 
-    pub fn open_model_picker(&mut self) {
+    pub(crate) fn open_model_picker(&mut self) {
         if self.available_models.is_empty() {
             self.items.push(ChatItem::SystemNotice(
                 "No selectable models advertised by this agent.".to_string(),
@@ -2434,7 +2441,7 @@ impl AppState {
         self.modal = Some(ActiveModal::ModelPicker { filter });
     }
 
-    pub fn open_config_picker(&mut self) {
+    pub(crate) fn open_config_picker(&mut self) {
         if self.config_options.is_empty() {
             self.items.push(ChatItem::SystemNotice(
                 "No session config options advertised by this agent.".to_string(),
@@ -2444,7 +2451,7 @@ impl AppState {
         self.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState::default()));
     }
 
-    pub fn open_agent_picker(&mut self) {
+    pub(crate) fn open_agent_picker(&mut self) {
         self.agent_probe_requested = true;
         if self.available_agents.is_empty() {
             self.push_notice("No agent presets or recipes available.".to_string());
@@ -2460,7 +2467,7 @@ impl AppState {
         self.modal = Some(ActiveModal::AgentPicker { filter });
     }
 
-    pub fn open_sandbox_picker(&mut self) {
+    pub(crate) fn open_sandbox_picker(&mut self) {
         if self.available_sandboxes.is_empty() {
             self.push_notice("No sandbox presets configured.".to_string());
             return;
@@ -2477,7 +2484,7 @@ impl AppState {
 
     /// Open the read-only reference-repositories popup. The caller snapshots
     /// the registry into `ref_options` first (see `RuntimeManager::sync_refs_snapshot`).
-    pub fn open_refs_picker(&mut self) {
+    pub(crate) fn open_refs_picker(&mut self) {
         if self.ref_options.is_empty() {
             self.push_notice("No reference repositories attached.".to_string());
             return;
@@ -2488,7 +2495,7 @@ impl AppState {
     }
 
     /// Open the ACP authentication modal with the agent's advertised methods.
-    pub fn open_auth_dialog(
+    pub(crate) fn open_auth_dialog(
         &mut self,
         methods: &[AuthMethod],
         has_terminal_login: bool,
@@ -2522,7 +2529,7 @@ impl AppState {
     }
 
     /// Append a sanitized stderr line to an open `AuthDialog` and extract any URL.
-    pub fn push_auth_stderr_line(&mut self, clean_line: &str) -> bool {
+    pub(crate) fn push_auth_stderr_line(&mut self, clean_line: &str) -> bool {
         let Some(ActiveModal::AuthDialog {
             auth_url,
             output_lines,
@@ -2689,7 +2696,7 @@ impl AppState {
         });
     }
 
-    pub fn apply_session_update(&mut self, update: SessionUpdate) {
+    pub(crate) fn apply_session_update(&mut self, update: SessionUpdate) {
         match update {
             SessionUpdate::AgentMessageChunk(text) => {
                 self.append_assistant_chunk(None, &text);
@@ -2893,7 +2900,7 @@ impl AppState {
         }
     }
 
-    pub fn apply_turn_finished(&mut self, result: Result<TurnOutcome, String>) {
+    pub(crate) fn apply_turn_finished(&mut self, result: Result<TurnOutcome, String>) {
         self.stop_turn();
         self.reset_stream_sanitizers();
         self.repo.refresh_git_meta();
@@ -2923,7 +2930,7 @@ impl AppState {
         }
     }
 
-    pub fn open_selected_item_viewer(&mut self) -> bool {
+    pub(crate) fn open_selected_item_viewer(&mut self) -> bool {
         let Some(idx) = self.selected_message_index() else {
             return false;
         };
@@ -3009,7 +3016,7 @@ impl AppState {
         }
     }
 
-    pub fn clear_plans(&mut self) {
+    pub(crate) fn clear_plans(&mut self) {
         self.plans.clear();
         self.last_updated_plan_id = None;
         if matches!(self.modal, Some(ActiveModal::PlanViewer { .. })) {
@@ -3017,11 +3024,11 @@ impl AppState {
         }
     }
 
-    pub fn active_plan_count(&self) -> usize {
+    pub(crate) fn active_plan_count(&self) -> usize {
         self.plans.iter().filter(|p| !p.completed).count()
     }
 
-    pub fn featured_active_plan(&self) -> Option<&PlanState> {
+    pub(crate) fn featured_active_plan(&self) -> Option<&PlanState> {
         if let Some(id) = self.last_updated_plan_id.as_deref()
             && let Some(p) = self.plans.iter().find(|p| p.plan_id == id && !p.completed)
         {
@@ -3030,7 +3037,7 @@ impl AppState {
         self.plans.iter().rev().find(|p| !p.completed)
     }
 
-    pub fn status_bar_plan_summary(&self) -> Option<String> {
+    pub(crate) fn status_bar_plan_summary(&self) -> Option<String> {
         let featured = self.featured_active_plan()?;
         let base = match featured.progress_counts() {
             Some((done, total)) => format!("plan:{done}/{total}"),
@@ -3044,7 +3051,7 @@ impl AppState {
         }
     }
 
-    pub fn open_plan_viewer(&mut self) {
+    pub(crate) fn open_plan_viewer(&mut self) {
         let selected_plan = self
             .featured_active_plan()
             .and_then(|feat| self.plans.iter().position(|p| p.plan_id == feat.plan_id))

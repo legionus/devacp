@@ -11,10 +11,10 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::path::{Path, PathBuf};
 
 /// Maximum number of visible file suggestion rows in the floating popup.
-pub const MAX_FILE_POPUP_ROWS: usize = 8;
+pub(crate) const MAX_FILE_POPUP_ROWS: usize = 8;
 
 /// Maximum number of repository files indexed in memory for `@path` matching.
-pub const MAX_INDEXED_FILES: usize = 8_000;
+pub(crate) const MAX_INDEXED_FILES: usize = 8_000;
 
 /// Inspect `input` at `cursor_chars` for an active `@<query>` word token.
 ///
@@ -23,7 +23,7 @@ pub const MAX_INDEXED_FILES: usize = 8_000;
 /// substring between `'@'` and the cursor. Returns `None` when `/` command
 /// completion owns the input or when `@` is in the middle of a word (such as
 /// an email address).
-pub fn active_at_token(input: &str, cursor_chars: usize) -> Option<(usize, usize, String)> {
+pub(crate) fn active_at_token(input: &str, cursor_chars: usize) -> Option<(usize, usize, String)> {
     if crate::tui::slash_complete::popup_active(input, cursor_chars) {
         return None;
     }
@@ -46,7 +46,7 @@ pub fn active_at_token(input: &str, cursor_chars: usize) -> Option<(usize, usize
 
 /// Collect up to `max_files` `.gitignore`-filtered repository file paths relative
 /// to `repo_root`, excluding `.git/` internals.
-pub fn collect_repo_files(repo_root: &Path, max_files: usize) -> Vec<String> {
+pub(crate) fn collect_repo_files(repo_root: &Path, max_files: usize) -> Vec<String> {
     let mut files = Vec::new();
     let walker = WalkBuilder::new(repo_root)
         .hidden(false)
@@ -77,7 +77,7 @@ pub fn collect_repo_files(repo_root: &Path, max_files: usize) -> Vec<String> {
 }
 
 /// Fuzzy matcher over lazily indexed repository file paths.
-pub struct FileMatcher {
+pub(crate) struct FileMatcher {
     loaded_root: Option<PathBuf>,
     files: Vec<String>,
     matcher: Matcher,
@@ -86,7 +86,7 @@ pub struct FileMatcher {
 }
 
 impl FileMatcher {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             loaded_root: None,
             files: Vec::new(),
@@ -96,12 +96,12 @@ impl FileMatcher {
         }
     }
 
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.loaded_root = None;
         self.files.clear();
     }
 
-    pub fn ensure_loaded(&mut self, repo_root: &Path) {
+    pub(crate) fn ensure_loaded(&mut self, repo_root: &Path) {
         if self.loaded_root.as_deref() == Some(repo_root) {
             return;
         }
@@ -109,7 +109,7 @@ impl FileMatcher {
         self.loaded_root = Some(repo_root.to_path_buf());
     }
 
-    pub fn match_indices(&mut self, query: &str) -> Vec<usize> {
+    pub(crate) fn match_indices(&mut self, query: &str) -> Vec<usize> {
         if query.is_empty() {
             return (0..self.files.len().min(32)).collect();
         }
@@ -126,7 +126,7 @@ impl FileMatcher {
         scored.into_iter().map(|(_, idx)| idx).collect()
     }
 
-    pub fn path(&self, idx: usize) -> Option<&str> {
+    pub(crate) fn path(&self, idx: usize) -> Option<&str> {
         self.files.get(idx).map(String::as_str)
     }
 }
@@ -139,7 +139,7 @@ impl Default for FileMatcher {
 
 /// Live `@path` autocomplete popup state attached to `AppState`.
 #[derive(Debug, Clone)]
-pub struct FileCompleteState {
+pub(crate) struct FileCompleteState {
     pub token_start: usize,
     pub token_end: usize,
     pub selected: usize,

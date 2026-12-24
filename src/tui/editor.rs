@@ -13,7 +13,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-pub const MAX_CHAT_EDITOR_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_CHAT_EDITOR_BYTES: usize = 256 * 1024;
 
 struct TempFileGuard(PathBuf);
 
@@ -24,7 +24,7 @@ impl Drop for TempFileGuard {
 }
 
 /// Resolve editor command and arguments from `$VISUAL`, `$EDITOR`, or `"vi"`.
-pub fn resolve_editor_command(
+pub(crate) fn resolve_editor_command(
     visual: Option<&str>,
     editor: Option<&str>,
 ) -> Result<(String, Vec<String>)> {
@@ -38,7 +38,11 @@ pub fn resolve_editor_command(
 }
 
 /// Edit `initial` text in `$VISUAL` / `$EDITOR` (falling back to `vi`).
-pub fn edit_in_external_editor(initial: &str, suffix: &str, max_bytes: usize) -> Result<String> {
+pub(crate) fn edit_in_external_editor(
+    initial: &str,
+    suffix: &str,
+    max_bytes: usize,
+) -> Result<String> {
     let visual = std::env::var("VISUAL").ok();
     let editor = std::env::var("EDITOR").ok();
     let (program, args) = resolve_editor_command(visual.as_deref(), editor.as_deref())?;
@@ -46,7 +50,7 @@ pub fn edit_in_external_editor(initial: &str, suffix: &str, max_bytes: usize) ->
 }
 
 /// Edit `initial` text using an explicit editor `program` and `args`.
-pub fn edit_in_external_editor_with_cmd(
+pub(crate) fn edit_in_external_editor_with_cmd(
     program: &str,
     args: &[String],
     initial: &str,
@@ -120,7 +124,7 @@ pub fn edit_in_external_editor_with_cmd(
 }
 
 /// Resolve pager command and arguments from `$GIT_PAGER`, `$PAGER`, or `"less -R"`.
-pub fn resolve_pager_command(
+pub(crate) fn resolve_pager_command(
     git_pager: Option<&str>,
     pager: Option<&str>,
 ) -> Result<(String, Vec<String>)> {
@@ -136,7 +140,7 @@ pub fn resolve_pager_command(
 /// Stream the repository's `git diff` into `$GIT_PAGER` / `$PAGER` without shell invocation.
 ///
 /// Returns `Ok(false)` when there is no tracked diff to display.
-pub fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
+pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
     if !repo.is_git {
         return Err(anyhow!(
             "Directory '{}' is not a git repository",

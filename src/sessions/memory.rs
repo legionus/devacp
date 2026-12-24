@@ -15,21 +15,21 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MemorySource {
+pub(crate) enum MemorySource {
     #[default]
     User,
     Agent,
 }
 
 impl MemorySource {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Agent => "agent",
         }
     }
 
-    pub fn from_db(s: &str) -> Self {
+    pub(crate) fn from_db(s: &str) -> Self {
         if s.eq_ignore_ascii_case("agent") {
             Self::Agent
         } else {
@@ -39,7 +39,7 @@ impl MemorySource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MemorySort {
+pub(crate) enum MemorySort {
     #[default]
     DateDesc,
     DateAsc,
@@ -49,7 +49,7 @@ pub enum MemorySort {
 }
 
 impl MemorySort {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::DateDesc => Self::DateAsc,
             Self::DateAsc => Self::Key,
@@ -59,7 +59,7 @@ impl MemorySort {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::DateDesc => "date-desc",
             Self::DateAsc => "date-asc",
@@ -71,7 +71,7 @@ impl MemorySort {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemorySummary {
+pub(crate) struct MemorySummary {
     pub id: i64,
     pub repo_root: String,
     pub repo_name: String,
@@ -86,7 +86,7 @@ pub struct MemorySummary {
 }
 
 impl MemorySummary {
-    pub fn display_title(&self) -> &str {
+    pub(crate) fn display_title(&self) -> &str {
         if !self.title.is_empty() {
             &self.title
         } else if !self.snippet.is_empty() {
@@ -98,13 +98,13 @@ impl MemorySummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryEntry {
+pub(crate) struct MemoryEntry {
     pub summary: MemorySummary,
     pub content: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct MemorySaveParams {
+pub(crate) struct MemorySaveParams {
     pub repo_root: String,
     pub repo_name: String,
     pub key: String,
@@ -118,7 +118,7 @@ pub struct MemorySaveParams {
 }
 
 impl SessionStore {
-    pub fn save_memory(&self, p: &MemorySaveParams) -> Result<MemoryEntry> {
+    pub(crate) fn save_memory(&self, p: &MemorySaveParams) -> Result<MemoryEntry> {
         let key = validate_memory_key(&p.key)?;
         if p.content.len() > p.max_memory_bytes {
             return Err(anyhow!(
@@ -218,7 +218,7 @@ impl SessionStore {
         Ok(entry)
     }
 
-    pub fn get_memory(&self, repo_root: &Path, key: &str) -> Result<Option<MemoryEntry>> {
+    pub(crate) fn get_memory(&self, repo_root: &Path, key: &str) -> Result<Option<MemoryEntry>> {
         let key = validate_memory_key(key)?;
         let repo_str = repo_root.to_string_lossy().into_owned();
         let conn = self
@@ -238,7 +238,7 @@ impl SessionStore {
         }
     }
 
-    pub fn get_memory_by_id(&self, memory_id: i64) -> Result<Option<MemoryEntry>> {
+    pub(crate) fn get_memory_by_id(&self, memory_id: i64) -> Result<Option<MemoryEntry>> {
         let conn = self
             .conn
             .lock()
@@ -246,7 +246,7 @@ impl SessionStore {
         query_memory_entry_by_id(&conn, memory_id)
     }
 
-    pub fn list_memories(
+    pub(crate) fn list_memories(
         &self,
         repo_root: Option<&Path>,
         filter_query: &str,
@@ -355,7 +355,7 @@ impl SessionStore {
         Ok(out)
     }
 
-    pub fn search_memories_for_repo(
+    pub(crate) fn search_memories_for_repo(
         &self,
         repo_root: &Path,
         query: &str,
@@ -410,7 +410,11 @@ impl SessionStore {
         Ok(out)
     }
 
-    pub fn set_memory_tags_by_id(&self, memory_id: i64, tags: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn set_memory_tags_by_id(
+        &self,
+        memory_id: i64,
+        tags: &[String],
+    ) -> Result<Vec<String>> {
         let clean = normalize_tag_vec(tags)?;
         let mut conn = self
             .conn
@@ -443,7 +447,7 @@ impl SessionStore {
         Ok(clean)
     }
 
-    pub fn delete_memory(&self, repo_root: &Path, key: &str) -> Result<bool> {
+    pub(crate) fn delete_memory(&self, repo_root: &Path, key: &str) -> Result<bool> {
         let key = validate_memory_key(key)?;
         let repo_str = repo_root.to_string_lossy().into_owned();
         let mut conn = self
@@ -473,7 +477,7 @@ impl SessionStore {
         Ok(affected > 0)
     }
 
-    pub fn delete_memory_by_id(&self, memory_id: i64) -> Result<bool> {
+    pub(crate) fn delete_memory_by_id(&self, memory_id: i64) -> Result<bool> {
         let mut conn = self
             .conn
             .lock()
@@ -543,7 +547,7 @@ fn query_memory_entry_by_id(conn: &Connection, memory_id: i64) -> Result<Option<
         .optional()?)
 }
 
-pub fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
+pub(crate) fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
     match sort {
         MemorySort::DateDesc => {
             list.sort_by(|a, b| {
@@ -585,7 +589,7 @@ pub fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
     }
 }
 
-pub fn validate_memory_key(raw: &str) -> Result<String> {
+pub(crate) fn validate_memory_key(raw: &str) -> Result<String> {
     let key = raw.trim().to_ascii_lowercase();
     if key.is_empty() || key.len() > 96 {
         return Err(anyhow!(

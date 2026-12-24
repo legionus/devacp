@@ -25,14 +25,14 @@ enum PendingReply {
 type PendingMap = Arc<std::sync::Mutex<HashMap<u64, PendingReply>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RpcIdKey {
+pub(crate) enum RpcIdKey {
     Int(i64),
     Uint(u64),
     Str(String),
 }
 
 impl RpcIdKey {
-    pub fn from_value(id: &Value) -> Option<Self> {
+    pub(crate) fn from_value(id: &Value) -> Option<Self> {
         if let Some(u) = id.as_u64() {
             Some(Self::Uint(u))
         } else if let Some(i) = id.as_i64() {
@@ -44,7 +44,7 @@ impl RpcIdKey {
 }
 
 #[derive(Debug)]
-pub enum IncomingRpc {
+pub(crate) enum IncomingRpc {
     Request {
         id: Value,
         method: String,
@@ -57,7 +57,7 @@ pub enum IncomingRpc {
 }
 
 #[derive(Debug)]
-pub enum TransportEvent {
+pub(crate) enum TransportEvent {
     Incoming(IncomingRpc),
     Response {
         id: u64,
@@ -67,7 +67,7 @@ pub enum TransportEvent {
     Closed,
 }
 
-pub struct JsonRpcTransport {
+pub(crate) struct JsonRpcTransport {
     next_id: AtomicU64,
     writer_tx: mpsc::UnboundedSender<String>,
     pending: PendingMap,
@@ -77,7 +77,7 @@ pub struct JsonRpcTransport {
 }
 
 impl JsonRpcTransport {
-    pub fn spawn_spec(
+    pub(crate) fn spawn_spec(
         spec: &AgentLaunchSpec,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<TransportEvent>)> {
         Self::spawn_spec_with_limits(spec, MAX_LINE_BYTES, MAX_STDERR_LINE_BYTES)
@@ -317,7 +317,7 @@ impl JsonRpcTransport {
         Ok((transport, event_rx))
     }
 
-    pub fn next_request_id(&self) -> u64 {
+    pub(crate) fn next_request_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -352,11 +352,16 @@ impl JsonRpcTransport {
         Ok(())
     }
 
-    pub fn send_event_request<P: Serialize>(&self, id: u64, method: &str, params: P) -> Result<()> {
+    pub(crate) fn send_event_request<P: Serialize>(
+        &self,
+        id: u64,
+        method: &str,
+        params: P,
+    ) -> Result<()> {
         self.enqueue_request(id, method, params, PendingReply::Event)
     }
 
-    pub async fn request<P: Serialize, R: DeserializeOwned>(
+    pub(crate) async fn request<P: Serialize, R: DeserializeOwned>(
         &self,
         method: &str,
         params: P,
@@ -379,7 +384,7 @@ impl JsonRpcTransport {
         Ok(decoded)
     }
 
-    pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<()> {
+    pub(crate) fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<()> {
         let payload = json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -407,7 +412,7 @@ impl JsonRpcTransport {
         serde_json::to_string(&body).is_ok_and(|s| self.writer_tx.send(s).is_ok())
     }
 
-    pub fn send_result(&self, id: Value, result: Value) -> bool {
+    pub(crate) fn send_result(&self, id: Value, result: Value) -> bool {
         let body = json!({
             "jsonrpc": "2.0",
             "id": &id,
@@ -416,7 +421,7 @@ impl JsonRpcTransport {
         self.send_incoming_reply(id, body)
     }
 
-    pub fn send_error(&self, id: Value, code: i64, message: String) -> bool {
+    pub(crate) fn send_error(&self, id: Value, code: i64, message: String) -> bool {
         let body = json!({
             "jsonrpc": "2.0",
             "id": &id,
@@ -428,7 +433,7 @@ impl JsonRpcTransport {
         self.send_incoming_reply(id, body)
     }
 
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         let mut child = self.child.lock().await;
         let _ = child.kill().await;
         let _ = child.wait().await;
@@ -445,13 +450,13 @@ impl JsonRpcTransport {
     }
 
     #[cfg(test)]
-    pub async fn try_wait_exited(&self) -> Result<bool> {
+    pub(crate) async fn try_wait_exited(&self) -> Result<bool> {
         let status = self.child.lock().await.try_wait()?;
         Ok(status.is_some())
     }
 
     #[cfg(test)]
-    pub fn active_incoming_len(&self) -> usize {
+    pub(crate) fn active_incoming_len(&self) -> usize {
         self.active_incoming
             .lock()
             .unwrap_or_else(|e| e.into_inner())

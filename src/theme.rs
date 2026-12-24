@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThemeColor(pub Color);
+pub(crate) struct ThemeColor(pub Color);
 
 impl Default for ThemeColor {
     fn default() -> Self {
@@ -16,11 +16,11 @@ impl Default for ThemeColor {
 }
 
 impl ThemeColor {
-    pub const fn color(self) -> Color {
+    pub(crate) const fn color(self) -> Color {
         self.0
     }
 
-    pub fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         if raw.chars().any(|c| c.is_control()) {
             return Err(anyhow!(
                 "Invalid theme color: control characters are not allowed"
@@ -178,7 +178,7 @@ impl<'de> Deserialize<'de> for ThemeColor {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub struct Theme {
+pub(crate) struct Theme {
     // General UI chrome & selection
     pub ui_divider: ThemeColor,
     pub ui_text: ThemeColor,
@@ -270,7 +270,7 @@ impl Default for Theme {
 
 impl Theme {
     /// Catppuccin Muted palette used as the built-in default theme.
-    pub fn catppuccin_muted() -> Self {
+    pub(crate) fn catppuccin_muted() -> Self {
         Self {
             ui_divider: rgb(0x45, 0x47, 0x5a),
             ui_text: rgb(0xcd, 0xd6, 0xf4),
@@ -348,7 +348,7 @@ impl Theme {
     }
 
     /// Set a theme color field by its snake_case configuration key.
-    pub fn set_color(&mut self, key: &str, value: ThemeColor) -> Result<()> {
+    pub(crate) fn set_color(&mut self, key: &str, value: ThemeColor) -> Result<()> {
         let slot = match key.trim() {
             "ui_divider" => &mut self.ui_divider,
             "ui_text" => &mut self.ui_text,

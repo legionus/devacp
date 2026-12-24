@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use tokio::sync::mpsc;
 
-pub struct BootedAgent {
+pub(crate) struct BootedAgent {
     pub client: Arc<AcpClient>,
     pub event_rx: mpsc::UnboundedReceiver<AcpEvent>,
     pub init: InitializeResult,
@@ -126,7 +126,7 @@ async fn spawn_and_initialize_spec(
 }
 
 /// Embedded MCP attachment configuration passed when booting an ACP agent.
-pub struct McpAttachOptions<'a> {
+pub(crate) struct McpAttachOptions<'a> {
     pub enabled: bool,
     pub transport: McpTransportMode,
     pub bind: &'a str,
@@ -135,7 +135,7 @@ pub struct McpAttachOptions<'a> {
     pub config_path: Option<&'a std::path::Path>,
 }
 
-pub async fn boot_agent_with_mcp(
+pub(crate) async fn boot_agent_with_mcp(
     repo: Arc<RepoContext>,
     agent_label: &str,
     preset: &AgentPreset,
@@ -147,7 +147,7 @@ pub async fn boot_agent_with_mcp(
 /// Boot an ACP agent and reuse a compatible already-running embedded HTTP MCP
 /// server (when switching agents on the same repository) instead of tearing
 /// down and re-binding its listener.
-pub async fn boot_agent_reusing_mcp(
+pub(crate) async fn boot_agent_reusing_mcp(
     repo: Arc<RepoContext>,
     agent_label: &str,
     preset: &AgentPreset,
@@ -344,7 +344,7 @@ fn append_stderr_context(err: anyhow::Error, stderr_lines: &[String]) -> anyhow:
     }
 }
 
-pub struct AttachedMcp {
+pub(crate) struct AttachedMcp {
     pub servers: Vec<McpServerSpec>,
     pub server: Option<EmbeddedHttpMcp>,
     pub label: String,
@@ -373,7 +373,7 @@ fn attached_from_http(srv: EmbeddedHttpMcp) -> AttachedMcp {
 }
 
 #[cfg(test)]
-pub async fn attach_embedded_mcp(
+pub(crate) async fn attach_embedded_mcp(
     repo: Arc<RepoContext>,
     init: &InitializeResult,
     mcp: McpAttachOptions<'_>,
@@ -437,7 +437,7 @@ async fn reuse_or_attach_mcp(
     })
 }
 
-pub fn build_embedded_mcp_descriptor(
+pub(crate) fn build_embedded_mcp_descriptor(
     repo: &RepoContext,
     config_path: Option<&std::path::Path>,
     agent_label: Option<&str>,

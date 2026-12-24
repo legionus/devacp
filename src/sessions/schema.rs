@@ -23,7 +23,7 @@ pub(super) const SCHEMA_VERSION: i32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SessionRecord {
+pub(crate) enum SessionRecord {
     Meta {
         ts: u64,
         devacp_session_id: String,
@@ -216,7 +216,7 @@ impl SessionRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionSummary {
+pub(crate) struct SessionSummary {
     pub id: String,
     pub parent_session_id: Option<String>,
     pub repo_root: String,
@@ -236,20 +236,20 @@ pub struct SessionSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionSearchHit {
+pub(crate) struct SessionSearchHit {
     pub summary: SessionSummary,
     pub snippet: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct SessionReadSlice {
+pub(crate) struct SessionReadSlice {
     pub summary: SessionSummary,
     pub turns: Vec<(usize, ReplayTurn)>,
     pub total_turns: usize,
 }
 
 impl SessionSummary {
-    pub fn display_subject(&self) -> &str {
+    pub(crate) fn display_subject(&self) -> &str {
         if !self.title.is_empty() {
             &self.title
         } else if !self.preview.is_empty() {
@@ -261,7 +261,7 @@ impl SessionSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoFolderSummary {
+pub(crate) struct RepoFolderSummary {
     pub repo_root: String,
     pub repo_name: String,
     pub session_count: usize,
@@ -270,7 +270,7 @@ pub struct RepoFolderSummary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SessionSort {
+pub(crate) enum SessionSort {
     #[default]
     Threads,
     DateDesc,
@@ -281,7 +281,7 @@ pub enum SessionSort {
 }
 
 impl SessionSort {
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         match self {
             Self::Threads => Self::DateDesc,
             Self::DateDesc => Self::DateAsc,
@@ -292,7 +292,7 @@ impl SessionSort {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Threads => "threads",
             Self::DateDesc => "date-desc",
@@ -305,26 +305,26 @@ impl SessionSort {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreadedSessionRow {
+pub(crate) struct ThreadedSessionRow {
     pub summary: SessionSummary,
     pub depth: usize,
     pub tree_prefix: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayRole {
+pub(crate) enum ReplayRole {
     User,
     Assistant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplayTurn {
+pub(crate) struct ReplayTurn {
     pub role: ReplayRole,
     pub text: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct LoadedSession {
+pub(crate) struct LoadedSession {
     pub id: String,
     pub parent_session_id: Option<String>,
     pub fork_from_seq: Option<i64>,
@@ -342,7 +342,7 @@ pub struct LoadedSession {
 }
 
 #[derive(Debug, Clone)]
-pub struct CreateSessionParams {
+pub(crate) struct CreateSessionParams {
     pub id: String,
     pub parent_session_id: Option<String>,
     pub repo_root: String,
@@ -358,7 +358,7 @@ pub struct CreateSessionParams {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SessionStartupDefaults {
+pub(crate) struct SessionStartupDefaults {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub mode: Option<String>,
@@ -366,7 +366,7 @@ pub struct SessionStartupDefaults {
 }
 
 #[derive(Debug, Clone)]
-pub struct ResumeMetaParams<'a> {
+pub(crate) struct ResumeMetaParams<'a> {
     pub session_id: &'a str,
     pub agent: &'a str,
     pub model: &'a str,
@@ -377,7 +377,7 @@ pub struct ResumeMetaParams<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub struct ForkSessionParams {
+pub(crate) struct ForkSessionParams {
     pub source_session_id: String,
     pub new_session_id: String,
     pub up_to_seq: Option<i64>,
@@ -519,7 +519,7 @@ pub(super) fn query_session_tags(conn: &Connection, session_id: &str) -> Result<
     Ok(out)
 }
 
-pub fn normalize_tag(raw: &str) -> Result<String> {
+pub(crate) fn normalize_tag(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_start_matches('#');
     if trimmed.is_empty() || trimmed.len() > 48 {
         return Err(anyhow!(
@@ -538,7 +538,7 @@ pub fn normalize_tag(raw: &str) -> Result<String> {
     Ok(norm)
 }
 
-pub fn normalize_tag_vec(tags: &[String]) -> Result<Vec<String>> {
+pub(crate) fn normalize_tag_vec(tags: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for raw in tags {
         let norm = normalize_tag(raw)?;
@@ -552,7 +552,7 @@ pub fn normalize_tag_vec(tags: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-pub fn parse_tag_list(raw: &str) -> Result<Vec<String>> {
+pub(crate) fn parse_tag_list(raw: &str) -> Result<Vec<String>> {
     let items: Vec<String> = raw
         .split(|c: char| c.is_whitespace() || c == ',')
         .map(str::trim)
@@ -596,7 +596,7 @@ pub(super) fn escape_like(s: &str) -> String {
     out
 }
 
-pub fn default_sessions_db_path() -> PathBuf {
+pub(crate) fn default_sessions_db_path() -> PathBuf {
     xdg_path(
         "XDG_DATA_HOME",
         &[".local", "share"],
@@ -845,7 +845,7 @@ pub(super) fn init_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_session_id(id: &str) -> Result<()> {
+pub(crate) fn validate_session_id(id: &str) -> Result<()> {
     if id.is_empty() || id.len() > 128 {
         return Err(anyhow!("Invalid session id length"));
     }
@@ -860,13 +860,13 @@ pub fn validate_session_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn generate_session_id() -> Result<String> {
+pub(crate) fn generate_session_id() -> Result<String> {
     let ts = unix_now();
     let hex = random_hex(4)?;
     Ok(format!("{ts}-{hex}"))
 }
 
-pub fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

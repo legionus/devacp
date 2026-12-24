@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const MAX_REF_REPOS: usize = 32;
+pub(crate) const MAX_REF_REPOS: usize = 32;
 
 const RESERVED_REF_NAMES: &[&str] = &["primary", "main", "default", ".", ".."];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RefRepoConfig {
+pub(crate) struct RefRepoConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub description: Option<String>,
@@ -24,7 +24,7 @@ pub struct RefRepoConfig {
 }
 
 /// Validate a reference repository identifier and reject reserved aliases.
-pub fn validate_ref_name(name: &str) -> Result<()> {
+pub(crate) fn validate_ref_name(name: &str) -> Result<()> {
     validate_identifier(name, "Reference repository name")?;
     let lower = name.to_ascii_lowercase();
     if RESERVED_REF_NAMES.contains(&lower.as_str()) {
@@ -36,7 +36,7 @@ pub fn validate_ref_name(name: &str) -> Result<()> {
 }
 
 /// Parse a CLI `--ref NAME=PATH` argument.
-pub fn parse_ref_cli_arg(raw: &str) -> Result<(String, PathBuf)> {
+pub(crate) fn parse_ref_cli_arg(raw: &str) -> Result<(String, PathBuf)> {
     validate_no_control_chars(raw, "--ref argument")?;
     let (name, path_str) = raw
         .split_once('=')
@@ -51,7 +51,7 @@ pub fn parse_ref_cli_arg(raw: &str) -> Result<(String, PathBuf)> {
 }
 
 #[derive(Debug, Clone)]
-pub struct RefRepoEntry {
+pub(crate) struct RefRepoEntry {
     pub name: String,
     pub description: Option<String>,
     pub mount_in_sandbox: bool,
@@ -59,24 +59,24 @@ pub struct RefRepoEntry {
 }
 
 impl RefRepoEntry {
-    pub fn context(&self) -> &Arc<RepoContext> {
+    pub(crate) fn context(&self) -> &Arc<RepoContext> {
         &self.context
     }
 
-    pub fn is_read_only(&self) -> bool {
+    pub(crate) fn is_read_only(&self) -> bool {
         true
     }
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct RefRepoRegistry {
+pub(crate) struct RefRepoRegistry {
     entries: BTreeMap<String, RefRepoEntry>,
 }
 
 impl RefRepoRegistry {
     /// Build a validated read-only registry from `[refs.*]` config entries and
     /// `--ref NAME=PATH` CLI overrides.
-    pub fn build(
+    pub(crate) fn build(
         configs: &BTreeMap<String, RefRepoConfig>,
         cli_refs: &[(String, PathBuf)],
     ) -> Result<Self> {
@@ -130,19 +130,19 @@ impl RefRepoRegistry {
         Ok(Self { entries })
     }
 
-    pub fn get(&self, name: &str) -> Option<&RefRepoEntry> {
+    pub(crate) fn get(&self, name: &str) -> Option<&RefRepoEntry> {
         self.entries.get(name)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &RefRepoEntry)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &RefRepoEntry)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 }

@@ -6,7 +6,7 @@ use crate::acp::launcher::AgentLaunchSpec;
 #[cfg(test)]
 use crate::acp::launcher::build_agent_launch_spec;
 use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, RpcIdKey, TransportEvent};
-pub use crate::acp::types::AcpEvent;
+pub(crate) use crate::acp::types::AcpEvent;
 use crate::acp::types::{
     ACP_ERROR_UNSUPPORTED_VERSION, AcpRpcError, ConfigOptionValue, InitializeResult,
     JSON_RPC_REQUEST_CANCELLED, JsonRpcError, McpServerSpec, PermissionOutcome, PromptBlock,
@@ -39,7 +39,7 @@ struct IncomingDispatchCtx {
     event_tx: mpsc::UnboundedSender<AcpEvent>,
 }
 
-pub struct AcpClient {
+pub(crate) struct AcpClient {
     transport: Arc<JsonRpcTransport>,
     dialect: Arc<RwLock<AcpDialect>>,
     pending_prompts: PendingPromptMap,
@@ -49,7 +49,7 @@ pub struct AcpClient {
 
 impl AcpClient {
     #[cfg(test)]
-    pub fn spawn(
+    pub(crate) fn spawn(
         preset: &AgentPreset,
         cwd: &std::path::Path,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
@@ -57,7 +57,7 @@ impl AcpClient {
         Self::spawn_spec(&spec)
     }
 
-    pub fn spawn_spec(
+    pub(crate) fn spawn_spec(
         spec: &AgentLaunchSpec,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
         let (transport, mut transport_rx) = JsonRpcTransport::spawn_spec(spec)?;
@@ -126,11 +126,11 @@ impl AcpClient {
         *self.dialect.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn version(&self) -> AcpVersion {
+    pub(crate) fn version(&self) -> AcpVersion {
         self.dialect().version()
     }
 
-    pub async fn initialize(&self) -> Result<InitializeResult> {
+    pub(crate) async fn initialize(&self) -> Result<InitializeResult> {
         let mut attempt_dialect = self.dialect();
         let (method, params) = attempt_dialect.encode_initialize();
         let val: Value = match self.transport.request(method, params).await {
@@ -181,7 +181,7 @@ impl AcpClient {
         }
     }
 
-    pub async fn session_new(
+    pub(crate) async fn session_new(
         &self,
         repo: &RepoContext,
         mcp_servers: Vec<McpServerSpec>,
@@ -193,7 +193,7 @@ impl AcpClient {
         dialect.decode_session_new(val)
     }
 
-    pub async fn session_load(
+    pub(crate) async fn session_load(
         &self,
         session_id: String,
         repo: &RepoContext,
@@ -209,7 +209,7 @@ impl AcpClient {
         dialect.decode_session_load(&session_id, val)
     }
 
-    pub async fn session_resume(
+    pub(crate) async fn session_resume(
         &self,
         session_id: String,
         repo: &RepoContext,
@@ -227,7 +227,7 @@ impl AcpClient {
         dialect.decode_session_resume(&session_id, val)
     }
 
-    pub async fn session_delete(&self, session_id: String) -> Result<()> {
+    pub(crate) async fn session_delete(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_delete(session_id);
         let fut = self.transport.request::<_, Value>(method, params);
         let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
@@ -236,7 +236,7 @@ impl AcpClient {
         res.map(|_| ())
     }
 
-    pub async fn session_close(&self, session_id: String) -> Result<()> {
+    pub(crate) async fn session_close(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_close(session_id);
         let fut = self.transport.request::<_, Value>(method, params);
         let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
@@ -245,13 +245,13 @@ impl AcpClient {
         res.map(|_| ())
     }
 
-    pub async fn session_set_title(&self, session_id: String, title: String) -> Result<()> {
+    pub(crate) async fn session_set_title(&self, session_id: String, title: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_set_title(session_id, title);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
 
-    pub fn prompt_async(&self, session_id: String, prompt: Vec<PromptBlock>) {
+    pub(crate) fn prompt_async(&self, session_id: String, prompt: Vec<PromptBlock>) {
         let dialect = self.dialect();
         let (method, params) = dialect.encode_prompt(session_id.clone(), prompt);
         let id = self.transport.next_request_id();
@@ -282,24 +282,24 @@ impl AcpClient {
         }
     }
 
-    pub fn cancel(&self, session_id: String) -> Result<()> {
+    pub(crate) fn cancel(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_cancel(session_id);
         self.transport.notify(method, params)
     }
 
-    pub async fn set_mode(&self, session_id: String, mode_id: String) -> Result<()> {
+    pub(crate) async fn set_mode(&self, session_id: String, mode_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_set_mode(session_id, mode_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
 
-    pub async fn set_model(&self, session_id: String, model_id: String) -> Result<()> {
+    pub(crate) async fn set_model(&self, session_id: String, model_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_set_model(session_id, model_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
 
-    pub async fn set_config_option(
+    pub(crate) async fn set_config_option(
         &self,
         session_id: String,
         config_id: String,
@@ -311,13 +311,13 @@ impl AcpClient {
         dialect.decode_set_config_option(val)
     }
 
-    pub async fn authenticate(&self, method_id: String) -> Result<()> {
+    pub(crate) async fn authenticate(&self, method_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_authenticate(method_id);
         let _: Value = self.transport.request(method, params).await?;
         Ok(())
     }
 
-    pub async fn logout(&self) -> Result<()> {
+    pub(crate) async fn logout(&self) -> Result<()> {
         let Some((method, params)) = self.dialect().encode_logout() else {
             return Err(anyhow!("ACP logout is only supported on protocol v2"));
         };
@@ -325,7 +325,7 @@ impl AcpClient {
         Ok(())
     }
 
-    pub fn authenticate_async(self: &Arc<Self>, method_id: String) {
+    pub(crate) fn authenticate_async(self: &Arc<Self>, method_id: String) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let res = this.authenticate(method_id.clone()).await;
@@ -341,17 +341,17 @@ impl AcpClient {
         });
     }
 
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         self.transport.shutdown().await;
     }
 
     #[cfg(test)]
-    pub async fn try_wait_exited(&self) -> Result<bool> {
+    pub(crate) async fn try_wait_exited(&self) -> Result<bool> {
         self.transport.try_wait_exited().await
     }
 
     #[cfg(test)]
-    pub fn active_incoming_len(&self) -> usize {
+    pub(crate) fn active_incoming_len(&self) -> usize {
         self.transport.active_incoming_len()
     }
 }

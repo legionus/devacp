@@ -18,7 +18,7 @@ source "projects/*.rc"
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PersistOutcome {
+pub(crate) enum PersistOutcome {
     /// Reused an existing user-owned `agents/<name>-<runtime>.rc` file without modifying it.
     LoadedExisting(PathBuf),
     /// Wrote a new `agents/<name>-<runtime>.rc` file (and starter `devacprc` if missing).
@@ -45,7 +45,7 @@ fn rc_quote(val: &str) -> String {
 }
 
 /// Format an [`AgentPreset`] as a clean `agent <name> { ... }` `devacprc` block.
-pub fn format_agent_rc(name: &str, preset: &AgentPreset) -> String {
+pub(crate) fn format_agent_rc(name: &str, preset: &AgentPreset) -> String {
     let mut out = format!("agent {name} {{\n");
     if let Some(desc) = preset.description.as_deref() {
         out.push_str(&format!("    set description = {}\n", rc_quote(desc)));
@@ -104,7 +104,7 @@ pub fn format_agent_rc(name: &str, preset: &AgentPreset) -> String {
 }
 
 /// Target configuration context for persisting a dynamically selected agent preset.
-pub struct PersistTarget<'a> {
+pub(crate) struct PersistTarget<'a> {
     pub config_path: Option<&'a Path>,
     pub sourced_globs: &'a [(PathBuf, String)],
 }
@@ -118,7 +118,7 @@ pub struct PersistTarget<'a> {
 ///   writes `agents/<id>-<runtime>.rc`.
 /// - If `devacprc` exists without sourcing `agents/*.rc`: appends the
 ///   `agent <id>-<runtime> { ... }` block directly to `devacprc`.
-pub fn load_or_persist_recipe_preset(
+pub(crate) fn load_or_persist_recipe_preset(
     recipe: &AgentRecipe,
     runtime: AgentRuntime,
     build_cfg: &AgentBuildConfig,

@@ -29,7 +29,7 @@ use ratatui::{Frame, Terminal};
 
 /// A wrapper around [`Terminal`] that renders through the patched
 /// [`BufferDiff`](crate::tui::diff::BufferDiff) instead of the stock diff.
-pub struct FixedDiffTerminal<B: Backend> {
+pub(crate) struct FixedDiffTerminal<B: Backend> {
     terminal: Terminal<B>,
     /// Clone of the previous frame's buffer, used as the diff baseline.
     /// `None` forces a full redraw of every cell on the next frame.
@@ -38,7 +38,7 @@ pub struct FixedDiffTerminal<B: Backend> {
 
 impl<B: Backend> FixedDiffTerminal<B> {
     /// Creates a new wrapper around a terminal.
-    pub fn new(terminal: Terminal<B>) -> Self {
+    pub(crate) fn new(terminal: Terminal<B>) -> Self {
         Self {
             terminal,
             prev_buffer: None,
@@ -50,7 +50,7 @@ impl<B: Backend> FixedDiffTerminal<B> {
     /// The render callback returns the cursor position to apply after the diff
     /// is sent to the backend; `None` hides the cursor. Mirrors the cursor
     /// handling of `Terminal::try_draw`.
-    pub fn draw<F>(&mut self, render_callback: F) -> Result<(), B::Error>
+    pub(crate) fn draw<F>(&mut self, render_callback: F) -> Result<(), B::Error>
     where
         F: FnOnce(&mut Frame) -> Option<Position>,
     {
@@ -110,7 +110,7 @@ impl<B: Backend> FixedDiffTerminal<B> {
 
     /// Marks the previous-frame diff baseline as stale so the next `draw()`
     /// repaints every cell in place without clearing the screen first.
-    pub fn invalidate(&mut self) {
+    pub(crate) fn invalidate(&mut self) {
         self.prev_buffer = None;
     }
 
@@ -122,7 +122,7 @@ impl<B: Backend> FixedDiffTerminal<B> {
     /// that clears after resuming from an external program such as the git
     /// diff pager). Clearing the region directly is enough here: dropping
     /// `prev_buffer` forces every cell to be redrawn on the next frame anyway.
-    pub fn clear(&mut self) -> Result<(), B::Error> {
+    pub(crate) fn clear(&mut self) -> Result<(), B::Error> {
         self.terminal.backend_mut().clear_region(ClearType::All)?;
         self.prev_buffer = None;
         Ok(())

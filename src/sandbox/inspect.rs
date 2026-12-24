@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "driver", rename_all = "lowercase")]
-pub enum SandboxEndpoint {
+pub(crate) enum SandboxEndpoint {
     Qemu {
         ssh_port: u16,
         ssh_user: String,
@@ -31,7 +31,7 @@ pub enum SandboxEndpoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SandboxRuntimeInfo {
+pub(crate) struct SandboxRuntimeInfo {
     pub name: String,
     pub pid: u32,
     pub phase: String,
@@ -41,7 +41,7 @@ pub struct SandboxRuntimeInfo {
 }
 
 /// Root directory storing persistent per-sandbox logs and active `runtime.json`.
-pub fn sandboxes_state_root() -> PathBuf {
+pub(crate) fn sandboxes_state_root() -> PathBuf {
     xdg_path(
         "XDG_STATE_HOME",
         &[".local", "state"],
@@ -50,7 +50,7 @@ pub fn sandboxes_state_root() -> PathBuf {
     .unwrap_or_else(|| std::env::temp_dir().join("devacp-sandboxes"))
 }
 
-pub fn sandbox_state_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn sandbox_state_dir(name: &str) -> Result<PathBuf> {
     validate_identifier(name, "Sandbox name")?;
     Ok(sandboxes_state_root().join(name))
 }
@@ -67,25 +67,25 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn ensure_sandbox_state_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn ensure_sandbox_state_dir(name: &str) -> Result<PathBuf> {
     let dir = sandbox_state_dir(name)?;
     ensure_private_dir(&dir)?;
     Ok(dir)
 }
 
-pub fn sandbox_console_log(state_dir: &Path) -> PathBuf {
+pub(crate) fn sandbox_console_log(state_dir: &Path) -> PathBuf {
     state_dir.join("console.log")
 }
 
-pub fn sandbox_prepare_log(state_dir: &Path) -> PathBuf {
+pub(crate) fn sandbox_prepare_log(state_dir: &Path) -> PathBuf {
     state_dir.join("prepare.log")
 }
 
-pub fn sandbox_qemu_stderr_log(state_dir: &Path) -> PathBuf {
+pub(crate) fn sandbox_qemu_stderr_log(state_dir: &Path) -> PathBuf {
     state_dir.join("qemu.stderr.log")
 }
 
-pub fn sandbox_runtime_file(state_dir: &Path) -> PathBuf {
+pub(crate) fn sandbox_runtime_file(state_dir: &Path) -> PathBuf {
     state_dir.join("runtime.json")
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn set_file_mode_0600(path: &Path) -> Result<()> {
 }
 
 /// Create or truncate a log file with owner-only `0600` permissions.
-pub fn reset_log_file(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn reset_log_file(path: &Path) -> Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -113,7 +113,7 @@ pub fn reset_log_file(path: &Path) -> Result<std::fs::File> {
 }
 
 /// Append a header line to a persistent log file (best-effort).
-pub fn append_log_header(path: &Path, line: &str) {
+pub(crate) fn append_log_header(path: &Path, line: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -126,13 +126,13 @@ pub fn append_log_header(path: &Path, line: &str) {
 }
 
 /// Ownership guard for a sandbox's active `runtime.json` descriptor.
-pub struct RuntimeInfoGuard {
+pub(crate) struct RuntimeInfoGuard {
     path: PathBuf,
     pid: u32,
 }
 
 impl RuntimeInfoGuard {
-    pub fn register(info: &SandboxRuntimeInfo) -> Result<Self> {
+    pub(crate) fn register(info: &SandboxRuntimeInfo) -> Result<Self> {
         ensure_private_dir(&info.state_dir)?;
         let path = sandbox_runtime_file(&info.state_dir);
         let tmp = path.with_file_name(format!(".runtime.{}.tmp", Uuid::new_v4()));
@@ -177,7 +177,7 @@ impl Drop for RuntimeInfoGuard {
     }
 }
 
-pub fn pid_is_alive(pid: u32) -> bool {
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -191,7 +191,7 @@ pub fn pid_is_alive(pid: u32) -> bool {
     }
 }
 
-pub fn load_live_runtime_info(name: &str) -> Result<Option<SandboxRuntimeInfo>> {
+pub(crate) fn load_live_runtime_info(name: &str) -> Result<Option<SandboxRuntimeInfo>> {
     let dir = sandbox_state_dir(name)?;
     Ok(load_live_runtime_info_from_dir(&dir))
 }
@@ -211,7 +211,7 @@ pub(crate) fn load_live_runtime_info_from_dir(dir: &Path) -> Option<SandboxRunti
     Some(info)
 }
 
-pub fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRuntimeInfo>)> {
+pub(crate) fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRuntimeInfo>)> {
     let root = sandboxes_state_root();
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
@@ -243,7 +243,7 @@ pub fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRuntimeInfo
 /// without spawning a host intermediate shell. `shell` is the optional
 /// user-configured guest shell (e.g. `/bin/bash -l`); when unset, the guest's
 /// `$SHELL` (falling back to `/bin/sh`) is used.
-pub fn build_interactive_shell_command(
+pub(crate) fn build_interactive_shell_command(
     endpoint: &SandboxEndpoint,
     shell: Option<&str>,
 ) -> (String, Vec<String>) {

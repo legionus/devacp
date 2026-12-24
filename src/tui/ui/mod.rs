@@ -20,7 +20,7 @@ pub(super) use crate::acp::types::{PlanContent, PlanPriority, PlanState};
 pub(super) use crate::config::MessageFormat;
 pub(super) use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 #[cfg(test)]
-pub use crate::status_bar::format_compact_tokens;
+pub(crate) use crate::status_bar::format_compact_tokens;
 pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 pub(super) use crate::theme::Theme;
 pub(super) use crate::tool_display::{
@@ -51,7 +51,7 @@ pub(super) use std::path::Path;
 
 pub(super) const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-pub fn render(frame: &mut Frame, app: &mut AppState) {
+pub(crate) fn render(frame: &mut Frame, app: &mut AppState) {
     // The custom render pipeline reads the cursor position out-of-band after
     // rendering (Frame::cursor_position is not publicly readable), so reset
     // the field here and let the render pass fill it.

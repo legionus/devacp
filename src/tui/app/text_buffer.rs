@@ -7,7 +7,7 @@ use crate::tui::text_width::wrap_editor_text;
 
 /// Move `cursor_chars` up or down by one wrapped visual row within `viewport`.
 /// Returns `false` when already on the boundary row so callers can fall back to history.
-pub fn move_wrapped_vertical(
+pub(crate) fn move_wrapped_vertical(
     text: &str,
     cursor_chars: &mut usize,
     viewport: &mut InputViewport,
@@ -23,55 +23,55 @@ pub fn move_wrapped_vertical(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextBuffer {
+pub(crate) struct TextBuffer {
     pub text: String,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes.
     pub cursor_chars: usize,
 }
 
 impl TextBuffer {
-    pub fn new(text: String) -> Self {
+    pub(crate) fn new(text: String) -> Self {
         let cursor_chars = text.chars().count();
         Self { text, cursor_chars }
     }
 
-    pub fn set_text(&mut self, text: String) {
+    pub(crate) fn set_text(&mut self, text: String) {
         self.cursor_chars = text.chars().count();
         self.text = text;
     }
 
-    pub fn insert_char(&mut self, c: char) {
+    pub(crate) fn insert_char(&mut self, c: char) {
         buf_insert_char(&mut self.text, &mut self.cursor_chars, c);
     }
 
-    pub fn insert_str(&mut self, s: &str) {
+    pub(crate) fn insert_str(&mut self, s: &str) {
         buf_insert_str(&mut self.text, &mut self.cursor_chars, s);
     }
 
-    pub fn backspace(&mut self) {
+    pub(crate) fn backspace(&mut self) {
         buf_backspace(&mut self.text, &mut self.cursor_chars);
     }
 
-    pub fn delete_char(&mut self) {
+    pub(crate) fn delete_char(&mut self) {
         buf_delete_char(&mut self.text, self.cursor_chars);
     }
 
-    pub fn move_left(&mut self) {
+    pub(crate) fn move_left(&mut self) {
         self.cursor_chars = self.cursor_chars.saturating_sub(1);
     }
 
-    pub fn move_right(&mut self) {
+    pub(crate) fn move_right(&mut self) {
         let max = self.text.chars().count();
         if self.cursor_chars < max {
             self.cursor_chars += 1;
         }
     }
 
-    pub fn move_home(&mut self) {
+    pub(crate) fn move_home(&mut self) {
         self.cursor_chars = 0;
     }
 
-    pub fn move_end(&mut self) {
+    pub(crate) fn move_end(&mut self) {
         self.cursor_chars = self.text.chars().count();
     }
 
@@ -99,19 +99,19 @@ impl TextBuffer {
         lines.len().saturating_sub(1)
     }
 
-    pub fn move_line_home(&mut self) {
+    pub(crate) fn move_line_home(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
         self.cursor_chars = lines[i].0;
     }
 
-    pub fn move_line_end(&mut self) {
+    pub(crate) fn move_line_end(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
         self.cursor_chars = lines[i].1;
     }
 
-    pub fn move_up_line(&mut self) {
+    pub(crate) fn move_up_line(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
         if i == 0 {
@@ -122,7 +122,7 @@ impl TextBuffer {
         self.cursor_chars = (prev_start + col).min(prev_end);
     }
 
-    pub fn move_down_line(&mut self) {
+    pub(crate) fn move_down_line(&mut self) {
         let lines = self.line_bounds();
         let i = self.current_line_index(&lines);
         if i + 1 >= lines.len() {

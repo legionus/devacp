@@ -10,7 +10,7 @@ const MAX_REF_DEPTH: usize = 16;
 /// Inline local `$ref` (`#/$defs/...`, `#/definitions/...`), strip noisy
 /// metadata (`$schema`, `$defs`, `definitions`, `title`), and ensure the top
 /// level is a JSON object schema with a `properties` map.
-pub fn normalize_tool_schema(schema: &Value) -> Value {
+pub(crate) fn normalize_tool_schema(schema: &Value) -> Value {
     let mut defs = Map::new();
     if let Some(obj) = schema.as_object() {
         for key in ["$defs", "definitions"] {

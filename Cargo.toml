@@ -66,9 +66,10 @@ tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"
-# Deferred: unreachable_pub / clippy panic / indexing_slicing measured
-# 2026-12 at ~1300 / ~113 / ~1276 hits respectively; enabling them as
-# warn + `-D warnings` breaks CI. Migrate first, then ratchet here.
+unreachable_pub = "warn"
+# Deferred: clippy panic / indexing_slicing measured 2026-12 at ~113 /
+# ~1276 hits respectively; enabling them as warn + `-D warnings` breaks
+# CI. Migrate first, then ratchet here.
 
 [lints.clippy]
 # Phase 1 of the lint migration (2026-12): unwrap/expect are enabled as

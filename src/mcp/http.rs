@@ -37,7 +37,7 @@ struct HttpMcpState {
     sse_progress_interval: Duration,
 }
 
-pub struct EmbeddedHttpMcp {
+pub(crate) struct EmbeddedHttpMcp {
     pub bind_addr: SocketAddr,
     pub url: String,
     bearer_token: String,
@@ -48,7 +48,7 @@ pub struct EmbeddedHttpMcp {
 
 impl EmbeddedHttpMcp {
     #[cfg(test)]
-    pub async fn start(
+    pub(crate) async fn start(
         repo: RepoContext,
         bind_addr: &str,
         advertise_url: Option<&str>,
@@ -62,7 +62,7 @@ impl EmbeddedHttpMcp {
         .await
     }
 
-    pub async fn start_with_context(
+    pub(crate) async fn start_with_context(
         repo: Arc<RepoContext>,
         bind_addr: &str,
         advertise_url: Option<&str>,
@@ -79,7 +79,7 @@ impl EmbeddedHttpMcp {
     }
 
     #[cfg(test)]
-    pub async fn start_with_context_and_sse_interval(
+    pub(crate) async fn start_with_context_and_sse_interval(
         repo: Arc<RepoContext>,
         bind_addr: &str,
         advertise_url: Option<&str>,
@@ -165,20 +165,20 @@ impl EmbeddedHttpMcp {
         })
     }
 
-    pub fn bearer_token(&self) -> &str {
+    pub(crate) fn bearer_token(&self) -> &str {
         &self.bearer_token
     }
 
-    pub fn call_count_handle(&self) -> Arc<AtomicU64> {
+    pub(crate) fn call_count_handle(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.call_count)
     }
 
     #[cfg(test)]
-    pub fn call_count(&self) -> u64 {
+    pub(crate) fn call_count(&self) -> u64 {
         self.call_count.load(Ordering::Relaxed)
     }
 
-    pub async fn shutdown(mut self) {
+    pub(crate) async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }

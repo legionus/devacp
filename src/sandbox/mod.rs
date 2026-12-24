@@ -2,13 +2,13 @@
 
 //! Reproducible build and test environment configuration and lifecycle drivers.
 
-pub mod inspect;
-pub mod iso9660;
-pub mod jobs;
-pub mod local;
-pub mod podman;
-pub mod qemu;
-pub mod ssh;
+pub(crate) mod inspect;
+pub(crate) mod iso9660;
+pub(crate) mod jobs;
+pub(crate) mod local;
+pub(crate) mod podman;
+pub(crate) mod qemu;
+pub(crate) mod ssh;
 
 use crate::io_util::read_bounded_stream_to_log;
 use crate::refs::RefRepoRegistry;
@@ -35,7 +35,7 @@ use uuid::Uuid;
 /// Runtime lifecycle state of an active sandbox session.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SandboxLiveState {
+pub(crate) enum SandboxLiveState {
     #[default]
     Idle = 0,
     Starting = 1,
@@ -46,7 +46,7 @@ pub enum SandboxLiveState {
 }
 
 impl SandboxLiveState {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Starting => "starting",
@@ -55,7 +55,7 @@ impl SandboxLiveState {
         }
     }
 
-    pub fn from_u8(raw: u8) -> Self {
+    pub(crate) fn from_u8(raw: u8) -> Self {
         match raw {
             1 => Self::Starting,
             2 => Self::Active,
@@ -68,38 +68,38 @@ impl SandboxLiveState {
 /// Lock-free shared handle mirroring [`SandboxSession`] liveness so the TUI
 /// can render status updates without contending on the session mutex.
 #[derive(Clone, Debug)]
-pub struct AtomicSandboxState(Arc<AtomicU8>);
+pub(crate) struct AtomicSandboxState(Arc<AtomicU8>);
 
 impl AtomicSandboxState {
-    pub fn new(initial: SandboxLiveState) -> Self {
+    pub(crate) fn new(initial: SandboxLiveState) -> Self {
         Self(Arc::new(AtomicU8::new(initial as u8)))
     }
 
-    pub fn load(&self) -> SandboxLiveState {
+    pub(crate) fn load(&self) -> SandboxLiveState {
         SandboxLiveState::from_u8(self.0.load(Ordering::Relaxed))
     }
 
-    pub fn store(&self, state: SandboxLiveState) {
+    pub(crate) fn store(&self, state: SandboxLiveState) {
         self.0.store(state as u8, Ordering::Relaxed);
     }
 }
 
 /// Runtime-resolved `(os, arch)` metadata for an active sandbox session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SandboxPlatform {
+pub(crate) struct SandboxPlatform {
     pub os: Option<String>,
     pub arch: Option<String>,
 }
 
 impl SandboxPlatform {
-    pub fn from_config(cfg: &SandboxConfig) -> Self {
+    pub(crate) fn from_config(cfg: &SandboxConfig) -> Self {
         Self {
             os: cfg.effective_os().map(str::to_string),
             arch: cfg.effective_arch().map(str::to_string),
         }
     }
 
-    pub fn format_label(&self) -> Option<String> {
+    pub(crate) fn format_label(&self) -> Option<String> {
         format_platform(self.os.as_deref(), self.arch.as_deref())
     }
 }
@@ -108,18 +108,18 @@ impl SandboxPlatform {
 /// TUI and MCP tools can read updates discovered at startup without blocking
 /// on the session mutex.
 #[derive(Clone, Debug)]
-pub struct SharedSandboxPlatform(Arc<std::sync::RwLock<SandboxPlatform>>);
+pub(crate) struct SharedSandboxPlatform(Arc<std::sync::RwLock<SandboxPlatform>>);
 
 impl SharedSandboxPlatform {
-    pub fn new(initial: SandboxPlatform) -> Self {
+    pub(crate) fn new(initial: SandboxPlatform) -> Self {
         Self(Arc::new(std::sync::RwLock::new(initial)))
     }
 
-    pub fn load(&self) -> SandboxPlatform {
+    pub(crate) fn load(&self) -> SandboxPlatform {
         self.0.read().map(|g| g.clone()).unwrap_or_default()
     }
 
-    pub fn store(&self, next: SandboxPlatform) {
+    pub(crate) fn store(&self, next: SandboxPlatform) {
         if let Ok(mut g) = self.0.write() {
             *g = next;
         }
@@ -128,23 +128,23 @@ impl SharedSandboxPlatform {
 
 /// Error payload emitted when an active sandbox fails to start asynchronously.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxStartError {
+pub(crate) struct SandboxStartError {
     pub name: String,
     pub message: String,
 }
 
 /// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
 /// Shared handle to the currently active sandbox (hot-swapped via `Ctrl+S`).
-pub type SharedSandbox = Arc<tokio::sync::RwLock<Option<ActiveSandbox>>>;
+pub(crate) type SharedSandbox = Arc<tokio::sync::RwLock<Option<ActiveSandbox>>>;
 
 /// Create a new [`SharedSandbox`] slot holding `initial`.
-pub fn new_shared_sandbox(initial: Option<ActiveSandbox>) -> SharedSandbox {
+pub(crate) fn new_shared_sandbox(initial: Option<ActiveSandbox>) -> SharedSandbox {
     Arc::new(tokio::sync::RwLock::new(initial))
 }
 
 /// Bundle of an active sandbox session, its background job registry,
 /// immutable metadata (`name`, `driver`), and lock-free live state handle.
-pub struct ActiveSandbox {
+pub(crate) struct ActiveSandbox {
     pub name: String,
     pub driver: SandboxDriverKind,
     pub session: Arc<Mutex<SandboxSession>>,
@@ -155,7 +155,7 @@ pub struct ActiveSandbox {
 }
 
 impl ActiveSandbox {
-    pub fn new(
+    pub(crate) fn new(
         name: String,
         config: Arc<SandboxConfig>,
         repo: Arc<RepoContext>,
@@ -178,7 +178,10 @@ impl ActiveSandbox {
 
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
-    pub fn spawn_eager_start(&mut self, err_tx: Option<mpsc::UnboundedSender<SandboxStartError>>) {
+    pub(crate) fn spawn_eager_start(
+        &mut self,
+        err_tx: Option<mpsc::UnboundedSender<SandboxStartError>>,
+    ) {
         if let Some(prev) = self.start_task.take() {
             prev.abort();
         }
@@ -200,7 +203,7 @@ impl ActiveSandbox {
     }
 
     /// Abort any background startup/exec tasks and shut down the sandbox.
-    pub async fn shutdown(mut self) {
+    pub(crate) async fn shutdown(mut self) {
         if let Some(task) = self.start_task.take() {
             task.abort();
             let _ = task.await;
@@ -212,7 +215,7 @@ impl ActiveSandbox {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
-pub enum SandboxDriverKind {
+pub(crate) enum SandboxDriverKind {
     Local,
     Podman,
     Ssh,
@@ -220,7 +223,7 @@ pub enum SandboxDriverKind {
 }
 
 impl SandboxDriverKind {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
             Self::Podman => "podman",
@@ -232,14 +235,14 @@ impl SandboxDriverKind {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum QemuAccel {
+pub(crate) enum QemuAccel {
     #[default]
     Kvm,
     Tcg,
 }
 
 impl QemuAccel {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
             Self::Tcg => "tcg",
@@ -249,14 +252,14 @@ impl QemuAccel {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum SandboxMountMode {
+pub(crate) enum SandboxMountMode {
     #[default]
     Rw,
     Ro,
 }
 
 impl SandboxMountMode {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Rw => "rw",
             Self::Ro => "ro",
@@ -265,7 +268,7 @@ impl SandboxMountMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SandboxCacheMount {
+pub(crate) struct SandboxCacheMount {
     pub host: PathBuf,
     pub container: PathBuf,
     #[serde(default)]
@@ -273,7 +276,7 @@ pub struct SandboxCacheMount {
 }
 
 /// Default per-step timeout for `sandbox_prepare` commands (`0` = no timeout).
-pub const DEFAULT_PREPARE_TIMEOUT_SEC: u64 = 0;
+pub(crate) const DEFAULT_PREPARE_TIMEOUT_SEC: u64 = 0;
 
 fn default_commit_changes() -> bool {
     true
@@ -291,20 +294,20 @@ fn default_prepare_timeout_sec() -> u64 {
 /// Accepts either a command string (`"/bin/bash"` or `"/bin/bash -ec"`) or
 /// an argv list (`["/bin/bash", "-euo", "pipefail", "-c"]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxShell {
+pub(crate) struct SandboxShell {
     pub program: String,
     pub args: Vec<String>,
 }
 
 impl SandboxShell {
-    pub fn default_posix() -> Self {
+    pub(crate) fn default_posix() -> Self {
         Self {
             program: "/bin/sh".to_string(),
             args: vec!["-c".to_string()],
         }
     }
 
-    pub fn parse_str(raw: &str) -> Result<Self> {
+    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
         let (program, args) = crate::config::parse_command_words(raw, "sandbox_shell")?;
         let mut shell = Self { program, args };
         if shell.args.is_empty() {
@@ -313,7 +316,7 @@ impl SandboxShell {
         Ok(shell)
     }
 
-    pub fn from_parts(mut parts: Vec<String>) -> Result<Self> {
+    pub(crate) fn from_parts(mut parts: Vec<String>) -> Result<Self> {
         if parts.is_empty() {
             return Err(anyhow!("sandbox_shell cannot be empty"));
         }
@@ -333,7 +336,7 @@ impl SandboxShell {
         })
     }
 
-    pub fn argv_for_command(&self, cmd: &str) -> Vec<String> {
+    pub(crate) fn argv_for_command(&self, cmd: &str) -> Vec<String> {
         let mut argv = Vec::with_capacity(2 + self.args.len());
         argv.push(self.program.clone());
         argv.extend(self.args.iter().cloned());
@@ -341,7 +344,7 @@ impl SandboxShell {
         argv
     }
 
-    pub fn validate(&self, label: &str) -> Result<()> {
+    pub(crate) fn validate(&self, label: &str) -> Result<()> {
         if self.program.trim().is_empty() {
             return Err(anyhow!("{label} program cannot be empty"));
         }
@@ -396,7 +399,7 @@ impl<'de> Deserialize<'de> for SandboxShell {
 /// Validate `sandbox_prepare` command strings. Multiline commands (`\n`, `\r`,
 /// `\t`) are permitted while NUL and other ASCII/Unicode control characters are
 /// rejected.
-pub fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
+pub(crate) fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
     for (idx, cmd) in cmds.iter().enumerate() {
         if cmd.trim().is_empty() {
             return Err(anyhow!("{label}[{idx}] cannot be empty"));
@@ -415,7 +418,7 @@ pub fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
 
 /// Canonical host architecture name using OCI/Go conventions (`x86_64` -> `amd64`,
 /// `aarch64` -> `arm64`, etc.).
-pub fn host_arch() -> &'static str {
+pub(crate) fn host_arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86_64" => "amd64",
         "aarch64" => "arm64",
@@ -435,7 +438,7 @@ pub fn host_arch() -> &'static str {
 }
 
 /// Canonical host OS name using OCI/Go lowercase conventions (`macos` -> `darwin`).
-pub fn host_os() -> &'static str {
+pub(crate) fn host_os() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
         other => other,
@@ -466,7 +469,7 @@ fn validate_platform_token(raw: &str, label: &str) -> Result<String> {
 }
 
 /// Normalize a sandbox architecture string to canonical OCI/Go naming.
-pub fn normalize_sandbox_arch(raw: &str) -> Result<String> {
+pub(crate) fn normalize_sandbox_arch(raw: &str) -> Result<String> {
     let lower = validate_platform_token(raw, "sandbox arch")?;
     let canonical = match lower.as_str() {
         "x86_64" | "x64" | "amd64" => "amd64",
@@ -482,7 +485,7 @@ pub fn normalize_sandbox_arch(raw: &str) -> Result<String> {
 }
 
 /// Normalize a sandbox OS string to canonical lowercase OCI/Go naming.
-pub fn normalize_sandbox_os(raw: &str) -> Result<String> {
+pub(crate) fn normalize_sandbox_os(raw: &str) -> Result<String> {
     let lower = validate_platform_token(raw, "sandbox os")?;
     let canonical = match lower.as_str() {
         "macos" | "darwin" => "darwin",
@@ -492,7 +495,7 @@ pub fn normalize_sandbox_os(raw: &str) -> Result<String> {
 }
 
 /// Format an optional `(os, arch)` pair as `os/arch`, `os`, `arch`, or `None`.
-pub fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<String> {
+pub(crate) fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<String> {
     match (os, arch) {
         (Some(o), Some(a)) => Some(format!("{o}/{a}")),
         (Some(o), None) => Some(o.to_string()),
@@ -502,7 +505,7 @@ pub fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SandboxConfig {
+pub(crate) struct SandboxConfig {
     #[serde(default)]
     pub description: Option<String>,
     pub driver: SandboxDriverKind,
@@ -600,7 +603,7 @@ impl Default for SandboxConfig {
 
 impl SandboxConfig {
     /// Optional per-step timeout for `sandbox_prepare` commands (`None` when `0`).
-    pub fn prepare_step_timeout(&self) -> Option<Duration> {
+    pub(crate) fn prepare_step_timeout(&self) -> Option<Duration> {
         (self.prepare_timeout_sec > 0).then(|| Duration::from_secs(self.prepare_timeout_sec))
     }
 
@@ -617,7 +620,7 @@ impl SandboxConfig {
 
     /// Effective OS of the sandbox, falling back to host OS for `local` and
     /// `"linux"` for `qemu`.
-    pub fn effective_os(&self) -> Option<&str> {
+    pub(crate) fn effective_os(&self) -> Option<&str> {
         if let Some(os) = self.os.as_deref() {
             return Some(os);
         }
@@ -630,7 +633,7 @@ impl SandboxConfig {
 
     /// Effective architecture of the sandbox, falling back to host arch for
     /// `local` and `qemu`.
-    pub fn effective_arch(&self) -> Option<&str> {
+    pub(crate) fn effective_arch(&self) -> Option<&str> {
         if let Some(arch) = self.arch.as_deref() {
             return Some(arch);
         }
@@ -641,12 +644,12 @@ impl SandboxConfig {
     }
 
     /// Formatted effective platform (`os/arch`, `os`, or `arch`).
-    pub fn effective_platform(&self) -> Option<String> {
+    pub(crate) fn effective_platform(&self) -> Option<String> {
         format_platform(self.effective_os(), self.effective_arch())
     }
 
     /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
-    pub fn effective_shell(&self) -> SandboxShell {
+    pub(crate) fn effective_shell(&self) -> SandboxShell {
         self.sandbox_shell
             .clone()
             .unwrap_or_else(SandboxShell::default_posix)
@@ -654,7 +657,7 @@ impl SandboxConfig {
 
     /// Return a copy of this sandbox layered with project-level `sandbox_prepare`
     /// commands (appended after the preset's commands) and optional overrides.
-    pub fn with_prepare_overrides(
+    pub(crate) fn with_prepare_overrides(
         &self,
         name: &str,
         extra_prepare: &[String],
@@ -711,7 +714,7 @@ impl SandboxConfig {
     }
 
     /// Validate environment configuration and ensure driver-specific invariants hold.
-    pub fn validate(&self, name: &str) -> Result<()> {
+    pub(crate) fn validate(&self, name: &str) -> Result<()> {
         validate_identifier(name, "Environment name")?;
         validate_env_map(&self.env, &format!("environment '{name}'"))?;
         if let Some(os) = self.os.as_deref() {
@@ -935,7 +938,10 @@ fn validate_container_mount_target(path: &Path, label: &str) -> Result<()> {
 /// Compute the effective host `build_dir` for `repo`, isolating linked git
 /// worktrees under `<build_dir>/<worktree_slug>` so parallel patchsets do not
 /// share or overwrite build artifacts.
-pub fn resolve_effective_build_dir(cfg: &SandboxConfig, repo: &RepoContext) -> Option<PathBuf> {
+pub(crate) fn resolve_effective_build_dir(
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+) -> Option<PathBuf> {
     cfg.build_dir.as_ref().map(|base| {
         if repo.is_worktree {
             base.join(repo.worktree_slug())
@@ -946,7 +952,7 @@ pub fn resolve_effective_build_dir(cfg: &SandboxConfig, repo: &RepoContext) -> O
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ExecRequest<'a> {
+pub(crate) struct ExecRequest<'a> {
     pub argv: &'a [String],
     pub rel_cwd: Option<&'a Path>,
     pub timeout: Duration,
@@ -954,7 +960,7 @@ pub struct ExecRequest<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecOutput {
+pub(crate) struct ExecOutput {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub stdout: String,
@@ -983,7 +989,7 @@ struct ContainerWatcher {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub struct SandboxSession {
+pub(crate) struct SandboxSession {
     name: String,
     config: Arc<SandboxConfig>,
     repo: Arc<RepoContext>,
@@ -1001,7 +1007,7 @@ pub struct SandboxSession {
 }
 
 impl SandboxSession {
-    pub fn new(
+    pub(crate) fn new(
         name: String,
         config: Arc<SandboxConfig>,
         repo: Arc<RepoContext>,
@@ -1021,7 +1027,7 @@ impl SandboxSession {
         }
     }
 
-    pub fn platform_handle(&self) -> SharedSandboxPlatform {
+    pub(crate) fn platform_handle(&self) -> SharedSandboxPlatform {
         self.platform.clone()
     }
 
@@ -1055,17 +1061,17 @@ impl SandboxSession {
     }
 
     /// Shared handle reflecting whether the sandbox is idle, starting, or active.
-    pub fn state_handle(&self) -> AtomicSandboxState {
+    pub(crate) fn state_handle(&self) -> AtomicSandboxState {
         self.live_state.clone()
     }
 
     /// Ensure the underlying sandbox runtime is started.
-    pub async fn start(&mut self) -> Result<()> {
+    pub(crate) async fn start(&mut self) -> Result<()> {
         self.ensure_started().await
     }
 
     #[cfg(test)]
-    pub fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         !matches!(self.state, SandboxState::Idle)
     }
 
@@ -1078,7 +1084,7 @@ impl SandboxSession {
     }
 
     /// Execute a command inside the configured environment, lazily starting it if needed.
-    pub async fn exec(&mut self, req: ExecRequest<'_>) -> Result<ExecOutput> {
+    pub(crate) async fn exec(&mut self, req: ExecRequest<'_>) -> Result<ExecOutput> {
         if req.argv.is_empty() || req.argv[0].trim().is_empty() {
             return Err(anyhow!("Command argv cannot be empty"));
         }
@@ -1192,7 +1198,7 @@ impl SandboxSession {
     }
 
     /// Stop and clean up any owned container or QEMU VM started by this session.
-    pub async fn shutdown(&mut self) {
+    pub(crate) async fn shutdown(&mut self) {
         self.runtime_guard = None;
         let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
         self.live_state.store(SandboxLiveState::Idle);
@@ -1221,7 +1227,7 @@ impl SandboxSession {
     /// after a running job is cancelled, then recreate a fresh instance so
     /// subsequent commands see a clean environment. No-op for host, SSH, or
     /// external containers.
-    pub async fn reset_after_cancel(&mut self) {
+    pub(crate) async fn reset_after_cancel(&mut self) {
         if matches!(
             self.state,
             SandboxState::PodmanRunning { owned: true, .. } | SandboxState::QemuRunning(_)

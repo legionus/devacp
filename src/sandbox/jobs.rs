@@ -20,12 +20,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, oneshot};
 
 /// Maximum number of concurrently running (or pending-approval) jobs accepted by the registry.
-pub const MAX_RUNNING_JOBS: usize = 4;
+pub(crate) const MAX_RUNNING_JOBS: usize = 4;
 /// Number of finished job records retained before older ones are evicted.
-pub const FINISHED_JOB_HISTORY: usize = 10;
+pub(crate) const FINISHED_JOB_HISTORY: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SandboxJobState {
+pub(crate) enum SandboxJobState {
     PendingApproval,
     Running,
     Finished,
@@ -34,7 +34,7 @@ pub enum SandboxJobState {
 }
 
 impl SandboxJobState {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::PendingApproval => "pending_approval",
             Self::Running => "running",
@@ -44,14 +44,14 @@ impl SandboxJobState {
         }
     }
 
-    pub fn is_terminal(self) -> bool {
+    pub(crate) fn is_terminal(self) -> bool {
         matches!(self, Self::Finished | Self::Cancelled | Self::Denied)
     }
 }
 
 /// Outcome of [`SandboxJobRegistry::cancel`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CancelJobOutcome {
+pub(crate) enum CancelJobOutcome {
     Cancelled {
         argv: Vec<String>,
         elapsed: Duration,
@@ -64,7 +64,7 @@ pub enum CancelJobOutcome {
 
 /// Owned execution specification for a background sandbox job.
 #[derive(Debug, Clone)]
-pub struct SandboxJobSpec {
+pub(crate) struct SandboxJobSpec {
     pub argv: Vec<String>,
     pub rel_cwd: Option<PathBuf>,
     pub timeout: Duration,
@@ -73,7 +73,7 @@ pub struct SandboxJobSpec {
 
 /// Outcome of a finished job: command output, spawn error, or user denial.
 #[derive(Debug, Clone)]
-pub enum SandboxJobOutcome {
+pub(crate) enum SandboxJobOutcome {
     Output(ExecOutput),
     Error(String),
     Denied(String),
@@ -94,7 +94,7 @@ struct JobRecord {
 /// Registry of background environment jobs with bounded concurrency and a
 /// small finished-job history.
 #[derive(Default)]
-pub struct SandboxJobRegistry {
+pub(crate) struct SandboxJobRegistry {
     inner: Mutex<Inner>,
 }
 
@@ -158,7 +158,7 @@ fn snapshot_from_record(record: &JobRecord) -> JobSnapshot {
 }
 
 impl SandboxJobRegistry {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -166,7 +166,7 @@ impl SandboxJobRegistry {
     /// immediately. The caller must have validated argv/cwd and obtained user
     /// approval before calling this.
     #[cfg(test)]
-    pub async fn spawn(
+    pub(crate) async fn spawn(
         self: &Arc<Self>,
         session: Arc<Mutex<SandboxSession>>,
         argv: Vec<String>,
@@ -195,7 +195,7 @@ impl SandboxJobRegistry {
     /// Register a job in `PendingApproval` state, request interactive approval
     /// asynchronously in a background coordinator task, and transition the job to
     /// `Running` (then `Finished`) on approval or `Denied` on rejection.
-    pub async fn spawn_with_approval(
+    pub(crate) async fn spawn_with_approval(
         self: &Arc<Self>,
         session: Arc<Mutex<SandboxSession>>,
         gate: Arc<dyn McpPermissionGate>,
@@ -244,7 +244,7 @@ impl SandboxJobRegistry {
 
     /// List running/pending jobs (sorted by id) followed by recent finished
     /// jobs in reverse chronological order.
-    pub async fn list_snapshots(&self) -> Vec<(String, JobSnapshot)> {
+    pub(crate) async fn list_snapshots(&self) -> Vec<(String, JobSnapshot)> {
         let inner = self.inner.lock().await;
         let mut active: Vec<(String, JobSnapshot)> = inner
             .running
@@ -270,13 +270,13 @@ impl SandboxJobRegistry {
 
     /// Poll a job by id. Returns `None` when the id is unknown or was evicted.
     #[cfg(test)]
-    pub async fn status(&self, id: &str) -> Option<JobSnapshot> {
+    pub(crate) async fn status(&self, id: &str) -> Option<JobSnapshot> {
         self.snapshot(id).await
     }
 
     /// Wait up to `max_wait` for a job to enter a terminal state, returning the
     /// latest snapshot on completion or timeout (or `None` if unknown/evicted).
-    pub async fn wait_status(&self, id: &str, max_wait: Duration) -> Option<JobSnapshot> {
+    pub(crate) async fn wait_status(&self, id: &str, max_wait: Duration) -> Option<JobSnapshot> {
         let (initial, notify) = self.snapshot_with_notify(id).await?;
         if initial.state.is_terminal() || max_wait.is_zero() {
             return Some(initial);
@@ -347,7 +347,11 @@ impl SandboxJobRegistry {
     /// via `kill_on_drop`), freezes its elapsed time in history, and resets an
     /// owned Podman container if the cancelled job had already started executing
     /// inside it.
-    pub async fn cancel(&self, id: &str, session: &Arc<Mutex<SandboxSession>>) -> CancelJobOutcome {
+    pub(crate) async fn cancel(
+        &self,
+        id: &str,
+        session: &Arc<Mutex<SandboxSession>>,
+    ) -> CancelJobOutcome {
         let (handle, started, argv, elapsed, notify) = {
             let mut inner = self.inner.lock().await;
             if let Some(rec) = inner.running.get_mut(id) {
@@ -399,7 +403,7 @@ impl SandboxJobRegistry {
     /// via `kill_on_drop`) and wait for them to settle. Called during runtime
     /// shutdown before the environment session is torn down, so shutdown does
     /// not block on the session mutex for the whole build duration.
-    pub async fn abort_all(&self) {
+    pub(crate) async fn abort_all(&self) {
         let records: Vec<JobRecord> = {
             let mut inner = self.inner.lock().await;
             let (_, records): (Vec<_>, Vec<_>) = inner.running.drain().unzip();
@@ -452,7 +456,7 @@ fn push_finished(inner: &mut Inner, id: String, record: JobRecord) {
 
 /// Read-only view of a job record safe to hand across task boundaries.
 #[derive(Debug, Clone)]
-pub struct JobSnapshot {
+pub(crate) struct JobSnapshot {
     pub state: SandboxJobState,
     pub elapsed: Duration,
     pub argv: Vec<String>,

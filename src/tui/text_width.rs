@@ -11,24 +11,24 @@ use unicode_width::UnicodeWidthStr;
 /// Uses `UnicodeWidthStr::width` rather than per-char summation so emoji
 /// presentation sequences such as `⚠️` (`U+26A0 U+FE0F`) and `🏗️`
 /// (`U+1F3D7 U+FE0F`) report width 2, matching ratatui's `Cell::cell_width`.
-pub fn grapheme_width(g: &str) -> usize {
+pub(crate) fn grapheme_width(g: &str) -> usize {
     UnicodeWidthStr::width(g)
 }
 
 /// Compute the terminal display width of a string at the grapheme level.
-pub fn display_width(s: &str) -> usize {
+pub(crate) fn display_width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
 
 /// Return true when a grapheme cluster consists solely of whitespace characters.
-pub fn is_whitespace_grapheme(g: &str) -> bool {
+pub(crate) fn is_whitespace_grapheme(g: &str) -> bool {
     !g.is_empty() && g.chars().all(char::is_whitespace)
 }
 
 /// Wrap plain multi-line text onto lines of at most `width` display columns
 /// (enforcing a minimum column budget of 10), splitting only on grapheme
 /// boundaries.
-pub fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
     let w = width.max(10);
     let mut result = Vec::new();
     for raw_line in text.split('\n') {
@@ -57,7 +57,7 @@ pub fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
 /// One visual line produced by wrapping editable text into a viewport of
 /// fixed display-column width.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WrappedLine {
+pub(crate) struct WrappedLine {
     /// Verbatim substring of the source text on this visual row (no `\n`).
     pub text: String,
     /// Inclusive starting Unicode scalar index (`char_idx`) in source text.
@@ -72,7 +72,7 @@ pub struct WrappedLine {
 /// Rendering, height calculation, scrollbar bounds, cursor placement, and
 /// vertical navigation all consume this same layout so they never diverge.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WrappedTextLayout {
+pub(crate) struct WrappedTextLayout {
     pub lines: Vec<WrappedLine>,
     pub width: usize,
 }
@@ -83,7 +83,7 @@ fn editor_grapheme_width(g: &str) -> usize {
 
 /// Expand literal tabs to 4 spaces for display while preserving exact cell widths
 /// computed by [`wrap_editor_text`].
-pub fn render_editor_line_text(line: &str) -> Cow<'_, str> {
+pub(crate) fn render_editor_line_text(line: &str) -> Cow<'_, str> {
     if line.contains('\t') {
         Cow::Owned(line.replace('\t', "    "))
     } else {
@@ -94,7 +94,7 @@ pub fn render_editor_line_text(line: &str) -> Cow<'_, str> {
 /// Wrap editable text into visual rows of at most `width` display columns,
 /// preferring breaks after whitespace graphemes and falling back to grapheme
 /// boundaries for words wider than `width`.
-pub fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
+pub(crate) fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
     let w = width.max(1);
     let mut lines = Vec::new();
     let mut global_char = 0usize;
@@ -188,7 +188,7 @@ pub fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
 
 impl WrappedTextLayout {
     /// Compute the `(x, y)` display coordinates of `cursor_chars` within this layout.
-    pub fn cursor_pos(&self, cursor_chars: usize) -> (usize, usize) {
+    pub(crate) fn cursor_pos(&self, cursor_chars: usize) -> (usize, usize) {
         let row = self
             .lines
             .iter()
@@ -215,7 +215,7 @@ impl WrappedTextLayout {
     /// Move `cursor_chars` vertically by `delta` visual rows while preserving
     /// the current display column as closely as possible. Returns `None` when
     /// moving past the first or last visual row.
-    pub fn move_vertical(&self, cursor_chars: usize, delta: isize) -> Option<usize> {
+    pub(crate) fn move_vertical(&self, cursor_chars: usize, delta: isize) -> Option<usize> {
         let (cx, cy) = self.cursor_pos(cursor_chars);
         let target_row = if delta < 0 {
             cy.checked_sub(delta.unsigned_abs())?
