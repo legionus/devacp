@@ -76,3 +76,30 @@ fn reports_unterminated_quotes_and_trailing_escapes_with_position() {
     let err_bs = split_words(r#"cmd trailing\"#).unwrap_err();
     assert!(err_bs.to_string().contains("trailing backslash"));
 }
+
+// Property-based tests (proptest): the rc lexer and word splitter must never
+// panic on arbitrary input and must be deterministic.
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn tokenize_line_never_panics(s in "(?s).*", split_operators in any::<bool>()) {
+            let _ = tokenize_line(&s, "fuzz", 1, split_operators);
+        }
+
+        #[test]
+        fn split_words_is_deterministic(s in "(?s).*") {
+            let first = split_words(&s);
+            let second = split_words(&s);
+            prop_assert_eq!(first.is_ok(), second.is_ok());
+            prop_assert_eq!(first.ok(), second.ok());
+        }
+
+        #[test]
+        fn join_continuation_lines_never_panics(s in "(?s).*") {
+            let _ = join_continuation_lines(&s);
+        }
+    }
+}

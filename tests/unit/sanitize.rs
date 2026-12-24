@@ -2,6 +2,42 @@
 
 use super::*;
 
+// Property-based tests (proptest): the sanitizer must never emit control,
+// ESC, or BiDi characters regardless of input, must be idempotent, and the
+// stateful chunked processing must equal whole-buffer processing.
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn output_never_contains_control_or_bidi(s in "(?s).*") {
+            for out in [sanitize_terminal_text(&s), sanitize_single_line(&s)] {
+                // '\n' is preserved by design; all other controls/BiDi must be gone.
+                prop_assert!(out.chars().all(|c| c == '\n' || !is_stripped_control_or_bidi(c)));
+            }
+        }
+
+        #[test]
+        fn single_line_output_has_no_newlines(s in "(?s).*") {
+            prop_assert!(!sanitize_single_line(&s).contains('\n'));
+        }
+
+        #[test]
+        fn sanitizing_is_idempotent(s in "(?s).*") {
+            let once = sanitize_terminal_text(&s);
+            prop_assert_eq!(sanitize_terminal_text(&once), once);
+        }
+
+        #[test]
+        fn chunked_push_equals_whole(a in "(?s).*", b in "(?s).*") {
+            let mut san = TerminalSanitizer::new();
+            let chunked = format!("{}{}", san.push(&a), san.push(&b));
+            prop_assert_eq!(chunked, sanitize_terminal_text(&(a + &b)));
+        }
+    }
+}
+
 #[test]
 fn strips_csi_osc_esc_and_controls_while_preserving_utf8() {
     let payload = "Привет\x1b[31m red\x1b[0m\x1b]52;c;cHdu\x07\x1b]0;title\x1b\\\rspoof\n\tок\x00\x08\x7f\u{0085}!";
