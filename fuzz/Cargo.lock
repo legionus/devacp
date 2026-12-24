@@ -581,6 +581,7 @@ dependencies = [
  "devacp",
  "libfuzzer-sys",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

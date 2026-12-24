@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = "1"
+tokio = { version = "1", features = ["rt", "io-util"] }
 
 [dependencies.devacp]
 path = ".."
@@ -77,6 +78,20 @@ bench = false
 [[bin]]
 name = "mcp_symbols"
 path = "fuzz_targets/mcp_symbols.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tui_markdown"
+path = "fuzz_targets/tui_markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "io_util"
+path = "fuzz_targets/io_util.rs"
 test = false
 doc = false
 bench = false
