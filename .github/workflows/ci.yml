@@ -146,6 +146,23 @@ jobs:
       - name: Deny advisories, licenses, bans, and sources
         run: cargo deny --locked check
 
+  msrv:
+    name: MSRV (rust 1.96)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pinned MSRV toolchain
+        run: rustup toolchain install 1.96 --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      - name: Check on MSRV
+        run: cargo +1.96 check --locked --all-targets
+
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest

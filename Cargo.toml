@@ -2,6 +2,7 @@
 name = "devacp"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.96"
 license = "GPL-2.0-or-later"
 description = "Ratatui TUI client for ACP coding agents with an embedded git-aware MCP repository navigation server"
 default-run = "devacp"
