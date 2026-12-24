@@ -3,6 +3,7 @@
 //! Shared JSON-RPC wire structs and payload helpers reused by ACP v1 and v2 codecs.
 
 use crate::acp::SUPPORTED_PROTOCOL_VERSIONS;
+use crate::acp::elicitation::{parse_elicitation_request, sanitize_elicitation_id};
 use crate::acp::types::{
     AcpDiffContent, AvailableCommand, ConfigOptionValue, EmbeddedResourceContent,
     JSON_RPC_METHOD_NOT_FOUND, ModeInfo, ModelInfo, PermissionOption, PermissionOutcome,
@@ -457,29 +458,44 @@ pub(super) struct PermissionRequestParams {
 }
 
 pub(super) fn decode_incoming_request(id: Value, method: String, params: Value) -> DecodedIncoming {
-    if method == "session/request_permission" {
-        match serde_json::from_value::<PermissionRequestParams>(params) {
-            Ok(parsed) => DecodedIncoming::PermissionRequest {
-                rpc_id: id,
-                req: PermissionRequest {
-                    session_id: parsed.session_id,
-                    tool_call: parsed.tool_call.into_domain(),
-                    options: parsed.options,
+    match method.as_str() {
+        "session/request_permission" => {
+            match serde_json::from_value::<PermissionRequestParams>(params) {
+                Ok(parsed) => DecodedIncoming::PermissionRequest {
+                    rpc_id: id,
+                    req: PermissionRequest {
+                        session_id: parsed.session_id,
+                        tool_call: parsed.tool_call.into_domain(),
+                        options: parsed.options,
+                    },
                 },
-            },
+                Err(e) => DecodedIncoming::InvalidIncomingRequest {
+                    rpc_id: id,
+                    code: -32602,
+                    message: format!("Invalid permission params: {e}"),
+                },
+            }
+        }
+        "elicitation/create" => match parse_elicitation_request(params) {
+            Ok(req) => DecodedIncoming::ElicitationRequest { rpc_id: id, req },
             Err(e) => DecodedIncoming::InvalidIncomingRequest {
                 rpc_id: id,
                 code: -32602,
-                message: format!("Invalid permission params: {e}"),
+                message: format!("Invalid elicitation params: {e}"),
             },
-        }
-    } else {
-        DecodedIncoming::InvalidIncomingRequest {
+        },
+        _ => DecodedIncoming::InvalidIncomingRequest {
             rpc_id: id,
             code: JSON_RPC_METHOD_NOT_FOUND,
             message: format!("Method not implemented by devacp client: {method}"),
-        }
+        },
     }
+}
+
+pub(super) fn decode_elicitation_complete(params: &Value) -> Option<String> {
+    let raw = params.get("elicitationId").and_then(Value::as_str)?;
+    let clean = sanitize_elicitation_id(raw);
+    (!clean.is_empty()).then_some(clean)
 }
 
 pub(super) fn encode_permission_outcome(outcome: &PermissionOutcome) -> Value {

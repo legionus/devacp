@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::acp::AcpVersion;
+use crate::acp::elicitation::ElicitationOutcome;
 use crate::acp::launcher::AgentLaunchSpec;
 #[cfg(test)]
 use crate::acp::launcher::build_agent_launch_spec;
@@ -435,58 +436,76 @@ fn handle_prompt_response(
     });
 }
 
+fn dispatch_interactive_request<T: Send + 'static>(
+    ctx: &IncomingDispatchCtx,
+    rpc_id: Value,
+    build_event: impl FnOnce(oneshot::Sender<T>) -> AcpEvent,
+    default_outcome: T,
+    encode_outcome: impl Fn(&T) -> Value + Send + 'static,
+) {
+    let (reply_tx, reply_rx) = oneshot::channel::<T>();
+    if ctx.event_tx.send(build_event(reply_tx)).is_err() {
+        ctx.transport
+            .send_result(rpc_id, encode_outcome(&default_outcome));
+        return;
+    }
+    let rpc_key = RpcIdKey::from_value(&rpc_id);
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    if let Some(ref key) = rpc_key {
+        ctx.pending_incoming_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), cancel_tx);
+    }
+    let reply_transport = Arc::clone(&ctx.transport);
+    let cancels = Arc::clone(&ctx.pending_incoming_cancels);
+    tokio::spawn(async move {
+        tokio::select! {
+            res = reply_rx => {
+                if let Some(ref key) = rpc_key {
+                    cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                }
+                let outcome = res.unwrap_or(default_outcome);
+                reply_transport.send_result(rpc_id, encode_outcome(&outcome));
+            }
+            _ = cancel_rx => {
+                if let Some(ref key) = rpc_key {
+                    cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                }
+                reply_transport.send_error(
+                    rpc_id,
+                    JSON_RPC_REQUEST_CANCELLED,
+                    "Request cancelled".to_string(),
+                );
+            }
+        }
+    });
+}
+
 fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
     match dialect.decode_incoming(rpc) {
         DecodedIncoming::PermissionRequest { rpc_id, req } => {
-            let (reply_tx, reply_rx) = oneshot::channel::<PermissionOutcome>();
-            if ctx
+            dispatch_interactive_request(
+                ctx,
+                rpc_id,
+                |reply| AcpEvent::PermissionRequest { req, reply },
+                PermissionOutcome::Cancelled,
+                move |outcome| dialect.encode_permission_outcome(outcome),
+            );
+        }
+        DecodedIncoming::ElicitationRequest { rpc_id, req } => {
+            dispatch_interactive_request(
+                ctx,
+                rpc_id,
+                |reply| AcpEvent::ElicitationRequest { req, reply },
+                ElicitationOutcome::Cancel,
+                move |outcome| dialect.encode_elicitation_outcome(outcome),
+            );
+        }
+        DecodedIncoming::ElicitationComplete { elicitation_id } => {
+            let _ = ctx
                 .event_tx
-                .send(AcpEvent::PermissionRequest {
-                    req,
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                ctx.transport.send_result(
-                    rpc_id,
-                    dialect.encode_permission_outcome(&PermissionOutcome::Cancelled),
-                );
-                return;
-            }
-            let rpc_key = RpcIdKey::from_value(&rpc_id);
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-            if let Some(ref key) = rpc_key {
-                ctx.pending_incoming_cancels
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key.clone(), cancel_tx);
-            }
-            let reply_transport = Arc::clone(&ctx.transport);
-            let cancels = Arc::clone(&ctx.pending_incoming_cancels);
-            tokio::spawn(async move {
-                tokio::select! {
-                    res = reply_rx => {
-                        if let Some(ref key) = rpc_key {
-                            cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
-                        }
-                        let outcome = res.unwrap_or(PermissionOutcome::Cancelled);
-                        reply_transport.send_result(
-                            rpc_id,
-                            dialect.encode_permission_outcome(&outcome),
-                        );
-                    }
-                    _ = cancel_rx => {
-                        if let Some(ref key) = rpc_key {
-                            cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
-                        }
-                        reply_transport.send_error(
-                            rpc_id,
-                            JSON_RPC_REQUEST_CANCELLED,
-                            "Request cancelled".to_string(),
-                        );
-                    }
-                }
-            });
+                .send(AcpEvent::ElicitationComplete { elicitation_id });
         }
         DecodedIncoming::CancelRequest { request_id } => {
             if let Some(key) = RpcIdKey::from_value(&request_id)

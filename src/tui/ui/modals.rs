@@ -4,12 +4,16 @@
 //! memory editor, and full-screen help overlay.
 
 use super::*;
+use crate::acp::elicitation::{ElicitationField, ElicitationFieldKind, ElicitationMode};
 use crate::acp::types::{
     ConfigOptionValue, PermissionOptionKind, PermissionRequest, SessionConfigOption,
     SessionConfigOptionEntry,
 };
 use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
-use crate::tui::app::ConfigPickerState;
+use crate::tui::app::{
+    ConfigPickerState, ElicitationAction, ElicitationFormState, ElicitationModalKind,
+    ElicitationModalState, ElicitationUrlState, FormFieldInput, FormFocus,
+};
 use crate::tui::picker_filter::PickerFilter;
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
@@ -872,6 +876,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
             );
         }
+        ActiveModal::Elicitation(state) => {
+            modal_cursor = render_elicitation_modal(frame, area, app, state);
+        }
         ActiveModal::ModePicker { filter } => {
             let items: Vec<TaggedPickerRow<'_>> = app
                 .available_modes
@@ -1301,6 +1308,614 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         frame.set_cursor_position(pos);
         app.cursor_pos = Some(pos);
     }
+}
+
+fn format_elicitation_field_badge(field: &ElicitationField) -> String {
+    let mut parts = Vec::new();
+    match &field.kind {
+        ElicitationFieldKind::Text {
+            format,
+            min_length,
+            max_length,
+            ..
+        } => {
+            if let Some(fmt) = format {
+                parts.push(fmt.label().to_string());
+            } else {
+                parts.push("string".to_string());
+            }
+            match (min_length, max_length) {
+                (Some(min), Some(max)) => parts.push(format!("{min}..={max} chars")),
+                (Some(min), None) => parts.push(format!(">={min} chars")),
+                (None, Some(max)) => parts.push(format!("<={max} chars")),
+                (None, None) => {}
+            }
+        }
+        ElicitationFieldKind::Number {
+            integer_only,
+            minimum,
+            maximum,
+            ..
+        } => {
+            parts.push(if *integer_only { "integer" } else { "number" }.to_string());
+            match (minimum, maximum) {
+                (Some(min), Some(max)) => parts.push(format!("{min}..={max}")),
+                (Some(min), None) => parts.push(format!(">={min}")),
+                (None, Some(max)) => parts.push(format!("<={max}")),
+                (None, None) => {}
+            }
+        }
+        ElicitationFieldKind::Boolean { .. } => parts.push("boolean".to_string()),
+        ElicitationFieldKind::SingleSelect { .. } => parts.push("select".to_string()),
+        ElicitationFieldKind::MultiSelect {
+            min_items,
+            max_items,
+            ..
+        } => {
+            parts.push("multi".to_string());
+            match (min_items, max_items) {
+                (Some(min), Some(max)) => parts.push(format!("{min}..={max} items")),
+                (Some(min), None) => parts.push(format!(">={min} items")),
+                (None, Some(max)) => parts.push(format!("<={max} items")),
+                (None, None) => {}
+            }
+        }
+    }
+    format!("[{}]", parts.join(", "))
+}
+
+fn render_elicitation_action_bar(
+    frame: &mut Frame,
+    area: Rect,
+    focused_action: Option<ElicitationAction>,
+    theme: &Theme,
+) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    if area.height >= 2 {
+        let divider_area = Rect { height: 1, ..area };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "─".repeat(area.width as usize),
+                fg_style(theme.ui_divider.color()),
+            ))),
+            divider_area,
+        );
+    }
+    let btn_area = Rect {
+        y: area.y + u16::from(area.height >= 2),
+        height: 1,
+        ..area
+    };
+    let buttons = [
+        (
+            ElicitationAction::Accept,
+            " Accept ",
+            theme.modal_permission_allow.color(),
+        ),
+        (
+            ElicitationAction::Decline,
+            " Decline ",
+            theme.modal_permission_reject.color(),
+        ),
+        (
+            ElicitationAction::Cancel,
+            " Cancel ",
+            theme.status_warning.color(),
+        ),
+    ];
+    let mut spans = Vec::new();
+    for (idx, (action, label, accent)) in buttons.into_iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("   "));
+        }
+        let style = if focused_action == Some(action) {
+            fg_style(theme.ui_selected_fg.color())
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            fg_style(accent).add_modifier(Modifier::BOLD)
+        };
+        spans.push(Span::styled(format!("[{label}]"), style));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), btn_area);
+}
+
+fn render_elicitation_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: &ElicitationModalState,
+) -> Option<(u16, u16)> {
+    match &state.kind {
+        ElicitationModalKind::Form(form) => render_elicitation_form_modal(frame, area, app, state, form),
+        ElicitationModalKind::Url(url_state) => {
+            render_elicitation_url_modal(frame, area, app, state, url_state);
+            None
+        }
+    }
+}
+
+struct ElicitationFormRow {
+    lines: Vec<Line<'static>>,
+    field_idx: usize,
+    is_text_input: bool,
+    input_col_offset: usize,
+    text_len_to_cursor: usize,
+}
+
+fn build_elicitation_form_rows(
+    fields: &[ElicitationField],
+    form: &ElicitationFormState,
+    wrap_w: usize,
+    theme: &Theme,
+) -> Vec<ElicitationFormRow> {
+    let mut rows = Vec::new();
+    for (idx, field) in fields.iter().enumerate() {
+        let Some(input) = form.fields.get(idx) else {
+            continue;
+        };
+        let focused = form.focus == FormFocus::Field(idx);
+        let req_mark = if field.required { " *" } else { "" };
+        let badge = format_elicitation_field_badge(field);
+        let title_style = if focused {
+            fg_style(theme.modal_permission.color()).add_modifier(Modifier::BOLD)
+        } else {
+            fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
+        };
+        let prefix = if focused { "▶ " } else { "  " };
+        let badge_style = fg_style(theme.ui_muted.color());
+
+        match input {
+            FormFieldInput::Text(buf) => {
+                let label_line = format!("{prefix}{}{req_mark} {badge}", field.title);
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(vec![
+                        Span::styled(format!("{prefix}{}{req_mark} ", field.title), title_style),
+                        Span::styled(badge, badge_style),
+                    ])],
+                    field_idx: idx,
+                    is_text_input: false,
+                    input_col_offset: label_line.chars().count(),
+                    text_len_to_cursor: 0,
+                });
+                let prompt_prefix = if focused { "  > " } else { "    " };
+                let input_w = wrap_w.saturating_sub(4).max(1);
+                let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
+                let cursor_w = unicode_width::UnicodeWidthStr::width(before_cursor.as_str());
+                let scroll_x = cursor_w.saturating_sub(input_w.saturating_sub(1));
+                let visible_slice: String = {
+                    let mut skipped = 0usize;
+                    let mut out = String::new();
+                    let mut used = 0usize;
+                    for ch in buf.text.chars() {
+                        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                        if skipped < scroll_x {
+                            skipped += cw;
+                            continue;
+                        }
+                        if used + cw > input_w {
+                            break;
+                        }
+                        out.push(ch);
+                        used += cw;
+                    }
+                    out
+                };
+                let value_style = if focused {
+                    fg_style(theme.ui_text.color()).add_modifier(Modifier::UNDERLINED)
+                } else if buf.text.is_empty() {
+                    fg_style(theme.ui_muted.color())
+                } else {
+                    fg_style(theme.ui_text.color())
+                };
+                let shown = if visible_slice.is_empty() && !focused {
+                    "(empty)".to_string()
+                } else {
+                    visible_slice
+                };
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(vec![
+                        Span::styled(
+                            prompt_prefix,
+                            if focused {
+                                fg_style(theme.modal_permission.color()).add_modifier(Modifier::BOLD)
+                            } else {
+                                fg_style(theme.ui_muted.color())
+                            },
+                        ),
+                        Span::styled(shown, value_style),
+                    ])],
+                    field_idx: idx,
+                    is_text_input: focused,
+                    input_col_offset: 4,
+                    text_len_to_cursor: cursor_w.saturating_sub(scroll_x).min(input_w.saturating_sub(1)),
+                });
+            }
+            FormFieldInput::Boolean(val) => {
+                let mark = if *val { "[x] true" } else { "[ ] false" };
+                let val_color = if *val {
+                    theme.status_ok.color()
+                } else {
+                    theme.ui_muted.color()
+                };
+                let hint = if focused { "  (Space=toggle)" } else { "" };
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(vec![
+                        Span::styled(format!("{prefix}{}{req_mark} ", field.title), title_style),
+                        Span::styled(badge, badge_style),
+                        Span::raw("  "),
+                        Span::styled(mark, fg_style(val_color).add_modifier(Modifier::BOLD)),
+                        Span::styled(hint, fg_style(theme.ui_muted.color())),
+                    ])],
+                    field_idx: idx,
+                    is_text_input: false,
+                    input_col_offset: 0,
+                    text_len_to_cursor: 0,
+                });
+            }
+            FormFieldInput::SingleSelect { selected } => {
+                let ElicitationFieldKind::SingleSelect { options, .. } = &field.kind else {
+                    continue;
+                };
+                let value_label = match selected.and_then(|s| options.get(s).map(|o| (s, o))) {
+                    Some((i, opt)) => format!("◀ {} ▶ ({}/{})", opt.label, i + 1, options.len()),
+                    None => format!("◀ (none) ▶ (0/{})", options.len()),
+                };
+                let hint = if focused { "  (h/l/Space=cycle)" } else { "" };
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(vec![
+                        Span::styled(format!("{prefix}{}{req_mark} ", field.title), title_style),
+                        Span::styled(badge, badge_style),
+                        Span::raw("  "),
+                        Span::styled(
+                            value_label,
+                            fg_style(if focused {
+                                theme.ui_text.color()
+                            } else {
+                                theme.tool_output.color()
+                            })
+                            .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(hint, fg_style(theme.ui_muted.color())),
+                    ])],
+                    field_idx: idx,
+                    is_text_input: false,
+                    input_col_offset: 0,
+                    text_len_to_cursor: 0,
+                });
+            }
+            FormFieldInput::MultiSelect { checked, cursor } => {
+                let ElicitationFieldKind::MultiSelect { options, .. } = &field.kind else {
+                    continue;
+                };
+                let hint = if focused { "  (j/k=move, Space=toggle)" } else { "" };
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(vec![
+                        Span::styled(format!("{prefix}{}{req_mark} ", field.title), title_style),
+                        Span::styled(badge, badge_style),
+                        Span::styled(hint, fg_style(theme.ui_muted.color())),
+                    ])],
+                    field_idx: idx,
+                    is_text_input: false,
+                    input_col_offset: 0,
+                    text_len_to_cursor: 0,
+                });
+                for (opt_idx, opt) in options.iter().enumerate() {
+                    let is_checked = checked.get(opt_idx).copied().unwrap_or(false);
+                    let is_cur = focused && opt_idx == *cursor;
+                    let mark = if is_checked { "[x]" } else { "[ ]" };
+                    let opt_style = if is_cur {
+                        fg_style(theme.ui_selected_fg.color())
+                            .bg(theme.modal_permission.color())
+                            .add_modifier(Modifier::BOLD)
+                    } else if is_checked {
+                        fg_style(theme.status_ok.color())
+                    } else {
+                        fg_style(theme.ui_text.color())
+                    };
+                    rows.push(ElicitationFormRow {
+                        lines: vec![Line::from(vec![
+                            Span::raw("    "),
+                            Span::styled(format!("{mark} {}", opt.label), opt_style),
+                        ])],
+                        field_idx: idx,
+                        is_text_input: false,
+                        input_col_offset: 0,
+                        text_len_to_cursor: 0,
+                    });
+                }
+            }
+        }
+
+        if let Some(desc) = &field.description {
+            for line in wrap_plain_lines(desc, wrap_w.saturating_sub(4).max(1)) {
+                rows.push(ElicitationFormRow {
+                    lines: vec![Line::from(Span::styled(
+                        format!("    {line}"),
+                        fg_style(theme.ui_muted.color()),
+                    ))],
+                    field_idx: idx,
+                    is_text_input: false,
+                    input_col_offset: 0,
+                    text_len_to_cursor: 0,
+                });
+            }
+        }
+        rows.push(ElicitationFormRow {
+            lines: vec![Line::default()],
+            field_idx: idx,
+            is_text_input: false,
+            input_col_offset: 0,
+            text_len_to_cursor: 0,
+        });
+    }
+    rows
+}
+
+fn render_elicitation_form_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: &ElicitationModalState,
+    form: &ElicitationFormState,
+) -> Option<(u16, u16)> {
+    let theme = &app.theme;
+    let accent = theme.modal_permission.color();
+    let popup = permission_popup_rect(app, area);
+    let inner = render_panel(
+        frame,
+        popup,
+        theme,
+        " Elicitation Form (Tab=next, Ctrl+S=accept, Esc=cancel) ",
+        accent,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return None;
+    }
+    let wrap_w = inner.width.saturating_sub(1).max(1) as usize;
+    let mut header_lines = Vec::new();
+    if let Some(tc_id) = &state.req.tool_call_id {
+        header_lines.push(Line::from(Span::styled(
+            format!("Tool call: {tc_id}"),
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+    for line in wrap_plain_lines(&state.req.message, wrap_w) {
+        header_lines.push(Line::from(Span::styled(
+            line,
+            fg_style(theme.ui_text.color()),
+        )));
+    }
+    header_lines.push(Line::from(Span::styled(
+        "─".repeat(inner.width as usize),
+        fg_style(theme.ui_divider.color()),
+    )));
+
+    let err_h = u16::from(state.error.is_some());
+    let footer_h = if inner.height >= 4 { 2u16 } else { 1u16 };
+    let max_hdr = inner.height.saturating_sub(footer_h + err_h + 1).max(1);
+    let hdr_h = (header_lines.len() as u16).min(max_hdr);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(hdr_h),
+            Constraint::Min(1),
+            Constraint::Length(err_h),
+            Constraint::Length(footer_h),
+        ])
+        .split(inner);
+
+    frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+
+    let fields = match &state.req.mode {
+        ElicitationMode::Form { fields } => fields.as_slice(),
+        ElicitationMode::Url { .. } => &[],
+    };
+    let field_area = chunks[1];
+    let mut cursor_pos = None;
+    if fields.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "(No fields requested; choose Accept, Decline, or Cancel.)",
+                fg_style(theme.ui_muted.color()),
+            ))),
+            field_area,
+        );
+    } else {
+        let rows = build_elicitation_form_rows(fields, form, wrap_w, theme);
+        let mut flat_lines = Vec::new();
+        let mut focused_range: Option<(usize, usize)> = None;
+        let mut cursor_line_info: Option<(usize, usize, usize)> = None;
+        for row in rows {
+            let start = flat_lines.len();
+            if row.is_text_input {
+                cursor_line_info = Some((start, row.input_col_offset, row.text_len_to_cursor));
+            }
+            for line in row.lines {
+                flat_lines.push(line);
+            }
+            let end = flat_lines.len();
+            if FormFocus::Field(row.field_idx) == form.focus {
+                focused_range = Some(match focused_range {
+                    Some((prev_s, _)) => (prev_s, end),
+                    None => (start, end),
+                });
+            }
+        }
+        let view_h = field_area.height as usize;
+        let max_scroll = flat_lines.len().saturating_sub(view_h);
+        let scroll = if let Some((fs, fe)) = focused_range {
+            if fe > view_h {
+                fe.saturating_sub(view_h).min(max_scroll)
+            } else if fs < state.scroll {
+                fs.min(max_scroll)
+            } else {
+                state.scroll.min(max_scroll)
+            }
+        } else {
+            state.scroll.min(max_scroll)
+        };
+        let has_scrollbar = flat_lines.len() > view_h && field_area.width > 12;
+        let text_area = if has_scrollbar {
+            Rect {
+                width: field_area.width - 1,
+                ..field_area
+            }
+        } else {
+            field_area
+        };
+        frame.render_widget(
+            Paragraph::new(flat_lines).scroll((scroll as u16, 0)),
+            text_area,
+        );
+        if has_scrollbar {
+            let mut sb_state = ScrollbarState::new(max_scroll).position(scroll);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight),
+                field_area,
+                &mut sb_state,
+            );
+        }
+        if let Some((line_idx, col_off, rel_cur)) = cursor_line_info
+            && line_idx >= scroll
+            && line_idx < scroll + view_h
+            && text_area.width > 0
+        {
+            let cur_x = text_area.x
+                + (col_off + rel_cur).min(text_area.width.saturating_sub(1) as usize) as u16;
+            let cur_y = text_area.y + (line_idx - scroll) as u16;
+            cursor_pos = Some((cur_x, cur_y));
+        }
+    }
+
+    if let Some(err) = &state.error {
+        let clean = truncate_chars(&sanitize_single_line(err), inner.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                clean,
+                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+            ))),
+            chunks[2],
+        );
+    }
+
+    let focused_action = match form.focus {
+        FormFocus::Action(a) => Some(a),
+        FormFocus::Field(_) => None,
+    };
+    render_elicitation_action_bar(frame, chunks[3], focused_action, theme);
+    cursor_pos
+}
+
+fn render_elicitation_url_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: &ElicitationModalState,
+    url_state: &ElicitationUrlState,
+) {
+    let theme = &app.theme;
+    let accent = theme.modal_permission.color();
+    let popup = picker_popup_rect(app, (80, 58), area);
+    let inner = render_panel(
+        frame,
+        popup,
+        theme,
+        " Elicitation URL (c=copy, h/l=select, Enter=confirm, Esc=cancel) ",
+        accent,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let wrap_w = inner.width.saturating_sub(1).max(1) as usize;
+    let footer_h = if inner.height >= 4 { 2u16 } else { 1u16 };
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(footer_h)])
+        .split(inner);
+
+    let mut lines = vec![Line::from(Span::styled(
+        "Agent requests an external URL. Verify the host before opening:",
+        fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD),
+    ))];
+    if let Some(tc_id) = &state.req.tool_call_id {
+        lines.push(Line::from(Span::styled(
+            format!("Tool call: {tc_id}"),
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled("Host: ", fg_style(theme.ui_muted.color())),
+        Span::styled(
+            url_state.host_display.clone(),
+            fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    for line in wrap_plain_lines(&format!("URL: {}", url_state.url), wrap_w) {
+        lines.push(Line::from(Span::styled(
+            line,
+            fg_style(theme.status_running.color())
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        )));
+    }
+    lines.push(Line::default());
+    for line in wrap_plain_lines(&state.req.message, wrap_w) {
+        lines.push(Line::from(Span::styled(
+            line,
+            fg_style(theme.ui_text.color()),
+        )));
+    }
+    if url_state.copied {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            "Copied URL to clipboard.",
+            fg_style(theme.status_ok.color()),
+        )));
+    }
+    if url_state.completed {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            "External action completed (reported by agent).",
+            fg_style(theme.status_ok.color()).add_modifier(Modifier::BOLD),
+        )));
+    }
+    lines.push(Line::default());
+    for line in wrap_plain_lines(
+        "Press 'c' to copy URL, open it in your browser, then choose Accept / Decline / Cancel.",
+        wrap_w,
+    ) {
+        lines.push(Line::from(Span::styled(
+            line,
+            fg_style(theme.ui_muted.color()),
+        )));
+    }
+
+    let view_h = chunks[0].height as usize;
+    let has_scrollbar = lines.len() > view_h && chunks[0].width > 12;
+    let max_scroll = lines.len().saturating_sub(view_h);
+    let clamped = state.scroll.min(max_scroll);
+    let text_area = if has_scrollbar {
+        Rect {
+            width: chunks[0].width - 1,
+            ..chunks[0]
+        }
+    } else {
+        chunks[0]
+    };
+    frame.render_widget(Paragraph::new(lines).scroll((clamped as u16, 0)), text_area);
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight),
+            chunks[0],
+            &mut sb_state,
+        );
+    }
+    render_elicitation_action_bar(frame, chunks[1], Some(url_state.selected_action), theme);
 }
 
 fn render_plan_viewer_modal(

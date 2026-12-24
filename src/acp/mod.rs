@@ -2,6 +2,7 @@
 
 pub mod boot;
 pub mod client;
+pub mod elicitation;
 pub mod launcher;
 pub mod rpc;
 pub mod types;

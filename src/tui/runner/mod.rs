@@ -657,7 +657,7 @@ async fn event_loop(
             });
         }
 
-        if app.modal.is_none() && !app.promote_next_acp_permission() {
+        if app.modal.is_none() && !app.promote_next_acp_modal() {
             app.promote_pending_sandbox_error();
         }
         terminal.draw(|frame| {
@@ -813,7 +813,7 @@ async fn event_loop(
                                 Ok(()) => {
                                     if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
                                         app.modal = None;
-                                        app.promote_next_acp_permission();
+                                        app.promote_next_acp_modal();
                                     }
                                     app.items.push(ChatItem::SystemNotice(format!(
                                         "Authenticated with '{}' ({}).",
@@ -970,6 +970,9 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                 ActiveModal::AgentBuild(state) => {
                     state.scroll = state.scroll.saturating_sub(3);
                 }
+                ActiveModal::Elicitation(state) => {
+                    state.scroll = state.scroll.saturating_sub(3);
+                }
                 _ => {}
             },
             MouseEventKind::ScrollDown => match modal {
@@ -985,6 +988,9 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                     *scroll = scroll.saturating_add(3);
                 }
                 ActiveModal::AgentBuild(state) => {
+                    state.scroll = state.scroll.saturating_add(3);
+                }
+                ActiveModal::Elicitation(state) => {
                     state.scroll = state.scroll.saturating_add(3);
                 }
                 _ => {}
@@ -1047,7 +1053,7 @@ pub(crate) fn cancel_active_turn(
         let _ = client.cancel(app.session_id.clone());
     }
     app.stop_turn();
-    app.cancel_acp_permissions();
+    app.cancel_acp_interactions();
     app.reset_stream_sanitizers();
     events::flush_unlogged_items(app, logger);
     app.items.push(ChatItem::SystemNotice(notice));
@@ -1158,6 +1164,34 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
         return;
     }
 
+    if let Some(ActiveModal::Elicitation(state)) = &mut app.modal {
+        if let Some(buf) = state.focused_text_buffer_mut() {
+            let sanitized = sanitize_single_line(&normalized);
+            let remaining = crate::acp::elicitation::MAX_ELICITATION_STRING_VALUE_BYTES
+                .saturating_sub(buf.text.len());
+            let bounded = truncate_utf8_bytes(&sanitized, remaining);
+            if !bounded.is_empty() {
+                buf.insert_str(bounded);
+                state.error = None;
+            }
+        }
+        return;
+    }
+
+    if let Some(ActiveModal::Elicitation(state)) = &mut app.modal {
+        if let Some(buf) = state.focused_text_buffer_mut() {
+            let sanitized = sanitize_single_line(&normalized);
+            let remaining = crate::acp::elicitation::MAX_ELICITATION_STRING_VALUE_BYTES
+                .saturating_sub(buf.text.len());
+            let bounded = truncate_utf8_bytes(&sanitized, remaining);
+            if !bounded.is_empty() {
+                buf.insert_str(bounded);
+                state.error = None;
+            }
+        }
+        return;
+    }
+
     if app.modal.is_some() {
         return;
     }
@@ -1238,32 +1272,41 @@ fn handle_sandbox_start_error(err: SandboxStartError, app: &mut AppState) {
     }
 }
 
-/// Auto-dismiss an open `ActiveModal::Permission` whose reply receiver has been
-/// dropped (e.g., due to MCP HTTP client timeout/disconnect or job cancel).
+/// Auto-dismiss an open `ActiveModal::Permission` or `ActiveModal::Elicitation`
+/// whose reply receiver has been dropped (e.g., due to MCP HTTP client
+/// timeout/disconnect, job cancel, or ACP `$/cancel_request`).
 pub(crate) fn dismiss_expired_permission_modal(app: &mut AppState) -> bool {
-    let expired = matches!(
+    let expired_perm = matches!(
         &app.modal,
         Some(ActiveModal::Permission {
             reply: Some(tx),
             ..
         }) if tx.is_closed()
     );
-    if !expired {
-        app.promote_next_acp_permission();
+    let expired_elicit = matches!(
+        &app.modal,
+        Some(ActiveModal::Elicitation(state)) if state.is_reply_closed()
+    );
+    if !expired_perm && !expired_elicit {
+        app.promote_next_acp_modal();
         return false;
     }
-    if let Some(ActiveModal::Permission { req, .. }) = app.modal.take() {
-        let title = req
-            .tool_call
-            .title
-            .unwrap_or_else(|| "tool".to_string());
-        push_permission_notice(
-            app,
-            "Permission request expired (cancelled or timed out)",
-            &title,
-        );
+    if expired_perm {
+        if let Some(ActiveModal::Permission { req, .. }) = app.modal.take() {
+            let title = req
+                .tool_call
+                .title
+                .unwrap_or_else(|| "tool".to_string());
+            push_permission_notice(
+                app,
+                "Permission request expired (cancelled or timed out)",
+                &title,
+            );
+        }
+    } else if app.modal.take().is_some() {
+        app.push_notice("Elicitation request expired (cancelled or timed out).".to_string());
     }
-    app.promote_next_acp_permission();
+    app.promote_next_acp_modal();
     true
 }
 

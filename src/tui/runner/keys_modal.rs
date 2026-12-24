@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::acp::elicitation::{
+    ElicitationFieldKind, ElicitationMode, ElicitationOutcome, MAX_ELICITATION_STRING_VALUE_BYTES,
+};
 use crate::acp::types::{ConfigOptionValue, PermissionOptionKind};
 use crate::agents::builder::{build_log_path, resolve_containerfile};
 use crate::agents::persist::{PersistOutcome, PersistTarget, load_or_persist_recipe_preset};
@@ -13,7 +16,8 @@ use crate::sessions::{
     parse_tag_list, unix_now, validate_memory_key,
 };
 use crate::tui::app::{
-    ActiveModal, AgentBuildModalState, AgentBuildPhase, AppState, ChatItem, MemoryEditorField,
+    ActiveModal, AgentBuildModalState, AgentBuildPhase, AppState, ChatItem, ElicitationAction,
+    ElicitationModalKind, ElicitationModalState, FormFieldInput, FormFocus, MemoryEditorField,
     MemoryEditorState, TextBuffer,
 };
 use crate::tui::index::IndexMode;
@@ -37,7 +41,7 @@ pub(crate) async fn handle_modal_key(
 ) -> Option<TerminalExternalAction> {
     let ext = handle_modal_key_inner(app, runtime_mgr, key, logger, env).await;
     if ext.is_none() && app.modal.is_none() {
-        app.promote_next_acp_permission();
+        app.promote_next_acp_modal();
     }
     ext
 }
@@ -209,6 +213,11 @@ async fn handle_modal_key_inner(
                 _ => {
                     app.modal = Some(modal);
                 }
+            }
+        }
+        ActiveModal::Elicitation(state) => {
+            if handle_elicitation_modal_key(app, runtime_mgr, state, key, is_cancel).await {
+                app.modal = Some(modal);
             }
         }
         ActiveModal::ModePicker { filter } => {
@@ -984,6 +993,304 @@ async fn handle_modal_key_inner(
         }
     }
     None
+}
+
+fn try_submit_elicitation_form(app: &mut AppState, state: &mut ElicitationModalState) -> bool {
+    match state.build_form_content() {
+        Ok(content) => {
+            state.submit_outcome(ElicitationOutcome::Accept {
+                content: Some(content),
+            });
+            app.push_notice("Submitted elicitation response.".to_string());
+            false
+        }
+        Err((field_idx, msg)) => {
+            if let ElicitationModalKind::Form(form) = &mut state.kind {
+                form.focus = FormFocus::Field(field_idx);
+            }
+            state.error = Some(msg);
+            true
+        }
+    }
+}
+
+fn apply_elicitation_action(
+    app: &mut AppState,
+    state: &mut ElicitationModalState,
+    action: ElicitationAction,
+) -> bool {
+    match action {
+        ElicitationAction::Accept => match &state.kind {
+            ElicitationModalKind::Form(_) => try_submit_elicitation_form(app, state),
+            ElicitationModalKind::Url(url_state) => {
+                let id = url_state.elicitation_id.clone();
+                app.record_accepted_url_elicitation(id);
+                state.submit_outcome(ElicitationOutcome::Accept { content: None });
+                app.push_notice("Accepted external URL request.".to_string());
+                false
+            }
+        },
+        ElicitationAction::Decline => {
+            let notice = match &state.kind {
+                ElicitationModalKind::Form(_) => "Declined elicitation request.",
+                ElicitationModalKind::Url(_) => "Declined external URL request.",
+            };
+            state.submit_outcome(ElicitationOutcome::Decline);
+            app.push_notice(notice.to_string());
+            false
+        }
+        ElicitationAction::Cancel => {
+            state.submit_outcome(ElicitationOutcome::Cancel);
+            app.push_notice("Elicitation cancelled.".to_string());
+            false
+        }
+    }
+}
+
+async fn handle_elicitation_modal_key(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    state: &mut ElicitationModalState,
+    key: KeyEvent,
+    is_cancel: bool,
+) -> bool {
+    if is_cancel {
+        return apply_elicitation_action(app, state, ElicitationAction::Cancel);
+    }
+
+    let plain_char = |ch: char| {
+        key.code == KeyCode::Char(ch)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+    };
+
+    if matches!(&state.kind, ElicitationModalKind::Url(_)) {
+        if plain_char('c') {
+            let url = match &state.kind {
+                ElicitationModalKind::Url(u) => u.url.clone(),
+                ElicitationModalKind::Form(_) => return true,
+            };
+            crate::tui::runner::keys_chat::copy_text_and_notify(
+                app,
+                url,
+                "elicitation URL",
+                runtime_mgr.clipboard_command.clone(),
+            )
+            .await;
+            if let ElicitationModalKind::Url(u) = &mut state.kind {
+                u.copied = true;
+            }
+            return true;
+        }
+        if plain_char('y') || plain_char('a') {
+            return apply_elicitation_action(app, state, ElicitationAction::Accept);
+        }
+        if plain_char('n') || plain_char('d') {
+            return apply_elicitation_action(app, state, ElicitationAction::Decline);
+        }
+        match key.code {
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => {
+                if let ElicitationModalKind::Url(u) = &mut state.kind {
+                    u.selected_action = u.selected_action.prev();
+                }
+            }
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                if let ElicitationModalKind::Url(u) = &mut state.kind {
+                    u.selected_action = u.selected_action.next();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => state.scroll = state.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => state.scroll = state.scroll.saturating_add(1),
+            KeyCode::PageUp => state.scroll = state.scroll.saturating_sub(8),
+            KeyCode::PageDown => state.scroll = state.scroll.saturating_add(8),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let action = match &state.kind {
+                    ElicitationModalKind::Url(u) => u.selected_action,
+                    ElicitationModalKind::Form(_) => return true,
+                };
+                return apply_elicitation_action(app, state, action);
+            }
+            _ => {}
+        }
+        return true;
+    }
+
+    if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return try_submit_elicitation_form(app, state);
+    }
+    match key.code {
+        KeyCode::Tab => {
+            state.focus_next();
+            return true;
+        }
+        KeyCode::BackTab => {
+            state.focus_prev();
+            return true;
+        }
+        _ => {}
+    }
+
+    let focus = match &state.kind {
+        ElicitationModalKind::Form(form) => form.focus,
+        ElicitationModalKind::Url(_) => return true,
+    };
+
+    match focus {
+        FormFocus::Action(action) => {
+            if plain_char('a') || plain_char('y') {
+                return apply_elicitation_action(app, state, ElicitationAction::Accept);
+            }
+            if plain_char('d') || plain_char('n') {
+                return apply_elicitation_action(app, state, ElicitationAction::Decline);
+            }
+            match key.code {
+                KeyCode::Left | KeyCode::Char('h') => {
+                    if let ElicitationModalKind::Form(form) = &mut state.kind {
+                        form.focus = FormFocus::Action(action.prev());
+                    }
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    if let ElicitationModalKind::Form(form) = &mut state.kind {
+                        form.focus = FormFocus::Action(action.next());
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if let ElicitationModalKind::Form(form) = &mut state.kind
+                        && !form.fields.is_empty()
+                    {
+                        form.focus = FormFocus::Field(form.fields.len() - 1);
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    return apply_elicitation_action(app, state, action);
+                }
+                _ => {}
+            }
+        }
+        FormFocus::Field(idx) => {
+            let (field_required, option_count) = match &state.req.mode {
+                ElicitationMode::Form { fields } => match fields.get(idx) {
+                    Some(f) => {
+                        let count = match &f.kind {
+                            ElicitationFieldKind::SingleSelect { options, .. }
+                            | ElicitationFieldKind::MultiSelect { options, .. } => options.len(),
+                            _ => 0,
+                        };
+                        (f.required, count)
+                    }
+                    None => return true,
+                },
+                ElicitationMode::Url { .. } => return true,
+            };
+
+            let mut move_dir: i8 = 0;
+            let mut cleared_error = false;
+            if let ElicitationModalKind::Form(form) = &mut state.kind
+                && let Some(input) = form.fields.get_mut(idx)
+            {
+                match input {
+                    FormFieldInput::Text(buf) => match key.code {
+                        KeyCode::Up => move_dir = -1,
+                        KeyCode::Down | KeyCode::Enter => move_dir = 1,
+                        KeyCode::Char(c)
+                            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                                && !key.modifiers.contains(KeyModifiers::ALT) =>
+                        {
+                            if buf.text.len() + c.len_utf8() <= MAX_ELICITATION_STRING_VALUE_BYTES {
+                                buf.insert_char(c);
+                                cleared_error = true;
+                            }
+                        }
+                        _ => {
+                            if handle_text_buffer_edit_key(buf, key) {
+                                cleared_error = true;
+                            }
+                        }
+                    },
+                    FormFieldInput::Boolean(val) => match key.code {
+                        KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
+                            *val = !*val;
+                            cleared_error = true;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => move_dir = -1,
+                        KeyCode::Down | KeyCode::Char('j') => move_dir = 1,
+                        _ => {}
+                    },
+                    FormFieldInput::SingleSelect { selected } => match key.code {
+                        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ')
+                            if option_count > 0 =>
+                        {
+                            *selected = match *selected {
+                                None => Some(0),
+                                Some(i) if i + 1 < option_count => Some(i + 1),
+                                Some(_) if !field_required => None,
+                                Some(_) => Some(0),
+                            };
+                            cleared_error = true;
+                        }
+                        KeyCode::Left | KeyCode::Char('h') if option_count > 0 => {
+                            *selected = match *selected {
+                                None => Some(option_count - 1),
+                                Some(0) if !field_required => None,
+                                Some(0) => Some(option_count - 1),
+                                Some(i) => Some(i - 1),
+                            };
+                            cleared_error = true;
+                        }
+                        KeyCode::Backspace | KeyCode::Delete if !field_required => {
+                            *selected = None;
+                            cleared_error = true;
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => move_dir = -1,
+                        KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter => move_dir = 1,
+                        _ => {}
+                    },
+                    FormFieldInput::MultiSelect { checked, cursor } => match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            if *cursor > 0 {
+                                *cursor -= 1;
+                            } else {
+                                move_dir = -1;
+                            }
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            if *cursor + 1 < checked.len() {
+                                *cursor += 1;
+                            } else {
+                                move_dir = 1;
+                            }
+                        }
+                        KeyCode::Left | KeyCode::Char('h') => {
+                            *cursor = cursor.saturating_sub(1);
+                        }
+                        KeyCode::Right | KeyCode::Char('l') => {
+                            if !checked.is_empty() {
+                                *cursor = (*cursor + 1).min(checked.len() - 1);
+                            }
+                        }
+                        KeyCode::Char(' ') | KeyCode::Enter => {
+                            if let Some(flag) = checked.get_mut(*cursor) {
+                                *flag = !*flag;
+                                cleared_error = true;
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+            }
+            if cleared_error {
+                state.error = None;
+            }
+            if move_dir < 0 {
+                if idx > 0 {
+                    state.focus_prev();
+                }
+            } else if move_dir > 0 {
+                state.focus_next();
+            }
+        }
+    }
+    true
 }
 
 /// Apply standard vertical scroll keys to a scrollable text viewer modal.

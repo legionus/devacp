@@ -5,6 +5,7 @@ pub mod v1;
 pub mod v2;
 
 use crate::acp::AcpVersion;
+use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest, encode_elicitation_outcome};
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
@@ -27,6 +28,13 @@ pub enum DecodedIncoming {
     PermissionRequest {
         rpc_id: Value,
         req: PermissionRequest,
+    },
+    ElicitationRequest {
+        rpc_id: Value,
+        req: ElicitationRequest,
+    },
+    ElicitationComplete {
+        elicitation_id: String,
     },
     CancelRequest {
         request_id: Value,
@@ -236,6 +244,10 @@ impl AcpDialect {
         match self {
             Self::V1 | Self::V2 => v1::encode_permission_outcome(outcome),
         }
+    }
+
+    pub fn encode_elicitation_outcome(self, outcome: &ElicitationOutcome) -> Value {
+        encode_elicitation_outcome(outcome)
     }
 
     pub fn decode_incoming(self, rpc: IncomingRpc) -> DecodedIncoming {

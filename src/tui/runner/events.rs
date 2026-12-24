@@ -158,6 +158,12 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
         AcpEvent::PermissionRequest { req, reply } => {
             app.enqueue_acp_permission(req, reply);
         }
+        AcpEvent::ElicitationRequest { req, reply } => {
+            app.enqueue_acp_elicitation(req, reply);
+        }
+        AcpEvent::ElicitationComplete { elicitation_id } => {
+            app.handle_elicitation_complete(&elicitation_id);
+        }
         AcpEvent::TurnFinished { session_id, result } => {
             if !session_id.is_empty()
                 && !app.session_id.is_empty()
@@ -187,7 +193,7 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
         }
         AcpEvent::AgentExited => {
             app.stop_turn();
-            app.cancel_acp_permissions();
+            app.cancel_acp_interactions();
             if let Some(ActiveModal::AuthDialog {
                 in_progress,
                 error,

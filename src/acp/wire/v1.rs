@@ -14,7 +14,8 @@ use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
     SessionCancelParams, SessionIdParams, SessionSetConfigOptionParams, SessionSetModeParams,
     SessionSetModelParams, SessionSetTitleParams, WireMcpServerHttp, WirePromptContentBlock,
-    WireSessionModelsState, WireSessionModesState, cap_bool, cap_present, decode_incoming_request,
+    WireSessionModelsState, WireSessionModesState, cap_bool, cap_present,
+    decode_elicitation_complete, decode_incoming_request,
     decode_session_attach_result, encode_mcp_http, encode_prompt_block, extract_chunk_text,
     extract_tool_content, extract_tool_locations, normalize_session_init, parse_usage_cost,
     resolve_tool_call_title, str_field, to_value_unchecked, unsupported_protocol_version_error,
@@ -35,9 +36,17 @@ pub struct InitializeParams {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ElicitationCapabilities {
+    pub form: Value,
+    pub url: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
     pub fs: FsCapabilities,
     pub terminal: bool,
+    pub elicitation: ElicitationCapabilities,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -190,6 +199,10 @@ pub fn encode_initialize() -> (&'static str, Value) {
                 write_text_file: false,
             },
             terminal: false,
+            elicitation: ElicitationCapabilities {
+                form: serde_json::json!({}),
+                url: serde_json::json!({}),
+            },
         },
         client_info: ClientInfo {
             name: "devacp".to_string(),
@@ -377,6 +390,16 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
             decode_incoming_request(id, method, params)
         }
         IncomingRpc::Notification { method, params } => {
+            if matches!(
+                method.as_str(),
+                "elicitation/complete" | "notifications/elicitation/complete"
+            ) {
+                if let Some(elicitation_id) = decode_elicitation_complete(&params) {
+                    return DecodedIncoming::ElicitationComplete { elicitation_id };
+                }
+                tracing::debug!("Ignoring {method} with missing or empty elicitationId");
+                return DecodedIncoming::Ignored;
+            }
             if method == "session/update" {
                 let session_id = params
                     .get("sessionId")

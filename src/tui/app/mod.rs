@@ -2,9 +2,14 @@
 
 //! Central TUI application state, input handling, and transcript management.
 
+mod elicitation;
 mod text_buffer;
 mod tool_calls;
 
+pub use elicitation::{
+    ElicitationAction, ElicitationFormState, ElicitationModalKind, ElicitationModalState,
+    ElicitationUrlState, FormFieldInput, FormFocus,
+};
 pub use text_buffer::TextBuffer;
 use text_buffer::{
     buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte,
@@ -15,6 +20,7 @@ pub(crate) use tool_calls::{
     ToolCallIncoming, compact_json_preview_bounded, display_tool_title,
 };
 
+use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest};
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand,
     AvailableCommandInput, ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo,
@@ -306,10 +312,17 @@ impl ChatItem {
 }
 
 pub const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
+pub const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
+const MAX_ACTIVE_URL_ELICITATIONS: usize = 64;
 
 pub struct PendingAcpPermission {
     pub req: PermissionRequest,
     pub reply: oneshot::Sender<PermissionOutcome>,
+}
+
+pub struct PendingAcpElicitation {
+    pub req: ElicitationRequest,
+    pub reply: oneshot::Sender<ElicitationOutcome>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -326,6 +339,7 @@ pub enum ActiveModal {
         reason_input: Option<TextBuffer>,
         is_acp: bool,
     },
+    Elicitation(Box<ElicitationModalState>),
     ModePicker {
         filter: PickerFilter,
     },
@@ -665,6 +679,8 @@ pub struct AppState {
     pub transcript_search_matches: Vec<usize>,
     pub modal: Option<ActiveModal>,
     pub pending_acp_permissions: VecDeque<PendingAcpPermission>,
+    pub pending_acp_elicitations: VecDeque<PendingAcpElicitation>,
+    pub active_url_elicitations: HashSet<String>,
     pub pending_sandbox_error: Option<crate::sandbox::SandboxStartError>,
     /// Vertical scroll offset of the full-screen help modal (reset on open).
     pub help_scroll: HelpScroll,
@@ -971,6 +987,8 @@ impl AppState {
             transcript_search_matches: Vec::new(),
             modal: None,
             pending_acp_permissions: VecDeque::new(),
+            pending_acp_elicitations: VecDeque::new(),
+            active_url_elicitations: HashSet::new(),
             pending_sandbox_error: None,
             help_scroll: HelpScroll::default(),
             should_quit: false,
@@ -1018,7 +1036,7 @@ impl AppState {
     }
 
     pub fn apply_session_metadata(&mut self, init: &InitializeResult, sess: &SessionInitState) {
-        self.cancel_acp_permissions();
+        self.cancel_acp_interactions();
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
         self.agent_version = meta.agent_version;
@@ -1141,7 +1159,7 @@ impl AppState {
     }
 
     pub fn detach_agent_runtime(&mut self, status: String) {
-        self.cancel_acp_permissions();
+        self.cancel_acp_interactions();
         self.session_id.clear();
         self.available_commands.clear();
         self.pending_attachments.clear();
@@ -1267,6 +1285,137 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    pub fn matches_elicitation_scope(&self, req: &ElicitationRequest) -> bool {
+        if req.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
+            self.matches_active_session(req.session_id.as_deref())
+        } else if req.request_id.is_some() {
+            true
+        } else {
+            !self.session_id.is_empty()
+        }
+    }
+
+    fn prune_stale_acp_elicitations(&mut self) {
+        let drained = std::mem::take(&mut self.pending_acp_elicitations);
+        for pending in drained {
+            if pending.reply.is_closed() {
+                continue;
+            }
+            if !self.matches_elicitation_scope(&pending.req) {
+                let _ = pending.reply.send(ElicitationOutcome::Cancel);
+                continue;
+            }
+            self.pending_acp_elicitations.push_back(pending);
+        }
+    }
+
+    pub fn enqueue_acp_elicitation(
+        &mut self,
+        req: ElicitationRequest,
+        reply: oneshot::Sender<ElicitationOutcome>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        if !self.matches_elicitation_scope(&req) {
+            tracing::debug!(
+                "Ignoring elicitation request for inactive session '{:?}' (active='{}')",
+                req.session_id,
+                self.session_id
+            );
+            let _ = reply.send(ElicitationOutcome::Cancel);
+            return;
+        }
+        if self.modal.is_none() {
+            self.modal = Some(ActiveModal::Elicitation(Box::new(
+                ElicitationModalState::from_request(req, reply),
+            )));
+            return;
+        }
+        self.prune_stale_acp_elicitations();
+        if self.pending_acp_elicitations.len() >= MAX_PENDING_ACP_ELICITATIONS {
+            let _ = reply.send(ElicitationOutcome::Cancel);
+            self.push_notice(format!(
+                "Elicitation request queue full (limit {MAX_PENDING_ACP_ELICITATIONS}); cancelled request."
+            ));
+            return;
+        }
+        self.pending_acp_elicitations
+            .push_back(PendingAcpElicitation { req, reply });
+    }
+
+    pub fn promote_next_acp_elicitation(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        while let Some(pending) = self.pending_acp_elicitations.pop_front() {
+            if pending.reply.is_closed() {
+                continue;
+            }
+            if !self.matches_elicitation_scope(&pending.req) {
+                let _ = pending.reply.send(ElicitationOutcome::Cancel);
+                continue;
+            }
+            self.modal = Some(ActiveModal::Elicitation(Box::new(
+                ElicitationModalState::from_request(pending.req, pending.reply),
+            )));
+            return true;
+        }
+        false
+    }
+
+    pub fn promote_next_acp_modal(&mut self) -> bool {
+        self.promote_next_acp_permission() || self.promote_next_acp_elicitation()
+    }
+
+    pub fn cancel_acp_elicitations(&mut self) {
+        for pending in self.pending_acp_elicitations.drain(..) {
+            let _ = pending.reply.send(ElicitationOutcome::Cancel);
+        }
+        if matches!(&self.modal, Some(ActiveModal::Elicitation(_)))
+            && let Some(ActiveModal::Elicitation(mut state)) = self.modal.take()
+        {
+            state.submit_outcome(ElicitationOutcome::Cancel);
+        }
+    }
+
+    pub fn cancel_acp_interactions(&mut self) {
+        self.cancel_acp_permissions();
+        self.cancel_acp_elicitations();
+        self.active_url_elicitations.clear();
+    }
+
+    pub fn record_accepted_url_elicitation(&mut self, elicitation_id: String) {
+        if elicitation_id.is_empty() {
+            return;
+        }
+        if self.active_url_elicitations.len() >= MAX_ACTIVE_URL_ELICITATIONS
+            && let Some(evict) = self.active_url_elicitations.iter().next().cloned()
+        {
+            self.active_url_elicitations.remove(&evict);
+        }
+        self.active_url_elicitations.insert(elicitation_id);
+    }
+
+    pub fn handle_elicitation_complete(&mut self, elicitation_id: &str) {
+        let clean = crate::acp::elicitation::sanitize_elicitation_id(elicitation_id);
+        if clean.is_empty() {
+            return;
+        }
+        if let Some(ActiveModal::Elicitation(state)) = &mut self.modal
+            && let ElicitationModalKind::Url(url_state) = &mut state.kind
+            && url_state.elicitation_id == clean
+        {
+            url_state.completed = true;
+            return;
+        }
+        if self.active_url_elicitations.remove(&clean) {
+            self.push_notice(format!("Elicitation completed ({clean})."));
+        } else {
+            tracing::debug!("Ignoring elicitation/complete for unknown id '{clean}'");
+        }
     }
 
     pub fn cancel_acp_permissions(&mut self) {

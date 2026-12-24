@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 use serde::de::DeserializeOwned;
@@ -1293,6 +1294,13 @@ pub enum AcpEvent {
     PermissionRequest {
         req: PermissionRequest,
         reply: oneshot::Sender<PermissionOutcome>,
+    },
+    ElicitationRequest {
+        req: ElicitationRequest,
+        reply: oneshot::Sender<ElicitationOutcome>,
+    },
+    ElicitationComplete {
+        elicitation_id: String,
     },
     TurnFinished {
         session_id: String,

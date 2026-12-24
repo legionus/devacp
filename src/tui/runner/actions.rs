@@ -202,7 +202,7 @@ pub(crate) async fn run_pending_chat_action(
         if let Some(log) = logger.as_mut() {
             let _ = log.mark_end(agent_deleted);
         }
-        app.cancel_acp_permissions();
+        app.cancel_acp_interactions();
         app.session_id.clear();
     }
     *logger = None;
@@ -882,7 +882,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
         app.window_start_seq = app.min_resident_seq();
     }
 
-    app.cancel_acp_permissions();
+    app.cancel_acp_interactions();
     if !app.session_id.is_empty() {
         let _ = close_or_delete_acp_session(
             &rt.client,
@@ -1178,7 +1178,7 @@ pub(crate) fn apply_agent_selection(
 ) {
     let msg_format = runtime_mgr.effective_message_format(&preset);
     runtime_mgr.set_active_agent(label.to_string(), preset);
-    app.cancel_acp_permissions();
+    app.cancel_acp_interactions();
     app.agent_label = label.to_string();
     app.agent_name = sanitize_single_line(label);
     app.agent_version.clear();

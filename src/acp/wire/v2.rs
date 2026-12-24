@@ -17,7 +17,7 @@ use crate::acp::types::{
 use crate::acp::wire::DecodedIncoming;
 use crate::acp::wire::common::{
     SessionIdParams, WireMcpServerHttp, WirePromptContentBlock, cap_present,
-    decode_incoming_request, decode_session_attach_result, encode_mcp_http, encode_prompt_block,
+    decode_elicitation_complete, decode_incoming_request, decode_session_attach_result, encode_mcp_http, encode_prompt_block,
     extract_chunk_text, extract_content_blocks_text, parse_json_rpc_error_value, str_field,
     to_value_unchecked, unsupported_protocol_version_error,
 };
@@ -99,7 +99,12 @@ pub fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
 pub fn encode_initialize() -> (&'static str, Value) {
     let params = InitializeParamsV2 {
         protocol_version: AcpVersion::V2.as_u32(),
-        capabilities: json!({}),
+        capabilities: json!({
+            "elicitation": {
+                "form": {},
+                "url": {},
+            }
+        }),
         info: ClientInfoV2 {
             name: "devacp".to_string(),
             title: Some("devacp".to_string()),
@@ -452,6 +457,16 @@ pub fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
                     return DecodedIncoming::CancelRequest { request_id };
                 }
                 tracing::debug!("Ignoring $/cancel_request with missing or null requestId");
+                return DecodedIncoming::Ignored;
+            }
+            if matches!(
+                method.as_str(),
+                "elicitation/complete" | "notifications/elicitation/complete"
+            ) {
+                if let Some(elicitation_id) = decode_elicitation_complete(&params) {
+                    return DecodedIncoming::ElicitationComplete { elicitation_id };
+                }
+                tracing::debug!("Ignoring ACP v2 {method} with missing or empty elicitationId");
                 return DecodedIncoming::Ignored;
             }
             if method == "session/update" {

@@ -254,7 +254,7 @@ pub(crate) async fn run_external_action(
                 Ok(true) => {
                     if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
                         app.modal = None;
-                        app.promote_next_acp_permission();
+                        app.promote_next_acp_modal();
                     }
                     app.items.push(ChatItem::SystemNotice(
                         "Agent login succeeded; reconnecting ACP agent...".to_string(),
