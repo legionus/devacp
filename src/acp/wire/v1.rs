@@ -4,8 +4,9 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, AvailableCommand, ConfigOptionValue,
-    InitializeResult, McpCapabilities, McpServerSpec, PermissionOutcome, PlanEntry,
-    PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities, SessionConfigOption,
+    InitializeResult, McpCapabilities, McpServerSpec, PermissionOutcome, PlanContent, PlanEntry,
+    PlanUpdate, PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities,
+    SessionConfigOption,
     SessionInitState, SessionUpdate, SetSessionConfigOptionResult, TurnOutcome,
     deserialize_config_options, parse_config_options, parse_json_u64,
 };
@@ -464,7 +465,10 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
                 .get("entries")
                 .and_then(|v| serde_json::from_value::<Vec<PlanEntry>>(v.clone()).ok())
                 .unwrap_or_default();
-            SessionUpdate::Plan(entries)
+            SessionUpdate::PlanUpdate(PlanUpdate {
+                plan_id: "default".to_string(),
+                content: PlanContent::Items { entries },
+            })
         }
         "usage_update" => SessionUpdate::UsageUpdate {
             used: update.get("used").and_then(parse_json_u64),

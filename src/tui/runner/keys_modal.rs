@@ -747,6 +747,63 @@ async fn handle_modal_key_inner(
             apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }
+        ActiveModal::PlanViewer {
+            selected_plan,
+            scroll,
+        } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            let no_mods = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
+            let plan_count = app.plans.len();
+            if plan_count > 0 && *selected_plan >= plan_count {
+                *selected_plan = plan_count - 1;
+            }
+            match key.code {
+                KeyCode::Tab | KeyCode::Right | KeyCode::Char('l')
+                    if no_mods && plan_count > 0 =>
+                {
+                    *selected_plan = (*selected_plan + 1) % plan_count;
+                    *scroll = 0;
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h')
+                    if no_mods && plan_count > 0 =>
+                {
+                    *selected_plan = (*selected_plan + plan_count - 1) % plan_count;
+                    *scroll = 0;
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::Char(c) if no_mods && c.is_ascii_digit() && c != '0' => {
+                    let idx = (c as usize) - ('1' as usize);
+                    if idx < plan_count {
+                        *selected_plan = idx;
+                        *scroll = 0;
+                    }
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::Char('y') if key.modifiers == KeyModifiers::NONE => {
+                    if let Some(text) = app.plans.get(*selected_plan).map(|p| p.copyable_text()) {
+                        crate::tui::runner::keys_chat::copy_text_and_notify(
+                            app,
+                            text,
+                            "plan",
+                            runtime_mgr.clipboard_command.clone(),
+                        )
+                        .await;
+                    }
+                    app.modal = Some(modal);
+                    return None;
+                }
+                _ => {}
+            }
+            apply_text_viewer_scroll_key(scroll, key);
+            app.modal = Some(modal);
+        }
         ActiveModal::SandboxError {
             name,
             message,

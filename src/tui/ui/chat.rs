@@ -15,31 +15,52 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         measure_input_box(area.width, area.height, &app.input, "")
     };
 
-    // Unified 4-band layout: transcript fills the top, then a divider row,
-    // then the input/minibuffer zone with its own background, then the
-    // permanent status bar.
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(layout.height),
-            Constraint::Length(1),
-        ])
-        .split(area);
+    // Unified layout: transcript fills the top, optional pinned plan strip
+    // sits directly above the divider when an active plan is visible, then the
+    // input/minibuffer zone with its own background, then the status bar.
+    let available_for_plan = area.height.saturating_sub(layout.height.saturating_add(5));
+    let plan_height = measure_plan_banner_height(app, available_for_plan);
 
-    render_transcript(frame, chunks[0], app);
-    render_divider(frame, chunks[1], app);
-    let cursor_pos = if mb_kind.is_some() {
-        render_minibuffer_row(frame, chunks[2], app, &layout)
+    let (transcript_rect, plan_rect, divider_rect, input_rect, status_rect) = if plan_height > 0 {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(3),
+                Constraint::Length(plan_height),
+                Constraint::Length(1),
+                Constraint::Length(layout.height),
+                Constraint::Length(1),
+            ])
+            .split(area);
+        (chunks[0], Some(chunks[1]), chunks[2], chunks[3], chunks[4])
     } else {
-        render_input(frame, chunks[2], app, &layout)
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(3),
+                Constraint::Length(1),
+                Constraint::Length(layout.height),
+                Constraint::Length(1),
+            ])
+            .split(area);
+        (chunks[0], None, chunks[1], chunks[2], chunks[3])
+    };
+
+    render_transcript(frame, transcript_rect, app);
+    if let Some(rect) = plan_rect {
+        render_plan_banner(frame, rect, app);
+    }
+    render_divider(frame, divider_rect, app);
+    let cursor_pos = if mb_kind.is_some() {
+        render_minibuffer_row(frame, input_rect, app, &layout)
+    } else {
+        render_input(frame, input_rect, app, &layout)
     };
     if let Some(pos) = cursor_pos {
         frame.set_cursor_position((pos.0, pos.1));
         app.cursor_pos = Some(pos);
     }
-    render_status_bar(frame, chunks[3], app);
+    render_status_bar(frame, status_rect, app);
 
     // Floating autocomplete popups anchor directly above the divider row.
     if app.modal.is_none() {
@@ -48,7 +69,7 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 render_command_popup(
                     frame,
                     area,
-                    chunks[1].y,
+                    divider_rect.y,
                     &app.theme,
                     state,
                     &app.command_matcher,
@@ -59,16 +80,236 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 render_command_popup(
                     frame,
                     area,
-                    chunks[1].y,
+                    divider_rect.y,
                     &app.theme,
                     state,
                     &app.slash_matcher,
                 );
             } else if app.file_popup.is_some() {
-                render_file_popup(frame, area, chunks[1].y, app);
+                render_file_popup(frame, area, divider_rect.y, app);
             }
         }
     }
+}
+
+const MAX_EXPANDED_PLAN_BANNER_HEIGHT: u16 = 7;
+
+fn measure_plan_banner_height(app: &AppState, max_height: u16) -> u16 {
+    if max_height == 0 || app.plan_banner_mode == PlanBannerMode::Hidden {
+        return 0;
+    }
+    let Some(plan) = app.featured_active_plan() else {
+        return 0;
+    };
+    match app.plan_banner_mode {
+        PlanBannerMode::Hidden => 0,
+        PlanBannerMode::Compact => 1,
+        PlanBannerMode::Expanded => {
+            let content_rows = match &plan.content {
+                PlanContent::Items { entries } => entries.len(),
+                PlanContent::Markdown { content, .. } => content.lines().count().max(1),
+            };
+            let desired = 1u16.saturating_add(u16::try_from(content_rows).unwrap_or(u16::MAX));
+            desired.clamp(2, MAX_EXPANDED_PLAN_BANNER_HEIGHT).min(max_height)
+        }
+    }
+}
+
+fn plan_banner_hint(app: &AppState) -> String {
+    let toggle = app
+        .keymap
+        .primary_key_for(BindContext::Chat, CommandId::PlanToggle);
+    let open = app
+        .keymap
+        .primary_key_for(BindContext::Chat, CommandId::Plan);
+    match (toggle, open) {
+        (Some(t), Some(o)) => format!("{t}:view  {o}:full"),
+        (Some(t), None) => format!("{t}:view  :plan"),
+        (None, Some(o)) => format!("{o}:plan"),
+        (None, None) => ":plan".to_string(),
+    }
+}
+
+fn plan_banner_prefix_spans(app: &AppState, plan: &PlanState) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let plan_gutter = theme.chat_plan_gutter.color();
+    let title = plan.display_title();
+    let header_title = if title == "Plan" {
+        "Plan".to_string()
+    } else {
+        format!("Plan: {title}")
+    };
+    let mut spans = vec![Span::styled(
+        header_title,
+        fg_style(plan_gutter).add_modifier(Modifier::BOLD),
+    )];
+    if let Some((done, total)) = plan.progress_counts() {
+        spans.push(Span::styled(
+            format!(" [{done}/{total}]"),
+            fg_style(theme.ui_muted.color()),
+        ));
+    }
+    let extra = app.active_plan_count().saturating_sub(1);
+    if extra > 0 {
+        spans.push(Span::styled(
+            format!(" (+{extra})"),
+            fg_style(theme.status_running.color()),
+        ));
+    }
+    spans
+}
+
+fn build_plan_banner_header(app: &AppState, plan: &PlanState, inner_w: usize) -> Line<'static> {
+    let theme = &app.theme;
+    let plan_gutter = theme.chat_plan_gutter.color();
+    let mut spans = plan_banner_prefix_spans(app, plan);
+    let hint = plan_banner_hint(app);
+    let left_w = spans_width(&spans) as usize;
+    if left_w + 2 + display_width(&hint) <= inner_w {
+        append_right_aligned_span(&mut spans, left_w, inner_w, hint, theme.ui_muted.color());
+    }
+    gutter_line(Some(plan_gutter), spans)
+}
+
+fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let Some(plan) = app.featured_active_plan() else {
+        return;
+    };
+    let theme = &app.theme;
+    let plan_gutter = theme.chat_plan_gutter.color();
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let mut out: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
+
+    if app.plan_banner_mode == PlanBannerMode::Compact || area.height == 1 {
+        let mut spans = plan_banner_prefix_spans(app, plan);
+        let hint = plan_banner_hint(app);
+        let hint_w = display_width(&hint);
+        let left_w = spans_width(&spans) as usize;
+        let reserve_hint = inner_w > left_w + hint_w + 16;
+        let avail_preview = inner_w.saturating_sub(left_w + if reserve_hint { hint_w + 2 } else { 0 });
+
+        if let Some((mark_opt, preview)) = plan.current_step_preview()
+            && avail_preview >= 6
+        {
+            let sep = "  ";
+            let mark_str = mark_opt.map(|m| format!("{m} ")).unwrap_or_default();
+            let prefix_w = display_width(sep) + display_width(&mark_str);
+            if avail_preview > prefix_w + 2 {
+                let text = truncate_chars(&sanitize_single_line(&preview), avail_preview - prefix_w);
+                spans.push(Span::raw(sep));
+                if let Some(m) = mark_opt {
+                    let (_, mc) = plan_status_mark(
+                        match m {
+                            "[x]" => Some("completed"),
+                            "[~]" => Some("in_progress"),
+                            _ => Some("pending"),
+                        },
+                        theme,
+                    );
+                    spans.push(Span::styled(format!("{m} "), fg_style(mc)));
+                }
+                spans.push(Span::styled(text, fg_style(theme.chat_plan_text.color())));
+            }
+        }
+        if reserve_hint {
+            let cur_w = spans_width(&spans) as usize;
+            append_right_aligned_span(&mut spans, cur_w, inner_w, hint, theme.ui_muted.color());
+        }
+        out.push(gutter_line(Some(plan_gutter), spans));
+    } else {
+        out.push(build_plan_banner_header(app, plan, inner_w));
+        let body_rows = area.height.saturating_sub(1) as usize;
+        match &plan.content {
+            PlanContent::Items { entries } => {
+                let focus_idx = entries
+                    .iter()
+                    .position(|e| e.status.as_deref() == Some("in_progress"))
+                    .or_else(|| entries.iter().position(|e| e.status.as_deref() != Some("completed")))
+                    .unwrap_or(0);
+                let (mut start, mut end) = if entries.len() <= body_rows {
+                    (0, entries.len())
+                } else {
+                    let half = body_rows / 2;
+                    let s = focus_idx.saturating_sub(half);
+                    let e = (s + body_rows).min(entries.len());
+                    let s = e.saturating_sub(body_rows);
+                    (s, e)
+                };
+                let has_earlier = start > 0 && body_rows >= 3;
+                if has_earlier {
+                    start += 1;
+                }
+                let has_later = end < entries.len() && body_rows >= 2;
+                if has_later && end > start {
+                    end -= 1;
+                }
+                if has_earlier {
+                    out.push(gutter_line(
+                        Some(plan_gutter),
+                        vec![Span::styled(
+                            format!("… +{start} earlier"),
+                            fg_style(theme.ui_muted.color()),
+                        )],
+                    ));
+                }
+                for entry in &entries[start..end] {
+                    let (mark, mark_color) = plan_status_mark(entry.status.as_deref(), theme);
+                    let prio_tag = plan_priority_tag(entry.priority, theme);
+                    let prefix_w =
+                        mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
+                    let avail = inner_w.saturating_sub(prefix_w);
+                    let text = truncate_chars(&sanitize_single_line(&entry.content), avail);
+                    let mut spans = vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
+                    if let Some((tag, c)) = prio_tag {
+                        spans.push(Span::styled(tag, fg_style(c)));
+                    }
+                    spans.push(Span::styled(text, fg_style(theme.chat_plan_text.color())));
+                    out.push(gutter_line(Some(plan_gutter), spans));
+                }
+                if has_later {
+                    let remaining = entries.len().saturating_sub(end);
+                    out.push(gutter_line(
+                        Some(plan_gutter),
+                        vec![Span::styled(
+                            format!("… +{remaining} more"),
+                            fg_style(theme.ui_muted.color()),
+                        )],
+                    ));
+                }
+            }
+            PlanContent::Markdown { content, .. } => {
+                let mut rendered = Vec::new();
+                render_markdown_lines(content, inner_w.max(8), theme, &mut rendered);
+                let truncated = rendered.len() > body_rows;
+                let take = if truncated {
+                    body_rows.saturating_sub(1)
+                } else {
+                    body_rows
+                };
+                for line in rendered.into_iter().take(take) {
+                    out.push(gutter_line(Some(plan_gutter), line.spans));
+                }
+                if truncated {
+                    let remaining = content.lines().count().saturating_sub(take);
+                    out.push(gutter_line(
+                        Some(plan_gutter),
+                        vec![Span::styled(
+                            format!("… (+{remaining} more lines, :plan to view)"),
+                            fg_style(theme.ui_muted.color()),
+                        )],
+                    ));
+                }
+            }
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(out).style(Style::default().bg(theme.chat_bg.color())),
+        area,
+    );
 }
 
 /// Render the divider row separating the transcript from the prompt input:
@@ -616,63 +857,6 @@ fn render_item_block(item: &ChatItem, opts: &BlockRenderOpts<'_>) -> CachedBlock
                 },
                 opts,
             );
-        }
-        ChatItem::PlanBlock(entries) => {
-            let plan_gutter = theme.chat_plan_gutter.color();
-            lines.push(gutter_line(
-                Some(plan_gutter),
-                vec![Span::styled(
-                    "Plan",
-                    fg_style(plan_gutter).add_modifier(Modifier::BOLD),
-                )],
-            ));
-            for entry in entries {
-                let (mark, mark_color) = match entry.status.as_deref() {
-                    Some("completed") => ("[x]", theme.status_ok.color()),
-                    Some("in_progress") => ("[~]", theme.status_running.color()),
-                    _ => ("[ ]", theme.ui_muted.color()),
-                };
-                let prio_tag = entry.priority.map(|p| {
-                    let c = match p {
-                        crate::acp::types::PlanPriority::High => theme.status_error.color(),
-                        crate::acp::types::PlanPriority::Medium => theme.status_running.color(),
-                        crate::acp::types::PlanPriority::Low => theme.ui_muted.color(),
-                    };
-                    (format!("[{}] ", p.label()), c)
-                });
-                let prefix_w = mark.len()
-                    + 1
-                    + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
-                let wrap_w = width.saturating_sub(prefix_w).max(8);
-                let wrapped = wrap_plain_lines(&entry.text, wrap_w);
-                if wrapped.is_empty() {
-                    let mut spans = vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
-                    if let Some((tag, c)) = prio_tag {
-                        spans.push(Span::styled(tag, fg_style(c)));
-                    }
-                    lines.push(gutter_line(Some(plan_gutter), spans));
-                } else {
-                    for (idx, l) in wrapped.into_iter().enumerate() {
-                        if idx == 0 {
-                            let mut spans =
-                                vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
-                            if let Some((ref tag, c)) = prio_tag {
-                                spans.push(Span::styled(tag.clone(), fg_style(c)));
-                            }
-                            spans.push(Span::styled(l, fg_style(theme.chat_plan_text.color())));
-                            lines.push(gutter_line(Some(plan_gutter), spans));
-                        } else {
-                            lines.push(gutter_line(
-                                Some(plan_gutter),
-                                vec![Span::styled(
-                                    format!("{}{l}", " ".repeat(prefix_w)),
-                                    fg_style(theme.chat_plan_text.color()),
-                                )],
-                            ));
-                        }
-                    }
-                }
-            }
         }
         ChatItem::AssistantMessage { excluded, text, .. } => {
             if *excluded {
@@ -1551,6 +1735,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         .usage_cost
         .as_ref()
         .map(crate::acp::types::UsageCost::format_compact);
+    let plan_summary = app.status_bar_plan_summary();
 
     let sandbox_platform = app.current_sandbox_platform();
     let ctx = StatusBarContext {
@@ -1575,6 +1760,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         mcp_calls: app.mcp_calls(),
         mcp_access: app.mcp_access.as_short_str(),
         checkpoint_count: app.checkpoint_count,
+        plan_summary: plan_summary.as_deref(),
         usage_used: app.usage_used,
         usage_size: app.usage_size,
         usage_cost: usage_cost.as_deref(),

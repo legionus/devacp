@@ -893,6 +893,8 @@ pub(crate) fn resolve_saved_session_agent(
 /// Attach a loaded session record to the app state when resuming.
 pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSession) {
     app.items = loaded.items.clone();
+    app.plans = loaded.plans.clone();
+    app.last_updated_plan_id = None;
     app.transcript_cache.invalidate_all();
     app.flushed_item_count = app.items.len();
     app.devacp_session_id = Some(loaded.id.clone());

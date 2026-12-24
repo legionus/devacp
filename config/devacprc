@@ -41,7 +41,7 @@ set show_thoughts = true
 # ----------------------------------------------------------------------------
 # Status bar formats (tmux-style templates)
 # ----------------------------------------------------------------------------
-set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
+set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}"
 set index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 
 # ----------------------------------------------------------------------------

@@ -18,10 +18,11 @@ pub(crate) use tool_calls::{
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand,
     AvailableCommandInput, ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo,
-    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanPriority, PromptBlock,
+    PermissionOptionKind, PermissionOutcome, PermissionRequest, PlanState, PromptBlock,
     PromptUsage, SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectGroup,
     SessionInitState, SessionUpdate, SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome,
-    UsageCost, find_select_config_option, select_config_option_id,
+    UsageCost, apply_plan_removed, apply_plan_update, find_select_config_option,
+    select_config_option_id,
 };
 use crate::agents::probe::AgentAvailability;
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
@@ -101,11 +102,39 @@ impl InputViewport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanLine {
-    pub status: Option<String>,
-    pub priority: Option<PlanPriority>,
-    pub text: String,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanBannerMode {
+    #[default]
+    Compact,
+    Expanded,
+    Hidden,
+}
+
+impl PlanBannerMode {
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Compact => Self::Expanded,
+            Self::Expanded => Self::Hidden,
+            Self::Hidden => Self::Compact,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Some(Self::Compact),
+            "expanded" | "expand" => Some(Self::Expanded),
+            "hidden" | "hide" | "off" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Expanded => "expanded",
+            Self::Hidden => "hidden",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +169,6 @@ pub enum ChatItem {
         location: Option<String>,
         mime_type: Option<String>,
     },
-    PlanBlock(Vec<PlanLine>),
     SystemNotice(String),
 }
 
@@ -188,7 +216,6 @@ impl ChatItem {
             Self::UserMessage { .. }
             | Self::AssistantMessage { .. }
             | Self::ToolCallBlock { .. }
-            | Self::PlanBlock(_)
             | Self::SystemNotice(_) => true,
             Self::ThoughtBlock { .. } => show_thoughts,
         }
@@ -273,23 +300,6 @@ impl ChatItem {
                 }
                 Some(out)
             }
-            Self::PlanBlock(entries) => Some(
-                entries
-                    .iter()
-                    .map(|e| {
-                        let mark = match e.status.as_deref() {
-                            Some("completed") => "[x]",
-                            Some("in_progress") => "[~]",
-                            _ => "[ ]",
-                        };
-                        match e.priority {
-                            Some(p) => format!("{mark} [{}] {}", p.label(), e.text),
-                            None => format!("{mark} {}", e.text),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
             Self::SystemNotice(text) => Some(text.clone()),
         }
     }
@@ -356,6 +366,10 @@ pub enum ActiveModal {
         title: String,
         subtitle: String,
         body: String,
+        scroll: usize,
+    },
+    PlanViewer {
+        selected_plan: usize,
         scroll: usize,
     },
     AuthDialog {
@@ -615,6 +629,9 @@ pub struct AppState {
     pub search_preview_lines: usize,
     pub tick: usize,
     pub items: Vec<ChatItem>,
+    pub plans: Vec<PlanState>,
+    pub last_updated_plan_id: Option<String>,
+    pub plan_banner_mode: PlanBannerMode,
     /// Per-item rendered-line cache for the virtualized transcript view.
     pub transcript_cache: TranscriptRenderCache,
     /// Minimum event seq currently resident in `items` (windowed history).
@@ -928,6 +945,9 @@ impl AppState {
             search_preview_lines: crate::config::DEFAULT_SEARCH_PREVIEW_LINES,
             tick: 0,
             items: Vec::new(),
+            plans: Vec::new(),
+            last_updated_plan_id: None,
+            plan_banner_mode: PlanBannerMode::default(),
             transcript_cache: TranscriptRenderCache::new(),
             window_start_seq: None,
             chat_focus: ChatFocus::Input,
@@ -2002,18 +2022,18 @@ impl AppState {
 
     /// Cap the number of ephemeral (non-persisted) items kept in memory.
     ///
-    /// `SystemNotice` and `PlanBlock` items are never written to the session
-    /// store, so unbounded accumulation would grow memory without limit. When
-    /// the count exceeds `MAX_EPHEMERAL_ITEMS`, the oldest ephemeral items are
-    /// dropped from the front (they are informational only). Persisted items
-    /// and the streaming tail are never touched. Returns the number of items
-    /// removed; the caller must invalidate the render cache when > 0.
+    /// `SystemNotice` items are never written to the session store, so
+    /// unbounded accumulation would grow memory without limit. When the count
+    /// exceeds `MAX_EPHEMERAL_ITEMS`, the oldest ephemeral items are dropped
+    /// from the front (they are informational only). Persisted items and the
+    /// streaming tail are never touched. Returns the number of items removed;
+    /// the caller must invalidate the render cache when > 0.
     pub fn cap_ephemeral_items(&mut self) -> usize {
         const MAX_EPHEMERAL_ITEMS: usize = 50;
         let ephemeral_count = self
             .items
             .iter()
-            .filter(|i| matches!(i, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)))
+            .filter(|i| matches!(i, ChatItem::SystemNotice(_)))
             .count();
         if ephemeral_count <= MAX_EPHEMERAL_ITEMS {
             return 0;
@@ -2035,7 +2055,7 @@ impl AppState {
         self.items.retain(|item| {
             let cur_idx = idx;
             idx += 1;
-            if to_remove > 0 && matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
+            if to_remove > 0 && matches!(item, ChatItem::SystemNotice(_)) {
                 to_remove -= 1;
                 removed += 1;
                 if cur_idx < flushed {
@@ -2630,43 +2650,13 @@ impl AppState {
                     mime_types,
                 });
             }
-            SessionUpdate::Plan(entries) => {
-                let lines: Vec<PlanLine> = entries
-                    .into_iter()
-                    .map(|e| PlanLine {
-                        status: e.status.as_deref().map(sanitize_single_line),
-                        priority: e.priority,
-                        text: sanitize_single_line(&e.content),
-                    })
-                    .collect();
-                if !self.auto_scroll {
-                    self.has_unseen_output = true;
+            SessionUpdate::PlanUpdate(pu) => {
+                if let Some(id) = apply_plan_update(&mut self.plans, pu) {
+                    self.last_updated_plan_id = Some(id);
                 }
-                let mut existing_idx = None;
-                for idx in (0..self.items.len()).rev() {
-                    match &self.items[idx] {
-                        ChatItem::UserMessage { .. } => break,
-                        ChatItem::PlanBlock(_) => {
-                            existing_idx = Some(idx);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(idx) = existing_idx {
-                    if lines.is_empty() {
-                        self.items.remove(idx);
-                        if idx < self.flushed_item_count {
-                            self.flushed_item_count -= 1;
-                        }
-                        self.transcript_cache.invalidate_all();
-                    } else {
-                        self.items[idx] = ChatItem::PlanBlock(lines);
-                        self.transcript_cache.invalidate_item(idx);
-                    }
-                } else if !lines.is_empty() {
-                    self.items.push(ChatItem::PlanBlock(lines));
-                }
+            }
+            SessionUpdate::PlanRemoved { plan_id } => {
+                apply_plan_removed(&mut self.plans, &plan_id);
             }
             SessionUpdate::UsageUpdate { used, size, cost } => {
                 if used.is_some() || size.is_some() || cost.is_some() {
@@ -2835,18 +2825,54 @@ impl AppState {
                 });
                 true
             }
-            ChatItem::PlanBlock(_) => {
-                let body = self.items[idx].copyable_text().unwrap_or_default();
-                self.modal = Some(ActiveModal::DetailViewer {
-                    title: "Plan".to_string(),
-                    subtitle: String::new(),
-                    body,
-                    scroll: 0,
-                });
-                true
-            }
             _ => false,
         }
+    }
+
+    pub fn clear_plans(&mut self) {
+        self.plans.clear();
+        self.last_updated_plan_id = None;
+        if matches!(self.modal, Some(ActiveModal::PlanViewer { .. })) {
+            self.modal = None;
+        }
+    }
+
+    pub fn active_plan_count(&self) -> usize {
+        self.plans.iter().filter(|p| !p.completed).count()
+    }
+
+    pub fn featured_active_plan(&self) -> Option<&PlanState> {
+        if let Some(id) = self.last_updated_plan_id.as_deref()
+            && let Some(p) = self.plans.iter().find(|p| p.plan_id == id && !p.completed)
+        {
+            return Some(p);
+        }
+        self.plans.iter().rev().find(|p| !p.completed)
+    }
+
+    pub fn status_bar_plan_summary(&self) -> Option<String> {
+        let featured = self.featured_active_plan()?;
+        let base = match featured.progress_counts() {
+            Some((done, total)) => format!("plan:{done}/{total}"),
+            None => "plan:active".to_string(),
+        };
+        let extra = self.active_plan_count().saturating_sub(1);
+        if extra > 0 {
+            Some(format!("{base}(+{extra})"))
+        } else {
+            Some(base)
+        }
+    }
+
+    pub fn open_plan_viewer(&mut self) {
+        let selected_plan = self
+            .featured_active_plan()
+            .and_then(|feat| self.plans.iter().position(|p| p.plan_id == feat.plan_id))
+            .unwrap_or_else(|| self.plans.len().saturating_sub(1));
+        self.modal = Some(ActiveModal::PlanViewer {
+            selected_plan,
+            scroll: 0,
+        });
     }
 }
 

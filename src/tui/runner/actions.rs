@@ -263,6 +263,7 @@ pub(crate) async fn run_pending_chat_action(
             .await;
 
             app.items.clear();
+            app.clear_plans();
             app.transcript_cache.invalidate_all();
             app.pending_replay_context = replay_context;
             app.pending_workspace_hint = workspace_hint;

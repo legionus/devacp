@@ -1332,8 +1332,12 @@ async fn v2_full_lifecycle_against_mock_stdio_agent() {
                     assert_eq!(text, "Plan");
                     saw_thought = true;
                 }
-                SessionUpdate::Plan(entries) => {
-                    assert_eq!(entries.len(), 1);
+                SessionUpdate::PlanUpdate(pu) => {
+                    assert_eq!(pu.plan_id, "p1");
+                    assert!(matches!(
+                        pu.content,
+                        crate::acp::types::PlanContent::Items { entries } if entries.len() == 1
+                    ));
                     saw_plan = true;
                 }
                 SessionUpdate::SessionNotice {

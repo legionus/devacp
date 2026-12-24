@@ -61,7 +61,7 @@ pub(crate) fn flush_unlogged_items(app: &mut AppState, logger: &mut Option<Sessi
                 output: output_preview.clone(),
                 display: display.as_deref().cloned(),
             }),
-            ChatItem::PlanBlock(_) | ChatItem::SystemNotice(_) => None,
+            ChatItem::SystemNotice(_) => None,
         };
         if let Some(r) = rec
             && let Ok(Some(seq)) = log.append(&r)
@@ -128,6 +128,24 @@ pub(crate) fn handle_acp_event(app: &mut AppState, ev: AcpEvent, logger: &mut Op
                     app.session_id
                 );
                 return;
+            }
+            if let Some(log) = logger.as_mut() {
+                match &update {
+                    crate::acp::types::SessionUpdate::PlanUpdate(pu) => {
+                        let _ = log.append(&SessionRecord::PlanUpdate {
+                            ts: unix_now(),
+                            plan_id: pu.plan_id.clone(),
+                            content: pu.content.clone(),
+                        });
+                    }
+                    crate::acp::types::SessionUpdate::PlanRemoved { plan_id } => {
+                        let _ = log.append(&SessionRecord::PlanRemoved {
+                            ts: unix_now(),
+                            plan_id: plan_id.clone(),
+                        });
+                    }
+                    _ => {}
+                }
             }
             let prev_title = app.session_title.clone();
             app.apply_session_update(update);
@@ -375,6 +393,7 @@ pub(crate) async fn switch_agent_preset(
             .await;
         crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
         app.items.clear();
+        app.clear_plans();
         app.transcript_cache.invalidate_all();
         app.devacp_session_id = None;
         app.session_title = None;

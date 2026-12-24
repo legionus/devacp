@@ -2,6 +2,9 @@
 
 //! Session database schema, core data records, and query helpers.
 
+use crate::acp::types::{
+    MAX_PLAN_ENTRIES, MAX_PLAN_MARKDOWN_BYTES, PlanContent, PlanEntry, PlanState, normalize_plan_id,
+};
 use crate::sanitize::sanitize_single_line;
 use crate::tool_display::ToolDisplay;
 use crate::tui::app::ChatItem;
@@ -60,6 +63,15 @@ pub enum SessionRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<ToolDisplay>,
     },
+    PlanUpdate {
+        ts: u64,
+        plan_id: String,
+        content: PlanContent,
+    },
+    PlanRemoved {
+        ts: u64,
+        plan_id: String,
+    },
     PermissionDecision {
         ts: u64,
         tool_title: String,
@@ -91,6 +103,8 @@ impl SessionRecord {
             | Self::AssistantMessage { ts, .. }
             | Self::Thought { ts, .. }
             | Self::ToolCall { ts, .. }
+            | Self::PlanUpdate { ts, .. }
+            | Self::PlanRemoved { ts, .. }
             | Self::PermissionDecision { ts, .. }
             | Self::ModeChange { ts, .. }
             | Self::ModelChange { ts, .. }
@@ -106,6 +120,8 @@ impl SessionRecord {
             Self::AssistantMessage { .. } => "assistant_message",
             Self::Thought { .. } => "thought",
             Self::ToolCall { .. } => "tool_call",
+            Self::PlanUpdate { .. } => "plan_update",
+            Self::PlanRemoved { .. } => "plan_removed",
             Self::PermissionDecision { .. } => "permission_decision",
             Self::ModeChange { .. } => "mode_change",
             Self::ModelChange { .. } => "model_change",
@@ -157,6 +173,39 @@ impl SessionRecord {
                 input: input.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
                 output: output.map(|s| truncate_utf8_bytes(&s, 16_384).to_string()),
                 display,
+            },
+            Self::PlanUpdate {
+                ts,
+                plan_id,
+                content,
+            } => {
+                let bounded_content = match content {
+                    PlanContent::Items { entries } => PlanContent::Items {
+                        entries: entries
+                            .into_iter()
+                            .take(MAX_PLAN_ENTRIES)
+                            .map(|e| PlanEntry {
+                                content: truncate_utf8_bytes(&e.content, 4096).to_string(),
+                                status: e.status,
+                                priority: e.priority,
+                            })
+                            .collect(),
+                    },
+                    PlanContent::Markdown { content, path } => PlanContent::Markdown {
+                        content: truncate_utf8_bytes(&content, MAX_PLAN_MARKDOWN_BYTES)
+                            .to_string(),
+                        path: path.map(|p| truncate_utf8_bytes(&p, 1024).to_string()),
+                    },
+                };
+                Self::PlanUpdate {
+                    ts,
+                    plan_id: normalize_plan_id(&plan_id),
+                    content: bounded_content,
+                }
+            }
+            Self::PlanRemoved { ts, plan_id } => Self::PlanRemoved {
+                ts,
+                plan_id: normalize_plan_id(&plan_id),
             },
             Self::TitleChange { ts, title } => Self::TitleChange {
                 ts,
@@ -283,6 +332,7 @@ pub struct LoadedSession {
     pub repo_root: String,
     pub title: String,
     pub items: Vec<ChatItem>,
+    pub plans: Vec<PlanState>,
     pub replay_turns: Vec<ReplayTurn>,
     pub last_acp_session_id: Option<String>,
     pub last_agent: Option<String>,

@@ -64,6 +64,8 @@ pub enum CommandId {
     Permissions,
     Attach,
     Thoughts,
+    Plan,
+    PlanToggle,
     MessageFormat,
     Send,
 
@@ -157,6 +159,8 @@ impl CommandId {
             "permissions" => Some(Self::Permissions),
             "attach" => Some(Self::Attach),
             "thoughts" => Some(Self::Thoughts),
+            "plan" => Some(Self::Plan),
+            "plan-toggle" => Some(Self::PlanToggle),
             "message-format" => Some(Self::MessageFormat),
             "send" => Some(Self::Send),
 
@@ -248,6 +252,8 @@ impl CommandId {
             (Self::Permissions, "%permissions", "List or revoke MCP permission rules"),
             (Self::Attach, "%attach", "Attach repository file/image to prompt"),
             (Self::Thoughts, "%thoughts", "Toggle reasoning visibility"),
+            (Self::Plan, "%plan", "Open session plans viewer"),
+            (Self::PlanToggle, "%plan-toggle", "Cycle plan banner mode"),
             (Self::MessageFormat, "%message-format", "Get or set message format markdown|raw"),
             (Self::Send, "%send", "Send prompt text to active agent"),
             (Self::ExitTranscript, "%exit-transcript", "Return focus to chat input"),

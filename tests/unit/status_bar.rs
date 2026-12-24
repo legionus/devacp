@@ -25,6 +25,7 @@ fn sample_ctx() -> StatusBarContext<'static> {
         mcp_calls: Some(2),
         mcp_access: "edit",
         checkpoint_count: 3,
+        plan_summary: None,
         usage_used: 9_300,
         usage_size: 1_000_000,
         usage_cost: Some("$0.04"),

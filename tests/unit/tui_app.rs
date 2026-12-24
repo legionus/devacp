@@ -483,8 +483,6 @@ fn cap_ephemeral_items_drops_oldest_notices_and_keeps_persisted() {
 
 #[test]
 fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
-    use crate::tui::app::PlanLine;
-
     let mut app = AppState::new_standalone(
         None,
         None,
@@ -522,7 +520,7 @@ fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
     assert_ne!(app.selected_message_key, Some(-(1 + 1)));
     assert!(app.selected_message_index().is_some());
 
-    // open_selected_item_viewer supports SystemNotice and PlanBlock.
+    // open_selected_item_viewer supports SystemNotice.
     let notice_idx = app.items.len() - 1;
     app.selected_message_key = Some(-(notice_idx as i64 + 1));
     assert!(app.open_selected_item_viewer());
@@ -530,20 +528,6 @@ fn cap_ephemeral_items_updates_or_clears_negative_selection_key() {
         &app.modal,
         Some(ActiveModal::DetailViewer { title, body, .. })
             if title == "System Notice" && body == "notice 59"
-    ));
-
-    app.items.push(ChatItem::PlanBlock(vec![PlanLine {
-        status: Some("in_progress".into()),
-        priority: None,
-        text: "Fix bug".into(),
-    }]));
-    let plan_idx = app.items.len() - 1;
-    app.selected_message_key = Some(-(plan_idx as i64 + 1));
-    assert!(app.open_selected_item_viewer());
-    assert!(matches!(
-        &app.modal,
-        Some(ActiveModal::DetailViewer { title, body, .. })
-            if title == "Plan" && body.contains("Fix bug")
     ));
 }
 
@@ -2583,40 +2567,58 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
         Theme::default(),
     );
 
-    // 1. Plan updates within the same turn replace the active PlanBlock in place.
+    // 1. Plan updates stay outside transcript items and replace in place by plan_id.
     app.items.push(ChatItem::user("Implement feature".into()));
-    app.apply_session_update(SessionUpdate::Plan(vec![PlanEntry {
-        content: "Step 1".into(),
-        status: Some("in_progress".into()),
-        priority: Some(PlanPriority::High),
-    }]));
-    assert_eq!(app.items.len(), 2);
+    app.apply_session_update(SessionUpdate::PlanUpdate(crate::acp::types::PlanUpdate {
+        plan_id: "default".into(),
+        content: crate::acp::types::PlanContent::Items {
+            entries: vec![PlanEntry {
+                content: "Step 1".into(),
+                status: Some("in_progress".into()),
+                priority: Some(PlanPriority::High),
+            }],
+        },
+    }));
+    assert_eq!(app.items.len(), 1);
+    assert_eq!(app.plans.len(), 1);
 
-    app.apply_session_update(SessionUpdate::Plan(vec![
-        PlanEntry {
-            content: "Step 1".into(),
-            status: Some("completed".into()),
-            priority: Some(PlanPriority::High),
+    app.apply_session_update(SessionUpdate::PlanUpdate(crate::acp::types::PlanUpdate {
+        plan_id: "default".into(),
+        content: crate::acp::types::PlanContent::Items {
+            entries: vec![
+                PlanEntry {
+                    content: "Step 1".into(),
+                    status: Some("completed".into()),
+                    priority: Some(PlanPriority::High),
+                },
+                PlanEntry {
+                    content: "Step 2".into(),
+                    status: Some("pending".into()),
+                    priority: Some(PlanPriority::Low),
+                },
+            ],
         },
-        PlanEntry {
-            content: "Step 2".into(),
-            status: Some("pending".into()),
-            priority: Some(PlanPriority::Low),
-        },
-    ]));
-    assert_eq!(app.items.len(), 2, "plan update should replace in place");
-    let copied = app.items[1].copyable_text().unwrap();
+    }));
+    assert_eq!(app.items.len(), 1, "plans should not pollute transcript items");
+    assert_eq!(app.plans.len(), 1, "plan update should replace in place");
+    let copied = app.plans[0].copyable_text();
     assert!(copied.contains("[x] [high] Step 1"), "{copied}");
     assert!(copied.contains("[ ] [low] Step 2"), "{copied}");
 
-    // New user turn starts a fresh PlanBlock.
+    // Distinct plan_id is tracked concurrently in app.plans.
     app.items.push(ChatItem::user("Next task".into()));
-    app.apply_session_update(SessionUpdate::Plan(vec![PlanEntry {
-        content: "Next step".into(),
-        status: None,
-        priority: Some(PlanPriority::Medium),
-    }]));
-    assert_eq!(app.items.len(), 4);
+    app.apply_session_update(SessionUpdate::PlanUpdate(crate::acp::types::PlanUpdate {
+        plan_id: "plan-2".into(),
+        content: crate::acp::types::PlanContent::Items {
+            entries: vec![PlanEntry {
+                content: "Next step".into(),
+                status: None,
+                priority: Some(PlanPriority::Medium),
+            }],
+        },
+    }));
+    assert_eq!(app.items.len(), 2);
+    assert_eq!(app.plans.len(), 2);
 
     // 2. AvailableCommandsUpdate rebuilds slash_matcher & `//cmd` forwards `/cmd`.
     app.apply_session_update(SessionUpdate::AvailableCommandsUpdate(vec![
@@ -2779,15 +2781,24 @@ fn applies_v2_upserts_notices_plan_removal_and_compaction() {
         other => panic!("expected ThoughtBlock t1, got {other:?}"),
     }
 
-    // plan_update then plan_removed (empty Plan) removes the active PlanBlock.
-    app.apply_session_update(SessionUpdate::Plan(vec![crate::acp::types::PlanEntry {
-        content: "step 1".into(),
-        status: Some("pending".into()),
-        priority: None,
-    }]));
-    assert!(app.items.iter().any(|i| matches!(i, ChatItem::PlanBlock(_))));
-    app.apply_session_update(SessionUpdate::Plan(Vec::new()));
-    assert!(!app.items.iter().any(|i| matches!(i, ChatItem::PlanBlock(_))));
+    // plan_update then plan_removed marks the plan completed without adding to transcript.
+    app.apply_session_update(SessionUpdate::PlanUpdate(crate::acp::types::PlanUpdate {
+        plan_id: "p1".into(),
+        content: crate::acp::types::PlanContent::Items {
+            entries: vec![crate::acp::types::PlanEntry {
+                content: "step 1".into(),
+                status: Some("pending".into()),
+                priority: None,
+            }],
+        },
+    }));
+    assert_eq!(app.active_plan_count(), 1);
+    app.apply_session_update(SessionUpdate::PlanRemoved {
+        plan_id: "p1".into(),
+    });
+    assert_eq!(app.active_plan_count(), 0);
+    assert_eq!(app.plans.len(), 1);
+    assert!(app.plans[0].completed);
 
     app.apply_session_update(SessionUpdate::SessionNotice {
         title: "MCP offline\x1b[31m".into(),
@@ -2894,17 +2905,23 @@ fn flushed_item_count_stays_aligned_on_cap_prepend_and_plan_removal() {
         [ChatItem::AssistantMessage { text, .. }] if text == "unflushed reply"
     ));
 
-    // Removing a flushed PlanBlock decrements flushed_item_count by 1.
+    // Plan updates/removals do not shift transcript items or flushed_item_count.
     app.items.push(ChatItem::user("turn".into()));
-    app.apply_session_update(SessionUpdate::Plan(vec![crate::acp::types::PlanEntry {
-        content: "step 1".into(),
-        status: Some("pending".into()),
-        priority: None,
-    }]));
     app.flushed_item_count = app.items.len();
     app.items.push(ChatItem::assistant("tail".into()));
-
-    app.apply_session_update(SessionUpdate::Plan(Vec::new()));
+    app.apply_session_update(SessionUpdate::PlanUpdate(crate::acp::types::PlanUpdate {
+        plan_id: "p1".into(),
+        content: crate::acp::types::PlanContent::Items {
+            entries: vec![crate::acp::types::PlanEntry {
+                content: "step 1".into(),
+                status: Some("pending".into()),
+                priority: None,
+            }],
+        },
+    }));
+    app.apply_session_update(SessionUpdate::PlanRemoved {
+        plan_id: "p1".into(),
+    });
     assert!(matches!(
         &app.items[app.flushed_item_count..],
         [ChatItem::AssistantMessage { text, .. }] if text == "tail"

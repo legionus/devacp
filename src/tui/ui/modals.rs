@@ -1261,6 +1261,12 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
             );
         }
+        ActiveModal::PlanViewer {
+            selected_plan,
+            scroll,
+        } => {
+            render_plan_viewer_modal(frame, area, app, *selected_plan, *scroll);
+        }
         ActiveModal::AuthDialog {
             methods,
             selected,
@@ -1294,6 +1300,195 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if let Some(pos) = modal_cursor {
         frame.set_cursor_position(pos);
         app.cursor_pos = Some(pos);
+    }
+}
+
+fn render_plan_viewer_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    selected_plan: usize,
+    scroll: usize,
+) {
+    let theme = &app.theme;
+    let accent = theme.chat_plan_gutter.color();
+    let popup = picker_popup_rect(app, (84, 80), area);
+    let controls = if app.plans.is_empty() {
+        "Esc/Enter/q=close"
+    } else if app.plans.len() > 1 {
+        "Tab/h/l/1-9=switch, y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close"
+    } else {
+        DEFAULT_TEXT_VIEWER_CONTROLS
+    };
+    let panel_title = format!(" Plans ({controls}) ");
+    let inner = render_panel(frame, popup, theme, &panel_title, accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let Some(plan) = app
+        .plans
+        .get(selected_plan.min(app.plans.len().saturating_sub(1)))
+    else {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "No plans recorded in this session.",
+                fg_style(theme.ui_muted.color()),
+            ))),
+            inner,
+        );
+        return;
+    };
+
+    let selected_idx = selected_plan.min(app.plans.len() - 1);
+    let inner_w = inner.width as usize;
+    let wrap_w = if inner.width > 12 {
+        inner_w - 1
+    } else {
+        inner_w
+    };
+    let mut header_lines: Vec<Line<'static>> = Vec::new();
+    if app.plans.len() > 1 {
+        let mut tab_spans: Vec<Span<'static>> = Vec::new();
+        for (i, p) in app.plans.iter().enumerate() {
+            if i > 0 {
+                tab_spans.push(Span::raw("  "));
+            }
+            let badge = if p.completed {
+                " [completed]".to_string()
+            } else if let Some((done, total)) = p.progress_counts() {
+                format!(" [{done}/{total}]")
+            } else {
+                String::new()
+            };
+            let label = format!(" [{}] {}{} ", i + 1, p.display_title(), badge);
+            let style = if i == selected_idx {
+                Style::default()
+                    .fg(theme.ui_selected_fg.color())
+                    .bg(theme.ui_selected_bg.color())
+                    .add_modifier(Modifier::BOLD)
+            } else if p.completed {
+                fg_style(theme.ui_muted.color())
+            } else {
+                fg_style(accent)
+            };
+            tab_spans.push(Span::styled(label, style));
+        }
+        header_lines.push(Line::from(tab_spans));
+    }
+
+    let (status_label, status_color) = if plan.completed {
+        ("completed", theme.status_ok.color())
+    } else {
+        ("active", theme.status_running.color())
+    };
+    let mut meta_spans = vec![
+        Span::styled(
+            format!("ID: {}  ", plan.plan_id),
+            fg_style(theme.ui_muted.color()),
+        ),
+        Span::styled("Status: ", fg_style(theme.ui_muted.color())),
+        Span::styled(
+            status_label,
+            fg_style(status_color).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some((done, total)) = plan.progress_counts() {
+        meta_spans.push(Span::styled(
+            format!("  Progress: {done}/{total}"),
+            fg_style(theme.ui_muted.color()),
+        ));
+    }
+    if let PlanContent::Markdown { path: Some(p), .. } = &plan.content {
+        meta_spans.push(Span::styled(
+            format!("  Path: {p}"),
+            fg_style(theme.ui_muted.color()),
+        ));
+    }
+    header_lines.push(Line::from(meta_spans));
+    header_lines.push(Line::from(Span::styled(
+        "─".repeat(wrap_w),
+        fg_style(theme.ui_divider.color()),
+    )));
+
+    let mut body_lines: Vec<Line<'static>> = Vec::new();
+    match &plan.content {
+        PlanContent::Items { entries } => {
+            for entry in entries {
+                let (mark, mark_color) = plan_status_mark(entry.status.as_deref(), theme);
+                let prio_tag = plan_priority_tag(entry.priority, theme);
+                let prefix_w =
+                    mark.len() + 1 + prio_tag.as_ref().map_or(0, |(t, _)| t.len());
+                let entry_wrap_w = wrap_w.saturating_sub(prefix_w).max(8);
+                let wrapped = wrap_plain_lines(&entry.content, entry_wrap_w);
+                if wrapped.is_empty() {
+                    let mut spans = vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
+                    if let Some((tag, c)) = prio_tag {
+                        spans.push(Span::styled(tag, fg_style(c)));
+                    }
+                    body_lines.push(Line::from(spans));
+                } else {
+                    for (idx, line_text) in wrapped.into_iter().enumerate() {
+                        if idx == 0 {
+                            let mut spans =
+                                vec![Span::styled(format!("{mark} "), fg_style(mark_color))];
+                            if let Some((ref tag, c)) = prio_tag {
+                                spans.push(Span::styled(tag.clone(), fg_style(c)));
+                            }
+                            spans.push(Span::styled(
+                                line_text,
+                                fg_style(theme.chat_plan_text.color()),
+                            ));
+                            body_lines.push(Line::from(spans));
+                        } else {
+                            body_lines.push(Line::from(Span::styled(
+                                format!("{}{line_text}", " ".repeat(prefix_w)),
+                                fg_style(theme.chat_plan_text.color()),
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        PlanContent::Markdown { content, .. } => {
+            render_markdown_lines(content, wrap_w.max(8), theme, &mut body_lines);
+        }
+    }
+
+    let header_h = header_lines.len().min(inner.height as usize);
+    let header_area = Rect {
+        height: header_h as u16,
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(header_lines), header_area);
+
+    let body_area = Rect {
+        y: inner.y.saturating_add(header_h as u16),
+        height: inner.height.saturating_sub(header_h as u16),
+        ..inner
+    };
+    if body_area.height == 0 {
+        return;
+    }
+
+    let has_scrollbar = body_lines.len() > body_area.height as usize && inner.width > 12;
+    let max_scroll = body_lines.len().saturating_sub(body_area.height as usize);
+    let clamped = scroll.min(max_scroll);
+    let text_area = if has_scrollbar {
+        Rect {
+            width: body_area.width - 1,
+            ..body_area
+        }
+    } else {
+        body_area
+    };
+    frame.render_widget(
+        Paragraph::new(body_lines).scroll((clamped as u16, 0)),
+        text_area,
+    );
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        frame.render_stateful_widget(scrollbar, body_area, &mut sb_state);
     }
 }
 

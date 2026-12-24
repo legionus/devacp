@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use crate::acp::types::PlanPriority;
+use crate::acp::types::{PlanContent, PlanPriority};
 use serde_json::json;
 
 #[test]
@@ -298,10 +298,13 @@ fn parses_v2_upserts_plan_update_notice_compaction_and_replay_complete() {
         "type": "items",
         "entries": [{ "content": "Build", "status": "in_progress", "priority": "high" }]
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].content, "Build");
-        }
+        SessionUpdate::PlanUpdate(pu) => match pu.content {
+            PlanContent::Items { entries } => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].content, "Build");
+            }
+            other => panic!("unexpected: {other:?}"),
+        },
         other => panic!("unexpected: {other:?}"),
     }
 
@@ -311,15 +314,18 @@ fn parses_v2_upserts_plan_update_notice_compaction_and_replay_complete() {
         "path": "PLAN.md",
         "content": "- step one\n\n- step two"
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 3);
-            assert_eq!(entries[0].content, "[plan: PLAN.md]");
-        }
+        SessionUpdate::PlanUpdate(pu) => match pu.content {
+            PlanContent::Markdown { content, path } => {
+                assert_eq!(path.as_deref(), Some("PLAN.md"));
+                assert_eq!(content, "- step one\n\n- step two");
+            }
+            other => panic!("unexpected: {other:?}"),
+        },
         other => panic!("unexpected: {other:?}"),
     }
 
     match parse_session_update(&json!({ "sessionUpdate": "plan_removed", "planId": "p1" })) {
-        SessionUpdate::Plan(entries) => assert!(entries.is_empty()),
+        SessionUpdate::PlanRemoved { plan_id } => assert_eq!(plan_id, "p1"),
         other => panic!("unexpected: {other:?}"),
     }
 
@@ -408,11 +414,17 @@ fn parses_v2_nested_plan_update_items_and_markdown() {
             "entries": [{ "content": "Analyze codebase", "status": "in_progress", "priority": "high" }]
         }
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].content, "Analyze codebase");
-            assert_eq!(entries[0].status.as_deref(), Some("in_progress"));
-            assert_eq!(entries[0].priority, Some(PlanPriority::High));
+        SessionUpdate::PlanUpdate(pu) => {
+            assert_eq!(pu.plan_id, "plan-1");
+            match pu.content {
+                PlanContent::Items { entries } => {
+                    assert_eq!(entries.len(), 1);
+                    assert_eq!(entries[0].content, "Analyze codebase");
+                    assert_eq!(entries[0].status.as_deref(), Some("in_progress"));
+                    assert_eq!(entries[0].priority, Some(PlanPriority::High));
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -426,12 +438,15 @@ fn parses_v2_nested_plan_update_items_and_markdown() {
             "content": "## Steps\n- [ ] One\n\n- [ ] Two"
         }
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 4);
-            assert_eq!(entries[0].content, "[plan: /repo/PLAN.md]");
-            assert_eq!(entries[1].content, "## Steps");
-            assert_eq!(entries[2].content, "- [ ] One");
-            assert_eq!(entries[3].content, "- [ ] Two");
+        SessionUpdate::PlanUpdate(pu) => {
+            assert_eq!(pu.plan_id, "impl-plan");
+            match pu.content {
+                PlanContent::Markdown { content, path } => {
+                    assert_eq!(path.as_deref(), Some("/repo/PLAN.md"));
+                    assert_eq!(content, "## Steps\n- [ ] One\n\n- [ ] Two");
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -445,10 +460,15 @@ fn parses_v2_nested_plan_update_items_and_markdown() {
             "content": "## Steps\n- [ ] One"
         }
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].content, "## Steps");
-            assert_eq!(entries[1].content, "- [ ] One");
+        SessionUpdate::PlanUpdate(pu) => {
+            assert_eq!(pu.plan_id, "impl-plan");
+            match pu.content {
+                PlanContent::Markdown { content, path } => {
+                    assert!(path.is_none());
+                    assert_eq!(content, "## Steps\n- [ ] One");
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -457,7 +477,10 @@ fn parses_v2_nested_plan_update_items_and_markdown() {
         "sessionUpdate": "plan_update",
         "plan": null
     })) {
-        SessionUpdate::Plan(entries) => assert!(entries.is_empty()),
+        SessionUpdate::PlanUpdate(pu) => {
+            assert_eq!(pu.plan_id, "default");
+            assert!(matches!(pu.content, PlanContent::Items { entries } if entries.is_empty()));
+        }
         other => panic!("unexpected: {other:?}"),
     }
 }

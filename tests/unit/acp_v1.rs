@@ -1482,10 +1482,16 @@ fn parses_lossless_session_updates_diffs_terminal_plan_chunks_cost_and_info() {
             { "content": "Verify", "status": "pending", "priority": "low" }
         ]
     })) {
-        SessionUpdate::Plan(entries) => {
-            assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].priority, Some(PlanPriority::High));
-            assert_eq!(entries[1].priority, Some(PlanPriority::Low));
+        SessionUpdate::PlanUpdate(pu) => {
+            assert_eq!(pu.plan_id, "default");
+            match pu.content {
+                PlanContent::Items { entries } => {
+                    assert_eq!(entries.len(), 2);
+                    assert_eq!(entries[0].priority, Some(PlanPriority::High));
+                    assert_eq!(entries[1].priority, Some(PlanPriority::Low));
+                }
+                other => panic!("Expected PlanContent::Items, got {other:?}"),
+            }
         }
         other => panic!("Expected Plan, got {other:?}"),
     }

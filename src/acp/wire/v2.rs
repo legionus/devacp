@@ -10,7 +10,8 @@ use crate::acp::AcpVersion;
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     AgentCapabilities, AgentInfo, AuthMethod, InitializeResult, McpCapabilities, McpServerSpec,
-    NoticeSeverity, PlanEntry, PromptBlock, PromptCapabilities, PromptUsage, SessionCapabilities,
+    NoticeSeverity, PlanContent, PlanEntry, PlanUpdate, PromptBlock, PromptCapabilities, PromptUsage,
+    SessionCapabilities,
     SessionInitState, SessionReplayFrom, SessionUpdate, V2SessionState,
 };
 use crate::acp::wire::DecodedIncoming;
@@ -324,50 +325,46 @@ fn parse_notice_severity(raw: Option<&str>) -> NoticeSeverity {
     }
 }
 
-fn parse_plan_update_entries(update: &Value) -> Vec<PlanEntry> {
+fn parse_plan_update(update: &Value) -> PlanUpdate {
     let plan = update.get("plan").filter(|v| v.is_object()).unwrap_or(update);
+    let plan_id = str_field(plan, "planId")
+        .or_else(|| str_field(update, "planId"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
     let plan_type = plan
         .get("type")
         .or_else(|| update.get("type"))
         .and_then(Value::as_str);
     if plan_type == Some("markdown") {
-        let mut entries = Vec::new();
-        if let Some(path) = str_field(plan, "path")
+        let path = str_field(plan, "path")
             .or_else(|| str_field(update, "path"))
-            .filter(|s| !s.trim().is_empty())
-        {
-            entries.push(PlanEntry {
-                content: format!("[plan: {}]", path.trim()),
-                status: None,
-                priority: None,
-            });
-        }
-        let body = plan
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let content = plan
             .get("content")
             .or_else(|| plan.get("markdown"))
             .or_else(|| update.get("content"))
             .or_else(|| update.get("markdown"))
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        for line in body.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                entries.push(PlanEntry {
-                    content: trimmed.to_string(),
-                    status: None,
-                    priority: None,
-                });
-            }
-        }
-        return entries;
+            .unwrap_or_default()
+            .to_string();
+        return PlanUpdate {
+            plan_id,
+            content: PlanContent::Markdown { content, path },
+        };
     }
 
-    plan.get("entries")
+    let entries = plan
+        .get("entries")
         .or_else(|| plan.get("items"))
         .or_else(|| update.get("entries"))
         .or_else(|| update.get("items"))
         .and_then(|v| serde_json::from_value::<Vec<PlanEntry>>(v.clone()).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    PlanUpdate {
+        plan_id,
+        content: PlanContent::Items { entries },
+    }
 }
 
 pub fn parse_session_update(update: &Value) -> SessionUpdate {
@@ -407,8 +404,12 @@ pub fn parse_session_update(update: &Value) -> SessionUpdate {
             message_id: non_empty_id("messageId").unwrap_or_default(),
             text: extract_content_blocks_text(update.get("content")),
         },
-        "plan_update" => SessionUpdate::Plan(parse_plan_update_entries(update)),
-        "plan_removed" => SessionUpdate::Plan(Vec::new()),
+        "plan_update" => SessionUpdate::PlanUpdate(parse_plan_update(update)),
+        "plan_removed" => SessionUpdate::PlanRemoved {
+            plan_id: str_field(update, "planId")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "default".to_string()),
+        },
         "session_notice" => SessionUpdate::SessionNotice {
             title: str_field(update, "title").unwrap_or_default(),
             severity: parse_notice_severity(update.get("severity").and_then(Value::as_str)),

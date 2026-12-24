@@ -8,7 +8,7 @@ The bottom status bar templates for Chat and Index views are configured in
 Default configuration:
 
 ```text
-set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}"
+set chat_format = " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}"
 set index_format = " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}"
 ```
 
@@ -44,6 +44,7 @@ characters) are rejected at config load time.
 | `#{mcp_calls}` | Embedded HTTP MCP tool call count (`0`, `1`, ...), empty in `stdio`/`off` | `status_bar_mcp` |
 | `#{access}` | MCP access mode (`ro` or `edit`) | `status_bar_mcp` / `status_warning` |
 | `#{checkpoints}` | Checkpoint count (`cp:<N>`) when non-zero, empty when `0` | `status_bar_mode` |
+| `#{plan}` | Active plan progress (`plan:<done>/<total>` or `plan:active`, plus `(+N)` for extra active plans), empty when no active plan | `chat_plan_gutter` |
 | `#{ctx}` | `ctx:<used>/<size> (<pct>%)` (or `ctx:<used>` when window size is unknown), empty otherwise | `status_bar_ctx` |
 | `#{ctx_used}` | Compact used token count (e.g. `9.3k`), empty if unknown | `status_bar_ctx` |
 | `#{ctx_size}` | Compact context window size (e.g. `1.0M`), empty if unknown | `status_bar_ctx` |

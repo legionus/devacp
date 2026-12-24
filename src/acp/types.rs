@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
+use crate::util::{truncate_chars, truncate_utf8_bytes};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -683,7 +685,15 @@ pub enum V2SessionState {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub const MAX_PLAN_ENTRIES: usize = 500;
+pub const MAX_PLAN_MARKDOWN_BYTES: usize = 256 * 1024;
+pub const MAX_SESSION_PLANS: usize = 64;
+const MAX_PLAN_ID_CHARS: usize = 128;
+const MAX_PLAN_ENTRY_CHARS: usize = 1024;
+const MAX_PLAN_PATH_CHARS: usize = 512;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum PlanPriority {
     High,
     Medium,
@@ -715,7 +725,7 @@ fn deserialize_opt_plan_priority<'de, D: Deserializer<'de>>(
         }))
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanEntry {
     pub content: String,
@@ -723,6 +733,252 @@ pub struct PlanEntry {
     pub status: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_plan_priority")]
     pub priority: Option<PlanPriority>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlanContent {
+    Items {
+        entries: Vec<PlanEntry>,
+    },
+    Markdown {
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanUpdate {
+    pub plan_id: String,
+    pub content: PlanContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanState {
+    pub plan_id: String,
+    pub content: PlanContent,
+    pub completed: bool,
+}
+
+pub fn normalize_plan_id(raw: &str) -> String {
+    let clean = truncate_chars(sanitize_single_line(raw).trim(), MAX_PLAN_ID_CHARS);
+    if clean.is_empty() {
+        "default".to_string()
+    } else {
+        clean
+    }
+}
+
+pub fn sanitize_plan_content(content: PlanContent) -> PlanContent {
+    match content {
+        PlanContent::Items { entries } => PlanContent::Items {
+            entries: entries
+                .into_iter()
+                .take(MAX_PLAN_ENTRIES)
+                .map(|e| PlanEntry {
+                    content: truncate_chars(&sanitize_single_line(&e.content), MAX_PLAN_ENTRY_CHARS),
+                    status: e.status.as_deref().map(sanitize_single_line),
+                    priority: e.priority,
+                })
+                .collect(),
+        },
+        PlanContent::Markdown { content, path } => PlanContent::Markdown {
+            content: truncate_utf8_bytes(&sanitize_terminal_text(&content), MAX_PLAN_MARKDOWN_BYTES)
+                .to_string(),
+            path: path
+                .as_deref()
+                .map(|p| truncate_chars(sanitize_single_line(p).trim(), MAX_PLAN_PATH_CHARS))
+                .filter(|p| !p.is_empty()),
+        },
+    }
+}
+
+fn is_empty_plan_content(content: &PlanContent) -> bool {
+    match content {
+        PlanContent::Items { entries } => entries.is_empty(),
+        PlanContent::Markdown { content, path } => content.trim().is_empty() && path.is_none(),
+    }
+}
+
+/// Apply a `PlanUpdate` into `plans`. Empty content marks an existing matching
+/// plan as `completed` without wiping its entries/markdown so users can still
+/// inspect it in the plan viewer modal. Returns `Some(plan_id)` when an active
+/// plan was inserted or updated.
+pub fn apply_plan_update(plans: &mut Vec<PlanState>, update: PlanUpdate) -> Option<String> {
+    let plan_id = normalize_plan_id(&update.plan_id);
+    let content = sanitize_plan_content(update.content);
+    let existing = plans.iter().position(|p| p.plan_id == plan_id);
+
+    if is_empty_plan_content(&content) {
+        if let Some(idx) = existing {
+            plans[idx].completed = true;
+        }
+        return None;
+    }
+
+    if let Some(idx) = existing {
+        plans[idx].content = content;
+        plans[idx].completed = false;
+        return Some(plan_id);
+    }
+
+    while plans.len() >= MAX_SESSION_PLANS {
+        let evict_idx = plans.iter().position(|p| p.completed).unwrap_or(0);
+        plans.remove(evict_idx);
+    }
+    plans.push(PlanState {
+        plan_id: plan_id.clone(),
+        content,
+        completed: false,
+    });
+    Some(plan_id)
+}
+
+/// Mark the plan matching `plan_id` as completed while keeping its content for
+/// inspection in the plan viewer modal.
+pub fn apply_plan_removed(plans: &mut [PlanState], plan_id: &str) {
+    let norm = normalize_plan_id(plan_id);
+    if let Some(plan) = plans.iter_mut().find(|p| p.plan_id == norm) {
+        plan.completed = true;
+    }
+}
+
+fn parse_markdown_checkbox_prefix(trimmed: &str) -> Option<(bool, &str)> {
+    if let Some(rest) = trimmed
+        .strip_prefix("- [x]")
+        .or_else(|| trimmed.strip_prefix("- [X]"))
+        .or_else(|| trimmed.strip_prefix("* [x]"))
+        .or_else(|| trimmed.strip_prefix("* [X]"))
+    {
+        return Some((true, rest.trim()));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("- [ ]")
+        .or_else(|| trimmed.strip_prefix("* [ ]"))
+    {
+        return Some((false, rest.trim()));
+    }
+    None
+}
+
+impl PlanState {
+    pub fn progress_counts(&self) -> Option<(usize, usize)> {
+        match &self.content {
+            PlanContent::Items { entries } => {
+                let done = entries
+                    .iter()
+                    .filter(|e| e.status.as_deref() == Some("completed"))
+                    .count();
+                Some((done, entries.len()))
+            }
+            PlanContent::Markdown { content, .. } => {
+                let mut done = 0usize;
+                let mut total = 0usize;
+                for line in content.lines() {
+                    if let Some((is_done, _)) = parse_markdown_checkbox_prefix(line.trim()) {
+                        total += 1;
+                        if is_done {
+                            done += 1;
+                        }
+                    }
+                }
+                (total > 0).then_some((done, total))
+            }
+        }
+    }
+
+    pub fn display_title(&self) -> String {
+        if let PlanContent::Markdown { path: Some(p), .. } = &self.content {
+            let base = std::path::Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(p.as_str());
+            return base.to_string();
+        }
+        if self.plan_id != "default" {
+            self.plan_id.clone()
+        } else {
+            "Plan".to_string()
+        }
+    }
+
+    pub fn current_step_preview(&self) -> Option<(Option<&'static str>, String)> {
+        match &self.content {
+            PlanContent::Items { entries } => {
+                let entry = entries
+                    .iter()
+                    .find(|e| e.status.as_deref() == Some("in_progress"))
+                    .or_else(|| entries.iter().find(|e| e.status.as_deref() != Some("completed")))
+                    .or_else(|| entries.last())?;
+                let mark = match entry.status.as_deref() {
+                    Some("completed") => "[x]",
+                    Some("in_progress") => "[~]",
+                    _ => "[ ]",
+                };
+                Some((Some(mark), entry.content.clone()))
+            }
+            PlanContent::Markdown { content, path } => {
+                let mut first_non_empty: Option<String> = None;
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some((false, rest)) = parse_markdown_checkbox_prefix(trimmed)
+                        && !rest.is_empty()
+                    {
+                        return Some((Some("[ ]"), rest.to_string()));
+                    }
+                    if first_non_empty.is_none() {
+                        let stripped = trimmed.trim_start_matches('#').trim();
+                        if !stripped.is_empty() {
+                            first_non_empty = Some(stripped.to_string());
+                        }
+                    }
+                }
+                if let Some(line) = first_non_empty {
+                    return Some((None, line));
+                }
+                path.as_deref().map(|p| {
+                    let base = std::path::Path::new(p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(p);
+                    (None, base.to_string())
+                })
+            }
+        }
+    }
+
+    pub fn copyable_text(&self) -> String {
+        match &self.content {
+            PlanContent::Items { entries } => entries
+                .iter()
+                .map(|e| {
+                    let mark = match e.status.as_deref() {
+                        Some("completed") => "[x]",
+                        Some("in_progress") => "[~]",
+                        _ => "[ ]",
+                    };
+                    match e.priority {
+                        Some(p) => format!("{mark} [{}] {}", p.label(), e.content),
+                        None => format!("{mark} {}", e.content),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            PlanContent::Markdown { content, path } => {
+                if let Some(p) = path {
+                    format!("# {p}\n\n{content}")
+                } else {
+                    content.clone()
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -918,7 +1174,10 @@ pub enum SessionUpdate {
         diffs: Vec<AcpDiffContent>,
         mime_types: Vec<String>,
     },
-    Plan(Vec<PlanEntry>),
+    PlanUpdate(PlanUpdate),
+    PlanRemoved {
+        plan_id: String,
+    },
     UsageUpdate {
         used: Option<u64>,
         size: Option<u64>,

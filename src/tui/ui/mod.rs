@@ -16,6 +16,7 @@ use input_box::{
 };
 use modals::render_modal;
 
+pub(super) use crate::acp::types::{PlanContent, PlanPriority, PlanState};
 pub(super) use crate::config::MessageFormat;
 pub(super) use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
@@ -28,7 +29,8 @@ pub(super) use crate::tool_display::{
 };
 pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, InputViewport, MemoryEditorField,
-    MemoryEditorState, MinibufferKind, TextBuffer, compact_json_preview, display_tool_title,
+    MemoryEditorState, MinibufferKind, PlanBannerMode, TextBuffer, compact_json_preview,
+    display_tool_title,
 };
 pub(super) use crate::tui::index::{AppView, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;
@@ -215,6 +217,28 @@ pub(super) fn render_panel(
     };
     frame.render_widget(Paragraph::new(" ").style(Style::default().bg(bg)), content);
     content
+}
+
+pub(super) fn plan_status_mark(status: Option<&str>, theme: &Theme) -> (&'static str, Color) {
+    match status {
+        Some("completed") => ("[x]", theme.status_ok.color()),
+        Some("in_progress") => ("[~]", theme.status_running.color()),
+        _ => ("[ ]", theme.ui_muted.color()),
+    }
+}
+
+pub(super) fn plan_priority_tag(
+    priority: Option<PlanPriority>,
+    theme: &Theme,
+) -> Option<(String, Color)> {
+    priority.map(|p| {
+        let color = match p {
+            PlanPriority::High => theme.status_error.color(),
+            PlanPriority::Medium => theme.status_running.color(),
+            PlanPriority::Low => theme.ui_muted.color(),
+        };
+        (format!("[{}] ", p.label()), color)
+    })
 }
 
 pub(super) fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

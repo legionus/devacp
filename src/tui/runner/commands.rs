@@ -243,6 +243,47 @@ async fn execute_command_call(
                 )));
             }
         }
+        CommandId::Plan => match call.args.as_slice() {
+            [] => app.open_plan_viewer(),
+            [arg] if arg.eq_ignore_ascii_case("toggle") => {
+                app.plan_banner_mode = app.plan_banner_mode.cycle();
+                if app.active_plan_count() == 0 {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Plan banner mode: {} (no active plan)",
+                        app.plan_banner_mode.as_str()
+                    )));
+                }
+            }
+            [arg] => {
+                if let Some(mode) = crate::tui::app::PlanBannerMode::parse(arg) {
+                    app.plan_banner_mode = mode;
+                    if app.active_plan_count() == 0 {
+                        app.items.push(ChatItem::SystemNotice(format!(
+                            "Plan banner mode: {} (no active plan)",
+                            mode.as_str()
+                        )));
+                    }
+                } else {
+                    app.items.push(ChatItem::SystemNotice(
+                        "Usage: /plan [toggle|compact|expanded|hidden]".to_string(),
+                    ));
+                }
+            }
+            _ => {
+                app.items.push(ChatItem::SystemNotice(
+                    "Usage: /plan [toggle|compact|expanded|hidden]".to_string(),
+                ));
+            }
+        },
+        CommandId::PlanToggle => {
+            app.plan_banner_mode = app.plan_banner_mode.cycle();
+            if app.active_plan_count() == 0 {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Plan banner mode: {} (no active plan)",
+                    app.plan_banner_mode.as_str()
+                )));
+            }
+        }
         CommandId::MessageFormat => {
             if call.args.is_empty() {
                 app.items.push(ChatItem::SystemNotice(format!(
@@ -868,9 +909,9 @@ fn handle_toggle_exclude_selected(
         ));
         return;
     }
-    if matches!(item, ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_)) {
+    if matches!(item, ChatItem::SystemNotice(_)) {
         app.items.push(ChatItem::SystemNotice(
-            "System notices and plan blocks are already omitted from agent context; press 'd' to delete."
+            "System notices are already omitted from agent context; press 'd' to delete."
                 .to_string(),
         ));
         return;
@@ -968,12 +1009,9 @@ async fn handle_fork_selected(
     let Some(idx) = app.selected_message_index() else {
         return;
     };
-    if matches!(
-        app.items.get(idx),
-        Some(ChatItem::SystemNotice(_) | ChatItem::PlanBlock(_))
-    ) {
+    if matches!(app.items.get(idx), Some(ChatItem::SystemNotice(_))) {
         app.items.push(ChatItem::SystemNotice(
-            "Cannot fork from a system notice or plan block.".to_string(),
+            "Cannot fork from a system notice.".to_string(),
         ));
         return;
     }
@@ -1135,6 +1173,7 @@ async fn handle_expunge(
                     .await;
                 app.devacp_session_id = None;
                 app.items.clear();
+                app.clear_plans();
                 app.transcript_cache.invalidate_all();
                 app.window_start_seq = None;
             }

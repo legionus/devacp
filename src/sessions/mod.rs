@@ -18,6 +18,7 @@ use schema::{
     query_session_tags, recompute_session_aggregates, restrict_file_permissions,
     row_to_session_summary,
 };
+use crate::acp::types::{PlanState, PlanUpdate, apply_plan_removed, apply_plan_update};
 #[cfg(test)]
 use crate::config::{AgentRuntime, McpAccessMode};
 use crate::config::SessionsConfig;
@@ -91,6 +92,8 @@ fn record_to_chat_item(seq: i64, excluded: bool, payload: &str) -> Option<ChatIt
             mime_type: None,
         }),
         SessionRecord::Meta { .. }
+        | SessionRecord::PlanUpdate { .. }
+        | SessionRecord::PlanRemoved { .. }
         | SessionRecord::PermissionDecision { .. }
         | SessionRecord::ModeChange { .. }
         | SessionRecord::ModelChange { .. }
@@ -413,6 +416,8 @@ impl SessionStore {
             SessionRecord::Meta { .. }
             | SessionRecord::Thought { .. }
             | SessionRecord::ToolCall { .. }
+            | SessionRecord::PlanUpdate { .. }
+            | SessionRecord::PlanRemoved { .. }
             | SessionRecord::PermissionDecision { .. } => {
                 tx.execute(
                     "UPDATE sessions SET updated_ts = MAX(updated_ts, ?2) WHERE id = ?1",
@@ -579,7 +584,7 @@ impl SessionStore {
                      FROM session_events
                      WHERE session_id = ?1
                        AND excluded = 0
-                       AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call')
+                       AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call', 'plan_update', 'plan_removed')
                        AND (?2 IS NULL OR seq <= ?2)
                      ORDER BY seq ASC
                      LIMIT ?3",
@@ -1163,6 +1168,7 @@ impl SessionStore {
             Some(sanitize_single_line(&sandbox))
         };
         let mut resolved_title = sanitize_single_line(&title);
+        let mut plans: Vec<PlanState> = Vec::new();
 
         for row in rows {
             let (seq, excluded, payload) = row?;
@@ -1271,6 +1277,14 @@ impl SessionStore {
                         resolved_title = clean;
                     }
                 }
+                SessionRecord::PlanUpdate {
+                    plan_id, content, ..
+                } => {
+                    let _ = apply_plan_update(&mut plans, PlanUpdate { plan_id, content });
+                }
+                SessionRecord::PlanRemoved { plan_id, .. } => {
+                    apply_plan_removed(&mut plans, &plan_id);
+                }
                 SessionRecord::PermissionDecision { .. }
                 | SessionRecord::SessionEnd { .. } => {}
             }
@@ -1283,6 +1297,7 @@ impl SessionStore {
             repo_root,
             title: resolved_title,
             items,
+            plans,
             replay_turns,
             last_acp_session_id,
             last_agent,
@@ -1464,6 +1479,8 @@ impl SessionLogger {
                 SessionRecord::Meta { .. }
                 | SessionRecord::Thought { .. }
                 | SessionRecord::ToolCall { .. }
+                | SessionRecord::PlanUpdate { .. }
+                | SessionRecord::PlanRemoved { .. }
                 | SessionRecord::PermissionDecision { .. }
                 | SessionRecord::SessionEnd { .. } => {
                     return Ok(None);

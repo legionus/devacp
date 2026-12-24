@@ -3234,24 +3234,33 @@ fn renders_config_picker_modal_top_level_and_grouped_values() {
 
 #[test]
 fn renders_plan_priorities_uncapped_agent_help_and_agent_slash_badge() {
-    use crate::acp::types::{AvailableCommand, AvailableCommandInput, PlanPriority};
-    use crate::tui::app::PlanLine;
+    use crate::acp::types::{
+        AvailableCommand, AvailableCommandInput, PlanContent, PlanEntry, PlanPriority, PlanUpdate,
+        SessionUpdate,
+    };
+    use crate::tui::app::PlanBannerMode;
 
     let (_tmp, mut app) = make_test_app();
-    app.items.push(ChatItem::PlanBlock(vec![
-        PlanLine {
-            status: Some("completed".into()),
-            priority: Some(PlanPriority::High),
-            text: "Inspect parser".into(),
+    app.plan_banner_mode = PlanBannerMode::Expanded;
+    app.apply_session_update(SessionUpdate::PlanUpdate(PlanUpdate {
+        plan_id: "default".into(),
+        content: PlanContent::Items {
+            entries: vec![
+                PlanEntry {
+                    content: "Inspect parser".into(),
+                    status: Some("completed".into()),
+                    priority: Some(PlanPriority::High),
+                },
+                PlanEntry {
+                    content: "Write tests".into(),
+                    status: Some("in_progress".into()),
+                    priority: Some(PlanPriority::Low),
+                },
+            ],
         },
-        PlanLine {
-            status: Some("in_progress".into()),
-            priority: Some(PlanPriority::Low),
-            text: "Write tests".into(),
-        },
-    ]));
+    }));
 
-    // Verify PlanBlock renders priority labels.
+    // Verify expanded plan banner renders priority labels.
     let backend = TestBackend::new(90, 14);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();

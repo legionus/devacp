@@ -96,8 +96,8 @@ or `/source "theme.rc"`.
 | `chat_agent_text` | `"#c1c6d6"` | Regular and bold agent prose |
 | `chat_thinking_gutter` | `"#6c7086"` | Left gutter for agent thinking blocks |
 | `chat_thinking_text` | `"#9399b2"` | Thinking block text |
-| `chat_plan_gutter` | `"#89b4fa"` | Left gutter and `Plan` header for plan blocks |
-| `chat_plan_text` | `"#89b4fa"` | Plan entry text |
+| `chat_plan_gutter` | `"#89b4fa"` | Left gutter, accent border, `Plan` header, and `#{plan}` status indicator for the pinned plan banner and plan viewer modal |
+| `chat_plan_text` | `"#89b4fa"` | Plan entry text in the pinned plan banner and plan viewer modal |
 | `chat_system_gutter` | `"#6c7086"` | Left gutter for system notices and excluded messages |
 | `chat_system_text` | `"#6c7086"` | System notices and excluded message text |
 

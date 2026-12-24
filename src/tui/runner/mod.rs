@@ -963,6 +963,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                 | ActiveModal::ErrorDialog { scroll, .. }
                 | ActiveModal::SandboxError { scroll, .. }
                 | ActiveModal::DetailViewer { scroll, .. }
+                | ActiveModal::PlanViewer { scroll, .. }
                 | ActiveModal::AuthDialog { scroll, .. } => {
                     *scroll = scroll.saturating_sub(3);
                 }
@@ -979,6 +980,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                 | ActiveModal::ErrorDialog { scroll, .. }
                 | ActiveModal::SandboxError { scroll, .. }
                 | ActiveModal::DetailViewer { scroll, .. }
+                | ActiveModal::PlanViewer { scroll, .. }
                 | ActiveModal::AuthDialog { scroll, .. } => {
                     *scroll = scroll.saturating_add(3);
                 }

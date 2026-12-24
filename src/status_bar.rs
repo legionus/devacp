@@ -9,7 +9,7 @@ use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub const DEFAULT_CHAT_STATUS_BAR_FORMAT: &str =
-    " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?ctx, | #{ctx},}%= #{help}";
+    " #{agent} | #{model} | mode:#{mode} | #{repo} (#{branch}#{?git_status, #{git_status},}) | #{mcp} [#{access}]#{?sandbox, | #{sandbox},}#{?refs, | #{refs},}#{?checkpoints, | #{checkpoints},}#{?plan, | #{plan},}#{?ctx, | #{ctx},}%= #{help}";
 pub const DEFAULT_INDEX_STATUS_BAR_FORMAT: &str =
     " #{mode} | #{folder} | #{messages} | sort:#{sort}#{?del, | del:#{del},}#{?limit, | limit:#{limit},} | agent:#{agent} (#{agent_status})%= #{help}";
 
@@ -46,6 +46,7 @@ pub enum StatusVar {
     McpCalls,
     Access,
     Checkpoints,
+    Plan,
     Ctx,
     CtxUsed,
     CtxSize,
@@ -84,6 +85,7 @@ impl StatusVar {
             "mcp_calls" => Ok(Self::McpCalls),
             "access" => Ok(Self::Access),
             "checkpoints" => Ok(Self::Checkpoints),
+            "plan" => Ok(Self::Plan),
             "ctx" => Ok(Self::Ctx),
             "ctx_used" => Ok(Self::CtxUsed),
             "ctx_size" => Ok(Self::CtxSize),
@@ -269,6 +271,7 @@ pub struct StatusBarContext<'a> {
     pub mcp_calls: Option<u64>,
     pub mcp_access: &'a str,
     pub checkpoint_count: usize,
+    pub plan_summary: Option<&'a str>,
     pub usage_used: u64,
     pub usage_size: u64,
     pub usage_cost: Option<&'a str>,
@@ -765,6 +768,10 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             };
             (label, fg_style(theme.status_bar_mode.color()))
         }
+        StatusVar::Plan => (
+            ctx.plan_summary.unwrap_or("").to_string(),
+            fg_style(theme.chat_plan_gutter.color()),
+        ),
         StatusVar::Ctx => {
             if ctx.usage_size > 0 {
                 let pct = (ctx.usage_used as f64 / ctx.usage_size as f64) * 100.0;
