@@ -249,7 +249,7 @@ jobs:
         run: |
           case "${{ matrix.e2e }}" in
             sandbox)
-              cargo test --locked --bin devacp podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
+              cargo test --locked --lib podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
               ;;
             opencode-http)
               cargo test --locked --test e2e_cli podman_opencode_http_e2e_check -- --ignored --nocapture

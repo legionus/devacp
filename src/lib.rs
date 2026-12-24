@@ -7,8 +7,31 @@ pub mod io_util;
 pub mod sanitize;
 pub mod validate;
 
-/// Quote- and escape-aware rc command lexer. Shared with the binary's private
-/// `rc` module tree (which depends on binary-only modules); exposed here so
-/// the out-of-tree fuzz crate (`fuzz/`) can fuzz it without a refactor.
-#[path = "rc/lexer.rs"]
-pub mod rc_lexer;
+mod acp;
+mod agents;
+mod checkpoint;
+mod cli;
+mod config;
+mod keybindings;
+mod loop_guard;
+mod mcp;
+mod rc;
+mod refs;
+mod repo;
+mod sandbox;
+mod sessions;
+mod status_bar;
+mod theme;
+mod tool_display;
+mod tui;
+mod util;
+mod worktree;
+
+/// Quote- and escape-aware rc command lexer, re-exported so the out-of-tree
+/// fuzz crate (`fuzz/`) can exercise it directly.
+pub use crate::rc::lexer as rc_lexer;
+
+/// Entry point for the `devacp` CLI binary.
+pub async fn run() -> anyhow::Result<()> {
+    cli::run().await
+}

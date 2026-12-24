@@ -4,7 +4,7 @@
 
 pub(crate) mod blocks;
 pub(crate) mod commands;
-pub(crate) use devacp::rc_lexer as lexer;
+pub mod lexer;
 pub(crate) mod options;
 pub(crate) mod parser;
 

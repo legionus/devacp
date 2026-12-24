@@ -6,8 +6,9 @@ engineering rules live in [Contributing](contributing.md).
 
 | Path | Responsibility |
 |---|---|
-| `src/lib.rs` | Shared library crate exporting `io_util`, `sanitize`, and `validate` |
-| `src/main.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`), signal handling |
+| `src/lib.rs` | Library crate root: `#![forbid(unsafe_code)]`, public utility modules (`cli_format`, `io_util`, `rc_lexer`, `sanitize`, `validate`), internal module tree, and `run()` entry point |
+| `src/main.rs` | Thin binary entry point invoking `devacp::run()` |
+| `src/cli.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`), signal handling |
 | `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (enabled by default via the `provider-ollama` cargo feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
 | `src/config.rs` | `devacprc` loading, `agent`/`sandbox`/`project` validation, `ref`, `mcp` |
 | `src/rc/` | Mutt-style lexer, parser (with glob `source` and named blocks), typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
