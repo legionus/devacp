@@ -10,7 +10,7 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 #[test]
 fn parses_and_displays_key_combos_and_chords() {
     assert_eq!(KeyCombo::parse("F1").unwrap().to_string(), "F1");
-    assert_eq!(KeyCombo::parse("ctrl+c").unwrap().to_string(), "Ctrl+C");
+    assert_eq!(KeyCombo::parse("ctrl+c").unwrap().to_string(), "Ctrl+c");
     assert_eq!(
         KeyCombo::parse("Alt+Enter").unwrap().to_string(),
         "Alt+Enter"

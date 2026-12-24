@@ -540,8 +540,8 @@ bind chat "Ctrl+P" "%mode" "Mode"
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let divider = row_text(terminal.backend().buffer(), 45);
     let status = row_text(terminal.backend().buffer(), 47);
-    assert!(divider.contains("Ctrl+G: cancel"), "got: {divider}");
-    assert!(!status.contains("Ctrl+G:stop"), "got: {status}");
+    assert!(divider.contains("Ctrl+g: cancel"), "got: {divider}");
+    assert!(!status.contains("Ctrl+g:stop"), "got: {status}");
     assert!(status.contains("F2:help"), "got: {status}");
 
     app.modal = Some(ActiveModal::Help);
@@ -550,9 +550,9 @@ bind chat "Ctrl+P" "%mode" "Mode"
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_top.contains("F2 / Ctrl+G / q to close"));
-    assert!(help_top.contains("Ctrl+P"));
-    assert!(help_top.contains("Ctrl+G"));
+    assert!(help_top.contains("F2 / Ctrl+g / q to close"));
+    assert!(help_top.contains("Ctrl+p"));
+    assert!(help_top.contains("Ctrl+g"));
 
     app.help_scroll.offset = usize::MAX;
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -587,7 +587,7 @@ command zap "%clear"
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(help_full.contains("Ctrl+Y"), "got:\n{help_full}");
+    assert!(help_full.contains("Ctrl+y"), "got:\n{help_full}");
     assert!(help_full.contains(":zap"), "got:\n{help_full}");
     assert!(
         help_full.contains("without description"),
@@ -1071,7 +1071,7 @@ fn renders_memory_editor_modal_new_edit_and_error() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(full.contains("New Memory — devacp"), "got: {full}");
-    assert!(full.contains("Ctrl+E=editor"), "got: {full}");
+    assert!(full.contains("Ctrl+e=editor"), "got: {full}");
     assert!(full.contains("Key:"), "got: {full}");
     assert!(full.contains("Title:"), "got: {full}");
     assert!(full.contains("Tags:"), "got: {full}");

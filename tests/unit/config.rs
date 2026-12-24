@@ -89,7 +89,7 @@ bind chat "Ctrl+Q" "%cancel" "Cancel turn"
             crate::keybindings::BindContext::Chat,
             crate::rc::commands::CommandId::Cancel
         ),
-        "Esc / Ctrl+Q"
+        "Esc / Ctrl+q"
     );
 
     assert!(AppConfig::from_rc_str("bind global \"Ctrl+NotAKey\" \"%help\"\n", None).is_err());

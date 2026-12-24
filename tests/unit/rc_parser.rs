@@ -54,7 +54,7 @@ sandbox-allow cargo test
         .keymap
         .entries_for(BindContext::Chat)
         .iter()
-        .find(|b| b.chord.to_string() == "Ctrl+Y")
+        .find(|b| b.chord.to_string() == "Ctrl+y")
         .unwrap();
     assert_eq!(y_binding.description, "Copy last code block");
     assert_eq!(y_binding.commands.0[0].id, CommandId::Copy);

@@ -182,17 +182,11 @@ impl fmt::Display for KeyCombo {
             KeyCode::PageDown => f.write_str("PgDn"),
             KeyCode::F(n) => write!(f, "F{n}"),
             KeyCode::Char(' ') => f.write_str("Space"),
-            KeyCode::Char(c) => {
-                if self
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && c.is_ascii_alphabetic()
-                {
-                    write!(f, "{}", c.to_ascii_uppercase())
-                } else {
-                    write!(f, "{c}")
-                }
-            }
+            // Render the character exactly as the engine stores it. Modified
+            // character combos are normalized to lowercase in `KeyCombo::new`,
+            // so the help overlay shows what the matcher actually keys on;
+            // bare characters keep their configured case ("M" vs "m").
+            KeyCode::Char(c) => write!(f, "{c}"),
             other => write!(f, "{other:?}"),
         }
     }

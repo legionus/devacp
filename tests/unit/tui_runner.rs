@@ -2274,7 +2274,7 @@ fn runtime_rc_commands_mutate_live_tui_state() {
         app.keymap
             .entries_for(crate::keybindings::BindContext::Chat)
             .iter()
-            .any(|b| b.chord.to_string() == "Ctrl+Y")
+            .any(|b| b.chord.to_string() == "Ctrl+y")
     );
     assert!(app.commands.contains("zap"));
     assert_eq!(
