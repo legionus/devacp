@@ -102,6 +102,29 @@ jobs:
           path: lcov.info
           if-no-files-found: warn
 
+  fuzz-smoke:
+    name: Fuzz smoke (cargo-fuzz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install nightly toolchain
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+
+      - name: Fuzz smoke (60s per target)
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          for target in sanitize validate rc_lexer; do
+            echo "::group::fuzz $target"
+            cargo +nightly fuzz run "$target" -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest

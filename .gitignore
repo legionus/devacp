@@ -1,4 +1,7 @@
 /target
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
 lcov.info
 external/
 *.log

@@ -57,6 +57,9 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
+[workspace]
+exclude = ["fuzz"]
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
