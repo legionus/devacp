@@ -1088,7 +1088,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                             .style(name_style),
                         // Leading space = the one-space column separator (the
                         // name cell is right-aligned and needs no padding).
-                        Cell::from(format!(" {}", detail)).style(desc_style),
+                        Cell::from(format!(" {detail}")).style(desc_style),
                     ])
                 })
                 .collect();

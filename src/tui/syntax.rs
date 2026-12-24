@@ -292,14 +292,11 @@ pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Highlighted
             continue;
         }
 
-        let ops = match parse_state.parse_line(line, ss) {
-            Ok(v) => v,
-            Err(_) => {
-                let mut tokens = Vec::new();
-                push_merged_token(&mut tokens, &line[..display_len], TokenKind::Plain);
-                out_lines.push(tokens);
-                continue;
-            }
+        let Ok(ops) = parse_state.parse_line(line, ss) else {
+            let mut tokens = Vec::new();
+            push_merged_token(&mut tokens, &line[..display_len], TokenKind::Plain);
+            out_lines.push(tokens);
+            continue;
         };
 
         let mut tokens: Vec<(String, TokenKind)> = Vec::new();

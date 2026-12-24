@@ -90,11 +90,10 @@ pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> boo
     if app.scroll_offset > WINDOW_PAGE_SIZE {
         return false;
     }
-    let before_seq = match app.window_start_seq.or_else(|| app.min_resident_seq()) {
-        Some(seq) => seq,
-        // No persisted item resident and no recorded window start: nothing to
-        // page below unless the session simply has no events yet.
-        None => return false,
+    // No persisted item resident and no recorded window start: nothing to
+    // page below unless the session simply has no events yet.
+    let Some(before_seq) = app.window_start_seq.or_else(|| app.min_resident_seq()) else {
+        return false;
     };
     let older = match store.load_session_window(session_id, Some(before_seq), WINDOW_PAGE_SIZE) {
         Ok(items) if !items.is_empty() => items,

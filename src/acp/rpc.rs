@@ -345,8 +345,7 @@ impl JsonRpcTransport {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             return Err(anyhow!(
-                "Failed to send '{}' to ACP agent (stdin closed)",
-                method
+                "Failed to send '{method}' to ACP agent (stdin closed)"
             ));
         }
         Ok(())
@@ -372,7 +371,7 @@ impl JsonRpcTransport {
 
         let resp = rx
             .await
-            .map_err(|_| anyhow!("ACP agent disconnected while waiting for '{}'", method))?;
+            .map_err(|_| anyhow!("ACP agent disconnected while waiting for '{method}'"))?;
         let val = resp.map_err(|e| {
             anyhow::Error::new(AcpRpcError {
                 method: method.to_string(),
@@ -393,7 +392,7 @@ impl JsonRpcTransport {
         let serialized = serde_json::to_string(&payload)?;
         self.writer_tx
             .send(serialized)
-            .map_err(|_| anyhow!("Failed to send notification '{}' (stdin closed)", method))?;
+            .map_err(|_| anyhow!("Failed to send notification '{method}' (stdin closed)"))?;
         Ok(())
     }
 

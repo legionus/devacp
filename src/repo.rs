@@ -188,14 +188,12 @@ impl RepoContext {
         }
         if rev.starts_with('-') {
             return Err(anyhow!(
-                "Invalid git revision '{}': leading '-' is not allowed",
-                rev
+                "Invalid git revision '{rev}': leading '-' is not allowed"
             ));
         }
         if rev.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(anyhow!(
-                "Invalid git revision '{}': whitespace and control characters are not allowed",
-                rev
+                "Invalid git revision '{rev}': whitespace and control characters are not allowed"
             ));
         }
         Ok(())
@@ -267,7 +265,7 @@ impl RepoContext {
             let mut child = cmd
                 .stdin(Stdio::piped())
                 .spawn()
-                .with_context(|| format!("Failed to spawn git {:?}", args))?;
+                .with_context(|| format!("Failed to spawn git {args:?}"))?;
             let stdin = child.stdin.take();
             let mut write_err: Option<std::io::Error> = None;
             let output = std::thread::scope(|s| {
@@ -286,16 +284,15 @@ impl RepoContext {
                 }
                 wait_res
             })
-            .with_context(|| format!("Failed to wait for git {:?}", args))?;
+            .with_context(|| format!("Failed to wait for git {args:?}"))?;
             if let Some(err) = write_err {
-                return Err(err)
-                    .with_context(|| format!("Failed to write stdin for git {:?}", args));
+                return Err(err).with_context(|| format!("Failed to write stdin for git {args:?}"));
             }
             output
         } else {
             cmd.stdin(Stdio::null())
                 .output()
-                .with_context(|| format!("Failed to execute git {:?}", args))?
+                .with_context(|| format!("Failed to execute git {args:?}"))?
         };
 
         if !output.status.success() {

@@ -28,9 +28,7 @@ pub(super) fn unsupported_protocol_version_error(version: u32) -> anyhow::Error 
         .collect::<Vec<_>>()
         .join(", ");
     anyhow::anyhow!(
-        "Unsupported ACP protocol version {} negotiated by agent (supported: [{}])",
-        version,
-        supported
+        "Unsupported ACP protocol version {version} negotiated by agent (supported: [{supported}])"
     )
 }
 

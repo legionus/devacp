@@ -77,8 +77,7 @@ async fn initialize_preserves_jsonrpc_error_data_for_auth_detection() {
     );
     assert!(
         err.to_string().contains("authentication_required"),
-        "got: {}",
-        err
+        "got: {err}"
     );
 
     client.shutdown().await;

@@ -539,7 +539,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
-        repo.clone(),
+        Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
@@ -613,11 +613,12 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     let gate = Arc::new(CapturingDenyGate {
         captured: Mutex::new(Vec::new()),
     });
+    let permission_gate = Arc::clone(&gate);
     let reg = Arc::new(ToolRegistry::with_tool_context(
-        repo.clone(),
+        Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
-            permission_gate: gate.clone(),
+            permission_gate,
             sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
                 "local".into(),
                 cfg,
@@ -693,7 +694,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
     });
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
     let reg = Arc::new(ToolRegistry::with_tool_context(
-        repo.clone(),
+        Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
@@ -781,7 +782,7 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
-        repo.clone(),
+        Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),

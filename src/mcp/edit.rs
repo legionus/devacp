@@ -396,7 +396,7 @@ pub(crate) fn prepare_edit(
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
             abs_path,
-            rel_path: rel_path.clone(),
+            rel_path,
             content: updated,
             summary_note: Some(summary_note),
         }],

@@ -298,7 +298,7 @@ pub(super) fn render_command_popup(
             };
             Row::new(vec![
                 Cell::from(format!(" {}", label_of(cmd))).style(name_style),
-                Cell::from(format!(" {}", desc_text)).style(desc_style),
+                Cell::from(format!(" {desc_text}")).style(desc_style),
             ])
         })
         .collect();

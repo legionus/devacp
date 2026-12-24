@@ -41,11 +41,7 @@ fn command_table_registers_bare_names_and_rejects_prefixes() {
     assert!(table.register("/slash", seq.clone(), "bad".into()).is_err());
     assert!(table.register(":colon", seq.clone(), "bad".into()).is_err());
     assert!(table.register("%pct", seq.clone(), "bad".into()).is_err());
-    assert!(
-        table
-            .register("has space", seq.clone(), "bad".into())
-            .is_err()
-    );
+    assert!(table.register("has space", seq, "bad".into()).is_err());
     assert!(table.unregister("/forget").is_err());
 }
 
@@ -132,7 +128,7 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
     }
     match parse_command_line("sandbox", &table).unwrap() {
         CommandLineAction::RunCommands(seq) => {
-            assert_eq!(seq.single_id(), Some(CommandId::Sandbox))
+            assert_eq!(seq.single_id(), Some(CommandId::Sandbox));
         }
         other => panic!("expected Sandbox picker, got {other:?}"),
     }
@@ -167,7 +163,7 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
     // Bare internal CommandId without explicit table alias
     match parse_command_line("toggle-index-mode", &table).unwrap() {
         CommandLineAction::RunCommands(seq) => {
-            assert_eq!(seq.single_id(), Some(CommandId::ToggleIndexMode))
+            assert_eq!(seq.single_id(), Some(CommandId::ToggleIndexMode));
         }
         other => panic!("expected ToggleIndexMode, got {other:?}"),
     }

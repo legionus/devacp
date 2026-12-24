@@ -1511,7 +1511,7 @@ fn startup_defaults_persist_repo_scope_and_sandbox() {
             agent: "opencode".into(),
             model: "big".into(),
             mode: "build".into(),
-            sandbox: loaded.last_sandbox.clone().unwrap_or_default(),
+            sandbox: loaded.last_sandbox.unwrap_or_default(),
             ts: 5000,
         })
         .unwrap();

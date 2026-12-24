@@ -531,7 +531,7 @@ sandbox no_pull {
         driver: SandboxDriverKind::Ssh,
         host: Some("vm".into()),
         sandbox_prepare: vec!["sudo dnf install -y flex".into()],
-        sandbox_shell: Some(s3.clone()),
+        sandbox_shell: Some(s3),
         ..Default::default()
     };
     assert!(ssh.validate("vm").is_ok());

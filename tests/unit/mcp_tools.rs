@@ -620,7 +620,7 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
     assert!(h2.starts_with(LOOP_WARN_PREFIX));
 
     let s3 = reg
-        .call_tool("repo_search", search_args.clone())
+        .call_tool("repo_search", search_args)
         .unwrap_err()
         .to_string();
     assert!(s3.starts_with(LOOP_ERROR_PREFIX), "got: {s3}");
@@ -632,9 +632,7 @@ fn loop_guard_warns_then_blocks_repeated_read_only_calls_and_allows_external_edi
         "pub fn compute_answer() -> i32 {\n    99\n}\n",
     )
     .unwrap();
-    let fresh = reg
-        .call_tool("repo_read_context", helper_args.clone())
-        .unwrap();
+    let fresh = reg.call_tool("repo_read_context", helper_args).unwrap();
     assert!(!fresh.starts_with(LOOP_WARN_PREFIX), "got: {fresh}");
     assert!(fresh.contains("99"));
 

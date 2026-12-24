@@ -261,9 +261,8 @@ fn accepts_event_stream(headers: &HeaderMap) -> bool {
 fn json_rpc_response(resp: Option<Value>) -> Response {
     match resp {
         Some(resp) => {
-            let serialized = match serde_json::to_string(&resp) {
-                Ok(s) => s,
-                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            let Ok(serialized) = serde_json::to_string(&resp) else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
             let mut out_headers = HeaderMap::new();
             out_headers.insert(

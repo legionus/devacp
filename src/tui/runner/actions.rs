@@ -870,7 +870,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
         && let Ok(loaded) = store.load_session(sid)
     {
         loaded_last_sandbox = loaded.last_sandbox;
-        app.items = loaded.items.clone();
+        app.items = loaded.items;
         app.transcript_cache.invalidate_all();
         app.flushed_item_count = app.items.len();
         app.window_start_seq = app.min_resident_seq();

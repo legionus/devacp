@@ -484,7 +484,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Commands::New(args)) => launch_tui(args, true).await,
+        Some(Commands::New(args)) => Box::pin(launch_tui(args, true)).await,
         Some(Commands::McpServe {
             repo,
             config,
@@ -550,7 +550,7 @@ async fn main() -> Result<()> {
             init_logging(None, false)?;
             run_agent_cli(action).await
         }
-        None => launch_tui(cli.tui, false).await,
+        None => Box::pin(launch_tui(cli.tui, false)).await,
     }
 }
 
@@ -657,7 +657,13 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         config_path: args.common.config.or(cfg.loaded_config_path),
     };
 
-    tui::runner::run_tui(initial_agent, mcp_opts, ui_cfg, sess_opts).await
+    Box::pin(tui::runner::run_tui(
+        initial_agent,
+        mcp_opts,
+        ui_cfg,
+        sess_opts,
+    ))
+    .await
 }
 
 fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()> {
@@ -696,8 +702,7 @@ fn run_login(agent: Option<&str>, config: Option<&std::path::Path>) -> Result<()
     let ok = acp::launcher::run_agent_login_blocking(&agent_label, &preset)?;
     if !ok {
         return Err(anyhow!(
-            "Agent login for '{}' exited with a non-zero status",
-            agent_label
+            "Agent login for '{agent_label}' exited with a non-zero status"
         ));
     }
     Ok(())

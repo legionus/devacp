@@ -323,7 +323,7 @@ fn run_git_raw(root: &Path, args: &[&str], git_index_file: Option<&Path>) -> Res
     }
     let output = cmd
         .output()
-        .with_context(|| format!("Failed to execute git {:?}", args))?;
+        .with_context(|| format!("Failed to execute git {args:?}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(anyhow!(

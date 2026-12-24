@@ -11,7 +11,7 @@ fn init_temp_git_repo() -> (tempfile::TempDir, RepoContext) {
             .args(args)
             .status()
             .unwrap();
-        assert!(st.success(), "git {:?} failed", args);
+        assert!(st.success(), "git {args:?} failed");
     };
     run(&["init"]);
     run(&["config", "user.email", "test@example.com"]);

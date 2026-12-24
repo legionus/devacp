@@ -32,7 +32,7 @@ fn runtime_info_guard_writes_0600_metadata_and_respects_pid_on_drop() {
         endpoint: SandboxEndpoint::Qemu {
             ssh_port: 22222,
             ssh_user: "devacp".to_string(),
-            identity_path: key_path.clone(),
+            identity_path: key_path,
             known_hosts_path: tmp.path().join("known_hosts"),
             workdir: None,
         },
@@ -60,7 +60,7 @@ fn runtime_info_guard_writes_0600_metadata_and_respects_pid_on_drop() {
 
     // Dropping a guard must not delete runtime.json overwritten by a newer PID.
     let guard_old = RuntimeInfoGuard::register(&info).unwrap();
-    let mut newer = info.clone();
+    let mut newer = info;
     newer.pid = my_pid.saturating_add(999_999);
     std::fs::write(&rt_path, serde_json::to_vec(&newer).unwrap()).unwrap();
     drop(guard_old);

@@ -165,8 +165,7 @@ pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
         Some(1) => {}
         _ => {
             return Err(anyhow!(
-                "git diff --quiet failed with status {}",
-                check_status
+                "git diff --quiet failed with status {check_status}"
             ));
         }
     }

@@ -2389,7 +2389,7 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
         ..Default::default()
     };
     let mut app = AppState::new(
-        repo.clone(),
+        repo,
         "agent".into(),
         &init,
         &sess,
