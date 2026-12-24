@@ -248,7 +248,7 @@ pub(crate) fn build_handoff_context(
             } else {
                 format!(" ({})", sanitize_single_line(&note.title))
             };
-            let snip = sanitize_single_line(&note.snippet);
+            let snip = truncate_chars(&sanitize_single_line(&note.snippet), 96);
             s.push_str(&format!("- `{}`{title}: {snip}\n", note.key));
         }
         s.push('\n');

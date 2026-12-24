@@ -8,7 +8,6 @@ use super::schema::{
     parse_filter_query, split_csv_tags, unix_now,
 };
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
-use crate::util::truncate_chars;
 use anyhow::{Result, anyhow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -522,7 +521,10 @@ pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result
         repo_name: sanitize_single_line(&repo_name),
         key: sanitize_single_line(&key),
         title: sanitize_single_line(&title),
-        snippet: truncate_chars(&sanitize_single_line(&content), 96),
+        // Keep the full single-line content in the summary so display layers
+        // can clip to their actual width; per-note size is already bounded by
+        // `max_memory_bytes` at save time.
+        snippet: sanitize_single_line(&content),
         source: MemorySource::from_db(&source_str),
         agent: sanitize_single_line(&agent),
         created_ts: created_ts.max(0) as u64,
