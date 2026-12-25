@@ -606,6 +606,8 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
         "ubuntu-vm",
         "ubuntu-vm-arm64",
         "ubuntu-vm-riscv64",
+        "freebsd-vm",
+        "freebsd-vm-arm64",
     ] {
         assert!(
             cfg.sandboxes.contains_key(name),
@@ -653,6 +655,21 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
     assert_eq!(
         cfg.sandboxes["ubuntu-vm-riscv64"].arch.as_deref(),
         Some("riscv64")
+    );
+    assert_eq!(cfg.sandboxes["freebsd-vm"].driver, SandboxDriverKind::Qemu);
+    assert_eq!(cfg.sandboxes["freebsd-vm"].os.as_deref(), Some("freebsd"));
+    assert_eq!(cfg.sandboxes["freebsd-vm"].arch.as_deref(), Some("amd64"));
+    assert_eq!(
+        cfg.sandboxes["freebsd-vm-arm64"].driver,
+        SandboxDriverKind::Qemu
+    );
+    assert_eq!(
+        cfg.sandboxes["freebsd-vm-arm64"].os.as_deref(),
+        Some("freebsd")
+    );
+    assert_eq!(
+        cfg.sandboxes["freebsd-vm-arm64"].arch.as_deref(),
+        Some("arm64")
     );
 }
 

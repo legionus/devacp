@@ -295,3 +295,70 @@ sandbox s {
         ]
     );
 }
+
+#[test]
+fn parses_hvf_accel_and_share_backend_options() {
+    let ok = eval(
+        r#"
+sandbox p9_vm {
+    set driver = "qemu"
+    set image_url = "https://example.invalid/vm.img"
+    set os = "linux"
+    set share_backend = "9p"
+}
+sandbox linux_vm {
+    set driver = "qemu"
+    set image_url = "https://example.invalid/vm.img"
+    set share_backend = "virtiofs"
+    unset share_backend
+}
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ok.sandboxes["p9_vm"].share_backend,
+        Some(crate::sandbox::QemuShareBackend::Plan9)
+    );
+    assert_eq!(ok.sandboxes["linux_vm"].share_backend, None);
+
+    // `set accel = "hvf"` parses cleanly; on non-macOS hosts validation rejects it.
+    let hvf_res = eval(
+        r#"
+sandbox mac_vm {
+    set driver = "qemu"
+    set image_url = "https://example.invalid/vm.img"
+    set os = "linux"
+    set accel = "hvf"
+    set share_backend = "9p"
+}
+"#,
+        None,
+    );
+    if cfg!(target_os = "macos") {
+        let cfg = hvf_res.unwrap();
+        assert_eq!(cfg.sandboxes["mac_vm"].accel, Some(QemuAccel::Hvf));
+    } else {
+        let err = hvf_res.unwrap_err().to_string();
+        assert!(
+            err.contains("only supported on macOS"),
+            "expected macOS-only error, got: {err}"
+        );
+    }
+
+    let bad_accel = eval(
+        r#"sandbox bad { set driver = "qemu"; set accel = "whpx" }"#,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(bad_accel.contains("expected 'kvm', 'hvf', or 'tcg'"));
+
+    let bad_share = eval(
+        r#"sandbox bad { set driver = "qemu"; set share_backend = "nfs" }"#,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(bad_share.contains("expected 'virtiofs' or '9p'"));
+}

@@ -304,6 +304,16 @@ fn prepare_cleanup_runs_directly_as_root_without_sudo() {
     assert!(script.contains("sync"));
     assert!(script.contains("poweroff"));
     assert!(!script.contains("sudo"));
+
+    let bsd_argv = build_prepare_cleanup_argv(QemuGuestOs::FreeBsd);
+    assert_eq!(bsd_argv[0], "/bin/sh");
+    assert_eq!(bsd_argv[1], "-c");
+    let bsd_script = &bsd_argv[2];
+    assert!(bsd_script.contains("rm -f /root/.ssh/authorized_keys"));
+    assert!(bsd_script.contains("touch /firstboot"));
+    assert!(bsd_script.contains("shutdown -p now"));
+    assert!(!bsd_script.contains("cloud-init"));
+    assert!(!bsd_script.contains("sudo"));
 }
 
 #[test]
@@ -563,4 +573,186 @@ async fn decompresses_gzip_image_and_verifies_sidecar_sha256() {
     assert!(verify_cached_image_sha256(&cached, &gz_sha).is_err());
 
     let _ = std::fs::remove_file(&unpacked);
+}
+
+#[test]
+fn effective_accel_and_share_backend_matrix_for_linux_and_macos() {
+    assert_eq!(
+        QemuArch::Amd64
+            .effective_accel_for(None, "linux", "amd64")
+            .unwrap(),
+        QemuAccel::Kvm
+    );
+    assert_eq!(
+        QemuArch::Arm64
+            .effective_accel_for(None, "linux", "amd64")
+            .unwrap(),
+        QemuAccel::Tcg
+    );
+    assert!(
+        QemuArch::Amd64
+            .effective_accel_for(Some(QemuAccel::Hvf), "linux", "amd64")
+            .is_err()
+    );
+    assert_eq!(
+        QemuArch::Arm64
+            .effective_accel_for(None, "darwin", "arm64")
+            .unwrap(),
+        QemuAccel::Hvf
+    );
+    assert_eq!(
+        QemuArch::Amd64
+            .effective_accel_for(None, "darwin", "arm64")
+            .unwrap(),
+        QemuAccel::Tcg
+    );
+    assert!(
+        QemuArch::Arm64
+            .effective_accel_for(Some(QemuAccel::Kvm), "darwin", "arm64")
+            .is_err()
+    );
+    assert!(
+        QemuArch::Amd64
+            .effective_accel_for(Some(QemuAccel::Hvf), "darwin", "arm64")
+            .is_err()
+    );
+
+    assert_eq!(
+        QemuGuestOs::Linux
+            .effective_share_backend_for(None, "linux")
+            .unwrap(),
+        QemuShareBackend::VirtioFs
+    );
+    assert_eq!(
+        QemuGuestOs::Linux
+            .effective_share_backend_for(Some(QemuShareBackend::Plan9), "linux")
+            .unwrap(),
+        QemuShareBackend::Plan9
+    );
+    assert_eq!(
+        QemuGuestOs::Linux
+            .effective_share_backend_for(None, "darwin")
+            .unwrap(),
+        QemuShareBackend::Plan9
+    );
+    assert!(
+        QemuGuestOs::Linux
+            .effective_share_backend_for(Some(QemuShareBackend::VirtioFs), "darwin")
+            .is_err()
+    );
+    assert_eq!(
+        QemuGuestOs::FreeBsd
+            .effective_share_backend_for(None, "linux")
+            .unwrap(),
+        QemuShareBackend::Plan9
+    );
+    assert!(
+        QemuGuestOs::FreeBsd
+            .effective_share_backend_for(Some(QemuShareBackend::VirtioFs), "linux")
+            .is_err()
+    );
+}
+
+#[test]
+fn build_qemu_args_handles_hvf_arm64_and_plan9_mounts_with_commas() {
+    let mounts = [
+        QemuHostMount {
+            tag: "work".into(),
+            host_path: PathBuf::from("/src/a,b"),
+            guest_path: "/work".into(),
+            read_only: false,
+        },
+        QemuHostMount {
+            tag: "ref-0".into(),
+            host_path: PathBuf::from("/refs/linux"),
+            guest_path: "/refs/linux".into(),
+            read_only: true,
+        },
+    ];
+    let args = build_qemu_args(&QemuLaunchSpec {
+        arch: QemuArch::Arm64,
+        firmware: None,
+        disk_path: Path::new("/tmp/disk.qcow2"),
+        seed_iso_path: Path::new("/tmp/seed.iso"),
+        console_log_path: Path::new("/tmp/console.log"),
+        ssh_port: 22225,
+        memory_mb: 2048,
+        cpus: 4,
+        accel: QemuAccel::Hvf,
+        restrict_net: true,
+        share_devices: QemuShareDevices::Plan9(&mounts),
+    });
+
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-machine", "virt,accel=hvf,highmem=on"])
+    );
+    assert!(args.windows(2).any(|w| w == ["-cpu", "host"]));
+    assert!(!args.iter().any(|a| a.contains("memory-backend-memfd")));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-fsdev", "local,id=fs0,path=/src/a,,b,security_model=none"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-device", "virtio-9p-pci,fsdev=fs0,mount_tag=work"])
+    );
+    assert!(args.windows(2).any(|w| {
+        w == [
+            "-fsdev",
+            "local,id=fs1,path=/refs/linux,security_model=none,readonly=on",
+        ]
+    }));
+}
+
+#[test]
+fn render_cloud_init_supports_linux_plan9_and_freebsd_nuageinit() {
+    let mounts = vec![
+        QemuHostMount {
+            tag: "work".into(),
+            host_path: PathBuf::from("/src/app"),
+            guest_path: "/work".into(),
+            read_only: false,
+        },
+        QemuHostMount {
+            tag: "ref-0".into(),
+            host_path: PathBuf::from("/src/linux"),
+            guest_path: "/refs/linux".into(),
+            read_only: true,
+        },
+    ];
+    let keys = CloudInitSshKeys {
+        client_pubkey: "ssh-ed25519 AAAA client",
+        root_pubkey: "ssh-ed25519 CCCC root",
+        host_privkey_pem: "key-line",
+        host_pubkey: "ssh-ed25519 BBBB host",
+    };
+
+    let linux_9p = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::Plan9,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: &mounts,
+    });
+    assert!(linux_9p.contains("'9p'"));
+    assert!(linux_9p.contains("'trans=virtio,version=9p2000.L,rw,nofail'"));
+    assert!(linux_9p.contains("'trans=virtio,version=9p2000.L,ro,nofail'"));
+
+    let bsd = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::FreeBsd,
+        share_backend: QemuShareBackend::Plan9,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: &mounts,
+    });
+    assert!(bsd.contains("disable_root: false"));
+    assert!(bsd.contains("vtnet0:"));
+    assert!(bsd.contains("dhcp4: true"));
+    assert!(bsd.contains("kldload virtio_p9fs || true"));
+    assert!(bsd.contains("[ mount, -t, p9fs, -o, 'rw', 'work', '/work' ]"));
+    assert!(bsd.contains("[ mount, -t, p9fs, -o, 'ro', 'ref-0', '/refs/linux' ]"));
+    assert!(bsd.contains("PermitRootLogin prohibit-password"));
+    assert!(!bsd.contains("growpart:"));
+    assert!(!bsd.contains(ROOT_SSHD_DROPIN_PATH));
 }

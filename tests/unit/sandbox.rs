@@ -940,3 +940,48 @@ fn validates_allow_root_ssh_user_and_prepare_roles() {
         vec!["exec", "-u", "0", "-w", "/work", "devacp-env-test", "id"]
     );
 }
+
+#[test]
+fn validates_freebsd_guest_os_and_share_backend_constraints() {
+    let bsd = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        os: Some("freebsd".into()),
+        arch: Some("amd64".into()),
+        image: Some("/tmp/freebsd.qcow2".into()),
+        ..Default::default()
+    };
+    assert!(bsd.validate("freebsd-vm").is_ok());
+
+    assert!(
+        SandboxConfig {
+            share_backend: Some(QemuShareBackend::Plan9),
+            ..bsd.clone()
+        }
+        .validate("freebsd-9p")
+        .is_ok()
+    );
+    assert!(
+        SandboxConfig {
+            share_backend: Some(QemuShareBackend::VirtioFs),
+            ..bsd.clone()
+        }
+        .validate("freebsd-vfs")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            os: Some("plan9".into()),
+            ..bsd
+        }
+        .validate("bad-os")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            share_backend: Some(QemuShareBackend::Plan9),
+            ..base_podman_env()
+        }
+        .validate("podman-share")
+        .is_err()
+    );
+}
