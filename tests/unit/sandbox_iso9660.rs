@@ -16,7 +16,7 @@ fn builds_valid_cidata_iso_with_rock_ridge_names_and_exact_payloads() {
     assert_eq!(&pvd[1..6], b"CD001");
     assert_eq!(pvd[6], 1);
     let vol_id = std::str::from_utf8(&pvd[40..72]).unwrap().trim_end();
-    assert_eq!(vol_id, "CIDATA");
+    assert_eq!(vol_id, "cidata");
     let root_lba_pvd = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
     assert_eq!(root_lba_pvd, ROOT_DIR_SECTOR);
 

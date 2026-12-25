@@ -223,7 +223,7 @@ pub(crate) fn build_nocloud_iso(volume_id: &str, files: &[(&str, &[u8])]) -> Res
     write_slice(pvd, 1, b"CD001")?;
     write_byte(pvd, 6, 1)?; // Version
     write_ascii_padded(pvd, 8, 40, "LINUX")?;
-    write_ascii_padded(pvd, 40, 72, &vol_clean.to_ascii_uppercase())?;
+    write_ascii_padded(pvd, 40, 72, vol_clean)?;
     write_u32_both(pvd, 80, total_sectors)?;
     write_u16_both(pvd, 120, 1)?; // Volume Set Size
     write_u16_both(pvd, 124, 1)?; // Volume Sequence Number
