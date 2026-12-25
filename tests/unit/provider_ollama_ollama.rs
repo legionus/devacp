@@ -128,24 +128,32 @@ async fn spawn_mock_ollama() -> String {
         .route(
             "/api/tags",
             get(|| async {
-                axum::Json(json!({
-                    "models": [{
-                        "name": "qwen4:35b-a3b",
-                        "details": { "parameter_size": "56.4B", "quantization_level": "Q4_K_M" },
-                        "capabilities": ["completion", "tools", "thinking"]
-                    }]
-                }))
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "models": [{
+                            "name": "qwen4:35b-a3b",
+                            "details": { "parameter_size": "56.4B", "quantization_level": "Q4_K_M" },
+                            "capabilities": ["completion", "tools", "thinking"]
+                        }]
+                    })
+                    .to_string(),
+                )
             }),
         )
         .route(
             "/api/show",
             post(|| async {
-                axum::Json(json!({
-                    "capabilities": ["completion", "tools", "thinking"],
-                    "thinking": { "values": [false, "off", "low", "high"], "default": "high" },
-                    "serving_context_length": 65536,
-                    "model_info": { "qwen.context_length": 262144 }
-                }))
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "capabilities": ["completion", "tools", "thinking"],
+                        "thinking": { "values": [false, "off", "low", "high"], "default": "high" },
+                        "serving_context_length": 65536,
+                        "model_info": { "qwen.context_length": 262144 }
+                    })
+                    .to_string(),
+                )
             }),
         )
         .route(

@@ -79,19 +79,27 @@ async fn spawn_loop_servers() -> (String, String) {
             let id = req.get("id").cloned();
             let method = req.get("method").and_then(Value::as_str).unwrap_or("");
             match method {
-                "initialize" => axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "protocolVersion": "2025-03-26", "instructions": "MCP ready." }
-                })),
-                _ => axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": "repo tree summary" }],
-                        "isError": false
-                    }
-                })),
+                "initialize" => (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": "2025-03-26", "instructions": "MCP ready." }
+                    })
+                    .to_string(),
+                ),
+                _ => (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": "repo tree summary" }],
+                            "isError": false
+                        }
+                    })
+                    .to_string(),
+                ),
             }
         }),
     );

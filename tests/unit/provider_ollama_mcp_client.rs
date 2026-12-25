@@ -18,32 +18,40 @@ async fn spawn_mock_mcp() -> String {
             let id = req.get("id").cloned();
             let method = req.get("method").and_then(Value::as_str).unwrap_or("");
             match method {
-                "initialize" => axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "protocolVersion": "2025-03-26",
-                        "instructions": "Use MCP tools."
-                    }
-                }))
-                .into_response(),
+                "initialize" => (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "instructions": "Use MCP tools."
+                        }
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
                 "notifications/initialized" => axum::http::StatusCode::ACCEPTED.into_response(),
-                "tools/list" => axum::Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "tools": [{
-                            "name": "repo_overview",
-                            "description": "Overview",
-                            "inputSchema": {
-                                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                                "type": "object",
-                                "properties": { "depth": { "type": "integer" } }
-                            }
-                        }]
-                    }
-                }))
-                .into_response(),
+                "tools/list" => (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "repo_overview",
+                                "description": "Overview",
+                                "inputSchema": {
+                                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                                    "type": "object",
+                                    "properties": { "depth": { "type": "integer" } }
+                                }
+                            }]
+                        }
+                    })
+                    .to_string(),
+                )
+                    .into_response(),
                 "tools/call" => {
                     let name = req
                         .pointer("/params/name")
@@ -76,15 +84,19 @@ async fn spawn_mock_mcp() -> String {
                         ];
                         Sse::new(futures::stream::iter(events)).into_response()
                     } else {
-                        axum::Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{ "type": "text", "text": "json ok" }],
-                                "isError": false
-                            }
-                        }))
-                        .into_response()
+                        (
+                            [(header::CONTENT_TYPE, "application/json")],
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "json ok" }],
+                                    "isError": false
+                                }
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
                     }
                 }
                 _ => Response::builder()
@@ -98,7 +110,6 @@ async fn spawn_mock_mcp() -> String {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let _ = header::CONTENT_TYPE;
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

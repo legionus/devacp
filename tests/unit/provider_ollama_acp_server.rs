@@ -2,6 +2,7 @@
 
 use super::*;
 use axum::Router;
+use axum::http::header;
 use axum::routing::{get, post};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -12,16 +13,20 @@ async fn spawn_mock_ollama_server() -> String {
         .route(
             "/api/tags",
             get(|| async {
-                axum::Json(json!({
-                    "models": [{
-                        "name": "qwen4:35b-a3b",
-                        "details": { "parameter_size": "56.4B" },
-                        "capabilities": ["completion", "tools", "thinking"]
-                    }, {
-                        "name": "plain:7b",
-                        "capabilities": ["completion"]
-                    }]
-                }))
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "models": [{
+                            "name": "qwen4:35b-a3b",
+                            "details": { "parameter_size": "56.4B" },
+                            "capabilities": ["completion", "tools", "thinking"]
+                        }, {
+                            "name": "plain:7b",
+                            "capabilities": ["completion"]
+                        }]
+                    })
+                    .to_string(),
+                )
             }),
         )
         .route(
@@ -30,18 +35,26 @@ async fn spawn_mock_ollama_server() -> String {
                 let req: Value = serde_json::from_str(&body).unwrap();
                 let model = req.get("model").and_then(Value::as_str).unwrap_or("");
                 if model == "plain:7b" {
-                    axum::Json(json!({
-                        "capabilities": ["completion"],
-                        "serving_context_length": 8192,
-                        "model_info": { "llama.context_length": 32768 }
-                    }))
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({
+                            "capabilities": ["completion"],
+                            "serving_context_length": 8192,
+                            "model_info": { "llama.context_length": 32768 }
+                        })
+                        .to_string(),
+                    )
                 } else {
-                    axum::Json(json!({
-                        "capabilities": ["completion", "tools", "thinking"],
-                        "thinking": { "values": [false, "off", "low", "high"], "default": "high" },
-                        "serving_context_length": 65536,
-                        "model_info": { "qwen.context_length": 131072 }
-                    }))
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({
+                            "capabilities": ["completion", "tools", "thinking"],
+                            "thinking": { "values": [false, "off", "low", "high"], "default": "high" },
+                            "serving_context_length": 65536,
+                            "model_info": { "qwen.context_length": 131072 }
+                        })
+                        .to_string(),
+                    )
                 }
             }),
         );
