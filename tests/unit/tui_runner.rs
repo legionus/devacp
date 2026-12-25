@@ -3680,3 +3680,39 @@ async fn elicitation_form_and_url_modal_keys_paste_and_expiration() {
     assert!(super::dismiss_expired_permission_modal(&mut app));
     assert!(app.modal.is_none());
 }
+
+#[tokio::test]
+async fn root_sandbox_exec_permission_modal_only_offers_allow_once() {
+    use super::build_mcp_permission_modal;
+    use crate::mcp::gate::{McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy};
+    use crate::sandbox::{SandboxDriverKind, SandboxExecUser};
+    use crate::tui::ui::ActiveModal;
+    use std::sync::RwLock;
+    use tokio::sync::oneshot;
+
+    let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
+    let (tx, _rx) = oneshot::channel();
+    let (expired_tx, _expired_rx) = mpsc::unbounded_channel();
+    let modal = build_mcp_permission_modal(
+        McpApprovalRequest {
+            tool_name: "sandbox_exec".into(),
+            title: "Run as ROOT".into(),
+            preview: "apt-get update".into(),
+            target: McpApprovalTarget::SandboxExec {
+                sandbox_name: "fedora".into(),
+                driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::Root,
+                rel_cwd: ".".into(),
+                argv: vec!["apt-get".into(), "update".into()],
+            },
+        },
+        tx,
+        policy,
+        expired_tx,
+    );
+    let ActiveModal::Permission { req, .. } = modal else {
+        panic!("expected permission modal");
+    };
+    let ids: Vec<&str> = req.options.iter().map(|o| o.option_id.as_str()).collect();
+    assert_eq!(ids, vec!["allow", "deny", "deny_reason"]);
+}

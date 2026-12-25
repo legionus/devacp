@@ -203,3 +203,45 @@ async fn run_command_with_options_streams_live_to_log_while_bounding_memory() {
     assert!(log_body.contains("stdout-line-2"));
     assert!(log_body.contains("stderr-line"));
 }
+
+#[test]
+fn build_interactive_shell_command_supports_root_flag() {
+    let qemu = SandboxEndpoint::Qemu {
+        ssh_port: 22345,
+        ssh_user: "devacp".into(),
+        identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: Some(PathBuf::from("/tmp/root_ed25519")),
+        known_hosts_path: PathBuf::from("/tmp/known_hosts"),
+        workdir: Some("/work".into()),
+    };
+    let (prog_qr, args_qr) =
+        build_interactive_shell_command(&qemu, None, SandboxExecUser::Root).unwrap();
+    assert_eq!(prog_qr, "ssh");
+    assert!(args_qr.windows(2).any(|w| w == ["-i", "/tmp/root_ed25519"]));
+    assert!(args_qr.windows(2).any(|w| w == ["-l", "root"]));
+
+    let qemu_no_root = SandboxEndpoint::Qemu {
+        ssh_port: 22345,
+        ssh_user: "devacp".into(),
+        identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: None,
+        known_hosts_path: PathBuf::from("/tmp/known_hosts"),
+        workdir: Some("/work".into()),
+    };
+    assert!(build_interactive_shell_command(&qemu_no_root, None, SandboxExecUser::Root).is_err());
+
+    let podman = SandboxEndpoint::Podman {
+        container_name: "devacp-sandbox-1".into(),
+        workdir: "/work".into(),
+    };
+    let (prog_pr, args_pr) =
+        build_interactive_shell_command(&podman, None, SandboxExecUser::Root).unwrap();
+    assert_eq!(prog_pr, "podman");
+    assert!(args_pr.windows(2).any(|w| w == ["-u", "0"]));
+
+    let ssh = SandboxEndpoint::Ssh {
+        host: "buildbox".into(),
+        workdir: Some("/src/linux".into()),
+    };
+    assert!(build_interactive_shell_command(&ssh, None, SandboxExecUser::Root).is_err());
+}

@@ -1613,3 +1613,143 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
     assert!(info.contains("finished exit=0"), "got:\n{info}");
     assert!(info.contains("echo quick-done"), "got:\n{info}");
 }
+
+#[tokio::test]
+async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+    use std::sync::Mutex;
+
+    struct CapturingDenyGate {
+        captured: Mutex<Vec<McpApprovalRequest>>,
+    }
+
+    impl McpPermissionGate for CapturingDenyGate {
+        fn request_approval<'a>(
+            &'a self,
+            req: McpApprovalRequest,
+        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
+            self.captured.lock().unwrap().push(req);
+            Box::pin(async { McpApprovalDecision::Denied("captured".into()) })
+        }
+    }
+
+    let (_dir, repo) = init_git_dir();
+    let refs = Arc::new(RefRepoRegistry::default());
+
+    let local_gate = Arc::new(CapturingDenyGate {
+        captured: Mutex::new(Vec::new()),
+    });
+    let permission_gate = Arc::clone(&local_gate);
+    let local_reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate,
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local-sb".into(),
+                Arc::new(SandboxConfig {
+                    driver: SandboxDriverKind::Local,
+                    ..Default::default()
+                }),
+                Arc::clone(&repo),
+                Arc::clone(&refs),
+            ))),
+            ..Default::default()
+        },
+    ));
+    let local_info = local_reg
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
+    assert!(local_info.contains("allow_root=false"), "{local_info}");
+    let local_err = local_reg
+        .call_tool_async("sandbox_exec", json!({ "run_as": "root", "argv": ["id"] }))
+        .await
+        .unwrap_err();
+    assert!(
+        local_err
+            .to_string()
+            .contains("does not support run_as=\"root\"")
+    );
+    assert!(local_gate.captured.lock().unwrap().is_empty());
+
+    let podman_deny_gate = Arc::new(CapturingDenyGate {
+        captured: Mutex::new(Vec::new()),
+    });
+    let permission_gate = Arc::clone(&podman_deny_gate);
+    let podman_no_root = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate,
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "fedora".into(),
+                Arc::new(SandboxConfig {
+                    driver: SandboxDriverKind::Podman,
+                    image: Some("fedora:41".into()),
+                    allow_root: false,
+                    ..Default::default()
+                }),
+                Arc::clone(&repo),
+                Arc::clone(&refs),
+            ))),
+            ..Default::default()
+        },
+    ));
+    let deny_err = podman_no_root
+        .call_tool_async("sandbox_exec", json!({ "run_as": "root", "argv": ["id"] }))
+        .await
+        .unwrap_err();
+    assert!(
+        deny_err
+            .to_string()
+            .contains("does not allow run_as=\"root\"")
+    );
+    assert!(podman_deny_gate.captured.lock().unwrap().is_empty());
+
+    let podman_allow_gate = Arc::new(CapturingDenyGate {
+        captured: Mutex::new(Vec::new()),
+    });
+    let permission_gate = Arc::clone(&podman_allow_gate);
+    let podman_root = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate,
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "fedora".into(),
+                Arc::new(SandboxConfig {
+                    driver: SandboxDriverKind::Podman,
+                    image: Some("fedora:41".into()),
+                    allow_root: true,
+                    ..Default::default()
+                }),
+                repo,
+                refs,
+            ))),
+            ..Default::default()
+        },
+    ));
+    let allow_info = podman_root
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
+    assert!(allow_info.contains("allow_root=true"), "{allow_info}");
+    let _ = podman_root
+        .call_tool_async("sandbox_exec", json!({ "run_as": "root", "argv": ["id"] }))
+        .await
+        .unwrap_err();
+    let captured = podman_allow_gate.captured.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0].title.contains("Run as ROOT"),
+        "{}",
+        captured[0].title
+    );
+    assert!(
+        captured[0].preview.contains("run_as: root"),
+        "{}",
+        captured[0].preview
+    );
+}

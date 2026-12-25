@@ -3092,3 +3092,25 @@ fn tracks_multiple_plans_completion_markdown_progress_and_viewer_modal() {
         })
     ));
 }
+
+#[test]
+fn formats_root_sandbox_exec_summary_with_root_prefix() {
+    use crate::tool_display::format_mcp_arg_summary;
+
+    assert_eq!(
+        format_mcp_arg_summary(
+            "sandbox_exec",
+            &serde_json::json!({"run_as":"root","argv":["apt-get","update"]})
+        )
+        .as_deref(),
+        Some("[root] apt-get update")
+    );
+    assert_eq!(
+        format_mcp_arg_summary(
+            "sandbox_exec",
+            &serde_json::json!({"run_as":"user","argv":["cargo","test"]})
+        )
+        .as_deref(),
+        Some("cargo test")
+    );
+}

@@ -255,3 +255,43 @@ agent bad_agent {
     .to_string();
     assert!(err.contains("Invalid acp_version '9'"), "got: {err}");
 }
+
+#[test]
+fn rejects_prepare_without_valid_role() {
+    for snippet in [
+        r#"sandbox s { set driver = "podman"; set image = "alpine"; prepare "apk add git" }"#,
+        r#"sandbox s { set driver = "podman"; set image = "alpine"; prepare admin "apk add git" }"#,
+        r#"sandbox s { set driver = "podman"; set image = "alpine"; prepare root "echo" "extra" }"#,
+        r#"project p { set path = "repo"; prepare "make" }"#,
+        r#"project p { set path = "repo"; prepare wheel "make" }"#,
+    ] {
+        let err = eval(snippet, None).unwrap_err().to_string();
+        assert!(
+            err.contains("usage: prepare <root|user> <command>"),
+            "snippet={snippet}, err={err}"
+        );
+    }
+
+    let ok = eval(
+        r#"
+sandbox s {
+    set driver = "podman"
+    set image = "alpine"
+    set allow_root = true
+    prepare root "apk add git"
+    prepare user "git --version"
+}
+"#,
+        None,
+    )
+    .unwrap();
+    let sb = &ok.sandboxes["s"];
+    assert!(sb.allow_root);
+    assert_eq!(
+        sb.sandbox_prepare,
+        vec![
+            PrepareStep::new(SandboxExecUser::Root, "apk add git"),
+            PrepareStep::new(SandboxExecUser::User, "git --version"),
+        ]
+    );
+}

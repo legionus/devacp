@@ -2991,6 +2991,77 @@ fn renders_tool_display_command_output_tail_and_footer_below_output() {
 }
 
 #[test]
+fn renders_sandbox_exec_root_header_with_error_tone() {
+    let (_tmp, mut app) = make_test_app();
+    let expected_root_fg = app.theme.status_error.color();
+    let expected_user_fg = app.theme.ui_muted.color();
+
+    app.items.clear();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "exec-root",
+        title: "apt-get update",
+        kind: Some("other"),
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "sandbox_exec[root]".into(),
+            summary: None,
+            stats: None,
+            badge: Some(ToolBadge::new("ROOT", DisplayTone::Error)),
+            body: ToolDisplayBody::Command {
+                command: "apt-get update".into(),
+                elapsed: Some("1.2s".into()),
+                stdout_lines: vec![],
+                stderr_lines: vec![],
+                footer: vec![ToolDisplaySpan::new("run_as=root", DisplayTone::Error)],
+                error: None,
+            },
+        }),
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "exec-user",
+        title: "cargo test",
+        kind: Some("other"),
+        status: "completed",
+        display: Some(ToolDisplay {
+            tool: "sandbox_exec[user]".into(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command: "cargo test".into(),
+                elapsed: Some("2.0s".into()),
+                stdout_lines: vec![],
+                stderr_lines: vec![],
+                footer: vec![],
+                error: None,
+            },
+        }),
+        ..Default::default()
+    }));
+
+    let backend = TestBackend::new(80, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+
+    let find_tag_fg = |tag: &str| {
+        for y in 0..16 {
+            let row = row_text(buf, y);
+            if let Some(col) = row.find(tag) {
+                return buf[(col as u16 + 1, y)].fg;
+            }
+        }
+        panic!("did not find {tag} in rendered buffer");
+    };
+
+    assert_eq!(find_tag_fg("[root]"), expected_root_fg);
+    assert_eq!(find_tag_fg("[user]"), expected_user_fg);
+}
+
+#[test]
 fn renders_tool_display_lines_search_cap_and_git_tools() {
     let (_tmp, mut app) = make_test_app();
     app.items.clear();

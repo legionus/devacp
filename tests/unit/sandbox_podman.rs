@@ -444,3 +444,42 @@ fn build_prepare_args_disables_layer_cache_and_passes_optional_platform() {
         ]
     );
 }
+
+#[test]
+fn prepare_containerfile_switches_user_and_hash_distinguishes_roles() {
+    use crate::sandbox::SandboxShell;
+
+    let sh = SandboxShell::default_posix();
+    let root_then_user = vec![
+        PrepareStep::new(SandboxExecUser::Root, "dnf install -y flex"),
+        PrepareStep::new(SandboxExecUser::User, "cargo fetch"),
+    ];
+    let all_user = vec![
+        PrepareStep::new(SandboxExecUser::User, "dnf install -y flex"),
+        PrepareStep::new(SandboxExecUser::User, "cargo fetch"),
+    ];
+    assert_ne!(
+        prepared_image_tag("sha256:aaa", &sh, &root_then_user),
+        prepared_image_tag("sha256:aaa", &sh, &all_user)
+    );
+
+    let cf_mid =
+        render_prepare_containerfile("fedora:41", Some("builder"), &sh, &root_then_user).unwrap();
+    assert!(
+        cf_mid.contains("USER 0\nRUN [\"/bin/sh\",\"-c\",\"dnf install -y flex\"]\nUSER builder\nRUN [\"/bin/sh\",\"-c\",\"cargo fetch\"]\n"),
+        "got:\n{cf_mid}"
+    );
+    assert!(!cf_mid.ends_with("USER builder\nUSER builder\n"));
+
+    let cf_end = render_prepare_containerfile(
+        "fedora:41",
+        Some("1000:1000"),
+        &sh,
+        &[PrepareStep::new(SandboxExecUser::Root, "id")],
+    )
+    .unwrap();
+    assert!(
+        cf_end.ends_with("USER 0\nRUN [\"/bin/sh\",\"-c\",\"id\"]\nUSER 1000:1000\n"),
+        "got:\n{cf_end}"
+    );
+}

@@ -266,3 +266,38 @@ async fn channel_gate_with_policy_short_circuits_only_matching_targets() {
     responder.await.unwrap();
     assert_eq!(res, McpApprovalDecision::Denied("keep build".into()));
 }
+
+#[test]
+fn policy_never_auto_approves_root_sandbox_exec() {
+    let mut policy = McpPermissionPolicy::new(vec![vec!["cargo".into(), "check".into()]]);
+    policy.add_session_rule(SessionPermissionRule::SandboxAll {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
+    });
+    policy.add_session_rule(SessionPermissionRule::SandboxPrefix {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
+        prefix: vec!["cargo".into(), "check".into()],
+    });
+    policy.add_session_rule(SessionPermissionRule::SandboxExact {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::Root,
+        rel_cwd: ".".into(),
+        argv: vec!["cargo".into(), "check".into()],
+    });
+
+    assert!(
+        policy
+            .check(&McpApprovalTarget::SandboxExec {
+                sandbox_name: "fedora".into(),
+                driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::Root,
+                rel_cwd: ".".into(),
+                argv: vec!["cargo".into(), "check".into()],
+            })
+            .is_none()
+    );
+}

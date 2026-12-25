@@ -869,3 +869,74 @@ fn normalizes_os_arch_and_computes_effective_platform() {
     };
     assert!(podman_with_fw.validate("bad-podman").is_err());
 }
+
+#[test]
+fn validates_allow_root_ssh_user_and_prepare_roles() {
+    let podman_root = SandboxConfig {
+        allow_root: true,
+        ..base_podman_env()
+    };
+    assert!(podman_root.validate("podman-root").is_ok());
+
+    let qemu_root = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("/tmp/base.qcow2".into()),
+        allow_root: true,
+        ssh_user: Some("builder".into()),
+        ..Default::default()
+    };
+    assert!(qemu_root.validate("qemu-root").is_ok());
+    assert!(
+        SandboxConfig {
+            ssh_user: Some("root".into()),
+            ..qemu_root
+        }
+        .validate("qemu-root-user")
+        .is_err()
+    );
+
+    assert!(
+        SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            allow_root: true,
+            ..Default::default()
+        }
+        .validate("local-root")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            driver: SandboxDriverKind::Ssh,
+            host: Some("vm".into()),
+            allow_root: true,
+            ..Default::default()
+        }
+        .validate("ssh-root")
+        .is_err()
+    );
+    assert!(
+        SandboxConfig {
+            driver: SandboxDriverKind::Ssh,
+            host: Some("vm".into()),
+            sandbox_prepare: vec![PrepareStep::new(
+                SandboxExecUser::Root,
+                "dnf install -y flex",
+            )],
+            ..Default::default()
+        }
+        .validate("ssh-root-prep")
+        .is_err()
+    );
+
+    let root_exec_args = podman::build_exec_args(
+        "devacp-env-test",
+        &podman_root,
+        None,
+        SandboxExecUser::Root,
+        &["id".into()],
+    );
+    assert_eq!(
+        root_exec_args,
+        vec!["exec", "-u", "0", "-w", "/work", "devacp-env-test", "id"]
+    );
+}
