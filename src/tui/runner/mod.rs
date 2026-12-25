@@ -56,7 +56,7 @@ use crate::tui::runner::terminal::{
 pub(crate) use actions::build_agent_catalog;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind, MouseEvent, MouseEventKind};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 pub(crate) use runtime::ProjectRuntimeDefaults;

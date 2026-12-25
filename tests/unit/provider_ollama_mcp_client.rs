@@ -82,7 +82,7 @@ async fn spawn_mock_mcp() -> String {
                                 .to_string(),
                             )),
                         ];
-                        Sse::new(futures::stream::iter(events)).into_response()
+                        Sse::new(futures_util::stream::iter(events)).into_response()
                     } else {
                         (
                             [(header::CONTENT_TYPE, "application/json")],

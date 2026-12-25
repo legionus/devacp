@@ -8,7 +8,7 @@
 
 use super::schema::normalize_tool_schema;
 use anyhow::{Context, Result, anyhow};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -299,7 +299,7 @@ fn build_progress_sse_stream(
     rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>>,
     token: Value,
     interval_dur: Duration,
-) -> impl futures::Stream<Item = std::result::Result<Event, Infallible>> + Send {
+) -> impl futures_util::Stream<Item = std::result::Result<Event, Infallible>> + Send {
     let mut interval =
         tokio::time::interval_at(tokio::time::Instant::now() + interval_dur, interval_dur);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -311,7 +311,7 @@ fn build_progress_sse_stream(
         interval,
     };
 
-    futures::stream::unfold(state, |mut st| async move {
+    futures_util::stream::unfold(state, |mut st| async move {
         if st.progress == 0 {
             st.progress = 1;
             let ev = Event::default().data(build_progress_notification(&st.token, st.progress));

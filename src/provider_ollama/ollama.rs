@@ -3,7 +3,7 @@
 //! Native HTTP client for Ollama `/api/tags`, `/api/show`, and streaming `/api/chat`.
 
 use anyhow::{Context, Result, anyhow};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
