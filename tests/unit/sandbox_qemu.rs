@@ -309,6 +309,7 @@ fn prepare_cleanup_runs_directly_as_root_without_sudo() {
     assert_eq!(bsd_argv[0], "/bin/sh");
     assert_eq!(bsd_argv[1], "-c");
     let bsd_script = &bsd_argv[2];
+    assert!(bsd_script.contains("rm -rf /var/cache/nuageinit"));
     assert!(bsd_script.contains("rm -f /root/.ssh/authorized_keys"));
     assert!(bsd_script.contains("touch /firstboot"));
     assert!(bsd_script.contains("shutdown -p now"));

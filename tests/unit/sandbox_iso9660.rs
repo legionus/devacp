@@ -47,7 +47,12 @@ fn builds_valid_cidata_iso_with_rock_ridge_names_and_exact_payloads() {
 
         if fi == [0x00] {
             assert_eq!(flags & 0x02, 0x02);
-            assert!(su.len() >= 7 && &su[0..2] == b"SP" && su[4] == 0xBE && su[5] == 0xEF);
+            assert!(su.len() >= 25 && &su[0..2] == b"SP" && su[4] == 0xBE && su[5] == 0xEF);
+            assert_eq!(&su[7..9], b"ER");
+            assert_eq!(su[9], 18);
+            assert_eq!(su[10], 1);
+            assert_eq!(su[11], 10);
+            assert_eq!(&su[15..25], b"IEEE_P1282");
             saw_sp = true;
         } else if fi != [0x01] {
             assert_eq!(&su[0..2], b"NM");
