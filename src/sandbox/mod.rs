@@ -905,7 +905,10 @@ impl SandboxConfig {
                         validate_no_control_chars(s, &format!("{label} of environment '{name}'"))?;
                     }
                 }
-                qemu::effective_share_backend(self.share_backend)
+                let guest_os = qemu::QemuGuestOs::from_config(self)
+                    .map_err(|e| anyhow!("QEMU environment '{name}': {e}"))?;
+                guest_os
+                    .effective_share_backend(self.share_backend)
                     .map_err(|e| anyhow!("QEMU environment '{name}': {e}"))?;
                 if let Some(arch) = self.effective_arch() {
                     if self.qemu_bin.is_none() && qemu::QemuArch::parse(arch).is_none() {

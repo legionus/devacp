@@ -65,24 +65,55 @@ impl Drop for TempPathGuard {
     }
 }
 
-pub(crate) fn effective_share_backend_for(
-    configured: Option<QemuShareBackend>,
-    host_os_name: &str,
-) -> Result<QemuShareBackend> {
-    match configured {
-        Some(QemuShareBackend::VirtioFs) if host_os_name != "linux" => Err(anyhow!(
-            "Cannot use share_backend = \"virtiofs\" on host os '{host_os_name}'; omit share_backend or set share_backend = \"9p\""
-        )),
-        Some(backend) => Ok(backend),
-        None if host_os_name == "linux" => Ok(QemuShareBackend::VirtioFs),
-        None => Ok(QemuShareBackend::Plan9),
-    }
+/// Supported QEMU guest operating systems controlling cloud-init/nuageinit
+/// templates, share backend defaults, and prepare cleanup commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QemuGuestOs {
+    Linux,
+    FreeBsd,
 }
 
-pub(crate) fn effective_share_backend(
-    configured: Option<QemuShareBackend>,
-) -> Result<QemuShareBackend> {
-    effective_share_backend_for(configured, host_os())
+impl QemuGuestOs {
+    pub(crate) fn parse(os: &str) -> Option<Self> {
+        match os {
+            "linux" => Some(Self::Linux),
+            "freebsd" => Some(Self::FreeBsd),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_config(cfg: &SandboxConfig) -> Result<Self> {
+        let os = cfg.effective_os().unwrap_or("linux");
+        Self::parse(os)
+            .ok_or_else(|| anyhow!("Unsupported QEMU os '{os}': expected 'linux' or 'freebsd'"))
+    }
+
+    pub(crate) fn effective_share_backend_for(
+        self,
+        configured: Option<QemuShareBackend>,
+        host_os_name: &str,
+    ) -> Result<QemuShareBackend> {
+        match configured {
+            Some(QemuShareBackend::VirtioFs) if host_os_name != "linux" => Err(anyhow!(
+                "Cannot use share_backend = \"virtiofs\" on host os '{host_os_name}'; omit share_backend or set share_backend = \"9p\""
+            )),
+            Some(QemuShareBackend::VirtioFs) if self == Self::FreeBsd => Err(anyhow!(
+                "Cannot use share_backend = \"virtiofs\" for guest os 'freebsd' (mainline FreeBSD lacks a virtiofs driver); omit share_backend or set share_backend = \"9p\""
+            )),
+            Some(backend) => Ok(backend),
+            None if host_os_name == "linux" && self == Self::Linux => {
+                Ok(QemuShareBackend::VirtioFs)
+            }
+            None => Ok(QemuShareBackend::Plan9),
+        }
+    }
+
+    pub(crate) fn effective_share_backend(
+        self,
+        configured: Option<QemuShareBackend>,
+    ) -> Result<QemuShareBackend> {
+        self.effective_share_backend_for(configured, host_os())
+    }
 }
 
 /// Supported QEMU guest architectures with built-in binary, machine, and
@@ -547,35 +578,49 @@ pub(crate) struct CloudInitSshKeys<'a> {
     pub host_pubkey: &'a str,
 }
 
+pub(crate) struct CloudInitSpec<'a> {
+    pub guest_os: QemuGuestOs,
+    pub share_backend: QemuShareBackend,
+    pub ssh_user: &'a str,
+    pub keys: &'a CloudInitSshKeys<'a>,
+    pub mounts: &'a [QemuHostMount],
+}
+
 const ROOT_SSHD_DROPIN_PATH: &str = "/etc/ssh/sshd_config.d/00-devacp-root.conf";
 
-pub(crate) fn render_cloud_init_user_data(
-    share_backend: QemuShareBackend,
-    ssh_user: &str,
-    keys: &CloudInitSshKeys<'_>,
-    mounts: &[QemuHostMount],
-) -> String {
+pub(crate) fn render_cloud_init_user_data(spec: &CloudInitSpec<'_>) -> String {
+    match spec.guest_os {
+        QemuGuestOs::Linux => render_linux_cloud_init_user_data(spec),
+        QemuGuestOs::FreeBsd => render_freebsd_nuageinit_user_data(spec),
+    }
+}
+
+fn render_linux_cloud_init_user_data(spec: &CloudInitSpec<'_>) -> String {
     let mut out = String::from(
         "#cloud-config\ndisable_root: false\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
     );
     out.push_str("  - name: 'root'\n");
     out.push_str("    ssh_authorized_keys:\n");
-    let _ = writeln!(out, "      - {}", yaml_quote(keys.root_pubkey.trim()));
+    let _ = writeln!(out, "      - {}", yaml_quote(spec.keys.root_pubkey.trim()));
 
-    let _ = writeln!(out, "  - name: {}", yaml_quote(ssh_user));
+    let _ = writeln!(out, "  - name: {}", yaml_quote(spec.ssh_user));
     out.push_str("    sudo: false\n");
     out.push_str("    ssh_authorized_keys:\n");
-    let _ = writeln!(out, "      - {}", yaml_quote(keys.client_pubkey.trim()));
+    let _ = writeln!(
+        out,
+        "      - {}",
+        yaml_quote(spec.keys.client_pubkey.trim())
+    );
 
     out.push_str("ssh_keys:\n");
     out.push_str("  ed25519_private: |\n");
-    for line in keys.host_privkey_pem.lines() {
+    for line in spec.keys.host_privkey_pem.lines() {
         let _ = writeln!(out, "    {line}");
     }
     let _ = writeln!(
         out,
         "  ed25519_public: {}",
-        yaml_quote(keys.host_pubkey.trim())
+        yaml_quote(spec.keys.host_pubkey.trim())
     );
 
     out.push_str("write_files:\n");
@@ -587,14 +632,14 @@ pub(crate) fn render_cloud_init_user_data(
     out.push_str("runcmd:\n");
     out.push_str("  - [ sh, -c, 'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || true' ]\n");
 
-    if !mounts.is_empty() {
+    if !spec.mounts.is_empty() {
         out.push_str("bootcmd:\n");
-        for m in mounts {
+        for m in spec.mounts {
             let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
         }
         out.push_str("mounts:\n");
-        for m in mounts {
-            let (fstype, opts) = match (share_backend, m.read_only) {
+        for m in spec.mounts {
+            let (fstype, opts) = match (spec.share_backend, m.read_only) {
                 (QemuShareBackend::VirtioFs, true) => ("virtiofs", "ro,nofail"),
                 (QemuShareBackend::VirtioFs, false) => ("virtiofs", "rw,nofail"),
                 (QemuShareBackend::Plan9, true) => {
@@ -614,6 +659,63 @@ pub(crate) fn render_cloud_init_user_data(
             );
         }
     }
+    out
+}
+
+fn render_freebsd_nuageinit_user_data(spec: &CloudInitSpec<'_>) -> String {
+    let mut out = String::from(
+        "#cloud-config\ndisable_root: false\nssh_pwauth: false\nnetwork:\n  version: 2\n  ethernets:\n    vtnet0:\n      dhcp4: true\nusers:\n",
+    );
+    out.push_str("  - name: 'root'\n");
+    out.push_str("    ssh_authorized_keys:\n");
+    let _ = writeln!(out, "      - {}", yaml_quote(spec.keys.root_pubkey.trim()));
+
+    let _ = writeln!(out, "  - name: {}", yaml_quote(spec.ssh_user));
+    out.push_str("    shell: '/bin/sh'\n");
+    out.push_str("    ssh_authorized_keys:\n");
+    let _ = writeln!(
+        out,
+        "      - {}",
+        yaml_quote(spec.keys.client_pubkey.trim())
+    );
+
+    out.push_str("ssh_keys:\n");
+    out.push_str("  ed25519_private: |\n");
+    for line in spec.keys.host_privkey_pem.lines() {
+        let _ = writeln!(out, "    {line}");
+    }
+    let _ = writeln!(
+        out,
+        "  ed25519_public: {}",
+        yaml_quote(spec.keys.host_pubkey.trim())
+    );
+
+    if !spec.mounts.is_empty() {
+        out.push_str("bootcmd:\n");
+        out.push_str("  - 'kldload virtio_p9fs || true'\n");
+        for m in spec.mounts {
+            let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
+        }
+        for m in spec.mounts {
+            let mode = if m.read_only { "ro" } else { "rw" };
+            let _ = writeln!(
+                out,
+                "  - [ mount, -t, p9fs, -o, {}, {}, {} ]",
+                yaml_quote(mode),
+                yaml_quote(&m.tag),
+                yaml_quote(&m.guest_path)
+            );
+        }
+    }
+
+    out.push_str("runcmd:\n");
+    let _ = writeln!(
+        out,
+        "  - {}",
+        yaml_quote(
+            "grep -q '^PermitRootLogin prohibit-password' /etc/ssh/sshd_config || printf '\\nPermitRootLogin prohibit-password\\n' >> /etc/ssh/sshd_config; service sshd reload || service sshd onestart || true"
+        )
+    );
     out
 }
 
@@ -1538,7 +1640,8 @@ impl QemuInstance {
         restrict_net: bool,
     ) -> Result<Self> {
         let arch = QemuArch::from_config(cfg)?;
-        let share_backend = effective_share_backend(cfg.share_backend)?;
+        let guest_os = QemuGuestOs::from_config(cfg)?;
+        let share_backend = guest_os.effective_share_backend(cfg.share_backend)?;
         let accel = arch.effective_accel(cfg.accel)?;
         let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
         check_accel_available(accel)?;
@@ -1571,17 +1674,18 @@ impl QemuInstance {
 
         let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
         let meta = render_cloud_init_meta_data(&format!("devacp-{env_name}"), env_name);
-        let user = render_cloud_init_user_data(
+        let user = render_cloud_init_user_data(&CloudInitSpec {
+            guest_os,
             share_backend,
-            &ssh_user,
-            &CloudInitSshKeys {
+            ssh_user: &ssh_user,
+            keys: &CloudInitSshKeys {
                 client_pubkey: &client_pub,
                 root_pubkey: &root_pub,
                 host_privkey_pem: &host_priv,
                 host_pubkey: &host_pub,
             },
             mounts,
-        );
+        });
         let iso_bytes = build_nocloud_iso(
             "cidata",
             &[
@@ -1983,12 +2087,16 @@ impl Drop for QemuInstance {
     }
 }
 
-pub(crate) fn build_prepare_cleanup_argv() -> Vec<String> {
-    vec![
-        "/bin/sh".to_string(),
-        "-c".to_string(),
-        "rm -f /root/.ssh/authorized_keys; cloud-init clean --logs || cloud-init clean || true; sync; poweroff".to_string(),
-    ]
+pub(crate) fn build_prepare_cleanup_argv(guest_os: QemuGuestOs) -> Vec<String> {
+    let script = match guest_os {
+        QemuGuestOs::Linux => {
+            "rm -f /root/.ssh/authorized_keys; cloud-init clean --logs || cloud-init clean || true; sync; poweroff"
+        }
+        QemuGuestOs::FreeBsd => {
+            "rm -f /root/.ssh/authorized_keys /var/log/nuageinit.log; touch /firstboot; sync; shutdown -p now"
+        }
+    };
+    vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
 async fn ensure_prepared_qcow2(
@@ -2026,7 +2134,8 @@ async fn ensure_prepared_qcow2(
     let _run_guard = TempPathGuard::new(run_dir.clone());
 
     let arch = QemuArch::from_config(cfg)?;
-    let share_backend = effective_share_backend(cfg.share_backend)?;
+    let guest_os = QemuGuestOs::from_config(cfg)?;
+    let share_backend = guest_os.effective_share_backend(cfg.share_backend)?;
     let accel = arch.effective_accel(cfg.accel)?;
     let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
     check_accel_available(accel)?;
@@ -2044,17 +2153,18 @@ async fn ensure_prepared_qcow2(
     )?;
     let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
     let meta = render_cloud_init_meta_data(&format!("devacp-prep-{env_name}"), env_name);
-    let user = render_cloud_init_user_data(
+    let user = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os,
         share_backend,
-        &ssh_user,
-        &CloudInitSshKeys {
+        ssh_user: &ssh_user,
+        keys: &CloudInitSshKeys {
             client_pubkey: &client_pub,
             root_pubkey: &root_pub,
             host_privkey_pem: &host_priv,
             host_pubkey: &host_pub,
         },
-        &[],
-    );
+        mounts: &[],
+    });
     let iso_bytes = build_nocloud_iso(
         "cidata",
         &[
@@ -2129,9 +2239,9 @@ async fn ensure_prepared_qcow2(
         return Err(err);
     }
 
-    // Remove prepare-time root SSH credentials and reset cloud-init inside one
-    // direct root SSH shell before powering off.
-    let cleanup_argv = build_prepare_cleanup_argv();
+    // Remove prepare-time root SSH credentials and reset cloud-init/nuageinit
+    // inside one direct root SSH shell before powering off.
+    let cleanup_argv = build_prepare_cleanup_argv(guest_os);
     if let Ok(out) = inst
         .exec_with_workdir(
             cfg,

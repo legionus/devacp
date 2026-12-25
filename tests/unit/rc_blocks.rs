@@ -192,8 +192,8 @@ sandbox s_amd {
     set arch = "x86_64"
 }
 sandbox s_arm {
-    set driver = "qemu"
-    set image_url = "https://example.invalid/arm64.img"
+    set driver = "podman"
+    set image = "alpine:latest"
     set os = "macOS"
     set arch = "aarch64"
 }

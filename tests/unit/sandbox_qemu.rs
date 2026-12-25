@@ -68,17 +68,18 @@ fn render_cloud_init_user_data_provisions_root_and_user_keys_and_mounts() {
         },
     ];
 
-    let user_data = render_cloud_init_user_data(
-        QemuShareBackend::VirtioFs,
-        "devacp",
-        &CloudInitSshKeys {
+    let user_data = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::VirtioFs,
+        ssh_user: "devacp",
+        keys: &CloudInitSshKeys {
             client_pubkey: "ssh-ed25519 AAAA client",
             root_pubkey: "ssh-ed25519 CCCC root",
             host_privkey_pem: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
             host_pubkey: "ssh-ed25519 BBBB host",
         },
-        &mounts,
-    );
+        mounts: &mounts,
+    });
     assert!(user_data.contains("disable_root: false"));
     assert!(user_data.contains("- name: 'root'"));
     assert!(user_data.contains("'ssh-ed25519 CCCC root'"));
@@ -293,7 +294,7 @@ fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
 
 #[test]
 fn prepare_cleanup_runs_directly_as_root_without_sudo() {
-    let argv = build_prepare_cleanup_argv();
+    let argv = build_prepare_cleanup_argv(QemuGuestOs::Linux);
     assert_eq!(argv[0], "/bin/sh");
     assert_eq!(argv[1], "-c");
     let script = &argv[2];
