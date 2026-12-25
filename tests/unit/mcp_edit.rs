@@ -339,7 +339,10 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .any(|d| d.name == "sandbox_job_cancel")
     );
     let missing_err = edit_no_env
-        .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["true"] }),
+        )
         .await
         .unwrap_err();
     assert!(missing_err.to_string().contains("No sandbox"));
@@ -374,7 +377,10 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
             .any(|d| d.name == "sandbox_job_status")
     );
     let denied = deny_reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["true"] }),
+        )
         .await
         .unwrap_err();
     assert!(denied.to_string().contains("User denied sandbox_exec"));
@@ -402,6 +408,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         .call_tool_async(
             "sandbox_exec",
             json!({
+                "run_as": "user",
                 "argv": ["/bin/sh", "-c", "pwd; printf '\\033[31mred-err\\033[0m\\n' >&2"],
                 "cwd": "sub",
                 "wait_sec": 0
@@ -448,31 +455,37 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
 
     // Rejects empty argv, traversal, and .git cwd
     assert!(
-        reg.call_tool_async("sandbox_exec", json!({ "argv": [] }))
+        reg.call_tool_async("sandbox_exec", json!({ "run_as": "user", "argv": [] }))
             .await
             .is_err()
     );
     assert!(
         reg.call_tool_async(
             "sandbox_exec",
-            json!({ "argv": ["true"], "cwd": "../outside" })
+            json!({ "run_as": "user", "argv": ["true"], "cwd": "../outside" })
         )
         .await
         .is_err()
     );
     assert!(
-        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"], "cwd": ".git" }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["true"], "cwd": ".git" })
+        )
+        .await
+        .is_err()
     );
 
     // Hot-swapping SharedSandbox to None immediately hides the active sandbox on the same ToolRegistry.
     let old = shared_sandbox.write().await.take().unwrap();
     old.shutdown().await;
     assert!(
-        reg.call_tool_async("sandbox_exec", json!({ "argv": ["true"] }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["true"] })
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -519,7 +532,10 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
     // Must reach RejectingGate immediately instead of blocking on `held_guard`.
     let res = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        reg.call_tool_async("sandbox_exec", json!({ "argv": ["echo", "hi"] })),
+        reg.call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "hi"] }),
+        ),
     )
     .await
     .expect("sandbox_exec blocked on session mutex before approval gate")
@@ -556,7 +572,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
     let res = reg
         .call_tool_async(
             "sandbox_exec",
-            json!({ "argv": ["/bin/sh", "-c", "sleep 30"] }),
+            json!({ "run_as": "user", "argv": ["/bin/sh", "-c", "sleep 30"] }),
         )
         .await
         .unwrap();
@@ -632,13 +648,13 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     let _ = reg
         .call_tool_async(
             "sandbox_exec",
-            json!({ "argv": ["/bin/sh", "-c", "make -j4 && cargo test"] }),
+            json!({ "run_as": "user", "argv": ["/bin/sh", "-c", "make -j4 && cargo test"] }),
         )
         .await;
     let _ = reg
         .call_tool_async(
             "sandbox_exec",
-            json!({ "argv": ["cargo", "test", "--locked", "foo bar"] }),
+            json!({ "run_as": "user", "argv": ["cargo", "test", "--locked", "foo bar"] }),
         )
         .await;
 
@@ -712,7 +728,10 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
 
     // 1. Slow review exceeds initial wait -> returns pending_approval while reply stays live.
     let res = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "late-ok"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "late-ok"] }),
+        )
         .await
         .unwrap();
     assert!(res.contains("status=pending_approval"), "got: {res}");
@@ -736,7 +755,10 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
 
     // 3. Slow denial transitions to status=denied on status poll.
     let deny_res = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "nope"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "nope"] }),
+        )
         .await
         .unwrap();
     let deny_id = extract_job_id(&deny_res);
@@ -756,7 +778,10 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
 
     // 4. Cancelling a pending_approval job closes its approval channel.
     let cancel_res = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "cancel-me"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "cancel-me"] }),
+        )
         .await
         .unwrap();
     let cancel_id = extract_job_id(&cancel_res);
@@ -832,7 +857,10 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
 
     // 2. Polling sandbox_job_status repeatedly with identical args never triggers loop guard.
     let exec_out = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "poll-test"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "poll-test"] }),
+        )
         .await
         .unwrap();
     let job_id = extract_job_id(&exec_out);
@@ -1565,7 +1593,10 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
     ));
 
     let fast = reg
-        .call_tool_async("sandbox_exec", json!({ "argv": ["echo", "quick-done"] }))
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["echo", "quick-done"] }),
+        )
         .await
         .unwrap();
     assert!(fast.contains("status=finished"), "got: {fast}");

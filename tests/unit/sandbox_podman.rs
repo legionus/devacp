@@ -85,8 +85,8 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
     let sh = SandboxShell::default_posix();
     let bash = SandboxShell::parse_str("/bin/bash -ec").unwrap();
     let cmds = vec![
-        "dnf install -y flex bison".to_string(),
-        "echo \"ok\"\nprintf 'done'".to_string(),
+        PrepareStep::new(SandboxExecUser::Root, "dnf install -y flex bison"),
+        PrepareStep::new(SandboxExecUser::User, "echo \"ok\"\nprintf 'done'"),
     ];
 
     let tag1 = prepared_image_tag("sha256:aaa", &sh, &cmds);
@@ -100,10 +100,10 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
     assert_ne!(tag1, prepared_image_tag("sha256:aaa", &bash, &cmds));
     assert_ne!(tag1, prepared_image_tag("sha256:aaa", &sh, &cmds[..1]));
 
-    let cf = render_prepare_containerfile("fedora:41", &bash, &cmds).unwrap();
-    assert!(cf.starts_with("FROM fedora:41\nLABEL devacp.prepared=\"true\"\n"));
+    let cf = render_prepare_containerfile("fedora:41", Some("builder"), &bash, &cmds).unwrap();
+    assert!(cf.starts_with("FROM fedora:41\nLABEL devacp.prepared=\"true\"\nUSER 0\n"));
     assert!(
-        cf.contains("RUN [\"/bin/bash\",\"-ec\",\"dnf install -y flex bison\"]\n"),
+        cf.contains("RUN [\"/bin/bash\",\"-ec\",\"dnf install -y flex bison\"]\nUSER builder\n"),
         "got:\n{cf}"
     );
     assert!(
@@ -247,7 +247,10 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         network: Some("none".into()),
         commit_changes: true,
         auto_pull: true,
-        sandbox_prepare: vec!["printf 'prepared-ok' > /etc/devacp-ci-prepared".to_string()],
+        sandbox_prepare: vec![PrepareStep::new(
+            SandboxExecUser::Root,
+            "printf 'prepared-ok' > /etc/devacp-ci-prepared",
+        )],
         ..Default::default()
     };
 
@@ -267,6 +270,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &args1,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(120),
             max_output_bytes: 64 * 1024,
         })
@@ -299,6 +303,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &argv2,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(30),
             max_output_bytes: 64 * 1024,
         })
@@ -315,6 +320,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &argv2_ro,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(30),
             max_output_bytes: 64 * 1024,
         })
@@ -332,6 +338,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &argv3,
             rel_cwd: Some(Path::new("src")),
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(30),
             max_output_bytes: 64 * 1024,
         })
@@ -349,6 +356,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &argv4,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(30),
             max_output_bytes: 64 * 1024,
         })
@@ -370,6 +378,7 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
         .exec(ExecRequest {
             argv: &argv5,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(60),
             max_output_bytes: 64 * 1024,
         })

@@ -309,6 +309,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
             SandboxJobSpec {
                 argv: vec!["/bin/sh".into(), "-c".into(), "echo approved-run".into()],
                 rel_cwd: None,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
             },
@@ -353,6 +354,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
             SandboxJobSpec {
                 argv: vec!["true".into()],
                 rel_cwd: None,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
             },
@@ -391,6 +393,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
             SandboxJobSpec {
                 argv: vec!["sleep".into(), "10".into()],
                 rel_cwd: None,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
             },

@@ -27,7 +27,10 @@ pub(crate) enum TerminalExternalAction {
     EditMemoryEditorContent,
     EditTaskBrief,
     ViewGitDiff,
-    OpenSandboxShell(crate::sandbox::inspect::SandboxEndpoint),
+    OpenSandboxShell(
+        crate::sandbox::inspect::SandboxEndpoint,
+        crate::sandbox::SandboxExecUser,
+    ),
     AgentLogin {
         agent_label: String,
         preset: Box<crate::config::AgentPreset>,
@@ -216,13 +219,14 @@ pub(crate) async fn run_external_action(
                 }
             }
         }
-        TerminalExternalAction::OpenSandboxShell(endpoint) => {
+        TerminalExternalAction::OpenSandboxShell(endpoint, run_as) => {
             let shell = interactive_shell.map(str::to_string);
             let outcome = suspend_run_blocking(terminal, move || {
                 let (program, args) = crate::sandbox::inspect::build_interactive_shell_command(
                     &endpoint,
                     shell.as_deref(),
-                );
+                    run_as,
+                )?;
                 let status = std::process::Command::new(&program)
                     .args(&args)
                     .status()

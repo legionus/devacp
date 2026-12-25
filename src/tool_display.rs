@@ -240,9 +240,14 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
                 ] => script.trim().to_string(),
                 _ => argv.join(" "),
             };
-            match str_field(map, "cwd") {
+            let cmd_with_cwd = match str_field(map, "cwd") {
                 Some(cwd) => format!("{cmd} ({cwd})"),
                 None => cmd,
+            };
+            if str_field(map, "run_as") == Some("root") {
+                format!("[root] {cmd_with_cwd}")
+            } else {
+                cmd_with_cwd
             }
         }
         "repo_read_context" => {

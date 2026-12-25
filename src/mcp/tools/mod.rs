@@ -402,6 +402,7 @@ pub(crate) struct ToolRegistry {
 struct ActiveSandboxHandle {
     name: String,
     driver: SandboxDriverKind,
+    allow_root: bool,
     platform: crate::sandbox::SandboxPlatform,
     session: Arc<tokio::sync::Mutex<crate::sandbox::SandboxSession>>,
     jobs: Arc<crate::sandbox::jobs::SandboxJobRegistry>,
@@ -536,6 +537,7 @@ impl ToolRegistry {
         Ok(ActiveSandboxHandle {
             name: active.name.clone(),
             driver: active.driver,
+            allow_root: active.allow_root,
             platform: active.platform.load(),
             session: Arc::clone(&active.session),
             jobs: Arc::clone(&active.jobs),
@@ -829,7 +831,7 @@ impl ToolRegistry {
             });
             list.push(ToolDescriptor {
                 name: "sandbox_exec",
-                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Waits up to wait_sec (default 5s, max 20s, 0 to return immediately) for quick completion; otherwise returns a job_id with status=running (or pending_approval) to poll with sandbox_job_status or abort with sandbox_job_cancel.",
+                description: "Start a build or test command inside the configured reproducible environment as a background job (requires user approval; prefer direct argv such as [\"cargo\", \"test\"] over sh -c when shell operators are not needed). Must explicitly pass run_as=\"user\" or run_as=\"root\" (\"root\" requires allow_root=true on podman/qemu and is never auto-approved). Waits up to wait_sec (default 5s, max 20s, 0 to return immediately) for quick completion; otherwise returns a job_id with status=running (or pending_approval) to poll with sandbox_job_status or abort with sandbox_job_cancel.",
                 input_schema: schema_json::<SandboxExecArgs>(),
                 annotations: ToolAnnotations::sandbox_exec(),
             });

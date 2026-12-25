@@ -9,7 +9,9 @@ use crate::rc::commands::CommandTable;
 use crate::rc::parser::{eval_rc_file, eval_rc_str};
 use crate::refs::{RefRepoConfig, RefRepoRegistry, validate_ref_name};
 use crate::repo::RepoContext;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands};
+use crate::sandbox::{
+    PrepareStep, SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
+};
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
@@ -288,7 +290,7 @@ pub(crate) struct ProjectConfig {
     #[serde(default)]
     pub prepare_timeout_sec: Option<u64>,
     #[serde(default)]
-    pub sandbox_prepare: Vec<String>,
+    pub sandbox_prepare: Vec<PrepareStep>,
     #[serde(default)]
     pub sandbox_allow_commands: Vec<Vec<String>>,
     #[serde(default)]
@@ -341,7 +343,14 @@ impl ProjectConfig {
                 && (!self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some())
             {
                 return Err(anyhow!(
-                    "Project '{name}' sets sandbox_prepare/sandbox_shell on local sandbox '{sname}' (only podman/ssh allow prepare commands)"
+                    "Project '{name}' sets sandbox_prepare/sandbox_shell on local sandbox '{sname}' (only podman, ssh, or qemu allow prepare commands)"
+                ));
+            }
+            if cfg.driver == SandboxDriverKind::Ssh
+                && self.sandbox_prepare.iter().any(|s| s.user.is_root())
+            {
+                return Err(anyhow!(
+                    "Project '{name}' sets 'prepare root' on SSH sandbox '{sname}' (SSH sandboxes only support 'prepare user')"
                 ));
             }
         }

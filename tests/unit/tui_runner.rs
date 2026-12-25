@@ -688,7 +688,10 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
             sandbox_shell: None,
             commit_changes: Some(false),
             prepare_timeout_sec: None,
-            sandbox_prepare: vec!["dnf install -y flex".into()],
+            sandbox_prepare: vec![crate::sandbox::PrepareStep::new(
+                crate::sandbox::SandboxExecUser::Root,
+                "dnf install -y flex",
+            )],
             sandbox_allow_commands: Vec::new(),
             refs: proj_refs,
         },
@@ -710,7 +713,13 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
     assert_eq!(app.sandbox_name.as_deref(), Some("fedora"));
     assert_eq!(app.refs_count, 1);
     let (_, sb_a) = runtime_mgr.sandbox_cfg.as_ref().unwrap();
-    assert_eq!(sb_a.sandbox_prepare, vec!["dnf install -y flex"]);
+    assert_eq!(
+        sb_a.sandbox_prepare,
+        vec![crate::sandbox::PrepareStep::new(
+            crate::sandbox::SandboxExecUser::Root,
+            "dnf install -y flex",
+        )]
+    );
     assert!(!sb_a.commit_changes);
 
     // Unmatched repo reverts cleanly to default_sandbox and empty refs.
@@ -828,6 +837,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["cargo".into(), "test".into(), "--locked".into()],
             },
@@ -868,6 +878,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 rel_cwd: "sub".into(),
                 argv: vec!["cargo".into(), "test".into(), "foo".into()],
             })
@@ -884,6 +895,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: "host".into(),
                 driver: SandboxDriverKind::Local,
+                run_as: crate::sandbox::SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["/bin/sh".into(), "-c".into(), "make".into()],
             },
@@ -1049,6 +1061,7 @@ fn permissions_slash_command_lists_removes_and_resets_session_rules() {
     policy.add_session_rule(SessionPermissionRule::SandboxPrefix {
         sandbox_name: "fedora".into(),
         driver: SandboxDriverKind::Podman,
+        run_as: crate::sandbox::SandboxExecUser::User,
         prefix: vec!["make".into()],
     });
     let policy_arc = Arc::new(RwLock::new(policy));
@@ -1064,7 +1077,7 @@ fn permissions_slash_command_lists_removes_and_resets_session_rules() {
         "{listed}"
     );
     assert!(
-        listed.contains("[2] sandbox_exec prefix in 'fedora'"),
+        listed.contains("[2] sandbox_exec[user] prefix in 'fedora'"),
         "{listed}"
     );
 

@@ -5,10 +5,10 @@
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::{
-    CommandRunOptions, ExecOutput, ExecRequest, SandboxConfig, SandboxShell,
-    format_command_failure, format_exit_code, host_arch, inspect, normalize_sandbox_arch,
-    normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
-    run_command_with_options,
+    CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, SandboxConfig, SandboxExecUser,
+    SandboxShell, format_command_failure, format_exit_code, host_arch, inspect,
+    normalize_sandbox_arch, normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir,
+    run_command_bounded, run_command_with_options,
 };
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
@@ -30,32 +30,71 @@ impl Drop for TempPrepareDir {
 }
 
 /// Compute a deterministic image tag `localhost/devacp-prepared:<hash16>` from
-/// the base image id, effective shell, and `sandbox_prepare` commands.
+/// the base image id, effective shell, and `sandbox_prepare` steps.
 pub(crate) fn prepared_image_tag(
     base_image_id: &str,
     shell: &SandboxShell,
-    commands: &[String],
+    steps: &[PrepareStep],
 ) -> String {
     format!(
         "localhost/devacp-prepared:{}",
-        prepared_cache_key(base_image_id, shell, commands)
+        prepared_cache_key(base_image_id, shell, steps)
     )
 }
 
+fn is_root_user_spec(user: Option<&str>) -> bool {
+    match user.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(u) => u == "0" || u == "root" || u.starts_with("0:") || u.starts_with("root:"),
+    }
+}
+
 /// Render a minimal Containerfile that runs each `sandbox_prepare` step via
-/// the configured `SandboxShell` using JSON exec-form `RUN [...]` instructions.
+/// the configured `SandboxShell` using JSON exec-form `RUN [...]` instructions,
+/// switching to `USER 0` for `root` steps and restoring `base_user` for `user`
+/// steps and at the end of the image.
 pub(crate) fn render_prepare_containerfile(
     base_image: &str,
+    base_user: Option<&str>,
     shell: &SandboxShell,
-    commands: &[String],
+    steps: &[PrepareStep],
 ) -> Result<String> {
+    let base_user_clean = base_user.map(str::trim).filter(|s| !s.is_empty());
+    let base_is_root = is_root_user_spec(base_user_clean);
+    let mut current_is_root = base_is_root;
+
     let mut out = format!("FROM {base_image}\nLABEL devacp.prepared=\"true\"\n");
-    for cmd in commands {
-        let argv = shell.argv_for_command(cmd);
+    for step in steps {
+        match step.user {
+            SandboxExecUser::Root if !current_is_root => {
+                out.push_str("USER 0\n");
+                current_is_root = true;
+            }
+            SandboxExecUser::User if current_is_root => {
+                if let Some(u) = base_user_clean
+                    && !base_is_root
+                {
+                    out.push_str("USER ");
+                    out.push_str(u);
+                    out.push('\n');
+                    current_is_root = false;
+                }
+            }
+            _ => {}
+        }
+        let argv = shell.argv_for_command(&step.command);
         let json_argv = serde_json::to_string(&argv)
             .context("Failed to serialize sandbox_prepare command for Containerfile")?;
         out.push_str("RUN ");
         out.push_str(&json_argv);
+        out.push('\n');
+    }
+    if current_is_root
+        && let Some(u) = base_user_clean
+        && !base_is_root
+    {
+        out.push_str("USER ");
+        out.push_str(u);
         out.push('\n');
     }
     Ok(out)
@@ -133,6 +172,31 @@ pub(crate) async fn inspect_container_platform(
         ));
     }
     inspect_image_platform(image_id).await
+}
+
+pub(crate) async fn inspect_image_user(image: &str) -> Result<Option<String>> {
+    let mut cmd = Command::new("podman");
+    cmd.args([
+        "image",
+        "inspect",
+        "--format",
+        "{{.Config.User}}",
+        "--",
+        image,
+    ]);
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 4096).await?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return Err(anyhow!(
+            "Failed to inspect default user for Podman image '{image}': {}",
+            out.stderr.trim()
+        ));
+    }
+    let user = out.stdout.trim();
+    if user.is_empty() || user == "<no value>" {
+        Ok(None)
+    } else {
+        Ok(Some(user.to_string()))
+    }
 }
 
 pub(crate) async fn inspect_image_id(image: &str) -> Result<String> {
@@ -283,8 +347,14 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         )
     })?;
     let _guard = TempPrepareDir(build_dir.clone());
+    let base_user = inspect_image_user(base_image).await.unwrap_or(None);
     let containerfile_path = build_dir.join("Containerfile");
-    let contents = render_prepare_containerfile(base_image, &shell, &cfg.sandbox_prepare)?;
+    let contents = render_prepare_containerfile(
+        base_image,
+        base_user.as_deref(),
+        &shell,
+        &cfg.sandbox_prepare,
+    )?;
     std::fs::write(&containerfile_path, contents).with_context(|| {
         format!(
             "Failed to write temporary Containerfile '{}'",
@@ -437,10 +507,17 @@ pub(crate) fn build_exec_args(
     container_name: &str,
     cfg: &SandboxConfig,
     rel_cwd: Option<&Path>,
+    run_as: SandboxExecUser,
     argv: &[String],
 ) -> Vec<String> {
     let workdir = join_posix_rel(CONTAINER_WORKDIR, rel_cwd);
-    let mut args = vec!["exec".to_string(), "-w".to_string(), workdir];
+    let mut args = vec!["exec".to_string()];
+    if run_as.is_root() {
+        args.push("-u".to_string());
+        args.push("0".to_string());
+    }
+    args.push("-w".to_string());
+    args.push(workdir);
 
     let mut env_pairs: Vec<(&String, &String)> = cfg.env.iter().collect();
     env_pairs.sort_by(|a, b| a.0.cmp(b.0));
@@ -507,7 +584,7 @@ pub(crate) async fn exec(
     rel_cwd: Option<&Path>,
     req: ExecRequest<'_>,
 ) -> Result<ExecOutput> {
-    let args = build_exec_args(container_name, cfg, rel_cwd, req.argv);
+    let args = build_exec_args(container_name, cfg, rel_cwd, req.run_as, req.argv);
     let mut cmd = Command::new("podman");
     cmd.args(&args);
     run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
@@ -516,10 +593,11 @@ pub(crate) async fn exec(
 pub(crate) async fn exec_prepare(
     container_name: &str,
     cfg: &SandboxConfig,
+    run_as: SandboxExecUser,
     argv: &[String],
     opts: CommandRunOptions<'_>,
 ) -> Result<ExecOutput> {
-    let args = build_exec_args(container_name, cfg, None, argv);
+    let args = build_exec_args(container_name, cfg, None, run_as, argv);
     let mut cmd = Command::new("podman");
     cmd.args(&args);
     run_command_with_options(&mut cmd, opts).await

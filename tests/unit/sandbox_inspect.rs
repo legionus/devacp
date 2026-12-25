@@ -33,6 +33,7 @@ fn runtime_info_guard_writes_0600_metadata_and_respects_pid_on_drop() {
             ssh_port: 22222,
             ssh_user: "devacp".to_string(),
             identity_path: key_path,
+            root_identity_path: Some(tmp.path().join("root_ed25519")),
             known_hosts_path: tmp.path().join("known_hosts"),
             workdir: None,
         },
@@ -73,10 +74,12 @@ fn build_interactive_shell_command_handles_all_drivers() {
         ssh_port: 22345,
         ssh_user: "devacp".into(),
         identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: Some(PathBuf::from("/tmp/root_ed25519")),
         known_hosts_path: PathBuf::from("/tmp/known_hosts"),
         workdir: Some("/work".into()),
     };
-    let (prog_q, args_q) = build_interactive_shell_command(&qemu, None);
+    let (prog_q, args_q) =
+        build_interactive_shell_command(&qemu, None, SandboxExecUser::User).unwrap();
     assert_eq!(prog_q, "ssh");
     assert!(args_q.contains(&"-t".to_string()));
     assert!(args_q.contains(&"StrictHostKeyChecking=yes".to_string()));
@@ -88,17 +91,20 @@ fn build_interactive_shell_command_handles_all_drivers() {
         ssh_port: 22345,
         ssh_user: "devacp".into(),
         identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: None,
         known_hosts_path: PathBuf::from("/tmp/known_hosts"),
         workdir: None,
     };
-    let (_, args_qp) = build_interactive_shell_command(&qemu_prep, None);
+    let (_, args_qp) =
+        build_interactive_shell_command(&qemu_prep, None, SandboxExecUser::User).unwrap();
     assert_eq!(args_qp.last().map(String::as_str), Some("127.0.0.1"));
 
     let podman = SandboxEndpoint::Podman {
         container_name: "devacp-sandbox-1".into(),
         workdir: "/work".into(),
     };
-    let (prog_p, args_p) = build_interactive_shell_command(&podman, None);
+    let (prog_p, args_p) =
+        build_interactive_shell_command(&podman, None, SandboxExecUser::User).unwrap();
     assert_eq!(prog_p, "podman");
     assert_eq!(args_p[0], "exec");
     assert!(args_p.contains(&"-it".to_string()));
@@ -109,7 +115,8 @@ fn build_interactive_shell_command_handles_all_drivers() {
         host: "buildbox".into(),
         workdir: Some("/src/linux".into()),
     };
-    let (prog_s, args_s) = build_interactive_shell_command(&ssh, None);
+    let (prog_s, args_s) =
+        build_interactive_shell_command(&ssh, None, SandboxExecUser::User).unwrap();
     assert_eq!(prog_s, "ssh");
     assert!(args_s.contains(&"-t".to_string()));
     assert!(args_s.windows(2).any(|w| w == ["--", "buildbox"]));
@@ -122,14 +129,18 @@ fn build_interactive_shell_command_uses_configured_shell() {
         ssh_port: 22345,
         ssh_user: "devacp".into(),
         identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: Some(PathBuf::from("/tmp/root_ed25519")),
         known_hosts_path: PathBuf::from("/tmp/known_hosts"),
         workdir: Some("/work".into()),
     };
-    let (_, args_q) = build_interactive_shell_command(&qemu, Some("/bin/bash"));
+    let (_, args_q) =
+        build_interactive_shell_command(&qemu, Some("/bin/bash"), SandboxExecUser::User).unwrap();
     assert!(args_q.iter().any(|a| a.contains("exec '/bin/bash' -l")));
 
     // A shell with arguments is quoted as a single command word.
-    let (_, args_zsh) = build_interactive_shell_command(&qemu, Some("/usr/bin/zsh -f"));
+    let (_, args_zsh) =
+        build_interactive_shell_command(&qemu, Some("/usr/bin/zsh -f"), SandboxExecUser::User)
+            .unwrap();
     assert!(
         args_zsh
             .iter()
@@ -137,21 +148,24 @@ fn build_interactive_shell_command_uses_configured_shell() {
     );
 
     // Blank/whitespace-only shells fall back to the guest $SHELL default.
-    let (_, args_blank) = build_interactive_shell_command(&qemu, Some("   "));
+    let (_, args_blank) =
+        build_interactive_shell_command(&qemu, Some("   "), SandboxExecUser::User).unwrap();
     assert!(args_blank.iter().any(|a| a.contains("${SHELL:-/bin/sh}")));
 
     let podman = SandboxEndpoint::Podman {
         container_name: "devacp-sandbox-1".into(),
         workdir: "/work".into(),
     };
-    let (_, args_p) = build_interactive_shell_command(&podman, Some("/bin/dash"));
+    let (_, args_p) =
+        build_interactive_shell_command(&podman, Some("/bin/dash"), SandboxExecUser::User).unwrap();
     assert!(args_p.iter().any(|a| a.contains("exec '/bin/dash' -l")));
 
     let ssh = SandboxEndpoint::Ssh {
         host: "buildbox".into(),
         workdir: Some("/src/linux".into()),
     };
-    let (_, args_s) = build_interactive_shell_command(&ssh, Some("/bin/fish"));
+    let (_, args_s) =
+        build_interactive_shell_command(&ssh, Some("/bin/fish"), SandboxExecUser::User).unwrap();
     assert!(args_s.iter().any(|a| a.contains("exec '/bin/fish' -l")));
 }
 

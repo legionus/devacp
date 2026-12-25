@@ -18,6 +18,7 @@ use crate::validate::{
     validate_safe_token,
 };
 use anyhow::{Context, Result, anyhow};
+use schemars::JsonSchema;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
@@ -143,10 +144,11 @@ pub(crate) fn new_shared_sandbox(initial: Option<ActiveSandbox>) -> SharedSandbo
 }
 
 /// Bundle of an active sandbox session, its background job registry,
-/// immutable metadata (`name`, `driver`), and lock-free live state handle.
+/// immutable metadata (`name`, `driver`, `allow_root`), and lock-free live state handle.
 pub(crate) struct ActiveSandbox {
     pub name: String,
     pub driver: SandboxDriverKind,
+    pub allow_root: bool,
     pub session: Arc<Mutex<SandboxSession>>,
     pub jobs: Arc<jobs::SandboxJobRegistry>,
     pub live_state: AtomicSandboxState,
@@ -162,12 +164,14 @@ impl ActiveSandbox {
         refs: Arc<RefRepoRegistry>,
     ) -> Self {
         let driver = config.driver;
+        let allow_root = config.allow_root;
         let sess = SandboxSession::new(name.clone(), config, repo, refs);
         let live_state = sess.state_handle();
         let platform = sess.platform_handle();
         Self {
             name,
             driver,
+            allow_root,
             session: Arc::new(Mutex::new(sess)),
             jobs: Arc::new(jobs::SandboxJobRegistry::new()),
             live_state,
@@ -229,6 +233,53 @@ impl SandboxDriverKind {
             Self::Podman => "podman",
             Self::Ssh => "ssh",
             Self::Qemu => "qemu",
+        }
+    }
+}
+
+/// Execution identity for sandbox `prepare` steps, `sandbox_exec`, and interactive shells.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SandboxExecUser {
+    User,
+    Root,
+}
+
+impl SandboxExecUser {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Root => "root",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Ok(Self::User),
+            "root" => Ok(Self::Root),
+            other => Err(anyhow!(
+                "Invalid execution user '{other}': expected 'user' or 'root'"
+            )),
+        }
+    }
+
+    pub(crate) fn is_root(self) -> bool {
+        matches!(self, Self::Root)
+    }
+}
+
+/// Single `prepare <root|user> "<cmd>"` step executed inside a sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct PrepareStep {
+    pub user: SandboxExecUser,
+    pub command: String,
+}
+
+impl PrepareStep {
+    pub(crate) fn new(user: SandboxExecUser, command: impl Into<String>) -> Self {
+        Self {
+            user,
+            command: command.into(),
         }
     }
 }
@@ -396,11 +447,12 @@ impl<'de> Deserialize<'de> for SandboxShell {
     }
 }
 
-/// Validate `sandbox_prepare` command strings. Multiline commands (`\n`, `\r`,
+/// Validate `sandbox_prepare` step command strings. Multiline commands (`\n`, `\r`,
 /// `\t`) are permitted while NUL and other ASCII/Unicode control characters are
 /// rejected.
-pub(crate) fn validate_prepare_commands(cmds: &[String], label: &str) -> Result<()> {
-    for (idx, cmd) in cmds.iter().enumerate() {
+pub(crate) fn validate_prepare_commands(steps: &[PrepareStep], label: &str) -> Result<()> {
+    for (idx, step) in steps.iter().enumerate() {
+        let cmd = &step.command;
         if cmd.trim().is_empty() {
             return Err(anyhow!("{label}[{idx}] cannot be empty"));
         }
@@ -532,7 +584,7 @@ pub(crate) struct SandboxConfig {
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
-    pub sandbox_prepare: Vec<String>,
+    pub sandbox_prepare: Vec<PrepareStep>,
     #[serde(default)]
     pub sandbox_shell: Option<SandboxShell>,
     #[serde(default = "default_commit_changes")]
@@ -554,7 +606,7 @@ pub(crate) struct SandboxConfig {
     #[serde(default)]
     pub accel: Option<QemuAccel>,
     #[serde(default)]
-    pub allow_sudo: bool,
+    pub allow_root: bool,
     #[serde(default)]
     pub virtiofsd_bin: Option<PathBuf>,
     #[serde(default)]
@@ -592,7 +644,7 @@ impl Default for SandboxConfig {
             cpus: None,
             disk_size_gb: None,
             accel: None,
-            allow_sudo: false,
+            allow_root: false,
             virtiofsd_bin: None,
             qemu_bin: None,
             firmware: None,
@@ -660,7 +712,7 @@ impl SandboxConfig {
     pub(crate) fn with_prepare_overrides(
         &self,
         name: &str,
-        extra_prepare: &[String],
+        extra_prepare: &[PrepareStep],
         shell: Option<&SandboxShell>,
         commit_changes: Option<bool>,
         prepare_timeout_sec: Option<u64>,
@@ -689,7 +741,6 @@ impl SandboxConfig {
             || self.cpus.is_some()
             || self.disk_size_gb.is_some()
             || self.accel.is_some()
-            || self.allow_sudo
             || self.virtiofsd_bin.is_some()
             || self.qemu_bin.is_some()
             || self.firmware.is_some()
@@ -855,6 +906,11 @@ impl SandboxConfig {
                 }
                 if let Some(user) = self.ssh_user.as_deref() {
                     validate_identifier(user, &format!("ssh_user of environment '{name}'"))?;
+                    if user == "root" {
+                        return Err(anyhow!(
+                            "ssh_user of environment '{name}' cannot be 'root'; root access is managed separately"
+                        ));
+                    }
                 }
                 self.validate_build_and_cache(name)?;
             }
@@ -864,10 +920,16 @@ impl SandboxConfig {
                     || self.build_dir.is_some()
                     || !self.cache_dirs.is_empty()
                     || self.network.is_some()
+                    || self.allow_root
                     || self.has_qemu_only_fields()
                 {
                     return Err(anyhow!(
-                        "SSH environment '{name}' cannot set Podman or QEMU fields"
+                        "SSH environment '{name}' cannot set Podman, QEMU, or allow_root fields"
+                    ));
+                }
+                if self.sandbox_prepare.iter().any(|s| s.user.is_root()) {
+                    return Err(anyhow!(
+                        "SSH environment '{name}' does not support 'prepare root' steps"
                     ));
                 }
                 let host = self
@@ -901,10 +963,11 @@ impl SandboxConfig {
                     || self.network.is_some()
                     || self.host.is_some()
                     || self.workdir.is_some()
+                    || self.allow_root
                     || self.has_qemu_only_fields()
                 {
                     return Err(anyhow!(
-                        "Local environment '{name}' cannot set Podman, SSH, or QEMU fields"
+                        "Local environment '{name}' cannot set Podman, SSH, QEMU, or allow_root fields"
                     ));
                 }
             }
@@ -955,6 +1018,7 @@ pub(crate) fn resolve_effective_build_dir(
 pub(crate) struct ExecRequest<'a> {
     pub argv: &'a [String],
     pub rel_cwd: Option<&'a Path>,
+    pub run_as: SandboxExecUser,
     pub timeout: Duration,
     pub max_output_bytes: usize,
 }
@@ -1090,6 +1154,30 @@ impl SandboxSession {
         }
         for arg in req.argv {
             validate_no_control_chars(arg, "command argument")?;
+        }
+
+        if req.run_as.is_root() {
+            match self.config.driver {
+                SandboxDriverKind::Local => {
+                    return Err(anyhow!(
+                        "Local sandbox '{}' does not support running commands as root",
+                        self.name
+                    ));
+                }
+                SandboxDriverKind::Ssh => {
+                    return Err(anyhow!(
+                        "SSH sandbox '{}' does not support running commands as root",
+                        self.name
+                    ));
+                }
+                SandboxDriverKind::Podman | SandboxDriverKind::Qemu if !self.config.allow_root => {
+                    return Err(anyhow!(
+                        "Sandbox '{}' does not allow root execution (set allow_root = true)",
+                        self.name
+                    ));
+                }
+                SandboxDriverKind::Podman | SandboxDriverKind::Qemu => {}
+            }
         }
 
         let rel_cwd = match req.rel_cwd {
@@ -1253,14 +1341,20 @@ impl SandboxSession {
             let _ = inspect::reset_log_file(path);
         }
         let total_steps = self.config.sandbox_prepare.len();
-        for (idx, cmd_str) in self.config.sandbox_prepare.iter().enumerate() {
+        for (idx, step) in self.config.sandbox_prepare.iter().enumerate() {
             if let Some(ref path) = prepare_log {
                 inspect::append_log_header(
                     path,
-                    &format!("=== [step {}/{}] {} ===", idx + 1, total_steps, cmd_str),
+                    &format!(
+                        "=== [step {}/{} {}] {} ===",
+                        idx + 1,
+                        total_steps,
+                        step.user.as_str(),
+                        step.command
+                    ),
                 );
             }
-            let argv = shell.argv_for_command(cmd_str);
+            let argv = shell.argv_for_command(&step.command);
             let opts = CommandRunOptions {
                 timeout,
                 max_output_bytes: 64 * 1024,
@@ -1268,9 +1362,17 @@ impl SandboxSession {
             };
             let out = match (self.config.driver, container_name) {
                 (SandboxDriverKind::Podman, Some(cname)) => {
-                    podman::exec_prepare(cname, &self.config, &argv, opts).await?
+                    podman::exec_prepare(cname, &self.config, step.user, &argv, opts).await?
                 }
-                (SandboxDriverKind::Ssh, _) => ssh::exec_prepare(&self.config, &argv, opts).await?,
+                (SandboxDriverKind::Ssh, _) => {
+                    if step.user.is_root() {
+                        return Err(anyhow!(
+                            "SSH sandbox '{}' does not support 'prepare root' steps",
+                            self.name
+                        ));
+                    }
+                    ssh::exec_prepare(&self.config, &argv, opts).await?
+                }
                 (SandboxDriverKind::Qemu, _) => {
                     return Err(anyhow!(
                         "QEMU prepare commands are handled during session startup for '{}'",
@@ -1707,11 +1809,11 @@ pub(crate) fn format_command_failure(header: &str, out: &ExecOutput) -> String {
 }
 
 /// Compute a 16-hex-char cache key from a base image fingerprint/id,
-/// effective shell, and ordered `sandbox_prepare` commands.
+/// effective shell, and ordered `sandbox_prepare` steps (including role).
 pub(crate) fn prepared_cache_key(
     base_id: &str,
     shell: &SandboxShell,
-    commands: &[String],
+    steps: &[PrepareStep],
 ) -> String {
     fn push(hasher: &mut crate::util::Sha256, s: &str) {
         hasher.update(&(s.len() as u64).to_le_bytes());
@@ -1725,9 +1827,10 @@ pub(crate) fn prepared_cache_key(
     for arg in &shell.args {
         push(&mut hasher, arg);
     }
-    hasher.update(&(commands.len() as u64).to_le_bytes());
-    for cmd in commands {
-        push(&mut hasher, cmd);
+    hasher.update(&(steps.len() as u64).to_le_bytes());
+    for step in steps {
+        push(&mut hasher, step.user.as_str());
+        push(&mut hasher, &step.command);
     }
     let hex = hasher.finalize_hex();
     hex.get(..16).unwrap_or(&hex).to_string()

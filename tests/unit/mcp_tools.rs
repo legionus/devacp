@@ -902,12 +902,12 @@ async fn registry_emits_structured_tool_display_events() {
     // 9. sandbox_exec (wait_sec=0) + sandbox_job_status
     reg.call_tool_async(
         "sandbox_exec",
-        json!({ "argv": ["echo", "hi-sandbox"], "wait_sec": 0 }),
+        json!({ "run_as": "user", "argv": ["echo", "hi-sandbox"], "wait_sec": 0 }),
     )
     .await
     .unwrap();
     let launch_ev = event_rx.try_recv().unwrap();
-    assert_eq!(launch_ev.display.tool, "sandbox_exec");
+    assert_eq!(launch_ev.display.tool, "sandbox_exec[user]");
     assert!(!launch_ev.is_job_status_poll);
     let job_id = launch_ev.job_id.clone().expect("sandbox_exec emits job_id");
     assert_eq!(launch_ev.status_override.as_deref(), Some("in_progress"));
@@ -923,7 +923,7 @@ async fn registry_emits_structured_tool_display_events() {
     .await
     .unwrap();
     let poll_ev = event_rx.try_recv().unwrap();
-    assert_eq!(poll_ev.display.tool, "sandbox_exec");
+    assert_eq!(poll_ev.display.tool, "sandbox_exec[user]");
     assert!(poll_ev.is_job_status_poll);
     assert_eq!(poll_ev.job_id.as_deref(), Some(job_id.as_str()));
     assert_eq!(poll_ev.status_override.as_deref(), Some("completed"));

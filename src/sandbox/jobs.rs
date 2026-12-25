@@ -9,7 +9,7 @@
 //! under its own short-lived lock so `sandbox_job_status` polls stay responsive.
 
 use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
-use crate::sandbox::{ExecOutput, SandboxSession};
+use crate::sandbox::{ExecOutput, SandboxExecUser, SandboxSession};
 use crate::util::random_hex;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -67,6 +67,7 @@ pub(crate) enum CancelJobOutcome {
 pub(crate) struct SandboxJobSpec {
     pub argv: Vec<String>,
     pub rel_cwd: Option<PathBuf>,
+    pub run_as: SandboxExecUser,
     pub timeout: Duration,
     pub max_output_bytes: usize,
 }
@@ -83,6 +84,8 @@ struct JobRecord {
     state: SandboxJobState,
     started_at: Instant,
     finished_elapsed: Option<Duration>,
+    /// Execution role (`user` or `root`).
+    run_as: SandboxExecUser,
     /// Command argv for display in status reports (already validated).
     argv: Vec<String>,
     outcome: Option<SandboxJobOutcome>,
@@ -111,6 +114,7 @@ impl Inner {
     fn reserve_slot(
         &mut self,
         state: SandboxJobState,
+        run_as: SandboxExecUser,
         argv: Vec<String>,
     ) -> Result<(String, Arc<AtomicBool>)> {
         if self.running.len() >= MAX_RUNNING_JOBS {
@@ -127,6 +131,7 @@ impl Inner {
                 state,
                 started_at: Instant::now(),
                 finished_elapsed: None,
+                run_as,
                 argv,
                 outcome: None,
                 started: Arc::clone(&started),
@@ -152,6 +157,7 @@ fn snapshot_from_record(record: &JobRecord) -> JobSnapshot {
         elapsed: record
             .finished_elapsed
             .unwrap_or_else(|| record.started_at.elapsed()),
+        run_as: record.run_as,
         argv: record.argv.clone(),
         outcome: record.outcome.clone(),
     }
@@ -175,12 +181,17 @@ impl SandboxJobRegistry {
         max_output_bytes: usize,
     ) -> Result<String> {
         let mut inner = self.inner.lock().await;
-        let (id, started) = inner.reserve_slot(SandboxJobState::Running, argv.clone())?;
+        let (id, started) = inner.reserve_slot(
+            SandboxJobState::Running,
+            SandboxExecUser::User,
+            argv.clone(),
+        )?;
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
         let spec = SandboxJobSpec {
             argv,
             rel_cwd,
+            run_as: SandboxExecUser::User,
             timeout,
             max_output_bytes,
         };
@@ -203,8 +214,11 @@ impl SandboxJobRegistry {
         spec: SandboxJobSpec,
     ) -> Result<(String, oneshot::Receiver<McpApprovalDecision>)> {
         let mut inner = self.inner.lock().await;
-        let (id, started) =
-            inner.reserve_slot(SandboxJobState::PendingApproval, spec.argv.clone())?;
+        let (id, started) = inner.reserve_slot(
+            SandboxJobState::PendingApproval,
+            spec.run_as,
+            spec.argv.clone(),
+        )?;
         let (decision_tx, decision_rx) = oneshot::channel();
         let registry = Arc::clone(self);
         let job_id_for_task = id.clone();
@@ -459,6 +473,7 @@ fn push_finished(inner: &mut Inner, id: String, record: JobRecord) {
 pub(crate) struct JobSnapshot {
     pub state: SandboxJobState,
     pub elapsed: Duration,
+    pub run_as: SandboxExecUser,
     pub argv: Vec<String>,
     pub outcome: Option<SandboxJobOutcome>,
 }
@@ -471,6 +486,7 @@ async fn run_job(
     let req = crate::sandbox::ExecRequest {
         argv: &spec.argv,
         rel_cwd: spec.rel_cwd.as_deref(),
+        run_as: spec.run_as,
         timeout: spec.timeout,
         max_output_bytes: spec.max_output_bytes,
     };

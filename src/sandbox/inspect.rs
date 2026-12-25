@@ -2,9 +2,10 @@
 
 //! Persistent per-sandbox logs and live runtime metadata for inspection and shell access.
 
+use crate::sandbox::SandboxExecUser;
 use crate::util::xdg_path;
 use crate::validate::validate_identifier;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ pub(crate) enum SandboxEndpoint {
         ssh_port: u16,
         ssh_user: String,
         identity_path: PathBuf,
+        #[serde(default)]
+        root_identity_path: Option<PathBuf>,
         known_hosts_path: PathBuf,
         workdir: Option<String>,
     },
@@ -246,7 +249,8 @@ pub(crate) fn list_sandbox_entries() -> Vec<(String, PathBuf, Option<SandboxRunt
 pub(crate) fn build_interactive_shell_command(
     endpoint: &SandboxEndpoint,
     shell: Option<&str>,
-) -> (String, Vec<String>) {
+    run_as: SandboxExecUser,
+) -> Result<(String, Vec<String>)> {
     use crate::sandbox::ssh::posix_shell_quote;
     let exec_cmd = match shell.map(str::trim).filter(|s| !s.is_empty()) {
         Some(cmd) => format!("exec {} -l", posix_shell_quote(cmd)),
@@ -257,9 +261,21 @@ pub(crate) fn build_interactive_shell_command(
             ssh_port,
             ssh_user,
             identity_path,
+            root_identity_path,
             known_hosts_path,
             workdir,
         } => {
+            let (login_user, key_path) = match run_as {
+                SandboxExecUser::User => (ssh_user.as_str(), identity_path.as_path()),
+                SandboxExecUser::Root => {
+                    let root_key = root_identity_path.as_deref().ok_or_else(|| {
+                        anyhow!(
+                            "Running QEMU sandbox does not expose a root SSH identity (restart the sandbox to enable --root)"
+                        )
+                    })?;
+                    ("root", root_key)
+                }
+            };
             let mut args = vec![
                 "-t".to_string(),
                 "-o".to_string(),
@@ -273,9 +289,9 @@ pub(crate) fn build_interactive_shell_command(
                 "-p".to_string(),
                 ssh_port.to_string(),
                 "-i".to_string(),
-                identity_path.to_string_lossy().into_owned(),
+                key_path.to_string_lossy().into_owned(),
                 "-l".to_string(),
-                ssh_user.clone(),
+                login_user.to_string(),
                 "--".to_string(),
                 "127.0.0.1".to_string(),
             ];
@@ -286,16 +302,18 @@ pub(crate) fn build_interactive_shell_command(
                     exec_cmd
                 ));
             }
-            ("ssh".to_string(), args)
+            Ok(("ssh".to_string(), args))
         }
         SandboxEndpoint::Podman {
             container_name,
             workdir,
-        } => (
-            "podman".to_string(),
-            vec![
-                "exec".to_string(),
-                "-it".to_string(),
+        } => {
+            let mut args = vec!["exec".to_string(), "-it".to_string()];
+            if run_as.is_root() {
+                args.push("-u".to_string());
+                args.push("0".to_string());
+            }
+            args.extend([
                 "-w".to_string(),
                 workdir.clone(),
                 "--".to_string(),
@@ -303,9 +321,15 @@ pub(crate) fn build_interactive_shell_command(
                 "/bin/sh".to_string(),
                 "-lc".to_string(),
                 exec_cmd,
-            ],
-        ),
+            ]);
+            Ok(("podman".to_string(), args))
+        }
         SandboxEndpoint::Ssh { host, workdir } => {
+            if run_as.is_root() {
+                return Err(anyhow!(
+                    "SSH sandbox does not support --root interactive shell"
+                ));
+            }
             let mut args = vec!["-t".to_string(), "--".to_string(), host.clone()];
             if let Some(wd) = workdir.as_deref().filter(|s| !s.trim().is_empty()) {
                 args.push(format!(
@@ -314,7 +338,7 @@ pub(crate) fn build_interactive_shell_command(
                     exec_cmd
                 ));
             }
-            ("ssh".to_string(), args)
+            Ok(("ssh".to_string(), args))
         }
     }
 }

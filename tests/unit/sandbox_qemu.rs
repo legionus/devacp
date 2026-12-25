@@ -52,7 +52,7 @@ fn build_virtiofsd_args_adds_readonly_when_requested() {
 }
 
 #[test]
-fn render_cloud_init_user_data_enforces_allow_sudo_and_mounts() {
+fn render_cloud_init_user_data_provisions_root_and_user_keys_and_mounts() {
     let mounts = vec![
         VirtiofsMount {
             tag: "work".into(),
@@ -68,46 +68,67 @@ fn render_cloud_init_user_data_enforces_allow_sudo_and_mounts() {
         },
     ];
 
-    let no_sudo = render_cloud_init_user_data(
+    let user_data = render_cloud_init_user_data(
         "devacp",
-        "ssh-ed25519 AAAA test",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
-        "ssh-ed25519 BBBB host",
-        false,
+        &CloudInitSshKeys {
+            client_pubkey: "ssh-ed25519 AAAA client",
+            root_pubkey: "ssh-ed25519 CCCC root",
+            host_privkey_pem: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+            host_pubkey: "ssh-ed25519 BBBB host",
+        },
         &mounts,
     );
-    assert!(no_sudo.contains("sudo: false"));
-    assert!(!no_sudo.contains("NOPASSWD"));
-    assert!(no_sudo.contains("ssh_pwauth: false"));
-    assert!(no_sudo.contains("growpart:"));
-    assert!(no_sudo.contains("resize_rootfs: true"));
-    assert!(no_sudo.contains("'rw,nofail'"));
-    assert!(no_sudo.contains("'ro,nofail'"));
-    assert!(no_sudo.contains("[ mkdir, -p, '/refs/linux' ]"));
-
-    let with_sudo = render_cloud_init_user_data(
-        "devacp",
-        "ssh-ed25519 AAAA test",
-        "key",
-        "ssh-ed25519 BBBB host",
-        true,
-        &[],
-    );
-    assert!(with_sudo.contains("sudo: ALL=(ALL) NOPASSWD:ALL"));
+    assert!(user_data.contains("disable_root: false"));
+    assert!(user_data.contains("- name: 'root'"));
+    assert!(user_data.contains("'ssh-ed25519 CCCC root'"));
+    assert!(user_data.contains("- name: 'devacp'"));
+    assert!(user_data.contains("'ssh-ed25519 AAAA client'"));
+    assert!(user_data.contains("sudo: false"));
+    assert!(!user_data.contains("NOPASSWD"));
+    assert!(user_data.contains("ssh_pwauth: false"));
+    assert!(user_data.contains("PermitRootLogin prohibit-password"));
+    assert!(user_data.contains(ROOT_SSHD_DROPIN_PATH));
+    assert!(user_data.contains("systemctl reload ssh"));
+    assert!(user_data.contains("growpart:"));
+    assert!(user_data.contains("resize_rootfs: true"));
+    assert!(user_data.contains("'rw,nofail'"));
+    assert!(user_data.contains("'ro,nofail'"));
+    assert!(user_data.contains("[ mkdir, -p, '/refs/linux' ]"));
 }
 
 #[test]
 fn prepared_qcow2_path_changes_on_fingerprint_shell_and_commands() {
     let sh = SandboxShell::default_posix();
     let bash = SandboxShell::parse_str("/bin/bash -ec").unwrap();
-    let cmds = vec!["apt-get update && apt-get install -y gcc".to_string()];
+    let cmds = vec![PrepareStep::new(
+        SandboxExecUser::Root,
+        "apt-get update && apt-get install -y gcc",
+    )];
 
     let p1 = prepared_qcow2_path("fp1", &sh, &cmds);
     let p2 = prepared_qcow2_path("fp1", &sh, &cmds);
     assert_eq!(p1, p2);
     assert_ne!(p1, prepared_qcow2_path("fp2", &sh, &cmds));
     assert_ne!(p1, prepared_qcow2_path("fp1", &bash, &cmds));
-    assert_ne!(p1, prepared_qcow2_path("fp1", &sh, &["true".into()]));
+    assert_ne!(
+        p1,
+        prepared_qcow2_path(
+            "fp1",
+            &sh,
+            &[PrepareStep::new(SandboxExecUser::Root, "true")]
+        )
+    );
+    assert_ne!(
+        p1,
+        prepared_qcow2_path(
+            "fp1",
+            &sh,
+            &[PrepareStep::new(
+                SandboxExecUser::User,
+                "apt-get update && apt-get install -y gcc",
+            )]
+        )
+    );
 }
 
 #[tokio::test]
@@ -270,19 +291,17 @@ fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
 }
 
 #[test]
-fn prepare_cleanup_runs_inside_single_sudo_shell() {
+fn prepare_cleanup_runs_directly_as_root_without_sudo() {
     let argv = build_prepare_cleanup_argv();
-    assert_eq!(argv[0], "sudo");
-    assert_eq!(argv[1], "-n");
-    assert_eq!(argv[2], "/bin/sh");
-    assert_eq!(argv[3], "-c");
-    let script = &argv[4];
-    assert!(script.contains("rm -f /etc/sudoers.d/90-cloud-init-users"));
+    assert_eq!(argv[0], "/bin/sh");
+    assert_eq!(argv[1], "-c");
+    let script = &argv[2];
+    assert!(script.contains("rm -f /root/.ssh/authorized_keys"));
+    assert!(!script.contains(ROOT_SSHD_DROPIN_PATH));
     assert!(script.contains("cloud-init clean"));
     assert!(script.contains("sync"));
     assert!(script.contains("poweroff"));
-    assert!(!script.contains("sudo -n cloud-init"));
-    assert!(!script.contains("sudo -n poweroff"));
+    assert!(!script.contains("sudo"));
 }
 
 #[test]

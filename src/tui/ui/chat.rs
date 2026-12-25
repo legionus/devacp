@@ -1211,10 +1211,31 @@ fn push_compact_tool_header(
     let short_title = header
         .title_override
         .unwrap_or_else(|| display_tool_title(tool.title));
-    let mut header_spans = vec![Span::styled(
-        short_title.to_string(),
-        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-    )];
+    let mut header_spans = if let Some(base) = short_title.strip_suffix("[root]") {
+        vec![
+            Span::styled(
+                base.to_string(),
+                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "[root]".to_string(),
+                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+            ),
+        ]
+    } else if let Some(base) = short_title.strip_suffix("[user]") {
+        vec![
+            Span::styled(
+                base.to_string(),
+                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("[user]".to_string(), fg_style(theme.ui_muted.color())),
+        ]
+    } else {
+        vec![Span::styled(
+            short_title.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        )]
+    };
     let mut left_width = display_width(short_title);
 
     let stats_w = header.stats.map_or(0, |s| 1 + display_width(s));

@@ -10,10 +10,10 @@ use crate::sandbox::inspect::{self, RuntimeInfoGuard, SandboxEndpoint, SandboxRu
 use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
-    AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, QemuAccel, SandboxConfig,
-    SandboxLiveState, SandboxMountMode, SandboxShell, format_command_failure, format_exit_code,
-    host_arch, prepared_cache_key, resolve_effective_build_dir, run_command_bounded,
-    run_command_with_options,
+    AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, QemuAccel,
+    SandboxConfig, SandboxExecUser, SandboxLiveState, SandboxMountMode, SandboxShell,
+    format_command_failure, format_exit_code, host_arch, prepared_cache_key,
+    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
 use crate::validate::{expand_tilde_path, validate_host_bind_path};
@@ -479,32 +479,51 @@ fn yaml_quote(s: &str) -> String {
     out
 }
 
+pub(crate) struct CloudInitSshKeys<'a> {
+    pub client_pubkey: &'a str,
+    pub root_pubkey: &'a str,
+    pub host_privkey_pem: &'a str,
+    pub host_pubkey: &'a str,
+}
+
+const ROOT_SSHD_DROPIN_PATH: &str = "/etc/ssh/sshd_config.d/00-devacp-root.conf";
+
 pub(crate) fn render_cloud_init_user_data(
     ssh_user: &str,
-    client_pubkey: &str,
-    host_privkey_pem: &str,
-    host_pubkey: &str,
-    allow_sudo: bool,
+    keys: &CloudInitSshKeys<'_>,
     mounts: &[VirtiofsMount],
 ) -> String {
     let mut out = String::from(
-        "#cloud-config\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
+        "#cloud-config\ndisable_root: false\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
     );
-    let _ = writeln!(out, "  - name: {}", yaml_quote(ssh_user));
-    if allow_sudo {
-        out.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
-    } else {
-        out.push_str("    sudo: false\n");
-    }
+    out.push_str("  - name: 'root'\n");
     out.push_str("    ssh_authorized_keys:\n");
-    let _ = writeln!(out, "      - {}", yaml_quote(client_pubkey.trim()));
+    let _ = writeln!(out, "      - {}", yaml_quote(keys.root_pubkey.trim()));
+
+    let _ = writeln!(out, "  - name: {}", yaml_quote(ssh_user));
+    out.push_str("    sudo: false\n");
+    out.push_str("    ssh_authorized_keys:\n");
+    let _ = writeln!(out, "      - {}", yaml_quote(keys.client_pubkey.trim()));
 
     out.push_str("ssh_keys:\n");
     out.push_str("  ed25519_private: |\n");
-    for line in host_privkey_pem.lines() {
+    for line in keys.host_privkey_pem.lines() {
         let _ = writeln!(out, "    {line}");
     }
-    let _ = writeln!(out, "  ed25519_public: {}", yaml_quote(host_pubkey.trim()));
+    let _ = writeln!(
+        out,
+        "  ed25519_public: {}",
+        yaml_quote(keys.host_pubkey.trim())
+    );
+
+    out.push_str("write_files:\n");
+    let _ = writeln!(out, "  - path: {}", yaml_quote(ROOT_SSHD_DROPIN_PATH));
+    out.push_str("    permissions: '0644'\n");
+    out.push_str("    content: |\n");
+    out.push_str("      PermitRootLogin prohibit-password\n");
+
+    out.push_str("runcmd:\n");
+    out.push_str("  - [ sh, -c, 'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || true' ]\n");
 
     if !mounts.is_empty() {
         out.push_str("bootcmd:\n");
@@ -552,9 +571,9 @@ pub(crate) fn base_image_cache_path(cfg: &SandboxConfig) -> Result<PathBuf> {
 pub(crate) fn prepared_qcow2_path(
     base_fingerprint: &str,
     shell: &SandboxShell,
-    commands: &[String],
+    steps: &[PrepareStep],
 ) -> PathBuf {
-    let key = prepared_cache_key(base_fingerprint, shell, commands);
+    let key = prepared_cache_key(base_fingerprint, shell, steps);
     let dir = xdg_path("XDG_CACHE_HOME", &[".cache"], &["devacp", "qemu"])
         .unwrap_or_else(|| std::env::temp_dir().join("devacp-qemu"));
     dir.join(format!("prepared-{key}.qcow2"))
@@ -1256,6 +1275,7 @@ pub(crate) struct QemuInstance {
     ssh_port: u16,
     ssh_user: String,
     identity_path: PathBuf,
+    root_identity_path: PathBuf,
     known_hosts_path: PathBuf,
     console_log_path: PathBuf,
     exited: Arc<AtomicBool>,
@@ -1290,6 +1310,7 @@ impl QemuInstance {
                 ssh_port: self.ssh_port,
                 ssh_user: self.ssh_user.clone(),
                 identity_path: self.identity_path.clone(),
+                root_identity_path: Some(self.root_identity_path.clone()),
                 known_hosts_path: self.known_hosts_path.clone(),
                 workdir: workdir.map(str::to_string),
             },
@@ -1380,10 +1401,26 @@ impl QemuInstance {
             &repo.root,
             &backing_disk,
             &mounts,
-            cfg.allow_sudo,
             restrict_net,
         )
         .await
+    }
+
+    fn endpoint_for(&self, run_as: SandboxExecUser) -> QemuSshEndpoint<'_> {
+        match run_as {
+            SandboxExecUser::User => QemuSshEndpoint {
+                port: self.ssh_port,
+                ssh_user: &self.ssh_user,
+                identity_path: &self.identity_path,
+                known_hosts_path: &self.known_hosts_path,
+            },
+            SandboxExecUser::Root => QemuSshEndpoint {
+                port: self.ssh_port,
+                ssh_user: "root",
+                identity_path: &self.root_identity_path,
+                known_hosts_path: &self.known_hosts_path,
+            },
+        }
     }
 
     async fn boot_vm(
@@ -1392,7 +1429,6 @@ impl QemuInstance {
         repo_root: &Path,
         backing_disk: &Path,
         mounts: &[VirtiofsMount],
-        allow_sudo: bool,
         restrict_net: bool,
     ) -> Result<Self> {
         let arch = QemuArch::from_config(cfg)?;
@@ -1414,6 +1450,8 @@ impl QemuInstance {
 
         let identity_path = run_dir.join("client_ed25519");
         let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-client").await?;
+        let root_identity_path = run_dir.join("root_ed25519");
+        let (_, root_pub) = generate_ssh_keypair(&root_identity_path, "devacp-root").await?;
         let host_key_path = run_dir.join("host_ed25519");
         let (host_priv, host_pub) = generate_ssh_keypair(&host_key_path, "devacp-host").await?;
 
@@ -1428,10 +1466,12 @@ impl QemuInstance {
         let meta = render_cloud_init_meta_data(&format!("devacp-{env_name}"), env_name);
         let user = render_cloud_init_user_data(
             &ssh_user,
-            &client_pub,
-            &host_priv,
-            &host_pub,
-            allow_sudo,
+            &CloudInitSshKeys {
+                client_pubkey: &client_pub,
+                root_pubkey: &root_pub,
+                host_privkey_pem: &host_priv,
+                host_pubkey: &host_pub,
+            },
             mounts,
         );
         let iso_bytes = build_nocloud_iso(
@@ -1549,6 +1589,7 @@ impl QemuInstance {
             ssh_port,
             ssh_user,
             identity_path,
+            root_identity_path,
             known_hosts_path,
             console_log_path,
             exited: Arc::new(AtomicBool::new(false)),
@@ -1574,6 +1615,8 @@ impl QemuInstance {
         let deadline = tokio::time::Instant::now() + timeout;
         let probe_argv = vec!["true".to_string()];
         let empty_env = HashMap::new();
+        let mut user_ready = false;
+        let mut root_ready = false;
         while tokio::time::Instant::now() < deadline {
             if !self.is_alive() {
                 let tail = read_console_tail(&self.console_log_path, 2048);
@@ -1582,30 +1625,42 @@ impl QemuInstance {
                     self.state_dir.display()
                 ));
             }
-            let args = build_qemu_ssh_args(
-                &QemuSshEndpoint {
-                    port: self.ssh_port,
-                    ssh_user: &self.ssh_user,
-                    identity_path: &self.identity_path,
-                    known_hosts_path: &self.known_hosts_path,
-                },
-                &empty_env,
-                None,
-                None,
-                &probe_argv,
-            );
-            let mut cmd = Command::new("ssh");
-            cmd.args(&args);
-            if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
-                && out.exit_code == Some(0)
-            {
+            if !user_ready {
+                let endpoint = self.endpoint_for(SandboxExecUser::User);
+                let args = build_qemu_ssh_args(&endpoint, &empty_env, None, None, &probe_argv);
+                let mut cmd = Command::new("ssh");
+                cmd.args(&args);
+                if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
+                    && out.exit_code == Some(0)
+                {
+                    user_ready = true;
+                }
+            }
+            if !root_ready {
+                let endpoint = self.endpoint_for(SandboxExecUser::Root);
+                let args = build_qemu_ssh_args(&endpoint, &empty_env, None, None, &probe_argv);
+                let mut cmd = Command::new("ssh");
+                cmd.args(&args);
+                if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
+                    && out.exit_code == Some(0)
+                {
+                    root_ready = true;
+                }
+            }
+            if user_ready && root_ready {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         let tail = read_console_tail(&self.console_log_path, 2048);
+        let pending = match (user_ready, root_ready) {
+            (false, false) => "user and root SSH",
+            (false, true) => "user SSH",
+            (true, false) => "root SSH",
+            (true, true) => "SSH",
+        };
         Err(anyhow!(
-            "Timed out after {}s waiting for QEMU SSH on port {} (logs: {}): {tail}",
+            "Timed out after {}s waiting for QEMU {pending} on port {} (logs: {}): {tail}",
             timeout.as_secs(),
             self.ssh_port,
             self.state_dir.display()
@@ -1641,15 +1696,22 @@ impl QemuInstance {
         let prepare_log = inspect::sandbox_prepare_log(&self.state_dir);
         let _ = inspect::reset_log_file(&prepare_log);
         let total_steps = cfg.sandbox_prepare.len();
-        for (idx, cmd_str) in cfg.sandbox_prepare.iter().enumerate() {
+        for (idx, step) in cfg.sandbox_prepare.iter().enumerate() {
             inspect::append_log_header(
                 &prepare_log,
-                &format!("=== [step {}/{}] {} ===", idx + 1, total_steps, cmd_str),
+                &format!(
+                    "=== [step {}/{} {}] {} ===",
+                    idx + 1,
+                    total_steps,
+                    step.user.as_str(),
+                    step.command
+                ),
             );
-            let argv = shell.argv_for_command(cmd_str);
+            let argv = shell.argv_for_command(&step.command);
             let out = self
                 .exec_with_workdir_opt(
                     cfg,
+                    step.user,
                     workdir,
                     None,
                     &argv,
@@ -1662,8 +1724,9 @@ impl QemuInstance {
                 .await?;
             if out.timed_out {
                 return Err(anyhow!(
-                    "sandbox_prepare step {} in QEMU '{}' timed out after {}s (logs: {})",
+                    "sandbox_prepare step {} ({}) in QEMU '{}' timed out after {}s (logs: {})",
                     idx + 1,
+                    step.user.as_str(),
                     env_name,
                     step_timeout.map_or(0, |d| d.as_secs()),
                     self.state_dir.display()
@@ -1675,8 +1738,9 @@ impl QemuInstance {
                     "{}",
                     format_command_failure(
                         &format!(
-                            "sandbox_prepare step {} in QEMU '{}' failed (exit {code}, logs: {})",
+                            "sandbox_prepare step {} ({}) in QEMU '{}' failed (exit {code}, logs: {})",
                             idx + 1,
+                            step.user.as_str(),
                             env_name,
                             self.state_dir.display()
                         ),
@@ -1697,6 +1761,7 @@ impl QemuInstance {
     ) -> Result<ExecOutput> {
         self.exec_with_workdir_opt(
             cfg,
+            req.run_as,
             workdir,
             rel_cwd,
             req.argv,
@@ -1712,23 +1777,14 @@ impl QemuInstance {
     async fn exec_with_workdir_opt(
         &self,
         cfg: &SandboxConfig,
+        run_as: SandboxExecUser,
         workdir: Option<&str>,
         rel_cwd: Option<&Path>,
         argv: &[String],
         opts: CommandRunOptions<'_>,
     ) -> Result<ExecOutput> {
-        let args = build_qemu_ssh_args(
-            &QemuSshEndpoint {
-                port: self.ssh_port,
-                ssh_user: &self.ssh_user,
-                identity_path: &self.identity_path,
-                known_hosts_path: &self.known_hosts_path,
-            },
-            &cfg.env,
-            workdir,
-            rel_cwd,
-            argv,
-        );
+        let endpoint = self.endpoint_for(run_as);
+        let args = build_qemu_ssh_args(&endpoint, &cfg.env, workdir, rel_cwd, argv);
         let mut cmd = Command::new("ssh");
         cmd.args(&args);
         run_command_with_options(&mut cmd, opts).await
@@ -1816,11 +1872,9 @@ impl Drop for QemuInstance {
 
 pub(crate) fn build_prepare_cleanup_argv() -> Vec<String> {
     vec![
-        "sudo".to_string(),
-        "-n".to_string(),
         "/bin/sh".to_string(),
         "-c".to_string(),
-        "rm -f /etc/sudoers.d/90-cloud-init-users; cloud-init clean --logs || cloud-init clean || true; sync; poweroff".to_string(),
+        "rm -f /root/.ssh/authorized_keys; cloud-init clean --logs || cloud-init clean || true; sync; poweroff".to_string(),
     ]
 }
 
@@ -1864,6 +1918,8 @@ async fn ensure_prepared_qcow2(
     check_accel_available(accel)?;
     let identity_path = run_dir.join("client_ed25519");
     let (_, client_pub) = generate_ssh_keypair(&identity_path, "devacp-prep-client").await?;
+    let root_identity_path = run_dir.join("root_ed25519");
+    let (_, root_pub) = generate_ssh_keypair(&root_identity_path, "devacp-prep-root").await?;
     let host_key_path = run_dir.join("host_ed25519");
     let (host_priv, host_pub) = generate_ssh_keypair(&host_key_path, "devacp-prep-host").await?;
     let ssh_port = allocate_loopback_port()?;
@@ -1874,8 +1930,16 @@ async fn ensure_prepared_qcow2(
     )?;
     let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
     let meta = render_cloud_init_meta_data(&format!("devacp-prep-{env_name}"), env_name);
-    let user =
-        render_cloud_init_user_data(&ssh_user, &client_pub, &host_priv, &host_pub, true, &[]);
+    let user = render_cloud_init_user_data(
+        &ssh_user,
+        &CloudInitSshKeys {
+            client_pubkey: &client_pub,
+            root_pubkey: &root_pub,
+            host_privkey_pem: &host_priv,
+            host_pubkey: &host_pub,
+        },
+        &[],
+    );
     let iso_bytes = build_nocloud_iso(
         "cidata",
         &[
@@ -1930,6 +1994,7 @@ async fn ensure_prepared_qcow2(
         ssh_port,
         ssh_user,
         identity_path,
+        root_identity_path,
         known_hosts_path,
         console_log_path,
         exited: Arc::new(AtomicBool::new(false)),
@@ -1952,8 +2017,8 @@ async fn ensure_prepared_qcow2(
         return Err(err);
     }
 
-    // Reset cloud-init and remove prepare-time sudoers inside one root shell
-    // so revoking sudoers does not block `cloud-init clean` or `poweroff`.
+    // Remove prepare-time root SSH credentials and reset cloud-init inside one
+    // direct root SSH shell before powering off.
     let cleanup_argv = build_prepare_cleanup_argv();
     if let Ok(out) = inst
         .exec_with_workdir(
@@ -1963,6 +2028,7 @@ async fn ensure_prepared_qcow2(
             ExecRequest {
                 argv: &cleanup_argv,
                 rel_cwd: None,
+                run_as: SandboxExecUser::Root,
                 timeout: Duration::from_secs(30),
                 max_output_bytes: 4096,
             },

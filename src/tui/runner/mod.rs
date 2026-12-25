@@ -1318,64 +1318,73 @@ fn build_mcp_permission_options(
         McpApprovalTarget::SandboxExec {
             sandbox_name,
             driver,
+            run_as,
             rel_cwd,
             argv,
         } => {
-            let exact_label = truncate_chars(&sanitize_single_line(&format_argv_inline(argv)), 44);
-            options.push(PermissionOption {
-                option_id: "allow_exact".to_string(),
-                name: format!("Allow exact command for session ({exact_label})"),
-                kind: Some(PermissionOptionKind::AllowAlways),
-            });
-            rules.push((
-                "allow_exact".to_string(),
-                SessionPermissionRule::SandboxExact {
-                    sandbox_name: sandbox_name.clone(),
-                    driver: *driver,
-                    rel_cwd: rel_cwd.clone(),
-                    argv: argv.clone(),
-                },
-            ));
-
-            if let Some(prefix) = suggest_safe_command_prefix(argv) {
-                let prefix_label =
-                    truncate_chars(&sanitize_single_line(&format_argv_inline(&prefix)), 36);
+            // Root commands are never offered blanket session rules; every call
+            // requires explicit per-invocation approval.
+            if !run_as.is_root() {
+                let exact_label =
+                    truncate_chars(&sanitize_single_line(&format_argv_inline(argv)), 44);
                 options.push(PermissionOption {
-                    option_id: "allow_prefix".to_string(),
-                    name: format!(
-                        "Allow '{} *' in '{}' for session",
-                        prefix_label,
-                        sanitize_single_line(sandbox_name)
-                    ),
+                    option_id: "allow_exact".to_string(),
+                    name: format!("Allow exact command for session ({exact_label})"),
                     kind: Some(PermissionOptionKind::AllowAlways),
                 });
                 rules.push((
-                    "allow_prefix".to_string(),
-                    SessionPermissionRule::SandboxPrefix {
+                    "allow_exact".to_string(),
+                    SessionPermissionRule::SandboxExact {
                         sandbox_name: sandbox_name.clone(),
                         driver: *driver,
-                        prefix,
+                        run_as: *run_as,
+                        rel_cwd: rel_cwd.clone(),
+                        argv: argv.clone(),
                     },
                 ));
-            }
 
-            if *driver != SandboxDriverKind::Local {
-                options.push(PermissionOption {
-                    option_id: "allow_sandbox_all".to_string(),
-                    name: format!(
-                        "Allow all sandbox_exec in '{}' ({}) for session",
-                        sanitize_single_line(sandbox_name),
-                        driver.as_str()
-                    ),
-                    kind: Some(PermissionOptionKind::AllowAlways),
-                });
-                rules.push((
-                    "allow_sandbox_all".to_string(),
-                    SessionPermissionRule::SandboxAll {
-                        sandbox_name: sandbox_name.clone(),
-                        driver: *driver,
-                    },
-                ));
+                if let Some(prefix) = suggest_safe_command_prefix(argv) {
+                    let prefix_label =
+                        truncate_chars(&sanitize_single_line(&format_argv_inline(&prefix)), 36);
+                    options.push(PermissionOption {
+                        option_id: "allow_prefix".to_string(),
+                        name: format!(
+                            "Allow '{} *' in '{}' for session",
+                            prefix_label,
+                            sanitize_single_line(sandbox_name)
+                        ),
+                        kind: Some(PermissionOptionKind::AllowAlways),
+                    });
+                    rules.push((
+                        "allow_prefix".to_string(),
+                        SessionPermissionRule::SandboxPrefix {
+                            sandbox_name: sandbox_name.clone(),
+                            driver: *driver,
+                            run_as: *run_as,
+                            prefix,
+                        },
+                    ));
+                }
+
+                if *driver != SandboxDriverKind::Local {
+                    options.push(PermissionOption {
+                        option_id: "allow_sandbox_all".to_string(),
+                        name: format!(
+                            "Allow all sandbox_exec[user] in '{}' ({}) for session",
+                            sanitize_single_line(sandbox_name),
+                            driver.as_str()
+                        ),
+                        kind: Some(PermissionOptionKind::AllowAlways),
+                    });
+                    rules.push((
+                        "allow_sandbox_all".to_string(),
+                        SessionPermissionRule::SandboxAll {
+                            sandbox_name: sandbox_name.clone(),
+                            driver: *driver,
+                            run_as: *run_as,
+                        },
+                    ));
+                }
             }
         }
         McpApprovalTarget::RepoEdit { rel_paths } => {

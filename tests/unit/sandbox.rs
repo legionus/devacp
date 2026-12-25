@@ -181,6 +181,7 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
         "devacp-env-test",
         &cfg,
         Some(Path::new("tools/testing")),
+        SandboxExecUser::User,
         &["make".into(), "-j4".into()],
     );
     assert_eq!(
@@ -256,6 +257,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         .exec(ExecRequest {
             argv: &argv,
             rel_cwd: Some(Path::new("sub")),
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(5),
             max_output_bytes: 4096,
         })
@@ -277,6 +279,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         .exec(ExecRequest {
             argv: &fail_argv,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(5),
             max_output_bytes: 4096,
         })
@@ -291,6 +294,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
             .exec(ExecRequest {
                 argv: &["true".into()],
                 rel_cwd: Some(Path::new("../outside")),
+                run_as: SandboxExecUser::User,
                 timeout: Duration::from_secs(5),
                 max_output_bytes: 4096,
             })
@@ -302,6 +306,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
             .exec(ExecRequest {
                 argv: &["true".into()],
                 rel_cwd: Some(Path::new(".git")),
+                run_as: SandboxExecUser::User,
                 timeout: Duration::from_secs(5),
                 max_output_bytes: 4096,
             })
@@ -319,6 +324,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         .exec(ExecRequest {
             argv: &flood_argv,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_secs(5),
             max_output_bytes: 128,
         })
@@ -335,6 +341,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         .exec(ExecRequest {
             argv: &sleep_argv,
             rel_cwd: None,
+            run_as: SandboxExecUser::User,
             timeout: Duration::from_millis(80),
             max_output_bytes: 1024,
         })
@@ -500,7 +507,7 @@ fn sandbox_prepare_shell_deserializes_and_validates() {
 sandbox fedora {
     set driver = "podman"
     set image = "fedora:latest"
-    prepare "dnf install -y flex"
+    prepare root "dnf install -y flex"
 }
 sandbox no_pull {
     set driver = "podman"
@@ -530,7 +537,10 @@ sandbox no_pull {
     let ssh = SandboxConfig {
         driver: SandboxDriverKind::Ssh,
         host: Some("vm".into()),
-        sandbox_prepare: vec!["sudo dnf install -y flex".into()],
+        sandbox_prepare: vec![PrepareStep::new(
+            SandboxExecUser::User,
+            "dnf install -y flex",
+        )],
         sandbox_shell: Some(s3),
         ..Default::default()
     };
@@ -539,7 +549,7 @@ sandbox no_pull {
     // Local driver ignores sandbox_prepare and sandbox_shell (warns instead of failing).
     let local_prepare = SandboxConfig {
         driver: SandboxDriverKind::Local,
-        sandbox_prepare: vec!["echo oops".into()],
+        sandbox_prepare: vec![PrepareStep::new(SandboxExecUser::User, "echo oops")],
         ..Default::default()
     };
     assert!(local_prepare.validate("local").is_ok());
@@ -553,7 +563,7 @@ sandbox no_pull {
 
     // Empty prepare step is rejected; multiline prepare script is accepted.
     let bad_empty = SandboxConfig {
-        sandbox_prepare: vec!["   ".into()],
+        sandbox_prepare: vec![PrepareStep::new(SandboxExecUser::User, "   ")],
         ..podman.clone()
     };
     assert!(bad_empty.validate("fedora").is_err());
@@ -561,7 +571,10 @@ sandbox no_pull {
     let multiline = podman
         .with_prepare_overrides(
             "fedora",
-            &["if ! command -v bison >/dev/null; then\n\tdnf install -y bison\nfi".into()],
+            &[PrepareStep::new(
+                SandboxExecUser::Root,
+                "if ! command -v bison >/dev/null; then\n\tdnf install -y bison\nfi",
+            )],
             Some(&SandboxShell::parse_str("/bin/bash").unwrap()),
             Some(false),
             Some(600),
@@ -588,7 +601,7 @@ sandbox ubuntu-vm {
     .unwrap();
     let url_only = url_cfg.sandboxes["ubuntu-vm"].clone();
     assert_eq!(url_only.driver, SandboxDriverKind::Qemu);
-    assert!(!url_only.allow_sudo);
+    assert!(!url_only.allow_root);
     assert!(url_only.validate("ubuntu-vm").is_ok());
 
     let local_with_sha = SandboxConfig {
@@ -599,7 +612,7 @@ sandbox ubuntu-vm {
         cpus: Some(4),
         disk_size_gb: Some(20),
         accel: Some(QemuAccel::Tcg),
-        allow_sudo: true,
+        allow_root: true,
         network: Some("none".into()),
         ssh_user: Some("builder".into()),
         ..Default::default()
@@ -671,15 +684,6 @@ sandbox ubuntu-vm {
         .is_err()
     );
 
-    // Non-QEMU drivers reject QEMU-only fields.
-    assert!(
-        SandboxConfig {
-            allow_sudo: true,
-            ..base_podman_env()
-        }
-        .validate("bad")
-        .is_err()
-    );
     assert!(
         SandboxConfig {
             disk_size_gb: Some(20),
@@ -730,7 +734,7 @@ async fn local_sandbox_with_prepare_ignores_prepare_and_starts() {
     let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
     let cfg = SandboxConfig {
         driver: SandboxDriverKind::Local,
-        sandbox_prepare: vec!["echo hi".into()],
+        sandbox_prepare: vec![PrepareStep::new(SandboxExecUser::User, "echo hi")],
         ..Default::default()
     };
     let mut session = SandboxSession::new(

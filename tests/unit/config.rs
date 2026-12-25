@@ -453,7 +453,7 @@ agent opencode { set command = "opencode"; args "acp" }
 sandbox fedora {
     set driver = "podman"
     set image = "fedora:41"
-    prepare "dnf install -y gcc"
+    prepare root "dnf install -y gcc"
 }
 sandbox local {
     set driver = "local"
@@ -467,7 +467,7 @@ project kbd {
     set sandbox = "fedora"
     set sandbox_shell = "/bin/bash"
     set commit_changes = false
-    prepare "dnf install -y flex bison"
+    prepare user "dnf install -y flex bison"
     sandbox-allow cargo check
     sandbox-allow cargo test
     ref add xkb "refs/xkb" --mount-in-sandbox
@@ -490,7 +490,16 @@ project kbd {
     assert_eq!(sb_cfg.driver, SandboxDriverKind::Podman);
     assert_eq!(
         sb_cfg.sandbox_prepare,
-        vec!["dnf install -y gcc", "dnf install -y flex bison"]
+        vec![
+            crate::sandbox::PrepareStep::new(
+                crate::sandbox::SandboxExecUser::Root,
+                "dnf install -y gcc"
+            ),
+            crate::sandbox::PrepareStep::new(
+                crate::sandbox::SandboxExecUser::User,
+                "dnf install -y flex bison"
+            ),
+        ]
     );
     assert_eq!(sb_cfg.effective_shell().program, "/bin/bash");
     assert!(!sb_cfg.commit_changes);

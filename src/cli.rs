@@ -299,6 +299,10 @@ enum SandboxCommands {
     Shell {
         /// Sandbox preset name (omit if only one live sandbox is running)
         name: Option<String>,
+
+        /// Connect as root (QEMU root SSH key or Podman `-u 0`)
+        #[arg(long)]
+        root: bool,
     },
     /// Show or follow logs (prepare.log, console.log, qemu.stderr.log) for a sandbox
     Logs {
@@ -1649,14 +1653,25 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
             }
             Ok(())
         }
-        SandboxCommands::Shell { name } => {
+        SandboxCommands::Shell { name, root } => {
             let info = resolve_live_sandbox(name.as_deref())?;
             let cfg = AppConfig::load(None)?;
+            let run_as = if root {
+                sandbox::SandboxExecUser::Root
+            } else {
+                sandbox::SandboxExecUser::User
+            };
             let (program, args) = sandbox::inspect::build_interactive_shell_command(
                 &info.endpoint,
                 cfg.interactive_shell.as_deref(),
+                run_as,
+            )?;
+            eprintln!(
+                "Connecting to sandbox '{}' ({}, as {})...",
+                info.name,
+                info.phase,
+                run_as.as_str()
             );
-            eprintln!("Connecting to sandbox '{}' ({})...", info.name, info.phase);
             let status = std::process::Command::new(&program)
                 .args(&args)
                 .status()

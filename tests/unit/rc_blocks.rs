@@ -2,7 +2,9 @@
 
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
 use crate::rc::parser::eval_rc_str;
-use crate::sandbox::{QemuAccel, SandboxDriverKind, SandboxMountMode};
+use crate::sandbox::{
+    PrepareStep, QemuAccel, SandboxDriverKind, SandboxExecUser, SandboxMountMode,
+};
 
 fn eval(raw: &str, base_dir: Option<&std::path::Path>) -> anyhow::Result<AppConfig> {
     let mut cfg = AppConfig::default();
@@ -44,11 +46,11 @@ sandbox ubuntu_vm {
     set network = "none"
     set commit_changes = false
     set auto_pull = false
-    set allow_sudo
+    set allow_root
     set prepare_timeout_sec = 120
     cache-dir "/cache/ccache" "/ccache" --ro
     env ARCH = "x86_64"
-    prepare "apt-get update"
+    prepare root "apt-get update"
     set sandbox_shell = "/bin/bash -ec"
 }
 
@@ -60,7 +62,7 @@ project kbd {
     set sandbox = "ubuntu_vm"
     set commit_changes
     set prepare_timeout_sec = 60
-    prepare "dnf install -y flex"
+    prepare user "dnf install -y flex"
     sandbox-allow cargo check
     ref add linux "refs/linux" --mount-in-sandbox --desc "Kernel tree"
 }
@@ -89,11 +91,14 @@ project kbd {
     assert_eq!(sb.mount, SandboxMountMode::Ro);
     assert!(!sb.commit_changes);
     assert!(!sb.auto_pull);
-    assert!(sb.allow_sudo);
+    assert!(sb.allow_root);
     assert_eq!(sb.prepare_timeout_sec, 120);
     assert_eq!(sb.cache_dirs.len(), 1);
     assert!(sb.cache_dirs[0].read_only);
-    assert_eq!(sb.sandbox_prepare, vec!["apt-get update"]);
+    assert_eq!(
+        sb.sandbox_prepare,
+        vec![PrepareStep::new(SandboxExecUser::Root, "apt-get update")]
+    );
     assert_eq!(sb.effective_shell().program, "/bin/bash");
 
     let proj = &cfg.projects["kbd"];

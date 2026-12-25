@@ -13,8 +13,8 @@ use crate::rc::options::{
 };
 use crate::rc::parser::{expect_word, parse_ref_add_args};
 use crate::sandbox::{
-    QemuAccel, SandboxCacheMount, SandboxConfig, SandboxDriverKind, SandboxMountMode, SandboxShell,
-    normalize_sandbox_arch, normalize_sandbox_os,
+    PrepareStep, QemuAccel, SandboxCacheMount, SandboxConfig, SandboxDriverKind, SandboxExecUser,
+    SandboxMountMode, SandboxShell, normalize_sandbox_arch, normalize_sandbox_os,
 };
 use crate::validate::{resolve_relative_path, validate_identifier, validate_no_control_chars};
 use anyhow::{Result, anyhow};
@@ -247,16 +247,15 @@ fn parse_unset_arg(args: &[Token], source_name: &str, line_no: usize) -> Result<
     }
 }
 
-fn parse_single_word_arg(
-    args: &[Token],
-    source_name: &str,
-    line_no: usize,
-    key: &str,
-) -> Result<String> {
-    match args {
-        [val] => expect_word(val, source_name, line_no, &format!("value for '{key}'")),
-        _ => Err(anyhow!("usage: {key} <value>")),
-    }
+fn parse_prepare_step(args: &[Token], source_name: &str, line_no: usize) -> Result<PrepareStep> {
+    let [role_tok, cmd_tok] = args else {
+        return Err(anyhow!("usage: prepare <root|user> <command>"));
+    };
+    let role_raw = expect_word(role_tok, source_name, line_no, "prepare user")?;
+    let user = SandboxExecUser::parse(&role_raw)
+        .map_err(|_| anyhow!("usage: prepare <root|user> <command> (got '{role_raw}')"))?;
+    let command = expect_word(cmd_tok, source_name, line_no, "prepare command")?;
+    Ok(PrepareStep::new(user, command))
 }
 
 fn parse_u32_val(raw: &str, key: &str) -> Result<u32> {
@@ -440,7 +439,7 @@ fn eval_sandbox_stmt(
             SetArgs::BoolFlag(opt) => match opt.as_str() {
                 "commit_changes" => sb.commit_changes = true,
                 "auto_pull" => sb.auto_pull = true,
-                "allow_sudo" => sb.allow_sudo = true,
+                "allow_root" => sb.allow_root = true,
                 other => {
                     return Err(anyhow!(
                         "Option '{other}' is not a boolean flag; use 'set {other} = <value>'"
@@ -510,7 +509,7 @@ fn eval_sandbox_stmt(
                         }
                     });
                 }
-                "allow_sudo" => sb.allow_sudo = parse_bool("allow_sudo", &val)?,
+                "allow_root" => sb.allow_root = parse_bool("allow_root", &val)?,
                 "virtiofsd_bin" => sb.virtiofsd_bin = parse_opt_path("virtiofsd_bin", &val, None)?,
                 "qemu_bin" => sb.qemu_bin = parse_opt_path("qemu_bin", &val, None)?,
                 "firmware" => sb.firmware = parse_opt_path("firmware", &val, None)?,
@@ -531,7 +530,7 @@ fn eval_sandbox_stmt(
             "sandbox_shell" => sb.sandbox_shell = None,
             "commit_changes" => sb.commit_changes = false,
             "auto_pull" => sb.auto_pull = false,
-            "allow_sudo" => sb.allow_sudo = false,
+            "allow_root" => sb.allow_root = false,
             "image_url" => sb.image_url = None,
             "image_sha256" => sb.image_sha256 = None,
             "memory_mb" => sb.memory_mb = None,
@@ -573,8 +572,8 @@ fn eval_sandbox_stmt(
         }
         "env" => parse_env_entry(&mut sb.env, args, source_name, line_no)?,
         "prepare" => {
-            let val = parse_single_word_arg(args, source_name, line_no, "prepare")?;
-            sb.sandbox_prepare.push(val);
+            let step = parse_prepare_step(args, source_name, line_no)?;
+            sb.sandbox_prepare.push(step);
         }
         _ => return Err(unknown_block_stmt("sandbox", ctx)),
     }
@@ -637,8 +636,8 @@ fn eval_project_stmt(
             other => return Err(anyhow!("project option '{other}' cannot be unset")),
         },
         "prepare" => {
-            let val = parse_single_word_arg(args, source_name, line_no, "prepare")?;
-            proj.sandbox_prepare.push(val);
+            let step = parse_prepare_step(args, source_name, line_no)?;
+            proj.sandbox_prepare.push(step);
         }
         "sandbox-allow" => {
             let prefix = parse_word_list(args, source_name, line_no, "sandbox-allow")?;

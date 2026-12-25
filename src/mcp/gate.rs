@@ -3,8 +3,8 @@
 //! Async user-approval gate and session/config permission policy for mutating
 //! and execution MCP tools.
 
-use crate::sandbox::SandboxDriverKind;
 use crate::sandbox::ssh::posix_shell_quote;
+use crate::sandbox::{SandboxDriverKind, SandboxExecUser};
 use crate::validate::validate_no_control_chars;
 use anyhow::{Result, anyhow};
 use std::future::Future;
@@ -18,6 +18,7 @@ pub(crate) enum McpApprovalTarget {
     SandboxExec {
         sandbox_name: String,
         driver: SandboxDriverKind,
+        run_as: SandboxExecUser,
         rel_cwd: String,
         argv: Vec<String>,
     },
@@ -195,17 +196,20 @@ pub(crate) enum SessionPermissionRule {
     SandboxExact {
         sandbox_name: String,
         driver: SandboxDriverKind,
+        run_as: SandboxExecUser,
         rel_cwd: String,
         argv: Vec<String>,
     },
     SandboxPrefix {
         sandbox_name: String,
         driver: SandboxDriverKind,
+        run_as: SandboxExecUser,
         prefix: Vec<String>,
     },
     SandboxAll {
         sandbox_name: String,
         driver: SandboxDriverKind,
+        run_as: SandboxExecUser,
     },
     RepoEditPath {
         rel_path: String,
@@ -219,10 +223,12 @@ impl SessionPermissionRule {
             Self::SandboxExact {
                 sandbox_name,
                 driver,
+                run_as,
                 rel_cwd,
                 argv,
             } => format!(
-                "sandbox_exec exact in '{}' ({}, cwd={}): {}",
+                "sandbox_exec[{}] exact in '{}' ({}, cwd={}): {}",
+                run_as.as_str(),
                 sandbox_name,
                 driver.as_str(),
                 rel_cwd,
@@ -231,9 +237,11 @@ impl SessionPermissionRule {
             Self::SandboxPrefix {
                 sandbox_name,
                 driver,
+                run_as,
                 prefix,
             } => format!(
-                "sandbox_exec prefix in '{}' ({}): {} *",
+                "sandbox_exec[{}] prefix in '{}' ({}): {} *",
+                run_as.as_str(),
                 sandbox_name,
                 driver.as_str(),
                 format_argv_inline(prefix)
@@ -241,8 +249,10 @@ impl SessionPermissionRule {
             Self::SandboxAll {
                 sandbox_name,
                 driver,
+                run_as,
             } => format!(
-                "sandbox_exec all commands in '{}' ({})",
+                "sandbox_exec[{}] all commands in '{}' ({})",
+                run_as.as_str(),
                 sandbox_name,
                 driver.as_str()
             ),
@@ -309,9 +319,14 @@ impl McpPermissionPolicy {
             McpApprovalTarget::SandboxExec {
                 sandbox_name,
                 driver,
+                run_as,
                 rel_cwd,
                 argv,
             } => {
+                // Never auto-approve root execution via config or blanket rules.
+                if *run_as == SandboxExecUser::Root {
+                    return None;
+                }
                 if *driver != SandboxDriverKind::Local
                     && let Some(prefix) = self
                         .configured_sandbox_prefixes
@@ -325,26 +340,36 @@ impl McpPermissionPolicy {
                         SessionPermissionRule::SandboxAll {
                             sandbox_name: s,
                             driver: d,
+                            run_as: r,
                         } if *driver != SandboxDriverKind::Local
                             && s == sandbox_name
-                            && d == driver =>
+                            && d == driver
+                            && r == run_as =>
                         {
                             return Some(rule.describe());
                         }
                         SessionPermissionRule::SandboxExact {
                             sandbox_name: s,
                             driver: d,
+                            run_as: r,
                             rel_cwd: c,
                             argv: a,
-                        } if s == sandbox_name && d == driver && c == rel_cwd && a == argv => {
+                        } if s == sandbox_name
+                            && d == driver
+                            && r == run_as
+                            && c == rel_cwd
+                            && a == argv =>
+                        {
                             return Some(rule.describe());
                         }
                         SessionPermissionRule::SandboxPrefix {
                             sandbox_name: s,
                             driver: d,
+                            run_as: r,
                             prefix,
                         } if s == sandbox_name
                             && d == driver
+                            && r == run_as
                             && argv_matches_prefix(argv, prefix) =>
                         {
                             return Some(rule.describe());

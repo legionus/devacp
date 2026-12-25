@@ -250,7 +250,7 @@ async fn execute_command_call(
             return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
         }
         CommandId::Shell => {
-            return handle_shell_command(app);
+            return handle_shell_command(app, &call.args);
         }
         CommandId::Brief => {
             return guard_external_action(app, TerminalExternalAction::EditTaskBrief);
@@ -776,7 +776,18 @@ fn handle_repo_command(app: &mut AppState) {
     app.items.push(ChatItem::SystemNotice(info));
 }
 
-fn handle_shell_command(app: &mut AppState) -> Option<TerminalExternalAction> {
+fn handle_shell_command(app: &mut AppState, args: &[String]) -> Option<TerminalExternalAction> {
+    let run_as = match args {
+        [] => crate::sandbox::SandboxExecUser::User,
+        [flag] if flag == "--root" || flag.eq_ignore_ascii_case("root") => {
+            crate::sandbox::SandboxExecUser::Root
+        }
+        _ => {
+            app.items
+                .push(ChatItem::SystemNotice("Usage: /shell [--root]".to_string()));
+            return None;
+        }
+    };
     match app.sandbox_name.as_deref() {
         None => {
             app.items.push(ChatItem::SystemNotice(
@@ -785,9 +796,10 @@ fn handle_shell_command(app: &mut AppState) -> Option<TerminalExternalAction> {
             None
         }
         Some(name) => match crate::sandbox::inspect::load_live_runtime_info(name) {
-            Ok(Some(info)) => {
-                guard_external_action(app, TerminalExternalAction::OpenSandboxShell(info.endpoint))
-            }
+            Ok(Some(info)) => guard_external_action(
+                app,
+                TerminalExternalAction::OpenSandboxShell(info.endpoint, run_as),
+            ),
             Ok(None) => {
                 let dir_hint = crate::sandbox::inspect::sandbox_state_dir(name)
                     .ok()

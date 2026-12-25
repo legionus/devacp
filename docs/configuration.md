@@ -301,35 +301,45 @@ sandbox linux-clang {
     (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
     mounts). The guest boots using a pure-Rust `NoCloud` ISO 9660 seed
     (`cidata`) and ephemeral loopback SSH credentials (`127.0.0.1:<port>`).
-  - Running VMs default to `allow_sudo = false` (override with `allow_sudo = true`),
-    `network = "none"` (`restrict=on`), and `disk_size_gb = 20` (thin-provisioned
-    `qcow2` overlays grow to at least `disk_size_gb` without shrinking larger
-    local images, and `cloud-init` expands `/` with `growpart`/`resize_rootfs`).
-    Optional `ssh_user`, `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, `firmware`,
-    and `virtiofsd_bin` override defaults.
+  - Running VMs always provision separate ephemeral SSH keys for `ssh_user`
+    and `root` (with `disable_root: false` and a `00-devacp-root.conf` drop-in
+    setting `PermitRootLogin prohibit-password`) so the user can always attach
+    with `devacp sandbox shell --root` or `/shell --root`. Agent access to root
+    via `sandbox_exec` with `run_as = "root"` defaults to `allow_root = false`
+    (override with `allow_root = true` on `qemu` or `podman`).
+  - VMs default to `network = "none"` (`restrict=on`) and `disk_size_gb = 20`
+    (thin-provisioned `qcow2` overlays grow to at least `disk_size_gb` without
+    shrinking larger local images, and `cloud-init` expands `/` with
+    `growpart`/`resize_rootfs`). Optional `ssh_user` (cannot be `"root"`),
+    `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, `firmware`, and `virtiofsd_bin`
+    override defaults.
 - Sandbox presets (and trusted `project <name> { ... }` profiles) can define
-  `prepare "..."` steps along with `set sandbox_shell = "/bin/bash"`,
+  `prepare <root|user> "..."` steps along with `set sandbox_shell = "/bin/bash"`,
   `set commit_changes = true` (default), `set auto_pull = true` (default), and
-  `set prepare_timeout_sec = 300` for `podman`, `qemu`, and `ssh` drivers (`local`
-  ignores `prepare`/`sandbox_shell` with a warning so the live host is never
-  mutated).
+  `set prepare_timeout_sec = 300` for `podman`, `qemu`, and `ssh` drivers (`ssh`
+  rejects `prepare root`; `local` ignores `prepare`/`sandbox_shell` with a
+  warning so the live host is never mutated).
   - With `auto_pull = true`, `devacp` automatically pulls a missing Podman
     base image before running `prepare` steps; set `auto_pull = false` to
     require pre-pulled local images (`--pull=never`).
   - For owned Podman with `commit_changes = true`, `devacp` builds and caches a
     derived image tagged `localhost/devacp-prepared:<hash>` (indexed by base
-    image id, shell, and `prepare` commands) so subsequent starts work even
-    under `network = "none"`.
+    image id, shell, and `prepare` steps including role), switching to
+    `USER 0` for `prepare root` and restoring the image's default user for
+    `prepare user` and the final image, so subsequent starts work even under
+    `network = "none"`.
   - For `qemu` with `commit_changes = true`, `prepare` steps run in a
-    temporary prepare VM with `allow_sudo = true` and network enabled, strip
-    prepare-time sudoers and run `cloud-init clean`, and cache a thin `qcow2`
+    temporary prepare VM with network enabled (using the ephemeral `root` SSH
+    key for `prepare root` and `ssh_user` for `prepare user`), remove
+    `/root/.ssh/authorized_keys`,
+    run `cloud-init clean` via direct root SSH, and cache a thin `qcow2`
     backing file under `~/.cache/devacp/qemu/prepared-<hash>.qcow2`. Working
     VMs then boot ephemeral overlays backed by that cached image.
   - With `commit_changes = false`, external containers, or `ssh` VMs, commands
     run sequentially on startup in `starting` state via `SandboxShell`.
 
 The `interactive_shell` option selects the shell started by the TUI `/shell`
-command and `devacp sandbox shell`:
+(`/shell --root`) command and `devacp sandbox shell` (`--root`):
 
 ```text
 # ~/.config/devacp/devacprc
@@ -356,7 +366,7 @@ project kbd {
     set message_format = "markdown"
     set sandbox = "fedora"
     set commit_changes = true
-    prepare "dnf install -y flex bison autoconf"
+    prepare root "dnf install -y flex bison autoconf"
     sandbox-allow cargo check
     ref add linux "~/scm/linux" --mount-in-sandbox
 }
@@ -526,7 +536,7 @@ and per-call user approval):
 | `repo_delete_file` | Delete a regular file inside primary `repo.root` (captures checkpoint first) |
 | `repo_move_file` | Move or rename a regular file inside primary `repo.root` with overwrite guard (captures checkpoint first) |
 | `repo_git_commit` | Create or amend a git commit in primary `repo.root` with optional `paths`, `all`, `signoff`, `amend`, `no_edit`, and `allow_empty` (always requires per-commit user approval) |
-| `sandbox_info` | Inspect the active sandbox (`name`, `driver`, `state`, `platform`, mounted `/refs/*`, and active/recent job IDs) |
-| `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job (relative `cwd`, `timeout_sec` default 120 / max 3600, `wait_sec` default 5 / max 20 for quick completion); returns finished output if done within `wait_sec`, otherwise returns a `job_id` to poll with `sandbox_job_status` (64 KiB head+tail sanitized output) |
+| `sandbox_info` | Inspect the active sandbox (`name`, `driver`, `state`, `platform`, `allow_root`, mounted `/refs/*`, and active/recent job IDs) |
+| `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job with explicit `run_as` (`"user"` or `"root"`; `"root"` requires `allow_root = true` on `podman`/`qemu` and is never auto-approved, rendered as `sandbox_exec[root]` vs `sandbox_exec[user]`), relative `cwd`, `timeout_sec` default 120 / max 3600, `wait_sec` default 5 / max 20 for quick completion; returns finished output if done within `wait_sec`, otherwise returns a `job_id` to poll with `sandbox_job_status` (64 KiB head+tail sanitized output) |
 | `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and bounded stdout/stderr (no additional approval needed for polling) |
 | `sandbox_job_cancel` | Cancel a running background `sandbox_exec` job by `job_id` (kills the host process and recreates owned Podman containers or QEMU VMs to clean up orphaned children; no additional approval needed) |

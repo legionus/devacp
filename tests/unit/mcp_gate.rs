@@ -67,12 +67,14 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
     let podman_cargo = McpApprovalTarget::SandboxExec {
         sandbox_name: "fedora".into(),
         driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
         rel_cwd: ".".into(),
         argv: vec!["cargo".into(), "check".into(), "--all-targets".into()],
     };
     let local_cargo = McpApprovalTarget::SandboxExec {
         sandbox_name: "host".into(),
         driver: SandboxDriverKind::Local,
+        run_as: SandboxExecUser::User,
         rel_cwd: ".".into(),
         argv: vec!["cargo".into(), "check".into()],
     };
@@ -83,12 +85,14 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
     let exact_sh = McpApprovalTarget::SandboxExec {
         sandbox_name: "fedora".into(),
         driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
         rel_cwd: ".".into(),
         argv: vec!["/bin/sh".into(), "-c".into(), "make clean && make".into()],
     };
     policy.add_session_rule(SessionPermissionRule::SandboxExact {
         sandbox_name: "fedora".into(),
         driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
         rel_cwd: ".".into(),
         argv: vec!["/bin/sh".into(), "-c".into(), "make clean && make".into()],
     });
@@ -98,6 +102,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::User,
                 rel_cwd: "sub".into(),
                 argv: vec!["/bin/sh".into(), "-c".into(), "make clean && make".into()],
             })
@@ -108,6 +113,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["/bin/sh".into(), "-c".into(), "make clean".into()],
             })
@@ -118,6 +124,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
     policy.add_session_rule(SessionPermissionRule::SandboxPrefix {
         sandbox_name: "fedora".into(),
         driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
         prefix: vec!["make".into()],
     });
     assert!(
@@ -125,6 +132,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::User,
                 rel_cwd: "sub".into(),
                 argv: vec!["make".into(), "-j4".into()],
             })
@@ -135,6 +143,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "ubuntu-vm".into(),
                 driver: SandboxDriverKind::Qemu,
+                run_as: SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["make".into(), "-j4".into()],
             })
@@ -145,16 +154,19 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
     policy.add_session_rule(SessionPermissionRule::SandboxAll {
         sandbox_name: "ubuntu-vm".into(),
         driver: SandboxDriverKind::Qemu,
+        run_as: SandboxExecUser::User,
     });
     policy.add_session_rule(SessionPermissionRule::SandboxAll {
         sandbox_name: "host".into(),
         driver: SandboxDriverKind::Local,
+        run_as: SandboxExecUser::User,
     });
     assert!(
         policy
             .check(&McpApprovalTarget::SandboxExec {
                 sandbox_name: "ubuntu-vm".into(),
                 driver: SandboxDriverKind::Qemu,
+                run_as: SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["ctest".into()],
             })
@@ -223,6 +235,7 @@ async fn channel_gate_with_policy_short_circuits_only_matching_targets() {
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: "fedora".into(),
                 driver: SandboxDriverKind::Podman,
+                run_as: SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["cargo".into(), "test".into(), "--locked".into()],
             },
@@ -238,6 +251,7 @@ async fn channel_gate_with_policy_short_circuits_only_matching_targets() {
         target: McpApprovalTarget::SandboxExec {
             sandbox_name: "fedora".into(),
             driver: SandboxDriverKind::Podman,
+            run_as: SandboxExecUser::User,
             rel_cwd: ".".into(),
             argv: vec!["rm".into(), "-rf".into(), "build".into()],
         },

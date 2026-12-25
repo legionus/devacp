@@ -91,7 +91,7 @@ Sandbox presets are defined with `sandbox <name> { ... }` blocks (typically
 sourced via `source "sandboxes/*.rc"`) driven by `local`, `podman`, `qemu`, or
 `ssh` drivers (`src/sandbox/`). When MCP runs in `edit` mode, the configured
 sandbox starts eagerly in the background on repo attach or hot-swap (`Ctrl+S`),
-executing any configured `prepare` steps (or building/reusing a cached
+executing any configured `prepare <root|user>` steps (or building/reusing a cached
 `localhost/devacp-prepared:<hash>` Podman image or
 `~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when `commit_changes =
 true`) while showing `starting` in the status bar; in `readonly` mode it stays
@@ -105,10 +105,14 @@ by devacp; their liveness is checked with a cheap `podman inspect` before each
 exec.  QEMU sandboxes share the workspace, optional `build_dir`/`cache_dirs`,
 and `mount_in_sandbox` references over `virtiofsd` (`--sandbox namespace
 --seccomp kill`, adding `--readonly` when read-only), provision a pure-Rust ISO
-9660 `NoCloud` seed (`src/sandbox/iso9660.rs`), and execute commands over
+9660 `NoCloud` seed (`src/sandbox/iso9660.rs`) with separate ephemeral `ssh_user`
+and `root` SSH keys (`allow_root` gates agent `run_as="root"` calls, never user
+`/shell --root` or `devacp sandbox shell --root`), and execute commands over
 ephemeral loopback SSH against a copy-on-write `qcow2` overlay.
 
-Approved `sandbox_exec` calls run as detached background jobs
+Approved `sandbox_exec` calls (requiring explicit `run_as: "user" | "root"`,
+displayed as `sandbox_exec[user]` / `sandbox_exec[root]`, with `root` never
+auto-approved) run as detached background jobs
 (`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
 the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
 sanitized output, or aborts a running job via `sandbox_job_cancel` (which also

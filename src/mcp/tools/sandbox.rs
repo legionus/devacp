@@ -11,6 +11,7 @@ use crate::mcp::edit::{
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };
+use crate::sandbox::SandboxExecUser;
 use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobSpec, SandboxJobState};
 use crate::sanitize::sanitize_terminal_text;
 use crate::tool_display::{
@@ -99,6 +100,8 @@ pub(crate) struct SandboxInfoArgs {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SandboxExecArgs {
+    /// Execution identity inside the sandbox: "user" (unprivileged) or "root" (requires allow_root = true on podman/qemu).
+    pub run_as: SandboxExecUser,
     /// Command and arguments to execute inside the configured build/test environment (never via a host shell).
     pub argv: Vec<String>,
     /// Optional working directory relative to the repository root.
@@ -254,6 +257,16 @@ fn format_sandbox_job_snapshot(
         },
     }
 
+    let run_as = snap.run_as;
+    let tool_label = format!("sandbox_exec[{}]", run_as.as_str());
+    let badge = if run_as.is_root() {
+        Some(ToolBadge::new("ROOT", DisplayTone::Error))
+    } else {
+        None
+    };
+    if run_as.is_root() {
+        footer.push(ToolDisplaySpan::new("run_as=root", DisplayTone::Error));
+    }
     footer.push(ToolDisplaySpan::new(
         elapsed_str.clone(),
         DisplayTone::Muted,
@@ -261,10 +274,10 @@ fn format_sandbox_job_snapshot(
     footer.push(ToolDisplaySpan::new(job_id.to_string(), DisplayTone::Muted));
 
     let display = ToolDisplay {
-        tool: "sandbox_exec".to_string(),
+        tool: tool_label,
         summary: None,
         stats: None,
-        badge: None,
+        badge,
         body: ToolDisplayBody::Command {
             command,
             elapsed: Some(elapsed_str),
@@ -349,6 +362,7 @@ impl ToolRegistry {
                 Some(active) => Some((
                     active.name.clone(),
                     active.driver,
+                    active.allow_root,
                     active.live_state.load(),
                     active.platform.load(),
                     Arc::clone(&active.jobs),
@@ -358,7 +372,7 @@ impl ToolRegistry {
             (info, mounted)
         };
 
-        let Some((name, driver, live_state, platform, jobs)) = info_opt else {
+        let Some((name, driver, allow_root, live_state, platform, jobs)) = info_opt else {
             return Ok(ToolExecOutput::simple(
                 "No sandbox is currently selected (pick one with Ctrl+S or pass --sandbox)."
                     .to_string(),
@@ -375,7 +389,7 @@ impl ToolRegistry {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Sandbox: {name} | driver={} | state={} | platform={plat_label}",
+            "Sandbox: {name} | driver={} | state={} | platform={plat_label} | allow_root={allow_root}",
             driver.as_str(),
             live_state.as_str()
         );
@@ -405,7 +419,8 @@ impl ToolRegistry {
                 };
                 let _ = writeln!(
                     out,
-                    "  - {job_id} | {}{exit_part} | {} | {cmd_line}",
+                    "  - {job_id} | [{}] | {}{exit_part} | {} | {cmd_line}",
+                    snap.run_as.as_str(),
                     snap.state.as_str(),
                     format_duration_compact(snap.elapsed)
                 );
@@ -467,8 +482,27 @@ impl ToolRegistry {
         let active_sb = self.read_active_sandbox().await?;
         let sandbox_name = active_sb.name;
         let driver_kind = active_sb.driver;
+        let allow_root = active_sb.allow_root;
         let sandbox_session = active_sb.session;
         let sandbox_jobs = active_sb.jobs;
+        let run_as = parsed.run_as;
+        if run_as.is_root() {
+            match driver_kind {
+                SandboxDriverKind::Local | SandboxDriverKind::Ssh => {
+                    return Err(ToolError::Execution(format!(
+                        "Sandbox '{sandbox_name}' ({}) does not support run_as=\"root\"",
+                        driver_kind.as_str()
+                    )));
+                }
+                SandboxDriverKind::Podman | SandboxDriverKind::Qemu if !allow_root => {
+                    return Err(ToolError::Execution(format!(
+                        "Sandbox '{sandbox_name}' ({}) does not allow run_as=\"root\" (set allow_root = true in the sandbox preset)",
+                        driver_kind.as_str()
+                    )));
+                }
+                SandboxDriverKind::Podman | SandboxDriverKind::Qemu => {}
+            }
+        }
         let driver_desc = match active_sb.platform.format_label() {
             Some(plat) => format!("{}, {plat}", driver_kind.as_str()),
             None => driver_kind.as_str().to_string(),
@@ -482,22 +516,30 @@ impl ToolRegistry {
         let (title_summary, shell_label, display_command) =
             format_sandbox_exec_preview(&parsed.argv);
         let clean_summary = truncate_chars(&sanitize_single_line(&title_summary), 100);
+        let run_as_str = run_as.as_str();
         let preview = match shell_label {
             Some(shell) => format!(
-                "sandbox: {sandbox_name} ({driver_desc})\ncwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
+                "sandbox: {sandbox_name} ({driver_desc})\nrun_as: {run_as_str} | cwd: {cwd_display} | timeout: {timeout_sec}s\nshell: {shell}\ncommand:\n{display_command}"
             ),
             None => format!(
-                "sandbox: {sandbox_name} ({driver_desc})\ncwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
+                "sandbox: {sandbox_name} ({driver_desc})\nrun_as: {run_as_str} | cwd: {cwd_display} | timeout: {timeout_sec}s\ncommand: {display_command}"
             ),
         };
 
+        let title = if run_as.is_root() {
+            format!("Run as ROOT in sandbox '{sandbox_name}' ({driver_desc}): {clean_summary}")
+        } else {
+            format!("Run in sandbox '{sandbox_name}' ({driver_desc}): {clean_summary}")
+        };
+        let tool_label = format!("sandbox_exec[{run_as_str}]");
         let approval_req = McpApprovalRequest {
             tool_name: "sandbox_exec".to_string(),
-            title: format!("Run in sandbox '{sandbox_name}' ({driver_desc}): {clean_summary}"),
+            title,
             preview,
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: sandbox_name.clone(),
                 driver: driver_kind,
+                run_as,
                 rel_cwd: cwd_display.clone(),
                 argv: parsed.argv.clone(),
             },
@@ -510,6 +552,7 @@ impl ToolRegistry {
                 SandboxJobSpec {
                     argv: parsed.argv.clone(),
                     rel_cwd,
+                    run_as,
                     timeout: Duration::from_secs(timeout_sec),
                     max_output_bytes: MAX_SANDBOX_EXEC_OUTPUT_BYTES,
                 },
@@ -530,6 +573,9 @@ impl ToolRegistry {
                     DisplayTone::Muted,
                 ));
             }
+            if run_as.is_root() {
+                footer.push(ToolDisplaySpan::new("run_as=root", DisplayTone::Error));
+            }
             footer.push(ToolDisplaySpan::new(
                 format!("sandbox={sandbox_name} ({driver_desc})"),
                 DisplayTone::Muted,
@@ -539,11 +585,16 @@ impl ToolRegistry {
                 DisplayTone::Muted,
             ));
             footer.push(ToolDisplaySpan::new(job_id.clone(), DisplayTone::Muted));
+            let badge = if run_as.is_root() {
+                Some(ToolBadge::new("ROOT", DisplayTone::Error))
+            } else {
+                None
+            };
             ToolDisplay {
-                tool: "sandbox_exec".to_string(),
+                tool: tool_label.clone(),
                 summary: None,
                 stats: None,
-                badge: None,
+                badge,
                 body: ToolDisplayBody::Command {
                     command: cmd_text.clone(),
                     elapsed: None,
