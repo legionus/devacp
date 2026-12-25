@@ -23,7 +23,7 @@ fn build_qemu_args_handles_kvm_tcg_restrict_and_virtiofs() {
         cpus: 4,
         accel: QemuAccel::Tcg,
         restrict_net: true,
-        virtiofs_sockets: &mounts,
+        share_devices: QemuShareDevices::VirtioFs(&mounts),
     });
 
     assert!(args.iter().any(|a| a.contains("accel=tcg")));
@@ -54,13 +54,13 @@ fn build_virtiofsd_args_adds_readonly_when_requested() {
 #[test]
 fn render_cloud_init_user_data_provisions_root_and_user_keys_and_mounts() {
     let mounts = vec![
-        VirtiofsMount {
+        QemuHostMount {
             tag: "work".into(),
             host_path: PathBuf::from("/src/app"),
             guest_path: "/work".into(),
             read_only: false,
         },
-        VirtiofsMount {
+        QemuHostMount {
             tag: "ref-0".into(),
             host_path: PathBuf::from("/src/linux"),
             guest_path: "/refs/linux".into(),
@@ -69,6 +69,7 @@ fn render_cloud_init_user_data_provisions_root_and_user_keys_and_mounts() {
     ];
 
     let user_data = render_cloud_init_user_data(
+        QemuShareBackend::VirtioFs,
         "devacp",
         &CloudInitSshKeys {
             client_pubkey: "ssh-ed25519 AAAA client",
@@ -200,7 +201,7 @@ fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
         ..Default::default()
     };
 
-    let mounts = collect_virtiofs_mounts(&cfg, &repo, &refs).unwrap();
+    let mounts = collect_qemu_mounts(&cfg, &repo, &refs).unwrap();
     assert_eq!(mounts.len(), 3);
     assert_eq!(mounts[0].tag, "work");
     assert!(mounts[0].read_only);
@@ -369,7 +370,7 @@ fn qemu_arch_accel_and_cross_arch_args() {
         cpus: 2,
         accel: QemuAccel::Tcg,
         restrict_net: true,
-        virtiofs_sockets: &[],
+        share_devices: QemuShareDevices::None,
     });
     assert!(
         arm_args
@@ -396,7 +397,7 @@ fn qemu_arch_accel_and_cross_arch_args() {
         cpus: 2,
         accel: QemuAccel::Tcg,
         restrict_net: true,
-        virtiofs_sockets: &[],
+        share_devices: QemuShareDevices::None,
     });
     assert!(
         rv_args

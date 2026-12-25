@@ -13,8 +13,8 @@ use crate::rc::options::{
 };
 use crate::rc::parser::{expect_word, parse_ref_add_args};
 use crate::sandbox::{
-    PrepareStep, QemuAccel, SandboxCacheMount, SandboxConfig, SandboxDriverKind, SandboxExecUser,
-    SandboxMountMode, SandboxShell, normalize_sandbox_arch, normalize_sandbox_os,
+    PrepareStep, QemuAccel, QemuShareBackend, SandboxCacheMount, SandboxConfig, SandboxDriverKind,
+    SandboxExecUser, SandboxMountMode, SandboxShell, normalize_sandbox_arch, normalize_sandbox_os,
 };
 use crate::validate::{resolve_relative_path, validate_identifier, validate_no_control_chars};
 use anyhow::{Result, anyhow};
@@ -501,10 +501,22 @@ fn eval_sandbox_stmt(
                 "accel" => {
                     sb.accel = Some(match val.trim().to_ascii_lowercase().as_str() {
                         "kvm" => QemuAccel::Kvm,
+                        "hvf" => QemuAccel::Hvf,
                         "tcg" => QemuAccel::Tcg,
                         other => {
                             return Err(anyhow!(
-                                "Invalid accel '{other}': expected 'kvm' or 'tcg'"
+                                "Invalid accel '{other}': expected 'kvm', 'hvf', or 'tcg'"
+                            ));
+                        }
+                    });
+                }
+                "share_backend" => {
+                    sb.share_backend = Some(match val.trim().to_ascii_lowercase().as_str() {
+                        "virtiofs" => QemuShareBackend::VirtioFs,
+                        "9p" => QemuShareBackend::Plan9,
+                        other => {
+                            return Err(anyhow!(
+                                "Invalid share_backend '{other}': expected 'virtiofs' or '9p'"
                             ));
                         }
                     });
@@ -537,6 +549,7 @@ fn eval_sandbox_stmt(
             "cpus" => sb.cpus = None,
             "disk_size_gb" => sb.disk_size_gb = None,
             "accel" => sb.accel = None,
+            "share_backend" => sb.share_backend = None,
             "virtiofsd_bin" => sb.virtiofsd_bin = None,
             "qemu_bin" => sb.qemu_bin = None,
             "firmware" => sb.firmware = None,

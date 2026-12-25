@@ -289,6 +289,7 @@ impl PrepareStep {
 pub(crate) enum QemuAccel {
     #[default]
     Kvm,
+    Hvf,
     Tcg,
 }
 
@@ -296,9 +297,18 @@ impl QemuAccel {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
+            Self::Hvf => "hvf",
             Self::Tcg => "tcg",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QemuShareBackend {
+    VirtioFs,
+    #[serde(rename = "9p")]
+    Plan9,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -606,6 +616,8 @@ pub(crate) struct SandboxConfig {
     #[serde(default)]
     pub accel: Option<QemuAccel>,
     #[serde(default)]
+    pub share_backend: Option<QemuShareBackend>,
+    #[serde(default)]
     pub allow_root: bool,
     #[serde(default)]
     pub virtiofsd_bin: Option<PathBuf>,
@@ -644,6 +656,7 @@ impl Default for SandboxConfig {
             cpus: None,
             disk_size_gb: None,
             accel: None,
+            share_backend: None,
             allow_root: false,
             virtiofsd_bin: None,
             qemu_bin: None,
@@ -741,6 +754,7 @@ impl SandboxConfig {
             || self.cpus.is_some()
             || self.disk_size_gb.is_some()
             || self.accel.is_some()
+            || self.share_backend.is_some()
             || self.virtiofsd_bin.is_some()
             || self.qemu_bin.is_some()
             || self.firmware.is_some()
@@ -891,17 +905,18 @@ impl SandboxConfig {
                         validate_no_control_chars(s, &format!("{label} of environment '{name}'"))?;
                     }
                 }
+                qemu::effective_share_backend(self.share_backend)
+                    .map_err(|e| anyhow!("QEMU environment '{name}': {e}"))?;
                 if let Some(arch) = self.effective_arch() {
                     if self.qemu_bin.is_none() && qemu::QemuArch::parse(arch).is_none() {
                         return Err(anyhow!(
                             "Unsupported QEMU arch '{arch}' for environment '{name}': expected 'amd64', 'arm64', or 'riscv64' (or set qemu_bin)"
                         ));
                     }
-                    if self.accel == Some(QemuAccel::Kvm) && arch != host_arch() {
-                        return Err(anyhow!(
-                            "QEMU environment '{name}' cannot use accel = \"kvm\" for arch '{arch}' on host arch '{}'; omit accel or set accel = \"tcg\"",
-                            host_arch()
-                        ));
+                    if let Some(parsed_arch) = qemu::QemuArch::parse(arch) {
+                        parsed_arch
+                            .effective_accel(self.accel)
+                            .map_err(|e| anyhow!("QEMU environment '{name}': {e}"))?;
                     }
                 }
                 if let Some(user) = self.ssh_user.as_deref() {

@@ -11,8 +11,8 @@ use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::build_remote_exec_script;
 use crate::sandbox::{
     AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, QemuAccel,
-    SandboxConfig, SandboxExecUser, SandboxLiveState, SandboxMountMode, SandboxShell,
-    format_command_failure, format_exit_code, host_arch, prepared_cache_key,
+    QemuShareBackend, SandboxConfig, SandboxExecUser, SandboxLiveState, SandboxMountMode,
+    SandboxShell, format_command_failure, format_exit_code, host_arch, host_os, prepared_cache_key,
     resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
@@ -34,7 +34,7 @@ const GUEST_BUILD_DIR: &str = "/build";
 pub(crate) const DEFAULT_QEMU_DISK_SIZE_GB: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VirtiofsMount {
+pub(crate) struct QemuHostMount {
     pub tag: String,
     pub host_path: PathBuf,
     pub guest_path: String,
@@ -63,6 +63,26 @@ impl Drop for TempPathGuard {
             }
         }
     }
+}
+
+pub(crate) fn effective_share_backend_for(
+    configured: Option<QemuShareBackend>,
+    host_os_name: &str,
+) -> Result<QemuShareBackend> {
+    match configured {
+        Some(QemuShareBackend::VirtioFs) if host_os_name != "linux" => Err(anyhow!(
+            "Cannot use share_backend = \"virtiofs\" on host os '{host_os_name}'; omit share_backend or set share_backend = \"9p\""
+        )),
+        Some(backend) => Ok(backend),
+        None if host_os_name == "linux" => Ok(QemuShareBackend::VirtioFs),
+        None => Ok(QemuShareBackend::Plan9),
+    }
+}
+
+pub(crate) fn effective_share_backend(
+    configured: Option<QemuShareBackend>,
+) -> Result<QemuShareBackend> {
+    effective_share_backend_for(configured, host_os())
 }
 
 /// Supported QEMU guest architectures with built-in binary, machine, and
@@ -107,6 +127,7 @@ impl QemuArch {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_host_arch(self) -> bool {
         self.as_str() == host_arch()
     }
@@ -118,17 +139,37 @@ impl QemuArch {
         })
     }
 
-    pub(crate) fn effective_accel(self, configured: Option<QemuAccel>) -> Result<QemuAccel> {
+    pub(crate) fn effective_accel_for(
+        self,
+        configured: Option<QemuAccel>,
+        host_os_name: &str,
+        host_arch_name: &str,
+    ) -> Result<QemuAccel> {
+        let same_arch = self.as_str() == host_arch_name;
         match configured {
-            Some(QemuAccel::Kvm) if !self.is_host_arch() => Err(anyhow!(
-                "Cannot use accel = \"kvm\" for guest arch '{}' on host arch '{}'; omit accel or set accel = \"tcg\"",
-                self.as_str(),
-                host_arch()
+            Some(QemuAccel::Kvm) if host_os_name != "linux" => Err(anyhow!(
+                "Cannot use accel = \"kvm\" on host os '{host_os_name}'; omit accel or set accel = \"hvf\" / \"tcg\""
+            )),
+            Some(QemuAccel::Kvm) if !same_arch => Err(anyhow!(
+                "Cannot use accel = \"kvm\" for guest arch '{}' on host arch '{host_arch_name}'; omit accel or set accel = \"tcg\"",
+                self.as_str()
+            )),
+            Some(QemuAccel::Hvf) if host_os_name != "darwin" => Err(anyhow!(
+                "Cannot use accel = \"hvf\" on host os '{host_os_name}'; accel = \"hvf\" is only supported on macOS"
+            )),
+            Some(QemuAccel::Hvf) if !same_arch => Err(anyhow!(
+                "Cannot use accel = \"hvf\" for guest arch '{}' on host arch '{host_arch_name}'; omit accel or set accel = \"tcg\"",
+                self.as_str()
             )),
             Some(accel) => Ok(accel),
-            None if self.is_host_arch() => Ok(QemuAccel::Kvm),
+            None if same_arch && host_os_name == "linux" => Ok(QemuAccel::Kvm),
+            None if same_arch && host_os_name == "darwin" => Ok(QemuAccel::Hvf),
             None => Ok(QemuAccel::Tcg),
         }
+    }
+
+    pub(crate) fn effective_accel(self, configured: Option<QemuAccel>) -> Result<QemuAccel> {
+        self.effective_accel_for(configured, host_os(), host_arch())
     }
 }
 
@@ -258,6 +299,7 @@ pub(crate) fn resolve_qemu_firmware(
         Path::new("/etc/qemu/firmware"),
         Path::new("/usr/share/qemu/firmware"),
         Path::new("/usr/local/share/qemu/firmware"),
+        Path::new("/opt/homebrew/share/qemu/firmware"),
     ];
 
     match arch {
@@ -276,6 +318,7 @@ pub(crate) fn resolve_qemu_firmware(
                 "/usr/share/OVMF/AAVMF_CODE.fd",
                 "/usr/share/qemu/edk2-aarch64-code.fd",
                 "/usr/local/share/qemu/edk2-aarch64-code.fd",
+                "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
             ] {
                 let p = Path::new(candidate);
                 if p.is_file() {
@@ -293,6 +336,7 @@ pub(crate) fn resolve_qemu_firmware(
                 "/usr/share/uboot/qemu-riscv64_smode/u-boot.bin",
                 "/usr/share/u-boot/qemu-riscv64_smode/uboot.elf",
                 "/usr/share/qemu/u-boot-qemu-riscv64.bin",
+                "/opt/homebrew/share/qemu/u-boot-qemu-riscv64.bin",
             ] {
                 let p = Path::new(candidate);
                 if p.is_file() {
@@ -305,6 +349,7 @@ pub(crate) fn resolve_qemu_firmware(
             for candidate in [
                 "/usr/share/edk2/riscv/RISCV_VIRT_CODE.fd",
                 "/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd",
+                "/opt/homebrew/share/qemu/edk2-riscv-code.fd",
             ] {
                 let p = Path::new(candidate);
                 if p.is_file() {
@@ -391,13 +436,29 @@ pub(crate) fn resolve_virtiofsd_bin(override_path: Option<&Path>) -> PathBuf {
     PathBuf::from("virtiofsd")
 }
 
-pub(crate) fn collect_virtiofs_mounts(
+pub(crate) fn resolve_qemu_bin(arch: QemuArch, override_path: Option<&Path>) -> PathBuf {
+    if let Some(p) = override_path {
+        return expand_tilde_path(p);
+    }
+    let bin_name = arch.default_qemu_bin();
+    if cfg!(target_os = "macos") {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let candidate = Path::new(dir).join(bin_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from(bin_name)
+}
+
+pub(crate) fn collect_qemu_mounts(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
-) -> Result<Vec<VirtiofsMount>> {
+) -> Result<Vec<QemuHostMount>> {
     validate_host_bind_path(&repo.root, "repository root")?;
-    let mut mounts = vec![VirtiofsMount {
+    let mut mounts = vec![QemuHostMount {
         tag: "work".to_string(),
         host_path: repo.root.clone(),
         guest_path: GUEST_WORKDIR.to_string(),
@@ -406,7 +467,7 @@ pub(crate) fn collect_virtiofs_mounts(
 
     if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
         validate_host_bind_path(&build_dir, "environment build_dir")?;
-        mounts.push(VirtiofsMount {
+        mounts.push(QemuHostMount {
             tag: "build".to_string(),
             host_path: build_dir,
             guest_path: GUEST_BUILD_DIR.to_string(),
@@ -419,7 +480,7 @@ pub(crate) fn collect_virtiofs_mounts(
             continue;
         }
         validate_host_bind_path(&entry.context().root, &format!("ref '{}'", entry.name))?;
-        mounts.push(VirtiofsMount {
+        mounts.push(QemuHostMount {
             tag: format!("ref-{idx}"),
             host_path: entry.context().root.clone(),
             guest_path: format!("/refs/{}", entry.name),
@@ -429,7 +490,7 @@ pub(crate) fn collect_virtiofs_mounts(
 
     for (idx, cache) in cfg.cache_dirs.iter().enumerate() {
         validate_host_bind_path(&cache.host, "environment cache_dirs.host")?;
-        mounts.push(VirtiofsMount {
+        mounts.push(QemuHostMount {
             tag: format!("cache-{idx}"),
             host_path: cache.host.clone(),
             guest_path: cache.container.to_string_lossy().into_owned(),
@@ -489,9 +550,10 @@ pub(crate) struct CloudInitSshKeys<'a> {
 const ROOT_SSHD_DROPIN_PATH: &str = "/etc/ssh/sshd_config.d/00-devacp-root.conf";
 
 pub(crate) fn render_cloud_init_user_data(
+    share_backend: QemuShareBackend,
     ssh_user: &str,
     keys: &CloudInitSshKeys<'_>,
-    mounts: &[VirtiofsMount],
+    mounts: &[QemuHostMount],
 ) -> String {
     let mut out = String::from(
         "#cloud-config\ndisable_root: false\nssh_pwauth: false\ngrowpart:\n  mode: auto\n  devices: ['/']\n  ignore_growroot_disabled: false\nresize_rootfs: true\nusers:\n",
@@ -532,16 +594,22 @@ pub(crate) fn render_cloud_init_user_data(
         }
         out.push_str("mounts:\n");
         for m in mounts {
-            let opts = if m.read_only {
-                "ro,nofail"
-            } else {
-                "rw,nofail"
+            let (fstype, opts) = match (share_backend, m.read_only) {
+                (QemuShareBackend::VirtioFs, true) => ("virtiofs", "ro,nofail"),
+                (QemuShareBackend::VirtioFs, false) => ("virtiofs", "rw,nofail"),
+                (QemuShareBackend::Plan9, true) => {
+                    ("9p", "trans=virtio,version=9p2000.L,ro,nofail")
+                }
+                (QemuShareBackend::Plan9, false) => {
+                    ("9p", "trans=virtio,version=9p2000.L,rw,nofail")
+                }
             };
             let _ = writeln!(
                 out,
-                "  - [ {}, {}, virtiofs, {}, '0', '0' ]",
+                "  - [ {}, {}, {}, {}, '0', '0' ]",
                 yaml_quote(&m.tag),
                 yaml_quote(&m.guest_path),
+                yaml_quote(fstype),
                 yaml_quote(opts)
             );
         }
@@ -600,6 +668,16 @@ pub(crate) fn ephemeral_disk_path(env_name: &str, run_id: Uuid) -> PathBuf {
     qemu_runs_dir().join(format!("{prefix}-{run_id}.qcow2"))
 }
 
+pub(crate) enum QemuShareDevices<'a> {
+    None,
+    VirtioFs(&'a [(&'a str, &'a Path)]),
+    Plan9(&'a [QemuHostMount]),
+}
+
+fn escape_qemu_opt_value(s: &str) -> String {
+    s.replace(',', ",,")
+}
+
 pub(crate) struct QemuLaunchSpec<'a> {
     pub arch: QemuArch,
     pub firmware: Option<&'a QemuFirmwareArg>,
@@ -611,20 +689,23 @@ pub(crate) struct QemuLaunchSpec<'a> {
     pub cpus: u32,
     pub accel: QemuAccel,
     pub restrict_net: bool,
-    pub virtiofs_sockets: &'a [(&'a str, &'a Path)],
+    pub share_devices: QemuShareDevices<'a>,
 }
 
 pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
-    let machine_base = spec.arch.machine_base();
+    let machine = match (spec.arch, spec.accel) {
+        (QemuArch::Arm64, QemuAccel::Hvf) => "virt,accel=hvf,highmem=on".to_string(),
+        _ => format!("{},accel={}", spec.arch.machine_base(), spec.accel.as_str()),
+    };
     let cpu = match spec.accel {
-        QemuAccel::Kvm => "host",
+        QemuAccel::Kvm | QemuAccel::Hvf => "host",
         QemuAccel::Tcg => "max",
     };
     let restrict = if spec.restrict_net { "on" } else { "off" };
 
     let mut args = vec![
         "-machine".to_string(),
-        format!("{machine_base},accel={}", spec.accel.as_str()),
+        machine,
         "-cpu".to_string(),
         cpu.to_string(),
         "-m".to_string(),
@@ -667,20 +748,37 @@ pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
         "virtio-net-pci,netdev=net0".to_string(),
     ]);
 
-    if !spec.virtiofs_sockets.is_empty() {
-        args.push("-object".to_string());
-        args.push(format!(
-            "memory-backend-memfd,id=mem,size={}M,share=on",
-            spec.memory_mb
-        ));
-        args.push("-numa".to_string());
-        args.push("node,memdev=mem".to_string());
-        for (idx, (tag, sock_path)) in spec.virtiofs_sockets.iter().enumerate() {
-            let id = format!("vfs{idx}");
-            args.push("-chardev".to_string());
-            args.push(format!("socket,id={id},path={}", sock_path.display()));
-            args.push("-device".to_string());
-            args.push(format!("vhost-user-fs-pci,chardev={id},tag={tag}"));
+    match spec.share_devices {
+        QemuShareDevices::None => {}
+        QemuShareDevices::VirtioFs(sockets) if !sockets.is_empty() => {
+            args.push("-object".to_string());
+            args.push(format!(
+                "memory-backend-memfd,id=mem,size={}M,share=on",
+                spec.memory_mb
+            ));
+            args.push("-numa".to_string());
+            args.push("node,memdev=mem".to_string());
+            for (idx, (tag, sock_path)) in sockets.iter().enumerate() {
+                let id = format!("vfs{idx}");
+                args.push("-chardev".to_string());
+                args.push(format!("socket,id={id},path={}", sock_path.display()));
+                args.push("-device".to_string());
+                args.push(format!("vhost-user-fs-pci,chardev={id},tag={tag}"));
+            }
+        }
+        QemuShareDevices::VirtioFs(_) => {}
+        QemuShareDevices::Plan9(mounts) => {
+            for (idx, m) in mounts.iter().enumerate() {
+                let id = format!("fs{idx}");
+                let escaped_path = escape_qemu_opt_value(&m.host_path.to_string_lossy());
+                let ro_suffix = if m.read_only { ",readonly=on" } else { "" };
+                args.push("-fsdev".to_string());
+                args.push(format!(
+                    "local,id={id},path={escaped_path},security_model=none{ro_suffix}"
+                ));
+                args.push("-device".to_string());
+                args.push(format!("virtio-9p-pci,fsdev={id},mount_tag={}", m.tag));
+            }
         }
     }
 
@@ -1229,18 +1327,26 @@ async fn verify_virtiofsd_readonly(bin: &Path) -> Result<()> {
 }
 
 fn check_accel_available(accel: QemuAccel) -> Result<()> {
-    if accel == QemuAccel::Kvm {
-        let kvm = Path::new("/dev/kvm");
-        if !kvm.exists() {
-            return Err(anyhow!(
-                "/dev/kvm is missing; configure 'accel = \"tcg\"' to run without hardware virtualization"
-            ));
+    match accel {
+        QemuAccel::Kvm => {
+            let kvm = Path::new("/dev/kvm");
+            if !kvm.exists() {
+                return Err(anyhow!(
+                    "/dev/kvm is missing; configure 'accel = \"tcg\"' to run without hardware virtualization"
+                ));
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(kvm)
+                .context("Cannot open /dev/kvm for read/write (check kvm group permissions or set accel = \"tcg\")")?;
         }
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(kvm)
-            .context("Cannot open /dev/kvm for read/write (check kvm group permissions or set accel = \"tcg\")")?;
+        QemuAccel::Hvf => {
+            if host_os() != "darwin" {
+                return Err(anyhow!("accel = \"hvf\" is only supported on macOS"));
+            }
+        }
+        QemuAccel::Tcg => {}
     }
     Ok(())
 }
@@ -1382,7 +1488,7 @@ impl QemuInstance {
             base_image
         };
 
-        let mounts = collect_virtiofs_mounts(cfg, repo, refs)?;
+        let mounts = collect_qemu_mounts(cfg, repo, refs)?;
         if repo.is_worktree
             && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
         {
@@ -1428,10 +1534,11 @@ impl QemuInstance {
         cfg: &SandboxConfig,
         repo_root: &Path,
         backing_disk: &Path,
-        mounts: &[VirtiofsMount],
+        mounts: &[QemuHostMount],
         restrict_net: bool,
     ) -> Result<Self> {
         let arch = QemuArch::from_config(cfg)?;
+        let share_backend = effective_share_backend(cfg.share_backend)?;
         let accel = arch.effective_accel(cfg.accel)?;
         let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
         check_accel_available(accel)?;
@@ -1465,6 +1572,7 @@ impl QemuInstance {
         let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
         let meta = render_cloud_init_meta_data(&format!("devacp-{env_name}"), env_name);
         let user = render_cloud_init_user_data(
+            share_backend,
             &ssh_user,
             &CloudInitSshKeys {
                 client_pubkey: &client_pub,
@@ -1486,7 +1594,7 @@ impl QemuInstance {
 
         let mut virtiofsd_children = Vec::new();
         let mut virtiofs_sockets: Vec<(String, PathBuf)> = Vec::new();
-        if !mounts.is_empty() {
+        if share_backend == QemuShareBackend::VirtioFs && !mounts.is_empty() {
             let vfs_bin = resolve_virtiofsd_bin(cfg.virtiofsd_bin.as_deref());
             if mounts.iter().any(|m| m.read_only) {
                 verify_virtiofsd_readonly(&vfs_bin).await?;
@@ -1550,14 +1658,19 @@ impl QemuInstance {
                     stderr_log_path.display()
                 )
             })?;
-        let qemu_bin = cfg
-            .qemu_bin
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(arch.default_qemu_bin()));
+        let qemu_bin = resolve_qemu_bin(arch, cfg.qemu_bin.as_deref());
         let sock_refs: Vec<(&str, &Path)> = virtiofs_sockets
             .iter()
             .map(|(t, p)| (t.as_str(), p.as_path()))
             .collect();
+        let share_devices = if mounts.is_empty() {
+            QemuShareDevices::None
+        } else {
+            match share_backend {
+                QemuShareBackend::VirtioFs => QemuShareDevices::VirtioFs(&sock_refs),
+                QemuShareBackend::Plan9 => QemuShareDevices::Plan9(mounts),
+            }
+        };
         let qemu_args = build_qemu_args(&QemuLaunchSpec {
             arch,
             firmware: firmware.as_ref(),
@@ -1569,7 +1682,7 @@ impl QemuInstance {
             cpus: cfg.cpus.unwrap_or(2),
             accel,
             restrict_net,
-            virtiofs_sockets: &sock_refs,
+            share_devices,
         });
 
         let mut cmd = Command::new(&qemu_bin);
@@ -1913,6 +2026,7 @@ async fn ensure_prepared_qcow2(
     let _run_guard = TempPathGuard::new(run_dir.clone());
 
     let arch = QemuArch::from_config(cfg)?;
+    let share_backend = effective_share_backend(cfg.share_backend)?;
     let accel = arch.effective_accel(cfg.accel)?;
     let firmware = resolve_qemu_firmware(arch, cfg.firmware.as_deref())?;
     check_accel_available(accel)?;
@@ -1931,6 +2045,7 @@ async fn ensure_prepared_qcow2(
     let ssh_user = cfg.ssh_user.as_deref().unwrap_or("devacp").to_string();
     let meta = render_cloud_init_meta_data(&format!("devacp-prep-{env_name}"), env_name);
     let user = render_cloud_init_user_data(
+        share_backend,
         &ssh_user,
         &CloudInitSshKeys {
             client_pubkey: &client_pub,
@@ -1960,10 +2075,7 @@ async fn ensure_prepared_qcow2(
                 stderr_log_path.display()
             )
         })?;
-    let qemu_bin = cfg
-        .qemu_bin
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(arch.default_qemu_bin()));
+    let qemu_bin = resolve_qemu_bin(arch, cfg.qemu_bin.as_deref());
     let qemu_args = build_qemu_args(&QemuLaunchSpec {
         arch,
         firmware: firmware.as_ref(),
@@ -1975,7 +2087,7 @@ async fn ensure_prepared_qcow2(
         cpus: cfg.cpus.unwrap_or(2),
         accel,
         restrict_net: false,
-        virtiofs_sockets: &[],
+        share_devices: QemuShareDevices::None,
     });
     let mut cmd = Command::new(&qemu_bin);
     cmd.args(&qemu_args)
