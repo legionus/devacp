@@ -183,8 +183,12 @@ pub(crate) fn build_nocloud_iso(volume_id: &str, files: &[(&str, &[u8])]) -> Res
     let mut image = vec![0u8; total_sectors as usize * SECTOR_SIZE];
 
     // Build Root Directory (Sector 20) first so PVD root record matches cleanly.
-    let dot_sp = [b'S', b'P', 7, 1, 0xBE, 0xEF, 0];
-    let dot_rec = build_dir_record(ROOT_DIR_SECTOR, SECTOR_SIZE as u32, true, &[0x00], &dot_sp)?;
+    // FreeBSD's cd9660 requires a Rock Ridge ER entry alongside SP to enable NM.
+    let dot_su = [
+        b'S', b'P', 7, 1, 0xBE, 0xEF, 0, b'E', b'R', 18, 1, 10, 0, 0, 1, b'I', b'E', b'E', b'E',
+        b'_', b'P', b'1', b'2', b'8', b'2',
+    ];
+    let dot_rec = build_dir_record(ROOT_DIR_SECTOR, SECTOR_SIZE as u32, true, &[0x00], &dot_su)?;
     let dotdot_rec = build_dir_record(ROOT_DIR_SECTOR, SECTOR_SIZE as u32, true, &[0x01], &[])?;
 
     let root_off = ROOT_DIR_SECTOR as usize * SECTOR_SIZE;
