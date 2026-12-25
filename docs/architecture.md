@@ -102,13 +102,17 @@ manual removal, podman restart), the watcher flips the shared running flag
 immediately — the status bar goes idle at once — and the next exec transparently
 recreates the container. External (`container = "..."`) containers are not owned
 by devacp; their liveness is checked with a cheap `podman inspect` before each
-exec.  QEMU sandboxes share the workspace, optional `build_dir`/`cache_dirs`,
-and `mount_in_sandbox` references over `virtiofsd` (`--sandbox namespace
---seccomp kill`, adding `--readonly` when read-only), provision a pure-Rust ISO
-9660 `NoCloud` seed (`src/sandbox/iso9660.rs`) with separate ephemeral `ssh_user`
-and `root` SSH keys (`allow_root` gates agent `run_as="root"` calls, never user
-`/shell --root` or `devacp sandbox shell --root`), and execute commands over
-ephemeral loopback SSH against a copy-on-write `qcow2` overlay.
+exec.  QEMU sandboxes support Linux (`cloud-init`) and FreeBSD 15+
+(`BASIC-CLOUDINIT` / `nuageinit`) guests on Linux (`kvm`/`tcg`) and macOS
+(`hvf`/`tcg`) hosts. Host shares use `virtiofsd` (`--sandbox namespace
+--seccomp kill`, adding `--readonly` when read-only) on Linux host + Linux
+guest, or QEMU's built-in `9p` (`virtio-9p-pci`, `security_model=none`,
+`readonly=on` when read-only) on macOS hosts and FreeBSD guests (`p9fs`). They
+provision a pure-Rust ISO 9660 `NoCloud` seed (`src/sandbox/iso9660.rs`,
+lowercase `cidata`) with separate ephemeral `ssh_user` and `root` SSH keys
+(`allow_root` gates agent `run_as="root"` calls, never user `/shell --root` or
+`devacp sandbox shell --root`), and execute commands over ephemeral loopback SSH
+against a copy-on-write `qcow2` overlay.
 
 Approved `sandbox_exec` calls (requiring explicit `run_as: "user" | "root"`,
 displayed as `sandbox_exec[user]` / `sandbox_exec[root]`, with `root` never

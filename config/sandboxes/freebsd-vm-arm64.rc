@@ -1,0 +1,14 @@
+sandbox freebsd-vm-arm64 {
+    set description = "FreeBSD 15.2-RELEASE arm64 QEMU cloud VM sandbox (network disabled)"
+    set driver = "qemu"
+    set os = "freebsd"
+    set arch = "arm64"
+    set image_url = "https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/aarch64/Latest/FreeBSD-15.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz"
+    set memory_mb = 2048
+    set cpus = 2
+    set disk_size_gb = 20
+    set mount = "rw"
+    set network = "none"
+    set commit_changes = true
+    set auto_pull = true
+}

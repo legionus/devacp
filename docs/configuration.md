@@ -291,28 +291,43 @@ sandbox linux-clang {
     the source archive.
   - Cross-architecture guests automatically select `qemu-system-x86_64` (`q35`),
     `qemu-system-aarch64` (`virt`), or `qemu-system-riscv64` (`virt`), default
-    to `accel = "tcg"` when guest arch differs from host arch (explicit
-    `accel = "kvm"` is rejected on cross-arch), and auto-discover UEFI/U-Boot
-    firmware from QEMU JSON descriptors and standard distro paths. Use
+    to `accel = "kvm"` on Linux native arch, `accel = "hvf"` on macOS native
+    arch (adding `highmem=on` for ARM64), or `accel = "tcg"` on cross-arch
+    (explicit `kvm`/`hvf` is rejected on wrong host OS or cross-arch), and
+    auto-discover UEFI/U-Boot firmware from QEMU JSON descriptors, standard
+    distro paths, and Homebrew (`/opt/homebrew/share/qemu/...`). Use
     `firmware = "/path/to/..."` to override (passed via `-kernel` for RISC-V
     U-Boot ELF/bin, or `-bios` otherwise).
   - The primary repository, optional `build_dir`, `cache_dirs`, and `ref add`
-    entries with `--mount-in-sandbox` are shared into the guest via `virtiofsd`
-    (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
-    mounts). The guest boots using a pure-Rust `NoCloud` ISO 9660 seed
-    (`cidata`) and ephemeral loopback SSH credentials (`127.0.0.1:<port>`).
+    entries with `--mount-in-sandbox` are shared into the guest via
+    `share_backend`:
+    - `"virtiofs"` (default on Linux host + Linux guest): `virtiofsd`
+      (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
+      mounts).
+    - `"9p"` (default on macOS host or FreeBSD guest): QEMU built-in
+      `-fsdev local,security_model=none` (adding `readonly=on` for read-only
+      mounts) + `virtio-9p-pci`. `share_backend = "virtiofs"` is rejected on
+      non-Linux hosts and FreeBSD guests.
+  - Both Linux (`cloud-init`) and FreeBSD 15+ (`os = "freebsd"`, official
+    `BASIC-CLOUDINIT` images using built-in `nuageinit` and `p9fs`) are
+    supported. The stock presets include `freebsd-vm` (`amd64`) and
+    `freebsd-vm-arm64` (`arm64`). FreeBSD guests configure DHCP on `vtnet0`,
+    load `virtio_p9fs` to mount 9P shares, and reset via `touch /firstboot`
+    during `prepare` caching. The guest boots using a pure-Rust `NoCloud` ISO
+    9660 seed with lowercase volume id `cidata` and ephemeral loopback SSH
+    credentials (`127.0.0.1:<port>`).
   - Running VMs always provision separate ephemeral SSH keys for `ssh_user`
-    and `root` (with `disable_root: false` and a `00-devacp-root.conf` drop-in
-    setting `PermitRootLogin prohibit-password`) so the user can always attach
-    with `devacp sandbox shell --root` or `/shell --root`. Agent access to root
-    via `sandbox_exec` with `run_as = "root"` defaults to `allow_root = false`
-    (override with `allow_root = true` on `qemu` or `podman`).
+    and `root` (with `disable_root: false` and `PermitRootLogin prohibit-password`)
+    so the user can always attach with `devacp sandbox shell --root` or
+    `/shell --root`. Agent access to root via `sandbox_exec` with
+    `run_as = "root"` defaults to `allow_root = false` (override with
+    `allow_root = true` on `qemu` or `podman`).
   - VMs default to `network = "none"` (`restrict=on`) and `disk_size_gb = 20`
     (thin-provisioned `qcow2` overlays grow to at least `disk_size_gb` without
-    shrinking larger local images, and `cloud-init` expands `/` with
+    shrinking larger local images, and Linux `cloud-init` expands `/` with
     `growpart`/`resize_rootfs`). Optional `ssh_user` (cannot be `"root"`),
-    `accel` (`"kvm"` or `"tcg"`), `qemu_bin`, `firmware`, and `virtiofsd_bin`
-    override defaults.
+    `accel` (`"kvm"`, `"hvf"`, or `"tcg"`), `share_backend` (`"virtiofs"` or
+    `"9p"`), `qemu_bin`, `firmware`, and `virtiofsd_bin` override defaults.
 - Sandbox presets (and trusted `project <name> { ... }` profiles) can define
   `prepare <root|user> "..."` steps along with `set sandbox_shell = "/bin/bash"`,
   `set commit_changes = true` (default), `set auto_pull = true` (default), and
@@ -331,9 +346,9 @@ sandbox linux-clang {
   - For `qemu` with `commit_changes = true`, `prepare` steps run in a
     temporary prepare VM with network enabled (using the ephemeral `root` SSH
     key for `prepare root` and `ssh_user` for `prepare user`), remove
-    `/root/.ssh/authorized_keys`,
-    run `cloud-init clean` via direct root SSH, and cache a thin `qcow2`
-    backing file under `~/.cache/devacp/qemu/prepared-<hash>.qcow2`. Working
+    `/root/.ssh/authorized_keys`, reset first-boot state (`cloud-init clean`
+    on Linux or `touch /firstboot` on FreeBSD) via direct root SSH, and cache a
+    thin `qcow2` backing file under `~/.cache/devacp/qemu/prepared-<hash>.qcow2`. Working
     VMs then boot ephemeral overlays backed by that cached image.
   - With `commit_changes = false`, external containers, or `ssh` VMs, commands
     run sequentially on startup in `starting` state via `SandboxShell`.
