@@ -8,7 +8,7 @@ use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::inspect::{self, RuntimeInfoGuard, SandboxEndpoint, SandboxRuntimeInfo};
 use crate::sandbox::iso9660::build_nocloud_iso;
-use crate::sandbox::ssh::build_remote_exec_script;
+use crate::sandbox::ssh::{build_remote_exec_script, posix_shell_quote};
 use crate::sandbox::{
     AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, QemuAccel,
     QemuShareBackend, SandboxConfig, SandboxExecUser, SandboxLiveState, SandboxMountMode,
@@ -694,17 +694,17 @@ fn render_freebsd_nuageinit_user_data(spec: &CloudInitSpec<'_>) -> String {
         out.push_str("bootcmd:\n");
         out.push_str("  - 'kldload virtio_p9fs || true'\n");
         for m in spec.mounts {
-            let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
+            let cmd = format!("mkdir -p {}", posix_shell_quote(&m.guest_path));
+            let _ = writeln!(out, "  - {}", yaml_quote(&cmd));
         }
         for m in spec.mounts {
             let mode = if m.read_only { "ro" } else { "rw" };
-            let _ = writeln!(
-                out,
-                "  - [ mount, -t, p9fs, -o, {}, {}, {} ]",
-                yaml_quote(mode),
-                yaml_quote(&m.tag),
-                yaml_quote(&m.guest_path)
+            let cmd = format!(
+                "mount -t p9fs -o {mode} {} {}",
+                posix_shell_quote(&m.tag),
+                posix_shell_quote(&m.guest_path)
             );
+            let _ = writeln!(out, "  - {}", yaml_quote(&cmd));
         }
     }
 
@@ -2093,7 +2093,7 @@ pub(crate) fn build_prepare_cleanup_argv(guest_os: QemuGuestOs) -> Vec<String> {
             "rm -f /root/.ssh/authorized_keys; cloud-init clean --logs || cloud-init clean || true; sync; poweroff"
         }
         QemuGuestOs::FreeBsd => {
-            "rm -f /root/.ssh/authorized_keys /var/log/nuageinit.log; touch /firstboot; sync; shutdown -p now"
+            "rm -rf /var/cache/nuageinit; rm -f /root/.ssh/authorized_keys /var/log/nuageinit.log; touch /firstboot; sync; shutdown -p now"
         }
     };
     vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]

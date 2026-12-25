@@ -750,8 +750,9 @@ fn render_cloud_init_supports_linux_plan9_and_freebsd_nuageinit() {
     assert!(bsd.contains("vtnet0:"));
     assert!(bsd.contains("dhcp4: true"));
     assert!(bsd.contains("kldload virtio_p9fs || true"));
-    assert!(bsd.contains("[ mount, -t, p9fs, -o, 'rw', 'work', '/work' ]"));
-    assert!(bsd.contains("[ mount, -t, p9fs, -o, 'ro', 'ref-0', '/refs/linux' ]"));
+    assert!(bsd.contains("mkdir -p ''/work''"));
+    assert!(bsd.contains("mount -t p9fs -o rw ''work'' ''/work''"));
+    assert!(bsd.contains("mount -t p9fs -o ro ''ref-0'' ''/refs/linux''"));
     assert!(bsd.contains("PermitRootLogin prohibit-password"));
     assert!(!bsd.contains("growpart:"));
     assert!(!bsd.contains(ROOT_SSHD_DROPIN_PATH));
