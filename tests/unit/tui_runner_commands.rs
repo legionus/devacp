@@ -1200,3 +1200,72 @@ async fn commands_cover_logout_title_tag_and_auth_dialog_paths() {
     mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
         .await;
 }
+
+#[tokio::test]
+async fn text_edit_commands_apply_in_chat_input_and_guard_other_views() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    app.view = AppView::Chat;
+    app.chat_focus = ChatFocus::Input;
+    app.input = "hello world".into();
+    app.cursor_chars = app.input.chars().count();
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::DeleteWordBackward, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "hello ");
+
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::Yank, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "hello world");
+
+    // In Transcript mode, text-edit commands push a notice and leave input intact.
+    app.chat_focus = ChatFocus::Transcript;
+    let before_notices = app.items.len();
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::ClearInput, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "hello world");
+    assert!(app.items.len() > before_notices);
+
+    // In Index view, text-edit commands push a notice and leave input intact.
+    app.view = AppView::Index;
+    let before_flash = app.index.status_flash.clone();
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::KillLineStart, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "hello world");
+    assert_ne!(app.index.status_flash, before_flash);
+}

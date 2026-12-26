@@ -3099,3 +3099,131 @@ fn formats_root_sandbox_exec_summary_with_root_prefix() {
         Some("cargo test")
     );
 }
+
+#[test]
+fn text_edit_commands_cover_navigation_kills_transpose_utf8_and_kill_buffer() {
+    use crate::rc::commands::CommandId;
+
+    let ml = TextEditOptions {
+        multiline: true,
+        max_bytes: None,
+    };
+    let sl_bounded = TextEditOptions {
+        multiline: false,
+        max_bytes: Some(8),
+    };
+    let mut kill = KillBuffer::default();
+
+    // Word navigation across ASCII, paths, and Cyrillic UTF-8.
+    let mut buf = TextBuffer::new("Привет @src/tui/app/mod.rs".into());
+    buf.apply_edit(&mut kill, CommandId::MoveWordLeft, ml);
+    assert_eq!(buf.cursor_chars, 24); // before "rs"
+    buf.apply_edit(&mut kill, CommandId::MoveWordLeft, ml);
+    assert_eq!(buf.cursor_chars, 20); // before "mod"
+    buf.apply_edit(&mut kill, CommandId::MoveWordRight, ml);
+    assert_eq!(buf.cursor_chars, 23); // after "mod"
+    buf.apply_edit(&mut kill, CommandId::MoveInputStart, ml);
+    assert_eq!(buf.cursor_chars, 0);
+    buf.apply_edit(&mut kill, CommandId::MoveWordRight, ml);
+    assert_eq!(buf.cursor_chars, 6); // after "Привет"
+    buf.apply_edit(&mut kill, CommandId::MoveInputEnd, ml);
+    assert_eq!(buf.cursor_chars, buf.text.chars().count());
+
+    // DeleteWordBackward (readline whitespace) vs DeleteSubwordBackward (separator).
+    let mut path_buf = TextBuffer::new("edit @src/tui/app/mod.rs".into());
+    path_buf.apply_edit(&mut kill, CommandId::DeleteSubwordBackward, ml);
+    assert_eq!(path_buf.text, "edit @src/tui/app/mod.");
+    path_buf.apply_edit(&mut kill, CommandId::DeleteWordBackward, ml);
+    assert_eq!(path_buf.text, "edit ");
+
+    // DeleteWordForward kills word after cursor and chains forward kills.
+    kill.break_chain();
+    let mut fwd = TextBuffer::new("one two three".into());
+    fwd.cursor_chars = 0;
+    fwd.apply_edit(&mut kill, CommandId::DeleteWordForward, ml);
+    assert_eq!(fwd.text, " two three");
+    fwd.apply_edit(&mut kill, CommandId::DeleteWordForward, ml);
+    assert_eq!(fwd.text, " three");
+    fwd.apply_edit(&mut kill, CommandId::MoveInputEnd, ml);
+    fwd.apply_edit(&mut kill, CommandId::Yank, ml);
+    assert_eq!(fwd.text, " threeone two");
+
+    // Consecutive backward kills prepend into kill buffer.
+    kill.break_chain();
+    let mut bwd = TextBuffer::new("alpha beta gamma".into());
+    bwd.apply_edit(&mut kill, CommandId::DeleteWordBackward, ml); // kills "gamma"
+    bwd.apply_edit(&mut kill, CommandId::DeleteWordBackward, ml); // prepends "beta "
+    assert_eq!(bwd.text, "alpha ");
+    bwd.apply_edit(&mut kill, CommandId::MoveInputEnd, ml);
+    bwd.apply_edit(&mut kill, CommandId::Yank, ml);
+    assert_eq!(bwd.text, "alpha beta gamma");
+
+    // KillLineEnd kills to EOL, then joins newline on second press.
+    let mut multi = TextBuffer::new("first line\nsecond line".into());
+    multi.cursor_chars = 5; // after "first"
+    multi.apply_edit(&mut kill, CommandId::KillLineEnd, ml);
+    assert_eq!(multi.text, "first\nsecond line");
+    multi.apply_edit(&mut kill, CommandId::KillLineEnd, ml);
+    assert_eq!(multi.text, "firstsecond line");
+    // Yank multiline keeps newline; break_chain resets next kill.
+    multi.apply_edit(&mut kill, CommandId::Yank, ml);
+    assert_eq!(multi.text, "first line\nsecond line");
+
+    // KillLineStart kills from logical line start to cursor.
+    multi.cursor_chars = 17; // "first line\nsecond"
+    multi.apply_edit(&mut kill, CommandId::KillLineStart, ml);
+    assert_eq!(multi.text, "first line\n line");
+    assert_eq!(multi.cursor_chars, 11);
+
+    // MoveLineStart / MoveLineEnd stay within logical line.
+    multi.apply_edit(&mut kill, CommandId::MoveLineEnd, ml);
+    assert_eq!(multi.cursor_chars, 16);
+    multi.apply_edit(&mut kill, CommandId::MoveLineStart, ml);
+    assert_eq!(multi.cursor_chars, 11);
+
+    // ClearInput kills entire buffer and allows yanking back.
+    multi.apply_edit(&mut kill, CommandId::ClearInput, ml);
+    assert_eq!(multi.text, "");
+    assert_eq!(multi.cursor_chars, 0);
+
+    // Single-line bounded yank sanitizes newlines and respects max_bytes.
+    let mut single = TextBuffer::new("X:".into());
+    single.apply_edit(&mut kill, CommandId::Yank, sl_bounded);
+    assert!(!single.text.contains('\n'));
+    assert!(single.text.len() <= 8);
+    assert!(single.text.starts_with("X:first "));
+
+    // TransposeChars: mid-line, EOL, start-of-line no-op, multiline boundary, UTF-8.
+    let mut tr = TextBuffer::new("ab\nаб".into());
+    tr.cursor_chars = 0;
+    assert!(
+        !tr.apply_edit(&mut kill, CommandId::TransposeChars, ml)
+            .changed
+    );
+    tr.cursor_chars = 1; // between 'a' and 'b'
+    assert!(
+        tr.apply_edit(&mut kill, CommandId::TransposeChars, ml)
+            .changed
+    );
+    assert_eq!(tr.text, "ba\nаб");
+    assert_eq!(tr.cursor_chars, 2);
+    // At EOL of line 1 swaps the last two chars of line 1.
+    assert!(
+        tr.apply_edit(&mut kill, CommandId::TransposeChars, ml)
+            .changed
+    );
+    assert_eq!(tr.text, "ab\nаб");
+    // Immediately after '\n' is a no-op (never swaps across newline).
+    tr.cursor_chars = 3;
+    assert!(
+        !tr.apply_edit(&mut kill, CommandId::TransposeChars, ml)
+            .changed
+    );
+    // End of Cyrillic line swaps 'а' and 'б'.
+    tr.cursor_chars = 5;
+    assert!(
+        tr.apply_edit(&mut kill, CommandId::TransposeChars, ml)
+            .changed
+    );
+    assert_eq!(tr.text, "ab\nба");
+}

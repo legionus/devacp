@@ -1481,3 +1481,127 @@ async fn modal_auth_dialog_in_progress_terminal_and_sandbox_retry_keys() {
     .await;
     assert!(app.modal.is_some());
 }
+
+#[tokio::test]
+async fn modals_share_text_edit_bindings_kill_buffer_and_external_editor_chord() {
+    use crate::acp::elicitation::{ElicitationField, ElicitationFieldKind, ElicitationRequest};
+    use crate::acp::types::{
+        PermissionOption, PermissionOptionKind, PermissionRequest, PermissionToolCall,
+    };
+    use crate::rc::commands::CommandId;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // MemoryEditor supports readline edits and the Ctrl+x Ctrl+e chord.
+    let mut ed = MemoryEditorState::new_blank(_tmp.path().to_path_buf(), "demo".into());
+    ed.focus = MemoryEditorField::Content;
+    ed.content = TextBuffer::new("hello world".into());
+    app.modal = Some(ActiveModal::MemoryEditor(ed));
+    handle_modal_key(&mut app, &mut mgr, ctrl('w'), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('a'), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('k'), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('y'), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('e'), &mut logger, env).await;
+    if let Some(ActiveModal::MemoryEditor(ref ed)) = app.modal {
+        assert_eq!(ed.content.text, "hello ");
+        assert_eq!(ed.content.cursor_chars, 6);
+    } else {
+        panic!("expected MemoryEditor modal");
+    }
+
+    assert!(
+        handle_modal_key(&mut app, &mut mgr, ctrl('x'), &mut logger, env)
+            .await
+            .is_none()
+    );
+    let ext = handle_modal_key(&mut app, &mut mgr, ctrl('e'), &mut logger, env).await;
+    assert_eq!(ext, Some(TerminalExternalAction::EditMemoryEditorContent));
+
+    // Permission reason_input supports Ctrl+w / Ctrl+u / Ctrl+y.
+    let (ptx, _prx) = oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc1".into()),
+                title: Some("run".into()),
+                kind: None,
+                status: None,
+                text_content: None,
+                diffs: vec![],
+                locations: vec![],
+                raw_input: None,
+            },
+            options: vec![PermissionOption {
+                option_id: "deny".into(),
+                name: "Deny".into(),
+                kind: Some(PermissionOptionKind::RejectOnce),
+            }],
+        },
+        reply: Some(ptx),
+        selected: 0,
+        reason_input: Some(TextBuffer::new("bad command".into())),
+        is_acp: true,
+    });
+    handle_modal_key(&mut app, &mut mgr, ctrl('w'), &mut logger, env).await;
+    if let Some(ActiveModal::Permission {
+        reason_input: Some(ref buf),
+        ..
+    }) = app.modal
+    {
+        assert_eq!(buf.text, "bad ");
+    } else {
+        panic!("expected Permission reason_input");
+    }
+
+    // Elicitation text input enforces MAX_ELICITATION_STRING_VALUE_BYTES on yank.
+    app.input = "x".repeat(MAX_ELICITATION_STRING_VALUE_BYTES + 128);
+    app.cursor_chars = app.input.chars().count();
+    app.apply_input_edit(CommandId::ClearInput);
+
+    let (etx, _erx) = oneshot::channel();
+    let req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: Some("tc1".into()),
+        request_id: Some(serde_json::json!(1)),
+        message: "Enter".into(),
+        mode: ElicitationMode::Form {
+            fields: vec![ElicitationField {
+                name: "note".into(),
+                title: "Note".into(),
+                description: None,
+                required: false,
+                kind: ElicitationFieldKind::Text {
+                    min_length: None,
+                    max_length: None,
+                    format: None,
+                    default: None,
+                },
+            }],
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(req, etx),
+    )));
+    handle_modal_key(&mut app, &mut mgr, ctrl('y'), &mut logger, env).await;
+    if let Some(ActiveModal::Elicitation(ref state)) = app.modal
+        && let ElicitationModalKind::Form(ref form) = state.kind
+        && let Some(FormFieldInput::Text(buf)) = form.fields.first()
+    {
+        assert_eq!(buf.text.len(), MAX_ELICITATION_STRING_VALUE_BYTES);
+    } else {
+        panic!("expected Elicitation form text field");
+    }
+}

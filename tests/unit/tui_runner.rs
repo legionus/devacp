@@ -4251,3 +4251,179 @@ fn prepare_resumed_app_covers_existing_missing_repo_and_agent_resolution() {
     assert!(target_ro.is_none());
     let _ = repo_dir;
 }
+
+#[tokio::test]
+async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
+    use super::{RunnerEnv, handle_key_event};
+    use crate::config::{AppConfig, MemoryConfig, SessionsConfig};
+    use crate::tui::app::{ChatFocus, MinibufferKind};
+    use crate::tui::runner::terminal::TerminalExternalAction;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr) = crate::test_support::setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let mut logger = None;
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &crate::test_support::EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    async fn send(
+        app: &mut AppState,
+        rm: &mut RuntimeManager,
+        lg: &mut Option<SessionLogger>,
+        k: KeyEvent,
+        env: RunnerEnv<'_>,
+    ) -> Option<TerminalExternalAction> {
+        handle_key_event(app, rm, k, lg, env).await
+    }
+
+    app.view = AppView::Chat;
+    app.chat_focus = ChatFocus::Input;
+    app.input_history = vec!["prev prompt".into()];
+    app.input = "foo bar @src/a.rs".into();
+    app.cursor_chars = app.input.chars().count();
+
+    // Ctrl+Backspace kills subword segment; Ctrl+w kills whitespace word.
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "foo bar @src/a.");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('w'), env).await;
+    assert_eq!(app.input, "foo bar ");
+
+    // Ctrl+a, Ctrl+e, Ctrl+b, Ctrl+f, Ctrl+Left, Ctrl+Right, Ctrl+Home, Ctrl+End.
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('a'), env).await;
+    assert_eq!(app.cursor_chars, 0);
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('f'), env).await;
+    assert_eq!(app.cursor_chars, 1);
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('b'), env).await;
+    assert_eq!(app.cursor_chars, 0);
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.cursor_chars, 3);
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.cursor_chars, 0);
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('e'), env).await;
+    assert_eq!(app.cursor_chars, 8);
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.cursor_chars, 0);
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.cursor_chars, 8);
+
+    // Ctrl+Delete kills forward word; Ctrl+h backspaces; Ctrl+d deletes char; Ctrl+t transposes.
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('a'), env).await;
+    send(
+        &mut app,
+        &mut runtime_mgr,
+        &mut logger,
+        KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
+        env,
+    )
+    .await;
+    assert_eq!(app.input, " bar ");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('d'), env).await;
+    assert_eq!(app.input, "bar ");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('e'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('h'), env).await;
+    assert_eq!(app.input, "bar");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('t'), env).await;
+    assert_eq!(app.input, "bra");
+
+    // Ctrl+k, Ctrl+u, Ctrl+y.
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('b'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('k'), env).await;
+    assert_eq!(app.input, "br");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('u'), env).await;
+    assert_eq!(app.input, "");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('y'), env).await;
+    assert_eq!(app.input, "bra");
+
+    // Ctrl+p / Ctrl+n navigate input history.
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('p'), env).await;
+    assert_eq!(app.input, "prev prompt");
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('n'), env).await;
+    assert_eq!(app.input, "");
+
+    // Ctrl+x chords trigger moved actions.
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    let ext = send(&mut app, &mut runtime_mgr, &mut logger, ctrl('e'), env).await;
+    assert_eq!(ext, Some(TerminalExternalAction::EditChatInput));
+
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    let diff = send(&mut app, &mut runtime_mgr, &mut logger, ctrl('d'), env).await;
+    assert_eq!(diff, Some(TerminalExternalAction::ViewGitDiff));
+
+    let thoughts_before = app.show_thoughts;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('t'), env).await;
+    assert_ne!(app.show_thoughts, thoughts_before);
+
+    let notices_before = app.items.len();
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('z'), env).await;
+    assert!(app.items.len() > notices_before);
+
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('n'), env).await;
+
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('p'), env).await;
+    assert_eq!(
+        app.minibuffer.as_ref().map(|m| m.kind),
+        Some(MinibufferKind::Command)
+    );
+    app.close_minibuffer();
+
+    // Custom user rebind/chain works via keymap.
+    let custom_cfg = AppConfig::from_rc_str(
+        r#"bind chat "Ctrl+l" "%clear-input; %yank" "Clear and yank""#,
+        None,
+    )
+    .unwrap();
+    app.keymap = custom_cfg.keymap;
+    app.input = "rebound text".into();
+    app.cursor_chars = app.input.chars().count();
+    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('l'), env).await;
+    assert_eq!(app.input, "rebound text");
+}

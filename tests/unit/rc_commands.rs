@@ -213,3 +213,85 @@ fn default_commands_use_popup_suffix_and_reject_old_names() {
         );
     }
 }
+
+#[test]
+fn text_edit_commands_metadata_and_default_bindings_use_no_alt_modifiers() {
+    use crate::keybindings::{BindContext, KeyChord};
+    use crossterm::event::KeyModifiers;
+
+    let text_edits = [
+        ("%move-left", CommandId::MoveLeft),
+        ("%move-right", CommandId::MoveRight),
+        ("%move-word-left", CommandId::MoveWordLeft),
+        ("%move-word-right", CommandId::MoveWordRight),
+        ("%move-line-start", CommandId::MoveLineStart),
+        ("%move-line-end", CommandId::MoveLineEnd),
+        ("%move-input-start", CommandId::MoveInputStart),
+        ("%move-input-end", CommandId::MoveInputEnd),
+        ("%backspace", CommandId::Backspace),
+        ("%delete-char", CommandId::DeleteChar),
+        ("%delete-word-backward", CommandId::DeleteWordBackward),
+        ("%delete-subword-backward", CommandId::DeleteSubwordBackward),
+        ("%delete-word-forward", CommandId::DeleteWordForward),
+        ("%kill-line-end", CommandId::KillLineEnd),
+        ("%kill-line-start", CommandId::KillLineStart),
+        ("%clear-input", CommandId::ClearInput),
+        ("%transpose-chars", CommandId::TransposeChars),
+        ("%yank", CommandId::Yank),
+    ];
+
+    let meta = CommandId::all_metadata();
+    for (name, id) in text_edits {
+        assert_eq!(CommandId::parse(name), Some(id));
+        assert!(id.is_text_edit(), "{name} should report is_text_edit()");
+        assert!(
+            meta.iter()
+                .any(|(m_id, m_name, _)| *m_id == id && *m_name == name),
+            "{name} missing from all_metadata()"
+        );
+    }
+
+    let cfg = crate::config::AppConfig::default();
+    let km = &cfg.keymap;
+
+    // Moved shortcuts live under Ctrl+x prefix.
+    for (ctx, chord, expected) in [
+        (BindContext::Global, "Ctrl+x Ctrl+p", CommandId::CommandLine),
+        (
+            BindContext::Chat,
+            "Ctrl+x Ctrl+e",
+            CommandId::ExternalEditor,
+        ),
+        (BindContext::Chat, "Ctrl+x Ctrl+d", CommandId::Diff),
+        (BindContext::Chat, "Ctrl+x Ctrl+t", CommandId::Toggle),
+        (BindContext::Chat, "Ctrl+x Ctrl+z", CommandId::Rollback),
+        (BindContext::Chat, "Ctrl+x Ctrl+n", CommandId::NewChat),
+        (BindContext::Transcript, "Ctrl+x Ctrl+d", CommandId::Diff),
+        (BindContext::Transcript, "Ctrl+x Ctrl+t", CommandId::Toggle),
+        (
+            BindContext::Transcript,
+            "Ctrl+x Ctrl+z",
+            CommandId::Rollback,
+        ),
+        (BindContext::Transcript, "Ctrl+x Ctrl+n", CommandId::NewChat),
+    ] {
+        let parsed = KeyChord::parse(chord).unwrap();
+        let seq = km.resolve_chord(ctx, &parsed.0).expect(chord);
+        assert_eq!(seq.single_id(), Some(expected), "chord {chord} in {ctx:?}");
+    }
+
+    // No text-editing binding in default Chat keymap uses Alt.
+    for binding in km.entries_for(BindContext::Chat) {
+        if binding.commands.0.iter().any(|c| c.id.is_text_edit()) {
+            assert!(
+                !binding
+                    .chord
+                    .0
+                    .iter()
+                    .any(|k| k.modifiers.contains(KeyModifiers::ALT)),
+                "unexpected Alt modifier on text-editing binding {}",
+                binding.chord
+            );
+        }
+    }
+}
