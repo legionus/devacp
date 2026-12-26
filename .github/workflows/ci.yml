@@ -116,7 +116,7 @@ jobs:
     env:
       # Ratchet floor: keep coverage from silently regressing. Raise it
       # when the measured baseline improves (see TODO.md item 4).
-      COVERAGE_FAIL_UNDER_LINES: "70"
+      COVERAGE_FAIL_UNDER_LINES: "80"
     steps:
       - uses: actions/checkout@v7
 
