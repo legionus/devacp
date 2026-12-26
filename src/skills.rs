@@ -404,3 +404,7 @@ fn extract_skill_description(content: &str) -> String {
         .unwrap_or_default();
     truncate_chars(&sanitize_single_line(&raw), MAX_SKILL_DESC_CHARS)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/skills.rs"]
+mod tests;

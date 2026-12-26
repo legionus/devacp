@@ -213,6 +213,29 @@ fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
 }
 
 #[test]
+fn collect_qemu_mounts_adds_skills_dir_readonly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let skills_dir = tmp.path().join("skills");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&skills_dir).unwrap();
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let cfg = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some("/tmp/img.qcow2".into()),
+        ..Default::default()
+    };
+
+    let mounts =
+        collect_qemu_mounts(&cfg, &repo, &RefRepoRegistry::default(), Some(&skills_dir)).unwrap();
+    assert_eq!(mounts.len(), 2);
+    assert_eq!(mounts[1].tag, "skills");
+    assert_eq!(mounts[1].host_path, skills_dir);
+    assert_eq!(mounts[1].guest_path, "/skills");
+    assert!(mounts[1].read_only);
+}
+
+#[test]
 fn discovers_virtiofsd_from_vhost_user_descriptors() {
     let tmp = tempfile::tempdir().unwrap();
     let etc_dir = tmp.path().join("etc-vhost");

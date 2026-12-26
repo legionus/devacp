@@ -488,3 +488,30 @@ agent a2 {
         assert!(eval(bad, None).is_err(), "expected error for: {bad}");
     }
 }
+
+#[test]
+fn parses_and_unsets_project_skills_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = eval(
+        r#"
+set skills_dir = "global-skills"
+project p1 {
+    set path = "repo1"
+    set skills_dir = "proj-skills"
+}
+project p2 {
+    set path = "repo2"
+    set skills_dir = "temp"
+    unset skills_dir
+}
+"#,
+        Some(dir.path()),
+    )
+    .unwrap();
+    assert_eq!(cfg.skills_dir, Some(dir.path().join("global-skills")));
+    assert_eq!(
+        cfg.projects["p1"].skills_dir,
+        Some(dir.path().join("proj-skills"))
+    );
+    assert_eq!(cfg.projects["p2"].skills_dir, None);
+}

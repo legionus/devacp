@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn discovers_skills_parses_frontmatter_and_handles_missing_or_file_root() {
+    assert!(SkillRegistry::discover(None).unwrap().is_empty());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("does-not-exist");
+    let missing_reg = SkillRegistry::discover(Some(&missing)).unwrap();
+    assert!(missing_reg.is_empty());
+    assert!(missing_reg.root().is_none());
+
+    let file_path = tmp.path().join("not-a-dir");
+    std::fs::write(&file_path, "hello").unwrap();
+    assert!(SkillRegistry::discover(Some(&file_path)).is_err());
+
+    let root = tmp.path().join("skills");
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Skipped entries: dotfiles, invalid names, dirs without SKILL.md.
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::write(root.join(".hidden/SKILL.md"), "hidden").unwrap();
+    std::fs::create_dir_all(root.join("bad name")).unwrap();
+    std::fs::write(root.join("bad name/SKILL.md"), "bad").unwrap();
+    std::fs::create_dir_all(root.join("no-md")).unwrap();
+
+    // Valid skills with various description formats.
+    let s1 = root.join("alpha");
+    std::fs::create_dir_all(&s1).unwrap();
+    std::fs::write(
+        s1.join("SKILL.md"),
+        "---\nname: alpha\ndescription: \"Quoted alpha description\"\n---\nBody\n",
+    )
+    .unwrap();
+
+    let s2 = root.join("beta");
+    std::fs::create_dir_all(&s2).unwrap();
+    std::fs::write(
+        s2.join("SKILL.md"),
+        "---\ndescription: >-\n  First line\n  second line\n---\nBody\n",
+    )
+    .unwrap();
+
+    let s3 = root.join("gamma");
+    std::fs::create_dir_all(&s3).unwrap();
+    std::fs::write(
+        s3.join("SKILL.md"),
+        "---\ndescription: 'Single quoted'\n---\nBody\n",
+    )
+    .unwrap();
+
+    let s4 = root.join("delta");
+    std::fs::create_dir_all(&s4).unwrap();
+    std::fs::write(
+        s4.join("SKILL.md"),
+        "# Heading\n\nFallback body description.\n",
+    )
+    .unwrap();
+
+    // Symlink escaping skills_dir and SKILL.md symlink escaping skill dir must be skipped.
+    let outside = tmp.path().join("outside-skill");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("SKILL.md"), "escaped").unwrap();
+    symlink(&outside, root.join("escape-dir")).unwrap();
+
+    let escape_md_dir = root.join("escape-md");
+    std::fs::create_dir_all(&escape_md_dir).unwrap();
+    symlink(outside.join("SKILL.md"), escape_md_dir.join("SKILL.md")).unwrap();
+
+    let reg = SkillRegistry::discover(Some(&root)).unwrap();
+    assert_eq!(reg.len(), 4);
+    assert_eq!(
+        reg.root(),
+        Some(std::fs::canonicalize(&root).unwrap().as_path())
+    );
+    assert_eq!(
+        reg.get("alpha").unwrap().description,
+        "Quoted alpha description"
+    );
+    assert_eq!(
+        reg.get("beta").unwrap().description,
+        "First line second line"
+    );
+    assert_eq!(reg.get("gamma").unwrap().description, "Single quoted");
+    assert_eq!(
+        reg.get("delta").unwrap().description,
+        "Fallback body description."
+    );
+    assert!(reg.get("escape-dir").is_none());
+    assert!(reg.get("escape-md").is_none());
+}
+
+#[test]
+fn sandbox_path_list_files_and_read_file_enforce_containment_and_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("skills");
+    let skill = root.join("lint");
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::create_dir_all(skill.join(".git")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: Run linters\n---\nInstructions",
+    )
+    .unwrap();
+    std::fs::write(skill.join("scripts/check.sh"), "#!/bin/sh\necho ok\n").unwrap();
+    std::fs::write(skill.join("notes.txt"), "reference note").unwrap();
+    std::fs::write(skill.join("binary.bin"), b"abc\0def").unwrap();
+    std::fs::write(skill.join(".git/config"), "secret").unwrap();
+
+    let big = "x".repeat(MAX_SKILL_FILE_BYTES + 100);
+    std::fs::write(skill.join("big.txt"), big).unwrap();
+
+    let outside = tmp.path().join("secret.txt");
+    std::fs::write(&outside, "top-secret").unwrap();
+    symlink(&outside, skill.join("escape.txt")).unwrap();
+
+    let reg = SkillRegistry::discover(Some(&root)).unwrap();
+    let canon_skill = std::fs::canonicalize(&skill).unwrap();
+
+    assert_eq!(
+        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Podman)),
+        Some("/skills/lint".to_string())
+    );
+    assert_eq!(
+        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Qemu)),
+        Some("/skills/lint".to_string())
+    );
+    assert_eq!(
+        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Local)),
+        Some(canon_skill.to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Ssh)),
+        None
+    );
+    assert_eq!(reg.sandbox_path_for("lint", None), None);
+    assert_eq!(
+        reg.sandbox_path_for("unknown", Some(SandboxDriverKind::Podman)),
+        None
+    );
+
+    let files = reg.list_skill_files("lint").unwrap();
+    assert_eq!(
+        files,
+        vec!["big.txt", "binary.bin", "notes.txt", "scripts/check.sh"]
+    );
+
+    let (rel, body, trunc) = reg.read_skill_file("lint", None).unwrap();
+    assert_eq!(rel, "SKILL.md");
+    assert!(body.contains("Instructions"));
+    assert!(!trunc);
+
+    let (script_rel, script_body, _) = reg
+        .read_skill_file("lint", Some("scripts/check.sh"))
+        .unwrap();
+    assert_eq!(script_rel, "scripts/check.sh");
+    assert!(script_body.contains("echo ok"));
+
+    let (_, big_body, big_trunc) = reg.read_skill_file("lint", Some("big.txt")).unwrap();
+    assert_eq!(big_body.len(), MAX_SKILL_FILE_BYTES);
+    assert!(big_trunc);
+
+    for bad_path in [
+        "../outside",
+        "/etc/passwd",
+        ".git/config",
+        "escape.txt",
+        "binary.bin",
+        "",
+        "missing.txt",
+        "bad\nname",
+    ] {
+        assert!(
+            reg.read_skill_file("lint", Some(bad_path)).is_err(),
+            "expected error for path {bad_path:?}"
+        );
+    }
+    assert!(reg.read_skill_file("missing-skill", None).is_err());
+    assert!(reg.list_skill_files("missing-skill").is_err());
+}

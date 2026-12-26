@@ -157,9 +157,18 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
         "container_run_pip",
         "container_run_scr",
         "containerfiles_dir",
+        "skills_dir",
     ] {
         reset_option(&mut cfg, opt).unwrap();
     }
+    let tmp = tempfile::tempdir().unwrap();
+    set_option(&mut cfg, "skills_dir", "my-skills", Some(tmp.path())).unwrap();
+    assert_eq!(cfg.skills_dir, Some(tmp.path().join("my-skills")));
+    unset_option(&mut cfg, "skills_dir").unwrap();
+    assert_eq!(cfg.skills_dir, None);
+    set_option(&mut cfg, "skills_dir", "my-skills", Some(tmp.path())).unwrap();
+    reset_option(&mut cfg, "skills_dir").unwrap();
+    assert_eq!(cfg.skills_dir, None);
     assert!(reset_option(&mut cfg, "no_such_option").is_err());
     assert!(set_option(&mut cfg, "show_thoughts", "maybe", None).is_err());
     assert!(set_option(&mut cfg, "edit_preview_lines", "abc", None).is_err());

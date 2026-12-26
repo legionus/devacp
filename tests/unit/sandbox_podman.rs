@@ -512,3 +512,27 @@ fn prepare_containerfile_switches_user_and_hash_distinguishes_roles() {
         "got:\n{cf_end}"
     );
 }
+
+#[test]
+fn start_args_mounts_skills_dir_readonly_at_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/dev:latest".into()),
+        ..Default::default()
+    };
+
+    let args = build_start_args(
+        "devacp-env-skills",
+        &cfg,
+        &repo,
+        &RefRepoRegistry::default(),
+        Some(skills.path()),
+        None,
+    )
+    .unwrap();
+    let expected = format!("{}:/skills:ro", skills.path().display());
+    assert!(args.windows(2).any(|w| w == ["-v", &expected]));
+}

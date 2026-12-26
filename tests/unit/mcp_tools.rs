@@ -1566,3 +1566,132 @@ fn covers_error_and_edge_branches_across_repo_and_git_tools() {
     assert!(reg.call_tool("repo_git_refs", json!({})).is_ok());
     assert!(reg.call_tool("repo_refs_list", json!({})).is_err());
 }
+
+#[tokio::test]
+async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
+    let (_dir, repo) = setup_sample_git_repo();
+    let repo_arc = Arc::new(repo);
+
+    // Hidden and rejected when no skills are configured.
+    let empty_reg =
+        ToolRegistry::with_tool_context(Arc::clone(&repo_arc), McpToolContext::default());
+    assert!(
+        !empty_reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "skill_list")
+    );
+    assert!(
+        !empty_reg
+            .descriptors()
+            .iter()
+            .any(|d| d.name == "skill_read")
+    );
+    assert!(!empty_reg.instructions().contains("skill_list"));
+    assert!(empty_reg.call_tool("skill_list", json!({})).is_err());
+    assert!(
+        empty_reg
+            .call_tool("skill_read", json!({ "name": "demo" }))
+            .is_err()
+    );
+
+    // Populated registry exposes skill_list and skill_read and enforces containment.
+    let skills_tmp = tempfile::tempdir().unwrap();
+    let skill_dir = skills_tmp.path().join("check-style");
+    std::fs::create_dir_all(skill_dir.join("scripts")).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\ndescription: Style checker\n---\nRun scripts/lint.sh\n",
+    )
+    .unwrap();
+    std::fs::write(skill_dir.join("scripts/lint.sh"), "echo lint\n").unwrap();
+    let skills = Arc::new(SkillRegistry::discover(Some(skills_tmp.path())).unwrap());
+    let skills_root = skills.root().unwrap().to_path_buf();
+
+    let podman_sandbox = new_shared_sandbox(Some(crate::sandbox::ActiveSandbox::new(
+        "fedora".into(),
+        Arc::new(crate::sandbox::SandboxConfig {
+            driver: SandboxDriverKind::Podman,
+            image: Some("fedora:41".into()),
+            ..Default::default()
+        }),
+        Arc::clone(&repo_arc),
+        Arc::new(RefRepoRegistry::default()),
+        Some(skills_root.clone()),
+    )));
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            skills: Arc::clone(&skills),
+            access_mode: McpAccessMode::Edit,
+            sandbox: podman_sandbox,
+            ..Default::default()
+        },
+    ));
+
+    assert!(reg.descriptors().iter().any(|d| d.name == "skill_list"));
+    assert!(reg.descriptors().iter().any(|d| d.name == "skill_read"));
+    assert!(reg.instructions().contains("skill_list"));
+
+    let list = reg.call_tool("skill_list", json!({})).unwrap();
+    assert!(list.contains("check-style: Style checker"));
+    assert!(list.contains("sandbox_path: /skills/check-style"));
+    assert!(list.contains("scripts/lint.sh"));
+
+    let md = reg
+        .call_tool("skill_read", json!({ "name": "check-style" }))
+        .unwrap();
+    assert!(md.contains("sandbox_path=/skills/check-style"));
+    assert!(md.contains("Run scripts/lint.sh"));
+
+    let script = reg
+        .call_tool(
+            "skill_read",
+            json!({ "name": "check-style", "path": "scripts/lint.sh" }),
+        )
+        .unwrap();
+    assert!(script.contains("echo lint"));
+
+    assert!(
+        reg.call_tool(
+            "skill_read",
+            json!({ "name": "check-style", "path": "../escape" })
+        )
+        .is_err()
+    );
+
+    let info = reg
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
+    assert!(info.contains("Mounted skills (RO): /skills"), "{info}");
+
+    // Local sandbox reports host path instead of /skills.
+    let local_sandbox = new_shared_sandbox(Some(crate::sandbox::ActiveSandbox::new(
+        "local".into(),
+        Arc::new(crate::sandbox::SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            ..Default::default()
+        }),
+        Arc::clone(&repo_arc),
+        Arc::new(RefRepoRegistry::default()),
+        Some(skills_root.clone()),
+    )));
+    let local_reg = Arc::new(ToolRegistry::with_tool_context(
+        repo_arc,
+        McpToolContext {
+            skills,
+            access_mode: McpAccessMode::Edit,
+            sandbox: local_sandbox,
+            ..Default::default()
+        },
+    ));
+    let local_info = local_reg
+        .call_tool_async("sandbox_info", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        local_info.contains(&format!("Skills dir (RO): {}", skills_root.display())),
+        "{local_info}"
+    );
+}
