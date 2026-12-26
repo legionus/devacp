@@ -9,7 +9,7 @@ use crate::agents::persist::{PersistOutcome, PersistTarget, load_or_persist_reci
 use crate::agents::probe::{AgentAvailability, find_in_path};
 use crate::agents::recipes::AgentRecipe;
 use crate::config::{AgentRuntime, MemoryConfig};
-use crate::keybindings::BindContext;
+use crate::keybindings::{BindContext, ChordFeedResult};
 use crate::rc::commands::CommandId;
 use crate::sessions::{
     MemoryEntry, MemorySaveParams, MemorySource, SessionLogger, SessionRecord, SessionStore,
@@ -642,16 +642,11 @@ async fn handle_modal_key_inner(
         }
         ActiveModal::MemoryEditor(ed) => {
             if is_cancel {
+                app.chord_matcher.reset();
                 return None;
             }
-            if app
-                .keymap
-                .matches_command(BindContext::Chat, key, CommandId::ExternalEditor)
-            {
-                app.modal = Some(modal);
-                return Some(TerminalExternalAction::EditMemoryEditorContent);
-            }
             if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                app.chord_matcher.reset();
                 match save_memory_from_editor(ed, env.store, env.mem_cfg) {
                     Ok(saved) => {
                         let _ = app.index.refresh(env.store);
@@ -672,6 +667,28 @@ async fn handle_modal_key_inner(
                         ed.error = Some(e.to_string());
                         app.modal = Some(modal);
                         return None;
+                    }
+                }
+            }
+            match app.chord_matcher.feed(key, BindContext::Chat, &app.keymap) {
+                ChordFeedResult::Consumed => {
+                    app.modal = Some(modal);
+                    return None;
+                }
+                ChordFeedResult::Fired(seq) => {
+                    app.modal = Some(modal);
+                    if seq.single_id() == Some(CommandId::ExternalEditor) {
+                        return Some(TerminalExternalAction::EditMemoryEditorContent);
+                    }
+                    return None;
+                }
+                ChordFeedResult::Passthrough => {
+                    if app
+                        .keymap
+                        .matches_command(BindContext::Chat, key, CommandId::ExternalEditor)
+                    {
+                        app.modal = Some(modal);
+                        return Some(TerminalExternalAction::EditMemoryEditorContent);
                     }
                 }
             }

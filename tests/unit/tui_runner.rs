@@ -2381,7 +2381,15 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     app.input = "keep my draft".into();
     app.cursor_chars = app.input.chars().count();
 
-    // Ctrl+P opens command minibuffer while preserving unsent chat draft.
+    // Ctrl+x Ctrl+p opens command minibuffer while preserving unsent chat draft.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
@@ -2409,7 +2417,15 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     assert_eq!(app.view, AppView::Chat);
     assert_eq!(app.input, "keep my draft");
 
-    // Execute `:memories` via Ctrl+P.
+    // Execute `:memories` via Ctrl+x Ctrl+p.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
@@ -2541,6 +2557,14 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     assert_eq!(app.view, AppView::Chat);
 
     // `:q` sets should_quit.
+    handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
     handle_key_event(
         &mut app,
         &mut runtime_mgr,

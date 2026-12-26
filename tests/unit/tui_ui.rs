@@ -1071,7 +1071,7 @@ fn renders_memory_editor_modal_new_edit_and_error() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(full.contains("New Memory — devacp"), "got: {full}");
-    assert!(full.contains("Ctrl+e=editor"), "got: {full}");
+    assert!(full.contains("Ctrl+x Ctrl+e=editor"), "got: {full}");
     assert!(full.contains("Key:"), "got: {full}");
     assert!(full.contains("Title:"), "got: {full}");
     assert!(full.contains("Tags:"), "got: {full}");

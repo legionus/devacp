@@ -8,7 +8,7 @@ bind global "Ctrl+c"        "%quit-or-cancel"           "Cancel active generatio
 bind global "F1"            "%help"                     "Toggle keybindings & help overlay"
 bind global "F2"            "%sessions"                 "Toggle Sessions Index"
 bind global "F3"            "%memories"                 "Toggle Memories Index"
-bind global "Ctrl+p"        "%command-line"             "Open command input"
+bind global "Ctrl+x Ctrl+p" "%command-line"             "Open command input"
 bind global "Ctrl+o a"      "%agent-popup"              "Open ACP agent selector"
 bind global "Ctrl+o s"      "%sandbox-popup"            "Open sandbox preset selector"
 
@@ -27,12 +27,12 @@ bind chat "Down"            "%history-next"             "Navigate to next input 
 bind chat "Ctrl+o m"        "%mode-popup"               "Open ACP mode selector"
 bind chat "Ctrl+o o"        "%model-popup"              "Open ACP model selector"
 bind chat "Ctrl+o r"        "%refs-popup"               "Show reference repositories popup"
-bind chat "Ctrl+t"          "%toggle show_thoughts"     "Toggle thinking/reasoning blocks"
+bind chat "Ctrl+x Ctrl+t"   "%toggle show_thoughts"     "Toggle thinking/reasoning blocks"
 bind chat "F4"              "%plan-popup"               "Open session plans viewer"
-bind chat "Ctrl+e"          "%external-editor"          "Edit prompt in $VISUAL / $EDITOR"
-bind chat "Ctrl+d"          "%diff"                     "View working tree git diff in $PAGER"
-bind chat "Ctrl+z"          "%rollback"                 "Roll back last agent checkpoint"
-bind chat "Ctrl+n"          "%new-chat"                 "Open a new empty chat session"
+bind chat "Ctrl+x Ctrl+e"   "%external-editor"          "Edit prompt in $VISUAL / $EDITOR"
+bind chat "Ctrl+x Ctrl+d"   "%diff"                     "View working tree git diff in $PAGER"
+bind chat "Ctrl+x Ctrl+z"   "%rollback"                 "Roll back last agent checkpoint"
+bind chat "Ctrl+x Ctrl+n"   "%new-chat"                 "Open a new empty chat session"
 bind chat "Tab"             "%focus-transcript"         "Focus transcript for message selection"
 
 # ---------------------------------------------------------------------------
@@ -65,11 +65,11 @@ bind transcript "f"         "%fork-selected"            "Fork session up to sele
 bind transcript "Ctrl+o m"  "%mode-popup"               "Open ACP mode selector"
 bind transcript "Ctrl+o o"  "%model-popup"              "Open ACP model selector"
 bind transcript "Ctrl+o r"  "%refs-popup"               "Show reference repositories popup"
-bind transcript "Ctrl+t"    "%toggle show_thoughts"     "Toggle thinking/reasoning blocks"
+bind transcript "Ctrl+x Ctrl+t" "%toggle show_thoughts" "Toggle thinking/reasoning blocks"
 bind transcript "F4"        "%plan-popup"               "Open session plans viewer"
-bind transcript "Ctrl+d"    "%diff"                     "View working tree git diff in $PAGER"
-bind transcript "Ctrl+z"    "%rollback"                 "Roll back last agent checkpoint"
-bind transcript "Ctrl+n"    "%new-chat"                 "Open a new empty chat session"
+bind transcript "Ctrl+x Ctrl+d" "%diff"                 "View working tree git diff in $PAGER"
+bind transcript "Ctrl+x Ctrl+z" "%rollback"             "Roll back last agent checkpoint"
+bind transcript "Ctrl+x Ctrl+n" "%new-chat"             "Open a new empty chat session"
 
 # ---------------------------------------------------------------------------
 # Sessions & Memories Index bindings

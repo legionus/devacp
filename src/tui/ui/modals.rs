@@ -2476,7 +2476,7 @@ fn render_memory_editor(
             crate::keybindings::BindContext::Chat,
             crate::rc::commands::CommandId::ExternalEditor,
         )
-        .unwrap_or_else(|| "Ctrl+E".to_string());
+        .unwrap_or_else(|| "Ctrl+x Ctrl+e".to_string());
     let title = format!(
         " {action} Memory — {} (Tab=field, Ctrl+S=save, {ext_key}=editor, Esc=cancel) ",
         sanitize_single_line(&ed.repo_name)

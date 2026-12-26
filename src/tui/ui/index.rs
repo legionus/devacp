@@ -110,6 +110,14 @@ fn is_error_flash(msg: &str) -> bool {
 fn render_index_echo_bar(frame: &mut Frame, area: Rect, app: &AppState) {
     let theme = &app.theme;
     let flash_clean = app.index.status_flash.as_deref().map(sanitize_single_line);
+    let placeholder_text = app
+        .keymap
+        .primary_key_for(
+            crate::keybindings::BindContext::Global,
+            crate::rc::commands::CommandId::CommandLine,
+        )
+        .map(|k| format!(": or {k} for commands"))
+        .unwrap_or_else(|| ": for commands".to_string());
     let (prefix, prefix_color, text, text_color, placeholder) = if let Some(ref flash) = flash_clean
     {
         let color = if is_error_flash(flash) {
@@ -132,7 +140,7 @@ fn render_index_echo_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             theme.ui_muted.color(),
             "",
             theme.ui_text.color(),
-            Some((": or Ctrl+P for commands", theme.ui_muted.color())),
+            Some((placeholder_text.as_str(), theme.ui_muted.color())),
         )
     };
     let layout = measure_input_box(area.width, area.height, text, prefix);
