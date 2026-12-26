@@ -9,12 +9,14 @@ use crate::acp::types::{
     ConfigOptionValue, PermissionOptionKind, PermissionRequest, SessionConfigOption,
     SessionConfigOptionEntry,
 };
+use crate::sandbox::SandboxDriverKind;
 use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
 use crate::tui::app::{
     ConfigPickerState, ElicitationAction, ElicitationFormState, ElicitationModalKind,
     ElicitationModalState, ElicitationUrlState, FormFieldInput, FormFocus,
 };
 use crate::tui::picker_filter::PickerFilter;
+use unicode_width::UnicodeWidthStr;
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
 
@@ -941,7 +943,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // `session/set_mode`), not display text, and agents commonly
                     // send `name == id`, which would duplicate the name column.
                     tag: "",
-                    status: None,
+                    badge: None,
                     detail: m.description.as_deref().unwrap_or(""),
                 })
                 .collect();
@@ -967,26 +969,30 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             );
         }
         ActiveModal::ModelPicker { filter } => {
-            let rows: Vec<String> = app
+            let items: Vec<TaggedPickerRow<'_>> = app
                 .available_models
                 .iter()
-                .enumerate()
-                .filter(|(i, _)| filter.matches.contains(i))
-                .map(|(_, m)| {
-                    let mark = if m.model_id == app.current_model {
-                        "*"
+                .map(|m| TaggedPickerRow {
+                    name: &m.name,
+                    active: m.model_id == app.current_model,
+                    // Only show the model id column when it differs from the
+                    // display name; agents like Ollama commonly send identical
+                    // strings, which would duplicate the name column.
+                    tag: if m.model_id == m.name {
+                        ""
                     } else {
-                        " "
-                    };
-                    format!("{mark} {} ({})", m.name, m.model_id)
+                        m.model_id.as_str()
+                    },
+                    badge: None,
+                    detail: m.description.as_deref().unwrap_or(""),
                 })
                 .collect();
-            let title = if app.available_models.is_empty() {
+            let title = if items.is_empty() {
                 " Select Model (Esc/Enter/q=close) "
             } else {
                 " Select Model (/=filter, Enter=apply, Esc=close) "
             };
-            render_picker_modal(
+            render_tagged_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: popup_rect(app, (60, 60), area),
@@ -997,7 +1003,8 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     filter_query: &filter.query,
                     empty_message: "No selectable models advertised by this agent.",
                 },
-                rows,
+                filter,
+                &items,
                 theme,
             );
         }
@@ -1025,7 +1032,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         name: &a.name,
                         active: !app.agent_label.is_empty() && a.name == app.agent_label,
                         tag: a.runtime.as_str(),
-                        status: Some((a.status.as_str(), status_color)),
+                        badge: Some((a.status.as_str(), status_color)),
                         detail: a.description.as_deref().unwrap_or(&a.command_summary),
                     }
                 })
@@ -1055,24 +1062,14 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             render_agent_build_modal(frame, area, app, state);
         }
         ActiveModal::SandboxPicker { filter } => {
-            let tags: Vec<String> = app
-                .available_sandboxes
-                .iter()
-                .map(|s| match (s.driver, s.platform.as_deref()) {
-                    (Some(d), Some(p)) => format!("{} {p}", d.as_str()),
-                    (Some(d), None) => d.as_str().to_string(),
-                    (None, _) => String::new(),
-                })
-                .collect();
             let items: Vec<TaggedPickerRow<'_>> = app
                 .available_sandboxes
                 .iter()
-                .zip(tags.iter())
-                .map(|(s, tag)| TaggedPickerRow {
+                .map(|s| TaggedPickerRow {
                     name: s.name.as_deref().unwrap_or("(none)"),
                     active: s.name.as_deref() == app.sandbox_name.as_deref(),
-                    tag: tag.as_str(),
-                    status: None,
+                    tag: s.driver.map(SandboxDriverKind::as_str).unwrap_or(""),
+                    badge: s.platform.as_deref().map(|p| (p, theme.ui_text.color())),
                     detail: s.description.as_deref().unwrap_or(""),
                 })
                 .collect();
@@ -2860,13 +2857,15 @@ struct TaggedPickerRow<'a> {
     name: &'a str,
     active: bool,
     tag: &'a str,
-    status: Option<(&'a str, Color)>,
+    badge: Option<(&'a str, Color)>,
     detail: &'a str,
 }
 
-/// Render a table-backed picker whose rows carry a right-aligned name, an
-/// optional middle tag column (agent runtime or sandbox driver), an optional
-/// status column (agent availability), and a left-aligned description column.
+/// Render a table-backed picker whose rows carry a leading active-marker column
+/// (`*`), a right-aligned name, an optional middle tag column (agent runtime,
+/// sandbox driver, or distinct model id), an optional colored badge column
+/// (agent availability or sandbox platform), and a left-aligned description
+/// column.
 fn render_tagged_picker_table(
     frame: &mut Frame,
     spec: PickerSpec<'_>,
@@ -2878,24 +2877,53 @@ fn render_tagged_picker_table(
     // Content width inside the panel: two columns are consumed by the
     // accent bar and its spacer (see `render_panel`).
     let inner_width = popup.width.saturating_sub(2) as usize;
-    let tag_col = items
+    let raw_name = items
         .iter()
-        .map(|item| item.tag.chars().count())
+        .map(|item| UnicodeWidthStr::width(item.name))
         .max()
         .unwrap_or(0);
-    let status_col = items
+    let raw_tag = items
         .iter()
-        .filter_map(|item| item.status.map(|(s, _)| s.chars().count()))
+        .map(|item| UnicodeWidthStr::width(item.tag))
         .max()
         .unwrap_or(0);
-    let reserved = if tag_col > 0 { tag_col + 14 } else { 12 }
-        + if status_col > 0 { status_col + 1 } else { 0 };
-    let name_col = items
+    let raw_badge = items
         .iter()
-        .map(|item| item.name.chars().count())
+        .filter_map(|item| item.badge.map(|(s, _)| UnicodeWidthStr::width(s)))
         .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(reserved));
+        .unwrap_or(0);
+    let has_detail = items.iter().any(|item| !item.detail.is_empty());
+    let detail_reserve = if has_detail { 10 } else { 0 };
+    let sep_overhead = 2 + usize::from(raw_tag > 0) + usize::from(raw_badge > 0);
+    let budget = inner_width.saturating_sub(sep_overhead + detail_reserve);
+    let (name_col, tag_col, badge_col) = if raw_name + raw_tag + raw_badge <= budget {
+        (raw_name, raw_tag, raw_badge)
+    } else {
+        let badge_col = if raw_badge > 0 {
+            raw_badge.min(budget.min((budget / 4).max(1)))
+        } else {
+            0
+        };
+        let rem = budget.saturating_sub(badge_col);
+        let (name_col, tag_col) = if raw_tag == 0 {
+            (raw_name.min(rem), 0)
+        } else if raw_name + raw_tag <= rem {
+            (raw_name, raw_tag)
+        } else {
+            let name_col = raw_name.min(rem / 2).max(rem.saturating_sub(raw_tag));
+            let tag_col = raw_tag.min(rem.saturating_sub(name_col));
+            (name_col, tag_col)
+        };
+        (name_col, tag_col, badge_col)
+    };
+
+    fn fit_cell(s: &str, max_w: usize) -> std::borrow::Cow<'_, str> {
+        if UnicodeWidthStr::width(s) > max_w {
+            std::borrow::Cow::Owned(truncate_chars(s, max_w))
+        } else {
+            std::borrow::Cow::Borrowed(s)
+        }
+    }
 
     let rows: Vec<Row> = filter
         .matches
@@ -2924,26 +2952,40 @@ fn render_tagged_picker_table(
             } else {
                 fg_style(theme.ui_muted.color())
             };
-            let mark = if item.active { "*" } else { " " };
-            // The name cell is right-aligned, so its text never sits flush
-            // against the cell edge; the left-aligned tag/status/detail cells
-            // carry a leading space that acts as the one-space column separator.
+            let mark_style = if is_sel {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(spec.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(spec.accent).add_modifier(Modifier::BOLD)
+            };
+            let mark = if item.active { "* " } else { "  " };
+            let display_name = fit_cell(item.name, name_col);
+            // The active marker occupies its own fixed-width first column so it
+            // stays left-aligned; the name cell is right-aligned beside it, and
+            // the left-aligned tag/badge/detail cells carry a leading space as
+            // the one-space column separator.
+            let name_line = Line::from(display_name.into_owned()).alignment(Alignment::Right);
             let mut cells = vec![
-                Cell::from(Line::from(format!("{mark} {}", item.name)).alignment(Alignment::Right))
-                    .style(name_style),
+                Cell::from(mark).style(mark_style),
+                Cell::from(name_line).style(name_style),
             ];
             if tag_col > 0 {
-                cells.push(Cell::from(format!(" {}", item.tag)).style(tag_style));
+                let display_tag = fit_cell(item.tag, tag_col);
+                cells.push(Cell::from(format!(" {display_tag}")).style(tag_style));
             }
-            if status_col > 0 {
-                let (label, color) = item.status.unwrap_or(("", theme.ui_muted.color()));
-                let st_style = if is_sel {
+            if badge_col > 0 {
+                let (label, color) = item.badge.unwrap_or(("", theme.ui_muted.color()));
+                let badge_style = if is_sel {
                     fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
                 } else {
                     fg_style(color)
                 };
-                cells.push(Cell::from(format!(" {label}")).style(st_style));
+                let display_badge = fit_cell(label, badge_col);
+                cells.push(Cell::from(format!(" {display_badge}")).style(badge_style));
             }
+            // Always emit the trailing detail cell so the selection background
+            // fills to the right edge even when no row carries a description.
             cells.push(Cell::from(format!(" {}", item.detail)).style(desc_style));
             let row = Row::new(cells);
             Some(if is_sel {
@@ -2954,12 +2996,12 @@ fn render_tagged_picker_table(
         })
         .collect();
 
-    let mut widths = vec![Constraint::Length(name_col as u16 + 2)];
+    let mut widths = vec![Constraint::Length(2), Constraint::Length(name_col as u16)];
     if tag_col > 0 {
         widths.push(Constraint::Length(tag_col as u16 + 1));
     }
-    if status_col > 0 {
-        widths.push(Constraint::Length(status_col as u16 + 1));
+    if badge_col > 0 {
+        widths.push(Constraint::Length(badge_col as u16 + 1));
     }
     widths.push(Constraint::Min(0));
     render_picker_table(frame, spec, rows, &widths, theme);

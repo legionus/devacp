@@ -1660,7 +1660,7 @@ fn renders_model_picker_scrolled_to_selection_and_help_scroll() {
     assert!(picker_full.contains("Select Model"), "got:\n{picker_full}");
     // Selected row visible, rows far above the window scrolled away.
     assert!(
-        picker_full.contains("* Model 25 (model-25)"),
+        picker_full.contains("* Model 25 model-25"),
         "got:\n{picker_full}"
     );
     assert!(!picker_full.contains("Model 00"), "got:\n{picker_full}");
@@ -1794,7 +1794,7 @@ fn model_picker_keeps_highlight_on_selected_row_after_scrolling() {
     let highlighted: Vec<String> = (0..24)
         .filter(|&y| {
             let text = row_text(buf, y);
-            if !text.contains("(model-") {
+            if !text.contains("model-") {
                 return false;
             }
             let x = text.find(|c: char| !c.is_whitespace()).unwrap_or(0) as u16;
@@ -2023,15 +2023,15 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("* (none)                   Disable sandbox"),
+        rendered.contains("* (none)                    Disable sandbox"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("    rust local linux/amd64 Rust toolchain"),
+        rendered.contains("    rust local  linux/amd64 Rust toolchain"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("  fedora podman            Fedora box"),
+        rendered.contains("  fedora podman             Fedora box"),
         "got:\n{rendered}"
     );
 

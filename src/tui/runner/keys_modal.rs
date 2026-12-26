@@ -266,7 +266,14 @@ async fn handle_modal_key_inner(
             }
             let count = app.available_models.len();
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
-                app.available_models.get(idx).map(|m| m.name.clone())
+                app.available_models.get(idx).map(|m| {
+                    format!(
+                        "{} {} {}",
+                        m.name,
+                        m.model_id,
+                        m.description.as_deref().unwrap_or("")
+                    )
+                })
             }) {
                 app.modal = Some(modal);
                 return None;
@@ -518,12 +525,13 @@ async fn handle_modal_key_inner(
             if handle_picker_filter_key(app, key, filter, count, |app, idx| {
                 app.available_sandboxes.get(idx).map(|s| {
                     let name = s.name.as_deref().unwrap_or("(none)");
+                    let desc = s.description.as_deref().unwrap_or("");
                     match (s.driver, s.platform.as_deref()) {
                         (Some(driver), Some(platform)) => {
-                            format!("{name} {} {platform}", driver.as_str())
+                            format!("{name} {} {platform} {desc}", driver.as_str())
                         }
-                        (Some(driver), None) => format!("{name} {}", driver.as_str()),
-                        (None, _) => name.to_string(),
+                        (Some(driver), None) => format!("{name} {} {desc}", driver.as_str()),
+                        (None, _) => format!("{name} {desc}"),
                     }
                 })
             }) {
