@@ -56,6 +56,44 @@ impl MessageFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PlanBannerMode {
+    #[default]
+    Compact,
+    Expanded,
+    Hidden,
+}
+
+impl PlanBannerMode {
+    pub(crate) fn cycle(self) -> Self {
+        match self {
+            Self::Compact => Self::Expanded,
+            Self::Expanded => Self::Hidden,
+            Self::Hidden => Self::Compact,
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Ok(Self::Compact),
+            "expanded" | "expand" => Ok(Self::Expanded),
+            "hidden" | "hide" | "off" => Ok(Self::Hidden),
+            other => Err(anyhow!(
+                "Invalid plan banner mode '{other}': expected 'compact', 'expanded', or 'hidden'"
+            )),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Expanded => "expanded",
+            Self::Hidden => "hidden",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AgentRuntime {
@@ -697,6 +735,7 @@ impl<'de> Deserialize<'de> for ClipboardCommand {
 pub(crate) struct AppConfig {
     pub default_agent: Option<String>,
     pub message_format: MessageFormat,
+    pub plan_banner_mode: PlanBannerMode,
     /// Maximum inline diff/content lines rendered for `repo_edit`,
     /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
     pub edit_preview_lines: usize,
@@ -754,6 +793,7 @@ impl AppConfig {
         Self {
             default_agent: None,
             message_format: MessageFormat::default(),
+            plan_banner_mode: PlanBannerMode::default(),
             edit_preview_lines: DEFAULT_EDIT_PREVIEW_LINES,
             search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
             clipboard_command: None,

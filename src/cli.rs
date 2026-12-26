@@ -599,6 +599,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         theme: cfg.theme,
         status_bar: cfg.status_bar,
         show_thoughts: cfg.show_thoughts,
+        plan_banner_mode: cfg.plan_banner_mode,
         default_message_format,
         edit_preview_lines: cfg.edit_preview_lines,
         search_preview_lines: cfg.search_preview_lines,

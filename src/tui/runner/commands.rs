@@ -1191,6 +1191,7 @@ fn snapshot_runtime_config(
 ) -> crate::config::AppConfig {
     crate::config::AppConfig {
         message_format: app.message_format,
+        plan_banner_mode: app.plan_banner_mode,
         edit_preview_lines: app.edit_preview_lines,
         search_preview_lines: app.search_preview_lines,
         show_thoughts: app.show_thoughts,
@@ -1216,6 +1217,7 @@ fn apply_runtime_config(
     let prev_timeout = app.keymap.chord_timeout_ms;
 
     app.message_format = cfg.message_format;
+    app.plan_banner_mode = cfg.plan_banner_mode;
     app.edit_preview_lines = cfg.edit_preview_lines;
     app.search_preview_lines = cfg.search_preview_lines;
     let thoughts_changed = app.show_thoughts != cfg.show_thoughts;

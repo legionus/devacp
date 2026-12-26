@@ -3,7 +3,7 @@
 //! Typed registry for `set`, `unset`, and `reset` configuration options.
 
 use crate::config::{
-    AppConfig, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat,
+    AppConfig, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat, PlanBannerMode,
     parse_command_words,
 };
 use crate::loop_guard::LoopGuardMode;
@@ -93,6 +93,9 @@ pub(crate) fn set_option(
         }
         "message_format" => {
             cfg.message_format = MessageFormat::parse(value)?;
+        }
+        "plan_banner_mode" => {
+            cfg.plan_banner_mode = PlanBannerMode::parse(value)?;
         }
         "edit_preview_lines" => {
             cfg.edit_preview_lines = parse_usize("edit_preview_lines", value)?;
@@ -332,6 +335,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "default_sandbox" => cfg.default_sandbox = def.default_sandbox,
         "interactive_shell" => cfg.interactive_shell = def.interactive_shell,
         "message_format" => cfg.message_format = def.message_format,
+        "plan_banner_mode" => cfg.plan_banner_mode = def.plan_banner_mode,
         "edit_preview_lines" => cfg.edit_preview_lines = def.edit_preview_lines,
         "search_preview_lines" => cfg.search_preview_lines = def.search_preview_lines,
         "clipboard_command" => cfg.clipboard_command = def.clipboard_command,

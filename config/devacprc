@@ -32,6 +32,7 @@
 # set default_sandbox = "linux-clang"
 set interactive_shell = "/bin/bash"
 set message_format = "markdown"      # "markdown" or "raw"
+set plan_banner_mode = "compact"     # "compact", "expanded", or "hidden"
 set edit_preview_lines = 8           # 0 = show all diff lines
 set search_preview_lines = 6         # 0 = show all search match lines
 # set clipboard_command = "wl-copy"

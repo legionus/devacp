@@ -18,7 +18,8 @@ use crate::agents::builder::{BuildOptions, build_agent_image};
 use crate::agents::probe::{ProbeSnapshot, probe_podman_images};
 use crate::agents::recipes::AgentRecipe;
 use crate::config::{
-    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, SessionsConfig,
+    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, PlanBannerMode,
+    SessionsConfig,
 };
 use crate::keybindings::{BindContext, ChordFeedResult};
 use crate::mcp::gate::{
@@ -83,6 +84,7 @@ pub(crate) struct TuiUiConfig {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub show_thoughts: bool,
+    pub plan_banner_mode: PlanBannerMode,
     pub default_message_format: MessageFormat,
     pub edit_preview_lines: usize,
     pub search_preview_lines: usize,
@@ -384,6 +386,7 @@ pub(crate) async fn run_tui(
 
     initial_app.set_commands(ui_cfg.commands);
     initial_app.show_thoughts = ui_cfg.show_thoughts;
+    initial_app.plan_banner_mode = ui_cfg.plan_banner_mode;
     initial_app.message_format = preset
         .as_ref()
         .and_then(|p| p.message_format)

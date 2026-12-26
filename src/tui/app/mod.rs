@@ -104,40 +104,7 @@ impl InputViewport {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum PlanBannerMode {
-    #[default]
-    Compact,
-    Expanded,
-    Hidden,
-}
-
-impl PlanBannerMode {
-    pub(crate) fn cycle(self) -> Self {
-        match self {
-            Self::Compact => Self::Expanded,
-            Self::Expanded => Self::Hidden,
-            Self::Hidden => Self::Compact,
-        }
-    }
-
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "compact" => Some(Self::Compact),
-            "expanded" | "expand" => Some(Self::Expanded),
-            "hidden" | "hide" | "off" => Some(Self::Hidden),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Compact => "compact",
-            Self::Expanded => "expanded",
-            Self::Hidden => "hidden",
-        }
-    }
-}
+pub(crate) use crate::config::PlanBannerMode;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ChatItem {

@@ -69,6 +69,7 @@ rejected at config load time):
 | `default_sandbox` | unset | Sandbox preset selected on repo attach (overridden by `--sandbox`) |
 | `interactive_shell` | guest `$SHELL`, then `/bin/sh` | Shell for the TUI `/shell` command and `devacp sandbox shell`; may include arguments, validated at load time |
 | `message_format` | `"markdown"` | `"markdown"` or `"raw"` transcript rendering (toggle via `%message-format`) |
+| `plan_banner_mode` | `"compact"` | `"compact"`, `"expanded"`, or `"hidden"` session plan banner (cycle via `:plan-toggle`) |
 | `edit_preview_lines` | `8` | Maximum inline diff lines rendered for `repo_edit`/`repo_write_file`/`repo_apply_patch` previews (`0` = show all) |
 | `search_preview_lines` | `6` | Maximum inline match lines rendered per file for `repo_search` (`0` = show all) |
 | `clipboard_command` | unset (OSC 52 escape) | External clipboard helper for `%copy`, e.g. `set clipboard_command = "wl-copy"` |
