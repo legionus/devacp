@@ -3352,3 +3352,75 @@ fn active_turn_phase_reflects_modals_tools_thoughts_and_assistant() {
     app.modal = Some(ActiveModal::Elicitation(Box::new(elic)));
     assert_eq!(app.active_turn_phase(), "Waiting for input…");
 }
+
+#[test]
+fn mode_cycling_and_prompt_stash_state_transitions() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // next_mode_candidate: 0, 1, multiple (wrap-around), and unknown current mode.
+    assert_eq!(app.next_mode_candidate(), None);
+    app.available_modes = vec![ModeInfo {
+        id: "ask".into(),
+        name: "Ask".into(),
+        description: None,
+    }];
+    assert_eq!(app.next_mode_candidate(), None);
+    app.available_modes.push(ModeInfo {
+        id: "code".into(),
+        name: "Code".into(),
+        description: None,
+    });
+    app.available_modes.push(ModeInfo {
+        id: "plan".into(),
+        name: "Plan".into(),
+        description: None,
+    });
+    app.current_mode = "unknown".into();
+    assert_eq!(
+        app.next_mode_candidate(),
+        Some(("ask".into(), "Ask".into()))
+    );
+    app.current_mode = "ask".into();
+    assert_eq!(
+        app.next_mode_candidate(),
+        Some(("code".into(), "Code".into()))
+    );
+    app.current_mode = "plan".into();
+    assert_eq!(
+        app.next_mode_candidate(),
+        Some(("ask".into(), "Ask".into()))
+    );
+
+    // Stash when both empty is a no-op.
+    assert!(!app.stash_or_restore_prompt());
+    assert!(!app.restore_stashed_prompt_if_empty());
+
+    // Stash draft, type quick question, swap, then restore automatically when empty.
+    app.input = "long draft".into();
+    app.cursor_chars = 4;
+    assert!(app.stash_or_restore_prompt());
+    assert!(app.input.is_empty());
+    assert_eq!(app.stashed_prompt.as_deref(), Some("long draft"));
+
+    app.input = "quick q".into();
+    app.cursor_chars = 7;
+    assert!(!app.restore_stashed_prompt_if_empty());
+    assert!(app.stash_or_restore_prompt());
+    assert_eq!(app.input, "long draft");
+    assert_eq!(app.cursor_chars, app.input.chars().count());
+    assert_eq!(app.stashed_prompt.as_deref(), Some("quick q"));
+
+    app.input.clear();
+    app.cursor_chars = 0;
+    assert!(app.restore_stashed_prompt_if_empty());
+    assert_eq!(app.input, "quick q");
+    assert!(app.stashed_prompt.is_none());
+}

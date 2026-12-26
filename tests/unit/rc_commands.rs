@@ -295,3 +295,31 @@ fn text_edit_commands_metadata_and_default_bindings_use_no_alt_modifiers() {
         }
     }
 }
+
+#[test]
+fn cycle_mode_and_stash_prompt_commands_and_default_bindings() {
+    use crate::keybindings::{BindContext, KeyChord};
+    let meta = CommandId::all_metadata();
+    for (name, expected) in [
+        ("%cycle-mode", CommandId::CycleMode),
+        ("%stash-prompt", CommandId::StashPrompt),
+    ] {
+        assert_eq!(CommandId::parse(name), Some(expected), "{name}");
+        assert!(
+            meta.iter().any(|(id, n, _)| *id == expected && *n == name),
+            "{name} missing from all_metadata()"
+        );
+    }
+
+    let cfg = crate::config::AppConfig::default();
+    let km = &cfg.keymap;
+    for (ctx, chord, expected) in [
+        (BindContext::Chat, "Shift+Tab", CommandId::CycleMode),
+        (BindContext::Transcript, "Shift+Tab", CommandId::CycleMode),
+        (BindContext::Chat, "Ctrl+s", CommandId::StashPrompt),
+    ] {
+        let parsed = KeyChord::parse(chord).unwrap();
+        let seq = km.resolve_chord(ctx, &parsed.0).expect(chord);
+        assert_eq!(seq.single_id(), Some(expected), "chord {chord} in {ctx:?}");
+    }
+}

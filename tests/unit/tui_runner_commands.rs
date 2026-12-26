@@ -1347,3 +1347,124 @@ async fn prompt_queue_commands_pop_cancel_and_clear() {
     .await;
     assert!(app.queued_prompts.is_empty());
 }
+
+#[tokio::test]
+async fn stash_prompt_and_cycle_mode_commands() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // StashPrompt guarded outside chat input.
+    app.view = AppView::Index;
+    app.input = "keep".into();
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::StashPrompt, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "keep");
+    assert!(app.stashed_prompt.is_none());
+
+    // Stash and restore in Chat input.
+    app.view = AppView::Chat;
+    app.chat_focus = ChatFocus::Input;
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::StashPrompt, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.input.is_empty());
+    assert_eq!(app.stashed_prompt.as_deref(), Some("keep"));
+
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::StashPrompt, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "keep");
+    assert!(app.stashed_prompt.is_none());
+
+    // CycleMode notices when 0 or 1 modes are available.
+    app.available_modes.clear();
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CycleMode, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(
+        app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::SystemNotice(m) if m.contains("No ACP modes")))
+    );
+
+    app.available_modes.push(crate::acp::types::ModeInfo {
+        id: "ask".into(),
+        name: "Ask".into(),
+        description: None,
+    });
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CycleMode, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(
+        app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::SystemNotice(m) if m.contains("Only one ACP mode")))
+    );
+
+    // CycleMode live switch against mock ACP agent.
+    let repo = crate::repo::RepoContext::discover(Some(_tmp.path())).unwrap();
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s-mode\"}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo, &mut mgr, script).await;
+    app.session_id = "s-mode".into();
+    app.current_mode = "ask".into();
+    app.available_modes.push(crate::acp::types::ModeInfo {
+        id: "code".into(),
+        name: "Code".into(),
+        description: None,
+    });
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CycleMode, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.current_mode, "code");
+}
