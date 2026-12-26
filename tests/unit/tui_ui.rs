@@ -4056,3 +4056,223 @@ fn renders_empty_pickers_and_empty_auth_dialog() {
         );
     }
 }
+
+#[test]
+fn renders_sandbox_picker_with_separate_driver_and_platform_columns() {
+    use crate::sandbox::SandboxDriverKind;
+    use crate::tui::app::SandboxOption;
+
+    let (_tmp, mut app) = make_test_app();
+    app.sandbox_name = Some("ubuntu-latest".into());
+    app.available_sandboxes = vec![
+        SandboxOption {
+            name: None,
+            driver: None,
+            platform: None,
+            description: Some("Disable sandbox".into()),
+        },
+        SandboxOption {
+            name: Some("host".into()),
+            driver: Some(SandboxDriverKind::Local),
+            platform: Some("linux/amd64".into()),
+            description: Some("Local build sandbox without containerization".into()),
+        },
+        SandboxOption {
+            name: Some("fedora".into()),
+            driver: Some(SandboxDriverKind::Podman),
+            platform: None,
+            description: Some("Clean Fedora Linux Podman build sandbox".into()),
+        },
+        SandboxOption {
+            name: Some("ubuntu-latest".into()),
+            driver: Some(SandboxDriverKind::Podman),
+            platform: None,
+            description: Some("Ubuntu (latest) podman sandbox".into()),
+        },
+        SandboxOption {
+            name: Some("freebsd-vm".into()),
+            driver: Some(SandboxDriverKind::Qemu),
+            platform: Some("freebsd/amd64".into()),
+            description: Some("FreeBSD 15.2-RELEASE amd64 QEMU cloud VM sandbox".into()),
+        },
+        SandboxOption {
+            name: Some("freebsd-vm-arm64".into()),
+            driver: Some(SandboxDriverKind::Qemu),
+            platform: Some("freebsd/arm64".into()),
+            description: Some("FreeBSD 15.2-RELEASE arm64 QEMU cloud VM sandbox".into()),
+        },
+    ];
+    app.open_sandbox_picker();
+
+    let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen: String = (0..24)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let find_row = |needle: &str| {
+        (0..24)
+            .find(|&y| row_text(buf, y).contains(needle))
+            .unwrap_or_else(|| panic!("missing row containing {needle:?}:\n{screen}"))
+    };
+
+    let y_none = find_row("(none)");
+    let y_host = find_row("host");
+    let y_fedora = find_row("fedora");
+    let y_ubuntu = find_row("ubuntu-latest");
+    let y_fbsd = find_row("freebsd-vm ");
+    let y_fbsd_arm = find_row("freebsd-vm-arm64");
+
+    // Active marker stays in the dedicated first column, left of the longest name.
+    let mark_x = row_text(buf, y_ubuntu).find('*').unwrap();
+    let longest_name_x = row_text(buf, y_fbsd_arm).find("freebsd-vm-arm64").unwrap();
+    let ubuntu_x = row_text(buf, y_ubuntu).find("ubuntu-latest").unwrap();
+    assert_eq!(mark_x + 2, longest_name_x);
+    assert!(ubuntu_x > mark_x + 2);
+
+    // Driver column aligns across every sandbox that has a driver.
+    let driver_x = row_text(buf, y_host).find("local").unwrap();
+    assert_eq!(row_text(buf, y_fedora).find("podman").unwrap(), driver_x);
+    assert_eq!(row_text(buf, y_ubuntu).find("podman").unwrap(), driver_x);
+    assert_eq!(row_text(buf, y_fbsd).find("qemu").unwrap(), driver_x);
+    assert_eq!(row_text(buf, y_fbsd_arm).find("qemu").unwrap(), driver_x);
+
+    // Platform column aligns independently of driver width.
+    let plat_x = row_text(buf, y_host).find("linux/amd64").unwrap();
+    assert_eq!(row_text(buf, y_fbsd).find("freebsd/amd64").unwrap(), plat_x);
+    assert_eq!(row_text(buf, y_fbsd_arm).find("freebsd/arm64").unwrap(), plat_x);
+    assert!(plat_x > driver_x + "podman".len());
+
+    // Description column starts at the exact same x offset on every row.
+    let desc_x = row_text(buf, y_none).find("Disable sandbox").unwrap();
+    assert_eq!(row_text(buf, y_host).find("Local build").unwrap(), desc_x);
+    assert_eq!(row_text(buf, y_fedora).find("Clean Fedora").unwrap(), desc_x);
+    assert_eq!(row_text(buf, y_ubuntu).find("Ubuntu (latest)").unwrap(), desc_x);
+    assert_eq!(row_text(buf, y_fbsd).find("FreeBSD 15.2").unwrap(), desc_x);
+    assert_eq!(row_text(buf, y_fbsd_arm).find("FreeBSD 15.2").unwrap(), desc_x);
+
+    // Unselected row styling: driver uses accent (modal_model), platform uses ui_text.
+    let theme = Theme::default();
+    assert_eq!(
+        buf[(driver_x as u16, y_host)].fg,
+        theme.modal_model.color(),
+        "driver cell should use modal_model accent"
+    );
+    assert_eq!(
+        buf[(plat_x as u16, y_host)].fg,
+        theme.ui_text.color(),
+        "platform cell should use ui_text"
+    );
+}
+
+#[test]
+fn renders_model_picker_with_aligned_columns_and_collapses_duplicate_ids() {
+    let (_tmp, mut app) = make_test_app();
+    let theme = Theme::default();
+
+    // Case 1: distinct name and model_id plus description -> 3 aligned columns.
+    app.available_models = vec![
+        ModelInfo {
+            model_id: "anthropic/claude-4".into(),
+            name: "Claude 4".into(),
+            description: Some("Fast reasoning".into()),
+        },
+        ModelInfo {
+            model_id: "openai/o3".into(),
+            name: "o3".into(),
+            description: Some("Deep analysis".into()),
+        },
+    ];
+    app.current_model = "openai/o3".into();
+    app.open_model_picker();
+
+    let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let y0 = (0..20)
+        .find(|&y| row_text(buf, y).contains("Claude 4"))
+        .unwrap_or_else(|| panic!("missing Claude 4:\n{screen}"));
+    let y1 = (0..20)
+        .find(|&y| row_text(buf, y).contains("openai/o3"))
+        .unwrap_or_else(|| panic!("missing openai/o3:\n{screen}"));
+
+    // Active marker occupies its own first column, aligned left of the longest name.
+    let mark_x = row_text(buf, y1).find('*').unwrap();
+    let claude_x = row_text(buf, y0).find("Claude 4").unwrap();
+    let o3_x = row_text(buf, y1).find("o3").unwrap();
+    assert_eq!(mark_x + 2, claude_x);
+    assert!(o3_x > mark_x + 2);
+
+    let id_x = row_text(buf, y0).find("anthropic/claude-4").unwrap();
+    assert_eq!(row_text(buf, y1).find("openai/o3").unwrap(), id_x);
+    let desc_x = row_text(buf, y0).find("Fast reasoning").unwrap();
+    assert_eq!(row_text(buf, y1).find("Deep analysis").unwrap(), desc_x);
+    // Row 0 is unselected (selection starts on active model row 1).
+    assert_eq!(buf[(id_x as u16, y0)].fg, theme.modal_model.color());
+    assert_eq!(buf[(desc_x as u16, y0)].fg, theme.ui_muted.color());
+
+    // Case 2: Ollama-style identical model_id and name -> collapses duplicate id column.
+    app.available_models = vec![
+        ModelInfo {
+            model_id: "qwen4:35b-a3b".into(),
+            name: "qwen4:35b-a3b".into(),
+            description: Some("35B · Q4_K_M".into()),
+        },
+        ModelInfo {
+            model_id: "qwen4:latest".into(),
+            name: "qwen4:latest".into(),
+            description: Some("8B · Q4_0 · no-tools".into()),
+        },
+    ];
+    app.current_model = "qwen4:35b-a3b".into();
+    app.open_model_picker();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen: String = (0..20)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let row0 = (0..20)
+        .find(|&y| row_text(buf, y).contains("qwen4:35b-a3b"))
+        .map(|y| row_text(buf, y))
+        .unwrap_or_else(|| panic!("missing qwen4:35b-a3b:\n{screen}"));
+    let row1 = (0..20)
+        .find(|&y| row_text(buf, y).contains("qwen4:latest"))
+        .map(|y| row_text(buf, y))
+        .unwrap_or_else(|| panic!("missing qwen4:latest:\n{screen}"));
+    assert_eq!(row0.matches("qwen4:35b-a3b").count(), 1, "got: {row0:?}");
+    assert_eq!(row1.matches("qwen4:latest").count(), 1, "got: {row1:?}");
+    assert!(!row0.contains("(qwen4:35b-a3b)"), "got: {row0:?}");
+    let qwen_mark_x = row0.find('*').unwrap();
+    assert_eq!(qwen_mark_x + 2, row0.find("qwen4:35b-a3b").unwrap());
+    assert_eq!(
+        row0.find("35B · Q4_K_M").unwrap(),
+        row1.find("8B · Q4_0 · no-tools").unwrap(),
+        "descriptions should align:\n{row0}\n{row1}"
+    );
+
+    // Case 3: narrow terminal with long name & id does not panic and keeps `*` visible.
+    app.available_models = vec![ModelInfo {
+        model_id: "very-long-provider/extremely-long-model-identifier-v2-preview".into(),
+        name: "Extremely Long Human Readable Model Display Name".into(),
+        description: Some("Long description".into()),
+    }];
+    app.current_model = "very-long-provider/extremely-long-model-identifier-v2-preview".into();
+    app.open_model_picker();
+    let mut narrow = Terminal::new(TestBackend::new(36, 12)).unwrap();
+    narrow.draw(|f| render(f, &mut app)).unwrap();
+    let nbuf = narrow.backend().buffer();
+    let nscreen: String = (0..12)
+        .map(|y| row_text(nbuf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        (0..12).any(|y| row_text(nbuf, y).contains("* ")),
+        "active marker should stay visible on narrow terminal:\n{nscreen}"
+    );
+}
