@@ -16,10 +16,97 @@ use crossterm::terminal::{
     supports_keyboard_enhancement,
 };
 use ratatui::backend::CrosstermBackend;
-use std::io;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn sanitize_osc_field(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = crate::sanitize::sanitize_single_line(raw)
+        .chars()
+        .filter(|&c| c != ';' && c != '\x07' && c != '\x1b')
+        .collect();
+    crate::util::truncate_chars(&cleaned, max_chars)
+}
+
+/// Format an out-of-focus terminal notification escape sequence for `mode`.
+pub(crate) fn format_terminal_notification(
+    mode: crate::config::NotifyMode,
+    title: &str,
+    body: &str,
+) -> Option<String> {
+    match mode {
+        crate::config::NotifyMode::Off => None,
+        crate::config::NotifyMode::Bel => Some("\x07".to_string()),
+        crate::config::NotifyMode::Osc9 => {
+            let t = sanitize_osc_field(title, 48);
+            let b = sanitize_osc_field(body, 160);
+            if b.is_empty() {
+                Some(format!("\x1b]9;{t}\x07"))
+            } else {
+                Some(format!("\x1b]9;{t}: {b}\x07"))
+            }
+        }
+        crate::config::NotifyMode::Osc777 => {
+            let t = sanitize_osc_field(title, 48);
+            let b = sanitize_osc_field(body, 160);
+            Some(format!("\x1b]777;notify;{t};{b}\x07"))
+        }
+    }
+}
+
+/// Format a sanitized OSC 2 terminal window-title escape sequence.
+pub(crate) fn format_window_title_sequence(title: &str) -> String {
+    let clean: String = crate::sanitize::sanitize_single_line(title)
+        .chars()
+        .filter(|&c| c != '\x07' && c != '\x1b')
+        .collect();
+    format!("\x1b]2;{}\x07", crate::util::truncate_chars(&clean, 120))
+}
+
+/// Compute the dynamic terminal window title for the current TUI state.
+pub(crate) fn compute_window_title(app: &AppState) -> String {
+    let repo = crate::sanitize::sanitize_single_line(&app.repo.repo_name());
+    if matches!(
+        app.modal,
+        Some(ActiveModal::Permission { .. } | ActiveModal::Elicitation(_))
+    ) {
+        format!("⚠ devacp ({repo}) — attention needed")
+    } else if app.is_generating {
+        format!("● devacp ({repo}) — working")
+    } else {
+        format!("devacp ({repo})")
+    }
+}
+
+pub(crate) fn emit_terminal_notification(mode: crate::config::NotifyMode, title: &str, body: &str) {
+    let Some(seq) = format_terminal_notification(mode, title, body) else {
+        return;
+    };
+    let mut stdout = io::stdout().lock();
+    let _ = stdout
+        .write_all(seq.as_bytes())
+        .and_then(|()| stdout.flush());
+}
+
+pub(crate) fn sync_window_title(app: &mut AppState) {
+    if !app.window_title {
+        return;
+    }
+    let next = compute_window_title(app);
+    if app.last_window_title.as_deref() == Some(next.as_str()) {
+        return;
+    }
+    let seq = format_window_title_sequence(&next);
+    let mut stdout = io::stdout().lock();
+    if stdout
+        .write_all(seq.as_bytes())
+        .and_then(|()| stdout.flush())
+        .is_ok()
+    {
+        app.last_window_title = Some(next);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TerminalExternalAction {

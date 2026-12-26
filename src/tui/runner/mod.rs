@@ -85,6 +85,8 @@ pub(crate) struct TuiUiConfig {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub show_thoughts: bool,
+    pub notify_mode: crate::config::NotifyMode,
+    pub window_title: bool,
     pub plan_banner_mode: PlanBannerMode,
     pub default_message_format: MessageFormat,
     pub edit_preview_lines: usize,
@@ -388,6 +390,8 @@ pub(crate) async fn run_tui(
 
     initial_app.set_commands(ui_cfg.commands);
     initial_app.show_thoughts = ui_cfg.show_thoughts;
+    initial_app.notify_mode = ui_cfg.notify_mode;
+    initial_app.window_title = ui_cfg.window_title;
     initial_app.plan_banner_mode = ui_cfg.plan_banner_mode;
     initial_app.message_format = preset
         .as_ref()
@@ -667,6 +671,7 @@ async fn event_loop(
         if app.modal.is_none() && !app.promote_next_acp_modal() {
             app.promote_pending_sandbox_error();
         }
+        terminal::sync_window_title(app);
         terminal.draw(|frame| {
             crate::tui::ui::render(frame, app);
             app.cursor_pos
@@ -806,6 +811,13 @@ async fn event_loop(
                             if pre_approved {
                                 let _ = mcp_reply.send(McpApprovalDecision::Approved);
                             } else {
+                                if !app.terminal_focused {
+                                    terminal::emit_terminal_notification(
+                                        app.notify_mode,
+                                        "devacp",
+                                        "Permission required",
+                                    );
+                                }
                                 app.modal = Some(build_mcp_permission_modal(
                                     mcp_req,
                                     mcp_reply,
@@ -859,6 +871,17 @@ async fn event_loop(
                             }
                             continue;
                         }
+                        let notify_body = match &ev {
+                            AcpEvent::PermissionRequest { .. } => Some("Permission required"),
+                            AcpEvent::ElicitationRequest { .. } => Some("Input required"),
+                            _ => None,
+                        };
+                        if let Some(body) = notify_body
+                            && !app.terminal_focused
+                        {
+                            terminal::emit_terminal_notification(app.notify_mode, "devacp", body);
+                        }
+                        let turn_elapsed = app.turn_started_at.map(|s| s.elapsed());
                         let turn_finished = matches!(
                             &ev,
                             AcpEvent::TurnFinished { session_id, .. }
@@ -888,6 +911,16 @@ async fn event_loop(
                             cancel_active_turn(app, runtime_mgr, logger, msg);
                         }
                         if turn_finished {
+                            if !app.terminal_focused
+                                && turn_elapsed
+                                    .is_some_and(|d| d >= Duration::from_secs(10))
+                            {
+                                terminal::emit_terminal_notification(
+                                    app.notify_mode,
+                                    "devacp",
+                                    "Agent turn completed",
+                                );
+                            }
                             runtime_mgr.finish_active_turn_checkpoint().await;
                             runtime_mgr.sync_cockpit_status(app).await;
                             if turn_completed_ok
@@ -938,10 +971,16 @@ async fn event_loop(
                     Some(Ok(Event::Paste(raw))) => {
                         handle_paste_event_with_runtime(app, Some(runtime_mgr), &raw);
                     }
-                    Some(Ok(Event::Resize(_, _) | Event::FocusGained)) => {
+                    Some(Ok(Event::FocusGained)) => {
+                        app.terminal_focused = true;
                         terminal.invalidate();
                     }
-                    Some(Ok(_)) => {}
+                    Some(Ok(Event::FocusLost)) => {
+                        app.terminal_focused = false;
+                    }
+                    Some(Ok(Event::Resize(_, _))) => {
+                        terminal.invalidate();
+                    }
                     Some(Err(e)) => {
                         app.items.push(ChatItem::SystemNotice(format!("Terminal error: {e}")));
                         break;

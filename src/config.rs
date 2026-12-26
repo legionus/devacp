@@ -95,6 +95,30 @@ impl PlanBannerMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum NotifyMode {
+    #[default]
+    Off,
+    Bel,
+    Osc9,
+    Osc777,
+}
+
+impl NotifyMode {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Ok(Self::Off),
+            "bel" | "bell" => Ok(Self::Bel),
+            "osc9" => Ok(Self::Osc9),
+            "osc777" => Ok(Self::Osc777),
+            other => Err(anyhow!(
+                "Invalid notify_mode '{other}': expected 'off', 'bel', 'osc9', or 'osc777'"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AgentRuntime {
@@ -775,6 +799,8 @@ pub(crate) struct AppConfig {
     pub search_preview_lines: usize,
     pub clipboard_command: Option<ClipboardCommand>,
     pub show_thoughts: bool,
+    pub notify_mode: NotifyMode,
+    pub window_title: bool,
     pub mcp: McpConfig,
     pub loop_guard: LoopGuardConfig,
     pub keymap: KeyMap,
@@ -831,6 +857,8 @@ impl AppConfig {
             search_preview_lines: DEFAULT_SEARCH_PREVIEW_LINES,
             clipboard_command: None,
             show_thoughts: true,
+            notify_mode: NotifyMode::default(),
+            window_title: true,
             mcp: McpConfig::default(),
             loop_guard: LoopGuardConfig::default(),
             keymap: KeyMap::default(),

@@ -1347,6 +1347,8 @@ fn snapshot_runtime_config(
         edit_preview_lines: app.edit_preview_lines,
         search_preview_lines: app.search_preview_lines,
         show_thoughts: app.show_thoughts,
+        notify_mode: app.notify_mode,
+        window_title: app.window_title,
         keymap: app.keymap.clone(),
         commands: app.commands.clone(),
         theme: app.theme.clone(),
@@ -1374,6 +1376,8 @@ fn apply_runtime_config(
     app.search_preview_lines = cfg.search_preview_lines;
     let thoughts_changed = app.show_thoughts != cfg.show_thoughts;
     app.show_thoughts = cfg.show_thoughts;
+    app.notify_mode = cfg.notify_mode;
+    app.window_title = cfg.window_title;
     if thoughts_changed && app.chat_focus == ChatFocus::Transcript {
         app.sync_selection_after_visibility_change();
     }

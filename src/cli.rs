@@ -603,6 +603,8 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         theme: cfg.theme,
         status_bar: cfg.status_bar,
         show_thoughts: cfg.show_thoughts,
+        notify_mode: cfg.notify_mode,
+        window_title: cfg.window_title,
         plan_banner_mode: cfg.plan_banner_mode,
         default_message_format,
         edit_preview_lines: cfg.edit_preview_lines,
