@@ -1187,20 +1187,6 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
         return;
     }
 
-    if let Some(ActiveModal::Elicitation(state)) = &mut app.modal {
-        if let Some(buf) = state.focused_text_buffer_mut() {
-            let sanitized = sanitize_single_line(&normalized);
-            let remaining = crate::acp::elicitation::MAX_ELICITATION_STRING_VALUE_BYTES
-                .saturating_sub(buf.text.len());
-            let bounded = truncate_utf8_bytes(&sanitized, remaining);
-            if !bounded.is_empty() {
-                buf.insert_str(bounded);
-                state.error = None;
-            }
-        }
-        return;
-    }
-
     if app.modal.is_some() {
         return;
     }
