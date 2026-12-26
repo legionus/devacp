@@ -1236,6 +1236,13 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
                     .map(|m| m.buf.text.clone())
                     .unwrap_or_default();
                 app.update_transcript_search(q);
+            } else if kind == crate::tui::app::MinibufferKind::HistorySearch {
+                let q = app
+                    .minibuffer
+                    .as_ref()
+                    .map(|m| m.buf.text.clone())
+                    .unwrap_or_default();
+                app.update_history_search(&q);
             }
         }
         return;

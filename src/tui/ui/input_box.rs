@@ -12,6 +12,7 @@ pub(super) fn minibuffer_prefix(kind: MinibufferKind) -> &'static str {
     match kind {
         MinibufferKind::Command => ":",
         MinibufferKind::TranscriptSearch => "/",
+        MinibufferKind::HistorySearch => "History: ",
         MinibufferKind::Pipe => "Pipe to: ",
         MinibufferKind::IndexLimit => "Limit: ",
         MinibufferKind::IndexTag => "Tags: ",
@@ -22,6 +23,9 @@ pub(super) fn minibuffer_placeholder(kind: MinibufferKind) -> Option<&'static st
     match kind {
         MinibufferKind::Command => Some("command or %action (Tab: complete)"),
         MinibufferKind::TranscriptSearch => Some("search transcript"),
+        MinibufferKind::HistorySearch => {
+            Some("search prompt history (Ctrl+r: next, Enter/Tab: insert)")
+        }
         MinibufferKind::Pipe | MinibufferKind::IndexLimit | MinibufferKind::IndexTag => None,
     }
 }

@@ -115,6 +115,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `PgDn` | `%scroll-down` | Scroll transcript down |
 | `Up`, `Ctrl+p` | `%history-prev` | Navigate to previous input or history entry |
 | `Down`, `Ctrl+n` | `%history-next` | Navigate to next input or history entry |
+| `Ctrl+r` | `%history-search` | Reverse search prompt history |
 | `Ctrl+b` | `%move-left` | Move cursor one character left |
 | `Ctrl+f` | `%move-right` | Move cursor one character right |
 | `Ctrl+Left` | `%move-word-left` | Move cursor one word left |
@@ -262,6 +263,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 - **Chat & session:**
   `%submit`, `%newline`, `%external-editor`, `%focus-transcript`,
   `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,
+  `%history-search`,
   `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
   `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
   `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`, `%thoughts`,

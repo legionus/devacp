@@ -36,10 +36,22 @@ pub(crate) async fn handle_minibuffer_key(
             .keymap
             .matches_command(BindContext::Chat, key, CommandId::HistoryNext);
 
+    if kind == MinibufferKind::HistorySearch
+        && app
+            .keymap
+            .matches_command(BindContext::Chat, key, CommandId::HistorySearch)
+    {
+        app.kill_buffer.break_chain();
+        app.history_search_next();
+        return None;
+    }
+
     if is_prev {
         app.kill_buffer.break_chain();
         if kind == MinibufferKind::Command && app.command_popup.is_some() {
             app.command_popup_prev();
+        } else if kind == MinibufferKind::HistorySearch {
+            app.history_search_prev();
         } else if !app.minibuffer_move_up() {
             app.minibuffer_history_up();
         }
@@ -49,6 +61,8 @@ pub(crate) async fn handle_minibuffer_key(
         app.kill_buffer.break_chain();
         if kind == MinibufferKind::Command && app.command_popup.is_some() {
             app.command_popup_next();
+        } else if kind == MinibufferKind::HistorySearch {
+            app.history_search_next();
         } else if !app.minibuffer_move_down() {
             app.minibuffer_history_down();
         }
@@ -68,6 +82,16 @@ pub(crate) async fn handle_minibuffer_key(
             } else {
                 app.open_command_popup_all();
             }
+            return None;
+        }
+        KeyCode::Tab if plain && kind == MinibufferKind::HistorySearch => {
+            app.kill_buffer.break_chain();
+            insert_selected_history_search(app);
+            return None;
+        }
+        KeyCode::Enter if plain && kind == MinibufferKind::HistorySearch => {
+            app.kill_buffer.break_chain();
+            insert_selected_history_search(app);
             return None;
         }
         KeyCode::Enter if plain => {
@@ -126,6 +150,13 @@ pub(crate) async fn handle_minibuffer_key(
                         .map(|m| m.buf.text.clone())
                         .unwrap_or_default();
                     app.update_transcript_search(query);
+                } else if kind == MinibufferKind::HistorySearch {
+                    let query = app
+                        .minibuffer
+                        .as_ref()
+                        .map(|m| m.buf.text.clone())
+                        .unwrap_or_default();
+                    app.update_history_search(&query);
                 }
             } else if kind == MinibufferKind::Command {
                 app.refresh_command_popup();
@@ -155,6 +186,7 @@ async fn submit_minibuffer(
             }
             None
         }
+        MinibufferKind::HistorySearch => None,
         MinibufferKind::Pipe => {
             submit_pipe_command(app, runtime_mgr, raw);
             None
@@ -176,6 +208,19 @@ async fn submit_minibuffer(
             }
             None
         }
+    }
+}
+
+fn insert_selected_history_search(app: &mut AppState) {
+    let picked = app.history_search_selected().map(str::to_string);
+    app.close_minibuffer();
+    if let Some(text) = picked {
+        app.input = text;
+        app.cursor_chars = app.input.chars().count();
+        app.input_viewport.scroll = 0;
+        app.input_viewport.follow_cursor = true;
+        app.history_idx = None;
+        app.refresh_slash_popup();
     }
 }
 

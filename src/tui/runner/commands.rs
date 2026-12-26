@@ -288,6 +288,16 @@ async fn execute_command_call(
                 app.history_down();
             }
         }
+        CommandId::HistorySearch => {
+            if app.view == AppView::Chat && app.chat_focus == ChatFocus::Input {
+                let repo_prompts = store
+                    .recent_repo_prompts(&app.repo.root, 200)
+                    .unwrap_or_default();
+                app.open_history_search(repo_prompts);
+            } else {
+                app.push_notice("Available only in Chat input.".to_string());
+            }
+        }
         CommandId::Clear => {
             flush_unlogged_items(app, logger);
             app.items.clear();

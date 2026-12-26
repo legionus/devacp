@@ -1646,6 +1646,49 @@ impl SessionLogger {
     }
 }
 
+impl SessionStore {
+    /// Return up to `limit` unique non-empty user prompts for `repo_root`, ordered newest-first.
+    pub(crate) fn recent_repo_prompts(
+        &self,
+        repo_root: &Path,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let repo_str = repo_root.to_string_lossy().into_owned();
+        let fetch_limit = i64::try_from(limit.saturating_mul(2).max(limit)).unwrap_or(i64::MAX);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut stmt = conn.prepare(
+            "SELECT e.text_body
+             FROM session_events e
+             JOIN sessions s ON s.id = e.session_id
+             WHERE s.repo_root = ?1
+               AND e.kind = 'user_message'
+               AND e.text_body != ''
+             ORDER BY e.ts DESC, e.seq DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![repo_str, fetch_limit], |r| r.get::<_, String>(0))?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let trimmed = row?.trim().to_string();
+            if trimmed.is_empty() || !seen.insert(trimmed.clone()) {
+                continue;
+            }
+            out.push(trimmed);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/sessions.rs"]
 mod tests;

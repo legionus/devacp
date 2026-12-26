@@ -522,9 +522,20 @@ pub(crate) struct PendingAttachment {
 pub(crate) enum MinibufferKind {
     Command,
     TranscriptSearch,
+    HistorySearch,
     Pipe,
     IndexLimit,
     IndexTag,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HistorySearchState {
+    /// Deduplicated candidate prompts ordered newest-first.
+    pub entries: Vec<String>,
+    /// Indices into `entries` matching the current query (newest-first).
+    pub matches: Vec<usize>,
+    /// Selected index inside `matches` (0 = most recent match).
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -641,6 +652,7 @@ pub(crate) struct AppState {
     pub input_viewport: InputViewport,
     pub input_history: Vec<String>,
     pub history_idx: Option<usize>,
+    pub history_search: Option<HistorySearchState>,
     pub minibuffer: Option<MinibufferState>,
     pub command_history: Vec<String>,
     pub command_matcher: SlashMatcher,
@@ -962,6 +974,7 @@ impl AppState {
             input_viewport: InputViewport::default(),
             input_history: Vec::new(),
             history_idx: None,
+            history_search: None,
             minibuffer: None,
             command_history: Vec::new(),
             command_matcher,
@@ -2043,6 +2056,85 @@ impl AppState {
     pub(crate) fn close_minibuffer(&mut self) {
         self.minibuffer = None;
         self.command_popup = None;
+        self.history_search = None;
+    }
+
+    pub(crate) fn open_history_search(&mut self, repo_prompts: Vec<String>) {
+        self.slash_popup = None;
+        self.file_popup = None;
+        self.command_popup = None;
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for raw in self
+            .input_history
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .chain(repo_prompts.iter().map(String::as_str))
+        {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                continue;
+            }
+            entries.push(trimmed.to_string());
+        }
+        self.history_search = Some(HistorySearchState {
+            entries,
+            matches: Vec::new(),
+            selected: 0,
+        });
+        self.minibuffer = Some(MinibufferState::new(
+            MinibufferKind::HistorySearch,
+            String::new(),
+        ));
+        self.update_history_search("");
+    }
+
+    pub(crate) fn update_history_search(&mut self, query: &str) {
+        let Some(hs) = self.history_search.as_mut() else {
+            return;
+        };
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|t| !t.is_empty())
+            .collect();
+        hs.matches = hs
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                if terms.is_empty() {
+                    return true;
+                }
+                let lower = entry.to_lowercase();
+                terms.iter().all(|t| lower.contains(t))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        hs.selected = 0;
+    }
+
+    pub(crate) fn history_search_next(&mut self) {
+        if let Some(hs) = self.history_search.as_mut()
+            && !hs.matches.is_empty()
+        {
+            hs.selected = (hs.selected + 1) % hs.matches.len();
+        }
+    }
+
+    pub(crate) fn history_search_prev(&mut self) {
+        if let Some(hs) = self.history_search.as_mut()
+            && !hs.matches.is_empty()
+        {
+            hs.selected = (hs.selected + hs.matches.len() - 1) % hs.matches.len();
+        }
+    }
+
+    pub(crate) fn history_search_selected(&self) -> Option<&str> {
+        let hs = self.history_search.as_ref()?;
+        let &entry_idx = hs.matches.get(hs.selected)?;
+        hs.entries.get(entry_idx).map(String::as_str)
     }
 
     pub(crate) fn record_command_history(&mut self, cmd: &str) {

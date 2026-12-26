@@ -26,6 +26,7 @@ bind chat "Up"              "%history-prev"             "Navigate to previous in
 bind chat "Down"            "%history-next"             "Navigate to next input or history entry"
 bind chat "Ctrl+p"          "%history-prev"             "Navigate to previous input or history entry"
 bind chat "Ctrl+n"          "%history-next"             "Navigate to next input or history entry"
+bind chat "Ctrl+r"          "%history-search"           "Reverse search prompt history"
 bind chat "Ctrl+b"          "%move-left"                "Move cursor one character left"
 bind chat "Ctrl+f"          "%move-right"               "Move cursor one character right"
 bind chat "Ctrl+Left"       "%move-word-left"           "Move cursor one word left"

@@ -122,6 +122,10 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     &app.command_matcher,
                 );
             }
+        } else if mb_kind == Some(MinibufferKind::HistorySearch) {
+            if let Some(hs) = &app.history_search {
+                render_history_search_popup(frame, area, divider_rect.y, &app.theme, hs);
+            }
         } else if mb_kind.is_none() {
             if let Some(state) = &app.slash_popup {
                 render_command_popup(
@@ -455,7 +459,17 @@ fn render_queued_prompts_strip(frame: &mut Frame, area: Rect, app: &AppState) {
 /// and a right-aligned new-output badge when scrolled up.
 fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     let width = area.width as usize;
-    let unseen_or_search = if app.has_unseen_output && !app.auto_scroll && app.max_scroll > 0 {
+    let unseen_or_search = if app
+        .minibuffer
+        .as_ref()
+        .is_some_and(|m| m.kind == MinibufferKind::HistorySearch)
+    {
+        app.history_search.as_ref().map(|hs| {
+            let total = hs.matches.len();
+            let pos = if total == 0 { 0 } else { hs.selected + 1 };
+            format!(" {pos}/{total} ")
+        })
+    } else if app.has_unseen_output && !app.auto_scroll && app.max_scroll > 0 {
         Some(match app.chat_focus {
             ChatFocus::Transcript => " ↓ New output (G) ".to_string(),
             ChatFocus::Input => {
@@ -508,6 +522,16 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     {
         (
             " Command (Tab:complete  Up/Down:history  Enter:run  Esc:cancel) ".to_string(),
+            app.theme.ui_command_gutter.color(),
+        )
+    } else if app
+        .minibuffer
+        .as_ref()
+        .is_some_and(|m| m.kind == MinibufferKind::HistorySearch)
+    {
+        (
+            " History Search (Ctrl+r/Down:older  Up:newer  Enter/Tab:insert  Esc:cancel) "
+                .to_string(),
             app.theme.ui_command_gutter.color(),
         )
     } else if app.chat_focus == ChatFocus::Transcript {
@@ -578,6 +602,52 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(app.theme.ui_divider.color())),
         area,
+    );
+}
+
+const MAX_HISTORY_POPUP_ROWS: usize = 8;
+
+/// Render the reverse history search popup above the divider row.
+fn render_history_search_popup(
+    frame: &mut Frame,
+    area: Rect,
+    anchor_y: u16,
+    theme: &Theme,
+    state: &crate::tui::app::HistorySearchState,
+) {
+    if state.matches.is_empty() {
+        return;
+    }
+    let content_rows = state.matches.len().min(MAX_HISTORY_POPUP_ROWS);
+    let Some(popup) = render_popup_anchor(frame, area, anchor_y, content_rows, theme) else {
+        return;
+    };
+    let scroll = state
+        .selected
+        .saturating_sub(popup.height.saturating_sub(1) as usize);
+    let max_w = popup.width.saturating_sub(2) as usize;
+    let items: Vec<ListItem> = state
+        .matches
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(popup.height as usize)
+        .map(|(i, &idx)| {
+            let text = state.entries.get(idx).map(String::as_str).unwrap_or("");
+            let preview = truncate_chars(&sanitize_single_line(text), max_w);
+            let style = if i == state.selected {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(theme.ui_accent.color())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.ui_text.color())
+            };
+            ListItem::new(format!(" {preview}")).style(style)
+        })
+        .collect();
+    frame.render_widget(
+        List::new(items).style(Style::default().bg(theme.modal_bg.color())),
+        popup,
     );
 }
 
