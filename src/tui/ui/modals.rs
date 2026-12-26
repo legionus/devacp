@@ -343,6 +343,9 @@ fn append_permission_locations(
     ]));
 }
 
+const MAX_PERMISSION_DIFF_FILES: usize = 16;
+const MAX_PERMISSION_DIFF_LINES: usize = 200;
+
 fn append_permission_diffs(
     info_lines: &mut Vec<Line<'static>>,
     req: &PermissionRequest,
@@ -351,8 +354,14 @@ fn append_permission_diffs(
     if req.tool_call.diffs.is_empty() {
         return;
     }
-    let mut remaining_lines = 16usize;
-    for (idx, diff) in req.tool_call.diffs.iter().take(3).enumerate() {
+    let mut remaining_lines = MAX_PERMISSION_DIFF_LINES;
+    for (idx, diff) in req
+        .tool_call
+        .diffs
+        .iter()
+        .take(MAX_PERMISSION_DIFF_FILES)
+        .enumerate()
+    {
         if remaining_lines == 0 {
             break;
         }
@@ -392,7 +401,11 @@ fn append_permission_diffs(
             )));
         }
     }
-    let extra_diffs = req.tool_call.diffs.len().saturating_sub(3);
+    let extra_diffs = req
+        .tool_call
+        .diffs
+        .len()
+        .saturating_sub(MAX_PERMISSION_DIFF_FILES);
     if extra_diffs > 0 {
         info_lines.push(Line::from(Span::styled(
             format!("… (+{extra_diffs} more file diffs)"),
@@ -408,11 +421,11 @@ fn append_permission_content_and_input(
 ) {
     if let Some(text) = req.tool_call.text_content.as_deref() {
         let clean = sanitize_terminal_text(text);
-        let bounded = truncate_chars(clean.trim_end(), 1200);
+        let bounded = truncate_chars(clean.trim_end(), 4096);
         let mut lines_iter = bounded.lines().collect::<Vec<_>>();
         if !lines_iter.is_empty() {
-            let truncated = lines_iter.len() > 8;
-            lines_iter.truncate(8);
+            let truncated = lines_iter.len() > 40;
+            lines_iter.truncate(40);
             for line in lines_iter {
                 info_lines.push(Line::from(Span::styled(
                     line.to_string(),
@@ -431,11 +444,11 @@ fn append_permission_content_and_input(
     match req.tool_call.raw_input.as_ref() {
         Some(serde_json::Value::String(text)) => {
             let clean = sanitize_terminal_text(text);
-            let bounded = truncate_chars(clean.trim_end(), 1200);
+            let bounded = truncate_chars(clean.trim_end(), 4096);
             let mut raw_lines: Vec<&str> = bounded.lines().collect();
-            let line_truncated = raw_lines.len() > 16;
+            let line_truncated = raw_lines.len() > 80;
             if line_truncated {
-                raw_lines.truncate(16);
+                raw_lines.truncate(80);
             }
             if raw_lines.is_empty() {
                 if req.tool_call.diffs.is_empty() && req.tool_call.text_content.is_none() {
@@ -483,6 +496,38 @@ fn permission_option_accent(kind: Option<&PermissionOptionKind>, theme: &Theme) 
     }
 }
 
+fn wrap_permission_info_lines(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
+    let w = width.max(1);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        match line.spans.as_slice() {
+            [] => out.push(Line::default()),
+            [span] => {
+                let chunks = wrap_plain_lines(span.content.as_ref(), w);
+                if chunks.is_empty() {
+                    out.push(Line::default());
+                } else {
+                    for chunk in chunks {
+                        out.push(Line::from(Span::styled(chunk, span.style)));
+                    }
+                }
+            }
+            spans => {
+                if spans_width(spans) as usize <= w {
+                    out.push(line.clone());
+                } else {
+                    let combined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+                    let style = spans.last().map_or_else(Style::default, |s| s.style);
+                    for chunk in wrap_plain_lines(&combined, w) {
+                        out.push(Line::from(Span::styled(chunk, style)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn render_permission_modal(
     frame: &mut Frame,
     area: Rect,
@@ -494,20 +539,29 @@ fn render_permission_modal(
     let popup = popup_rect(app, (80, 78), area);
     let perm_color = theme.modal_permission.color();
     let modal_title = if !view.is_acp {
-        " MCP Permission Request "
+        " MCP Permission Request ".to_string()
     } else {
-        " ACP Permission Request "
+        let queued = app.pending_acp_permission_count();
+        if queued > 0 {
+            format!(" ACP Permission Request (1/{}) ", queued + 1)
+        } else {
+            " ACP Permission Request ".to_string()
+        }
     };
-    let inner = render_panel(frame, popup, theme, modal_title, perm_color);
+    let inner = render_panel(frame, popup, theme, &modal_title, perm_color);
 
     let opts_height = if view.reason_input.is_some() {
         3
     } else {
         (req.options.len() as u16).clamp(2, 7)
     };
-    let [info_area, opts_area] = Layout::default()
+    let [info_area, hint_area, opts_area] = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(opts_height)])
+        .constraints([
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(opts_height),
+        ])
         .areas(inner);
 
     let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
@@ -538,14 +592,40 @@ fn render_permission_modal(
     append_permission_diffs(&mut info_lines, req, theme);
     append_permission_content_and_input(&mut info_lines, req, theme);
 
-    info_lines.push(Line::default());
-    if view.reason_input.is_some() {
-        info_lines.push(Line::from(Span::styled(
-            "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):",
-            fg_style(theme.ui_muted.color()),
-        )));
+    let wrap_w = if info_area.width > 12 {
+        (info_area.width - 1) as usize
+    } else {
+        info_area.width as usize
+    };
+    let wrapped_info = wrap_permission_info_lines(&info_lines, wrap_w);
+    let has_scrollbar = wrapped_info.len() > info_area.height as usize && info_area.width > 12;
+    let text_area = if has_scrollbar {
+        Rect {
+            width: info_area.width - 1,
+            ..info_area
+        }
+    } else {
+        info_area
+    };
+    let max_scroll = wrapped_info.len().saturating_sub(info_area.height as usize);
+    let clamped = view.scroll.min(max_scroll);
+    frame.render_widget(
+        Paragraph::new(wrapped_info).scroll((u16::try_from(clamped).unwrap_or(u16::MAX), 0)),
+        text_area,
+    );
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        frame.render_stateful_widget(scrollbar, info_area, &mut sb_state);
+    }
+
+    let hint_text = if view.reason_input.is_some() {
+        "Type rejection feedback for the agent (Enter=reject, Esc=back to choices):".to_string()
     } else {
         let mut keys = vec!["Up/Down + Enter", "1..9"];
+        if max_scroll > 0 {
+            keys.push("PgUp/PgDn=scroll");
+        }
         if req
             .options
             .iter()
@@ -564,14 +644,15 @@ fn render_permission_modal(
             keys.push("r=reject with reason");
         }
         keys.push("Esc=cancel");
-        info_lines.push(Line::from(Span::styled(
-            format!("Choose ({}):", keys.join(", ")),
+        format!("Choose ({}):", keys.join(", "))
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_chars(&hint_text, hint_area.width as usize),
             fg_style(theme.ui_muted.color()),
-        )));
-    }
-
-    let info = Paragraph::new(info_lines).wrap(Wrap { trim: false });
-    frame.render_widget(info, info_area);
+        ))),
+        hint_area,
+    );
 
     if let Some(buf) = view.reason_input {
         let prompt_lines = vec![
@@ -636,6 +717,7 @@ fn render_permission_modal(
 struct PermissionModalView<'a> {
     req: &'a PermissionRequest,
     selected: usize,
+    scroll: usize,
     reason_input: Option<&'a TextBuffer>,
     is_acp: bool,
 }
@@ -911,6 +993,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         ActiveModal::Permission {
             req,
             selected,
+            scroll,
             reason_input,
             is_acp,
             ..
@@ -923,6 +1006,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 PermissionModalView {
                     req,
                     selected: *selected,
+                    scroll: *scroll,
                     reason_input: reason_input.as_ref(),
                     is_acp: *is_acp,
                 },
@@ -1757,13 +1841,16 @@ fn render_elicitation_form_modal(
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
     let popup = popup_rect(app, (80, 78), area);
-    let inner = render_panel(
-        frame,
-        popup,
-        theme,
-        " Elicitation Form (Tab=next, Ctrl+S=accept, Esc=cancel) ",
-        accent,
-    );
+    let queued = app.pending_acp_elicitation_count();
+    let title = if queued > 0 {
+        format!(
+            " Elicitation Form (1/{}) (Tab=next, Ctrl+S=accept, Esc=cancel) ",
+            queued + 1
+        )
+    } else {
+        " Elicitation Form (Tab=next, Ctrl+S=accept, Esc=cancel) ".to_string()
+    };
+    let inner = render_panel(frame, popup, theme, &title, accent);
     if inner.width == 0 || inner.height == 0 {
         return None;
     }
@@ -1912,13 +1999,16 @@ fn render_elicitation_url_modal(
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
     let popup = popup_rect(app, (80, 58), area);
-    let inner = render_panel(
-        frame,
-        popup,
-        theme,
-        " Elicitation URL (c=copy, h/l=select, Enter=confirm, Esc=cancel) ",
-        accent,
-    );
+    let queued = app.pending_acp_elicitation_count();
+    let title = if queued > 0 {
+        format!(
+            " Elicitation URL (1/{}) (c=copy, h/l=select, Enter=confirm, Esc=cancel) ",
+            queued + 1
+        )
+    } else {
+        " Elicitation URL (c=copy, h/l=select, Enter=confirm, Esc=cancel) ".to_string()
+    };
+    let inner = render_panel(frame, popup, theme, &title, accent);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

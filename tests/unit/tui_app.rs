@@ -2468,6 +2468,7 @@ fn acp_permission_queue_filters_session_and_promotes_fifo() {
         req: make_perm_req(None, "MCP tool"),
         reply: Some(tx_mcp),
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: false,
     });
@@ -3327,6 +3328,7 @@ fn active_turn_phase_reflects_modals_tools_thoughts_and_assistant() {
         },
         reply: Some(tx_p),
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: true,
     });

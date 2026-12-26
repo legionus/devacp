@@ -993,6 +993,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                     app.help_scroll.offset = app.help_scroll.offset.saturating_sub(3);
                 }
                 ActiveModal::MemoryViewer { scroll, .. }
+                | ActiveModal::Permission { scroll, .. }
                 | ActiveModal::ErrorDialog { scroll, .. }
                 | ActiveModal::SandboxError { scroll, .. }
                 | ActiveModal::DetailViewer { scroll, .. }
@@ -1013,6 +1014,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                     app.help_scroll.offset = app.help_scroll.offset.saturating_add(3);
                 }
                 ActiveModal::MemoryViewer { scroll, .. }
+                | ActiveModal::Permission { scroll, .. }
                 | ActiveModal::ErrorDialog { scroll, .. }
                 | ActiveModal::SandboxError { scroll, .. }
                 | ActiveModal::DetailViewer { scroll, .. }
@@ -1521,6 +1523,7 @@ fn build_mcp_permission_modal(
         req,
         reply: Some(ui_reply_tx),
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: false,
     }

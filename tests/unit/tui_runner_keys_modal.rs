@@ -59,6 +59,7 @@ fn perm_modal(with_reason: bool) -> (ActiveModal, oneshot::Receiver<PermissionOu
         },
         reply: Some(tx),
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: true,
     };
@@ -1552,6 +1553,7 @@ async fn modals_share_text_edit_bindings_kill_buffer_and_external_editor_chord()
         },
         reply: Some(ptx),
         selected: 0,
+        scroll: 0,
         reason_input: Some(TextBuffer::new("bad command".into())),
         is_acp: true,
     });

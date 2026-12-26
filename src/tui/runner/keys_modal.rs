@@ -70,6 +70,7 @@ async fn handle_modal_key_inner(
             req,
             reply,
             selected,
+            scroll,
             reason_input,
             ..
         } => {
@@ -122,6 +123,29 @@ async fn handle_modal_key_inner(
                     crate::acp::types::PermissionOutcome::Cancelled,
                 );
                 return None;
+            }
+            match key.code {
+                KeyCode::PageUp => {
+                    *scroll = scroll.saturating_sub(8);
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    *scroll = scroll.saturating_sub(8);
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::PageDown => {
+                    *scroll = scroll.saturating_add(8);
+                    app.modal = Some(modal);
+                    return None;
+                }
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    *scroll = scroll.saturating_add(8);
+                    app.modal = Some(modal);
+                    return None;
+                }
+                _ => {}
             }
             let count = req.options.len();
             if handle_list_nav(key.code, selected, count) {

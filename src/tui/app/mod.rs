@@ -301,6 +301,7 @@ pub(crate) enum ActiveModal {
         req: PermissionRequest,
         reply: Option<oneshot::Sender<PermissionOutcome>>,
         selected: usize,
+        scroll: usize,
         reason_input: Option<TextBuffer>,
         is_acp: bool,
     },
@@ -1216,6 +1217,7 @@ impl AppState {
                 req,
                 reply: Some(reply),
                 selected: 0,
+                scroll: 0,
                 reason_input: None,
                 is_acp: true,
             });
@@ -1250,12 +1252,27 @@ impl AppState {
                 req: pending.req,
                 reply: Some(pending.reply),
                 selected: 0,
+                scroll: 0,
                 reason_input: None,
                 is_acp: true,
             });
             return true;
         }
         false
+    }
+
+    pub(crate) fn pending_acp_permission_count(&self) -> usize {
+        self.pending_acp_permissions
+            .iter()
+            .filter(|p| !p.reply.is_closed())
+            .count()
+    }
+
+    pub(crate) fn pending_acp_elicitation_count(&self) -> usize {
+        self.pending_acp_elicitations
+            .iter()
+            .filter(|p| !p.reply.is_closed())
+            .count()
     }
 
     pub(crate) fn promote_pending_sandbox_error(&mut self) -> bool {

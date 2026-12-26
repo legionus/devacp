@@ -2197,6 +2197,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         },
         reply: None,
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: false,
     });
@@ -2273,6 +2274,7 @@ fn permission_modal_preserves_multiline_sandbox_exec_preview() {
         },
         reply: None,
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: true,
     });

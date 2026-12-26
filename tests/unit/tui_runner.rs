@@ -3264,6 +3264,7 @@ fn handle_mouse_event_isolates_scroll_inside_open_modals() {
         },
         reply: None,
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: false,
     });
@@ -4041,6 +4042,7 @@ async fn runner_mouse_key_paste_permission_and_expiry_handlers() {
         },
         reply: Some(tx),
         selected: 0,
+        scroll: 0,
         reason_input: None,
         is_acp: false,
     });
