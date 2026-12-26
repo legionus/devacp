@@ -11,6 +11,7 @@ bind global "F3"            "%memories"                 "Toggle Memories Index"
 bind global "Ctrl+x Ctrl+p" "%command-line"             "Open command input"
 bind global "Ctrl+o a"      "%agent-popup"              "Open ACP agent selector"
 bind global "Ctrl+o s"      "%sandbox-popup"            "Open sandbox preset selector"
+bind global "Ctrl+o p"      "%permissions-popup"        "Open interactive MCP permissions picker"
 
 # ---------------------------------------------------------------------------
 # Chat input bindings
@@ -158,6 +159,7 @@ command shell          "%shell"          "Open interactive shell in active sandb
 command rollback       "%rollback"       "Roll back last agent checkpoint [force]"
 command rewind         "%rewind-popup"   "Open interactive checkpoint rewind picker"
 command permissions    "%permissions"    "List or revoke MCP permission rules [reset|remove <N>]"
+command permissions-popup "%permissions-popup" "Open interactive MCP permissions picker"
 command perms          "%permissions"    "List or revoke MCP permission rules [reset|remove <N>]"
 command attach         "%attach"         "Attach a repository file/image to next prompt <path|clear>"
 command brief          "%brief"          "Edit task-brief note in $EDITOR"

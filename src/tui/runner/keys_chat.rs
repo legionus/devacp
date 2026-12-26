@@ -86,6 +86,35 @@ pub(crate) fn guard_external_action(
     Some(action)
 }
 
+pub(crate) fn snapshot_permission_rules(
+    fallback_configured: &[Vec<String>],
+    policy_opt: Option<&Arc<RwLock<McpPermissionPolicy>>>,
+) -> Vec<crate::tui::app::PermissionRuleEntry> {
+    let configured: Vec<Vec<String>> = policy_opt
+        .and_then(|p| p.read().ok().map(|g| g.configured_prefixes().to_vec()))
+        .unwrap_or_else(|| fallback_configured.to_vec());
+    let mut entries = Vec::with_capacity(configured.len());
+    for prefix in &configured {
+        entries.push(crate::tui::app::PermissionRuleEntry::Configured {
+            label: format!(
+                "{} *",
+                crate::sanitize::sanitize_single_line(&format_argv_inline(prefix))
+            ),
+        });
+    }
+    if let Some(policy) = policy_opt
+        && let Ok(guard) = policy.read()
+    {
+        for (idx, rule) in guard.session_rules().iter().enumerate() {
+            entries.push(crate::tui::app::PermissionRuleEntry::Session {
+                one_based_index: idx + 1,
+                label: crate::sanitize::sanitize_single_line(&rule.describe()),
+            });
+        }
+    }
+    entries
+}
+
 pub(crate) fn apply_permissions_command(
     app: &mut AppState,
     fallback_configured: &[Vec<String>],

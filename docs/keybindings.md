@@ -103,6 +103,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+x Ctrl+p` | `%command-line` | Open command input |
 | `Ctrl+o a` | `%agent-popup` | Open ACP agent selector |
 | `Ctrl+o s` | `%sandbox-popup` | Open sandbox preset selector |
+| `Ctrl+o p` | `%permissions-popup` | Open interactive MCP permissions picker |
 
 ### Chat input bindings
 
@@ -233,6 +234,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `:rollback` | `%rollback` | Roll back last agent checkpoint [force] |
 | `:rewind` | `%rewind-popup` | Open interactive checkpoint rewind picker |
 | `:permissions`, `:perms` | `%permissions` | List or revoke MCP permission rules [reset\|remove &lt;N&gt;] |
+| `:permissions-popup` | `%permissions-popup` | Open interactive MCP permissions picker |
 | `:attach` | `%attach` | Attach a repository file/image to next prompt &lt;path\|clear&gt; |
 | `:brief` | `%brief` | Edit task-brief note in $EDITOR |
 | `:new-chat` | `%new-chat` | Open a new empty chat session |
@@ -264,7 +266,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
   `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent-popup`,
   `%model-popup`, `%mode-popup`, `%sandbox-popup`, `%refs-popup`,
   `%config-popup`, `%folder-popup`, `%plan-popup`, `%plan-toggle`,
-  `%context-popup`, `%login`,
+  `%context-popup`, `%permissions-popup`, `%login`,
   `%set`,
   `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
   `%color`, `%source`, `%logout`

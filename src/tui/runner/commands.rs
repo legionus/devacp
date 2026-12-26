@@ -410,6 +410,18 @@ async fn execute_command_call(
                 app.items.push(ChatItem::SystemNotice(usage.to_string()));
             }
         },
+        CommandId::PermissionsPopup => {
+            let policy_opt = runtime_mgr.active_mcp_policy();
+            let rules = crate::tui::runner::keys_chat::snapshot_permission_rules(
+                &runtime_mgr.sandbox_allow_commands,
+                policy_opt.as_ref(),
+            );
+            app.modal = Some(ActiveModal::PermissionsPicker {
+                rules,
+                selected: 0,
+                notice: None,
+            });
+        }
         CommandId::Attach => {
             handle_attach_command(app, runtime_mgr, &call.args);
         }

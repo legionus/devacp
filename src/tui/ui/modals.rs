@@ -1443,6 +1443,13 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         ActiveModal::ContextViewer { scroll } => {
             render_context_viewer_modal(frame, area, app, *scroll);
         }
+        ActiveModal::PermissionsPicker {
+            rules,
+            selected,
+            notice,
+        } => {
+            render_permissions_picker_modal(frame, area, app, rules, *selected, notice.as_deref());
+        }
         ActiveModal::AuthDialog {
             methods,
             selected,
@@ -2321,6 +2328,112 @@ fn push_wrapped_kv(
             Span::styled(lead.to_string(), label_style),
             Span::styled(chunk, value_style),
         ]));
+    }
+}
+
+fn render_permissions_picker_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    rules: &[crate::tui::app::PermissionRuleEntry],
+    selected: usize,
+    notice: Option<&str>,
+) {
+    let theme = &app.theme;
+    let accent = theme.modal_permission.color();
+    // Anchor directly above the divider row like every other devacp modal.
+    let popup = popup_rect(app, (76, 56), area);
+    let title = if rules.is_empty() {
+        " MCP Permissions (Esc/q=close) "
+    } else {
+        " MCP Permissions (j/k=nav, d=revoke, R=reset session, Esc/q=close) "
+    };
+    let inner = render_panel(frame, popup, theme, title, accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let (list_area, notice_area) = if notice.is_some() && inner.height > 1 {
+        (
+            Rect {
+                height: inner.height - 1,
+                ..inner
+            },
+            Some(Rect {
+                y: inner.y + inner.height - 1,
+                height: 1,
+                ..inner
+            }),
+        )
+    } else {
+        (inner, None)
+    };
+
+    if rules.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "No active MCP permission rules (all mutating tools and sandbox commands require approval).",
+                fg_style(theme.ui_muted.color()),
+            ))),
+            list_area,
+        );
+    } else {
+        let clamped_sel = selected.min(rules.len().saturating_sub(1));
+        let list_h = list_area.height as usize;
+        let scroll = clamped_sel.saturating_sub(list_h.saturating_sub(1));
+        let max_w = list_area.width as usize;
+        let items: Vec<ListItem> = rules
+            .iter()
+            .enumerate()
+            .skip(scroll)
+            .take(list_h)
+            .map(|(idx, entry)| {
+                let is_sel = idx == clamped_sel;
+                let (tag, label, tag_color) = match entry {
+                    crate::tui::app::PermissionRuleEntry::Configured { label } => {
+                        ("[cfg]".to_string(), label.as_str(), theme.ui_muted.color())
+                    }
+                    crate::tui::app::PermissionRuleEntry::Session {
+                        one_based_index,
+                        label,
+                    } => (
+                        format!("[{one_based_index}]"),
+                        label.as_str(),
+                        theme.status_ok.color(),
+                    ),
+                };
+                let line_text = format!(" {tag} {label}");
+                let display = truncate_chars(&line_text, max_w);
+                if is_sel {
+                    ListItem::new(Line::from(Span::styled(
+                        display,
+                        fg_style(theme.ui_selected_fg.color())
+                            .bg(accent)
+                            .add_modifier(Modifier::BOLD),
+                    )))
+                } else {
+                    let prefix = format!(" {tag} ");
+                    let prefix_w = display_width(&prefix);
+                    let rest = truncate_chars(label, max_w.saturating_sub(prefix_w));
+                    ListItem::new(Line::from(vec![
+                        Span::styled(prefix, fg_style(tag_color).add_modifier(Modifier::BOLD)),
+                        Span::styled(rest, fg_style(theme.ui_text.color())),
+                    ]))
+                }
+            })
+            .collect();
+        frame.render_widget(List::new(items), list_area);
+    }
+
+    if let (Some(msg), Some(n_area)) = (notice, notice_area) {
+        let line = truncate_chars(&sanitize_single_line(msg), n_area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                line,
+                fg_style(theme.status_warning.color()),
+            ))),
+            n_area,
+        );
     }
 }
 

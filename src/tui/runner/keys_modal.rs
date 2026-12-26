@@ -605,6 +605,98 @@ async fn handle_modal_key_inner(
                 }
             }
         }
+        ActiveModal::PermissionsPicker {
+            rules,
+            selected,
+            notice,
+        } => {
+            if is_cancel || (key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE)
+            {
+                return None;
+            }
+            let no_mods = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') if no_mods => {
+                    *selected = selected.saturating_sub(1);
+                    *notice = None;
+                }
+                KeyCode::Down | KeyCode::Char('j') if no_mods => {
+                    if !rules.is_empty() {
+                        *selected = (*selected + 1).min(rules.len() - 1);
+                    }
+                    *notice = None;
+                }
+                KeyCode::Home | KeyCode::Char('g') if no_mods => {
+                    *selected = 0;
+                    *notice = None;
+                }
+                KeyCode::End | KeyCode::Char('G') if no_mods => {
+                    *selected = rules.len().saturating_sub(1);
+                    *notice = None;
+                }
+                KeyCode::Char('d') | KeyCode::Delete if no_mods => {
+                    match rules.get(*selected).cloned() {
+                        Some(crate::tui::app::PermissionRuleEntry::Session {
+                            one_based_index,
+                            ..
+                        }) => {
+                            if let Some(policy) = runtime_mgr.active_mcp_policy() {
+                                let removed = policy
+                                    .write()
+                                    .ok()
+                                    .and_then(|mut g| g.remove_session_rule(one_based_index));
+                                *rules = crate::tui::runner::keys_chat::snapshot_permission_rules(
+                                    &runtime_mgr.sandbox_allow_commands,
+                                    Some(&policy),
+                                );
+                                *selected = (*selected).min(rules.len().saturating_sub(1));
+                                *notice = Some(match removed {
+                                    Some(rule) => format!(
+                                        "Revoked: {}",
+                                        crate::sanitize::sanitize_single_line(&rule.describe())
+                                    ),
+                                    None => {
+                                        format!("No session rule #{one_based_index} found.")
+                                    }
+                                });
+                            } else {
+                                *notice = Some("No active MCP server in this session.".to_string());
+                            }
+                        }
+                        Some(crate::tui::app::PermissionRuleEntry::Configured { .. }) => {
+                            *notice = Some(
+                                "Configured sandbox-allow rules are read-only (edit devacprc)."
+                                    .to_string(),
+                            );
+                        }
+                        None => {}
+                    }
+                }
+                KeyCode::Char('R') if no_mods => {
+                    if let Some(policy) = runtime_mgr.active_mcp_policy() {
+                        let removed = policy
+                            .write()
+                            .map(|mut g| g.clear_session_rules())
+                            .unwrap_or(0);
+                        *rules = crate::tui::runner::keys_chat::snapshot_permission_rules(
+                            &runtime_mgr.sandbox_allow_commands,
+                            Some(&policy),
+                        );
+                        *selected = (*selected).min(rules.len().saturating_sub(1));
+                        *notice = Some(if removed == 0 {
+                            "No session rules to clear.".to_string()
+                        } else {
+                            format!("Cleared {removed} session rule(s).")
+                        });
+                    } else {
+                        *notice = Some("No active MCP server in this session.".to_string());
+                    }
+                }
+                _ => {}
+            }
+            app.modal = Some(modal);
+        }
         ActiveModal::RefsPicker { filter } => {
             // Informational popup: navigation is allowed, but there is no
             // selection action — Esc/Enter/q close it.

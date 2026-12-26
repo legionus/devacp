@@ -64,6 +64,7 @@ pub(crate) enum CommandId {
     Rollback,
     RewindPopup,
     Permissions,
+    PermissionsPopup,
     Attach,
     PasteAttachment,
     Thoughts,
@@ -186,6 +187,7 @@ impl CommandId {
             "rollback" => Some(Self::Rollback),
             "rewind-popup" => Some(Self::RewindPopup),
             "permissions" => Some(Self::Permissions),
+            "permissions-popup" => Some(Self::PermissionsPopup),
             "attach" => Some(Self::Attach),
             "paste-attachment" => Some(Self::PasteAttachment),
             "thoughts" => Some(Self::Thoughts),
@@ -392,6 +394,11 @@ impl CommandId {
                 Self::Permissions,
                 "%permissions",
                 "List or revoke MCP permission rules",
+            ),
+            (
+                Self::PermissionsPopup,
+                "%permissions-popup",
+                "Open interactive MCP permissions picker",
             ),
             (
                 Self::Attach,

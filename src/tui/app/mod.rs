@@ -458,7 +458,23 @@ pub(crate) enum ActiveModal {
     ContextViewer {
         scroll: usize,
     },
+    PermissionsPicker {
+        rules: Vec<PermissionRuleEntry>,
+        selected: usize,
+        notice: Option<String>,
+    },
     Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PermissionRuleEntry {
+    Configured {
+        label: String,
+    },
+    Session {
+        one_based_index: usize,
+        label: String,
+    },
 }
 
 /// Vertical scroll offset (in wrapped lines) for the full-screen help modal.
