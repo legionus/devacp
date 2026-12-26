@@ -9,6 +9,7 @@ use crate::checkpoint::{CheckpointManager, RollbackError, RollbackReport};
 use crate::config::{
     AgentPreset, AgentRuntime, ClipboardCommand, McpAccessMode, MessageFormat, ProjectConfig,
     resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo, resolve_sandbox_for_repo,
+    resolve_skills_for_repo,
 };
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope, McpPermissionPolicy};
 use crate::mcp::http::EmbeddedHttpMcp;
@@ -21,6 +22,7 @@ use crate::sandbox::{
 };
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger};
+use crate::skills::SkillRegistry;
 use crate::tool_display::McpToolEvent;
 use crate::tui::app::{AppState, ChatFocus, RefOption};
 use crate::tui::runner::PendingChatAction;
@@ -136,6 +138,7 @@ pub(crate) struct ProjectRuntimeDefaults {
     pub cli_sandbox: Option<String>,
     pub base_refs: BTreeMap<String, RefRepoConfig>,
     pub cli_refs: Vec<(String, PathBuf)>,
+    pub base_skills_dir: Option<PathBuf>,
     pub base_sandbox_allow_commands: Vec<Vec<String>>,
 }
 
@@ -154,6 +157,7 @@ pub(crate) struct RuntimeManager {
     pub(crate) mcp_opts: TuiMcpOptions,
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
+    pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
     pub(crate) project_defaults: ProjectRuntimeDefaults,
@@ -176,6 +180,7 @@ pub(crate) struct RuntimeManagerConfig {
     pub(crate) mcp_opts: TuiMcpOptions,
     pub(crate) store_ctx: Option<McpStoreContext>,
     pub(crate) refs: Arc<RefRepoRegistry>,
+    pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     pub(crate) project_defaults: ProjectRuntimeDefaults,
     pub(crate) config_path: Option<PathBuf>,
@@ -202,6 +207,7 @@ impl RuntimeManager {
             mcp_opts: cfg.mcp_opts,
             store_ctx: cfg.store_ctx,
             refs: cfg.refs,
+            skills: cfg.skills,
             sandbox_cfg: cfg.sandbox_cfg,
             sandbox_allow_commands,
             project_defaults: cfg.project_defaults,
@@ -263,7 +269,9 @@ impl RuntimeManager {
                 old.shutdown().await;
             }
             if let Some((name, cfg)) = next {
-                let mut active = ActiveSandbox::new(name, cfg, Arc::new(rt.repo.clone()), refs);
+                let skills_dir = self.skills.root().map(std::path::Path::to_path_buf);
+                let mut active =
+                    ActiveSandbox::new(name, cfg, Arc::new(rt.repo.clone()), refs, skills_dir);
                 if is_edit {
                     active.spawn_eager_start(Some(err_tx));
                 }
@@ -532,6 +540,7 @@ impl RuntimeManager {
             || !self.project_defaults.projects.is_empty()
             || !self.project_defaults.base_refs.is_empty()
             || !self.project_defaults.cli_refs.is_empty()
+            || self.project_defaults.base_skills_dir.is_some()
         {
             match resolve_sandbox_for_repo(
                 &self.project_defaults.sandboxes,
@@ -573,6 +582,23 @@ impl RuntimeManager {
                         &self.project_defaults.cli_refs,
                     ) {
                         self.refs = Arc::new(base);
+                    }
+                }
+            }
+            match resolve_skills_for_repo(
+                self.project_defaults.base_skills_dir.as_deref(),
+                &self.project_defaults.projects,
+                Some(repo),
+            ) {
+                Ok(skills) => self.skills = Arc::new(skills),
+                Err(err) => {
+                    app.push_notice(sanitize_single_line(&format!(
+                        "Project skills_dir error: {err:#}"
+                    )));
+                    if let Ok(base) =
+                        SkillRegistry::discover(self.project_defaults.base_skills_dir.as_deref())
+                    {
+                        self.skills = Arc::new(base);
                     }
                 }
             }
@@ -639,6 +665,7 @@ impl RuntimeManager {
             ..Default::default()
         };
         let sandbox_cfg = self.sandbox_cfg.clone();
+        let skills_dir = self.skills.root().map(std::path::Path::to_path_buf);
         let sandbox_allow_commands = self.sandbox_allow_commands.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
@@ -652,6 +679,7 @@ impl RuntimeManager {
                 mcp_opts,
                 tool_ctx,
                 sandbox_cfg,
+                skills_dir,
                 sandbox_allow_commands,
                 sandbox_err_tx,
                 config_path,
@@ -707,6 +735,7 @@ pub(crate) struct RepoBootParams {
     pub(crate) mcp_opts: TuiMcpOptions,
     pub(crate) tool_ctx: McpToolContext,
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
+    pub(crate) skills_dir: Option<PathBuf>,
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
     pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) config_path: Option<PathBuf>,
@@ -736,6 +765,7 @@ pub(crate) async fn boot_repo_runtime(
         mcp_opts,
         mut tool_ctx,
         sandbox_cfg,
+        skills_dir,
         sandbox_allow_commands,
         sandbox_err_tx,
         config_path,
@@ -768,6 +798,7 @@ pub(crate) async fn boot_repo_runtime(
                     cfg,
                     Arc::clone(&repo_arc),
                     Arc::clone(&tool_ctx.refs),
+                    skills_dir.clone(),
                 );
                 if tool_ctx.access_mode == McpAccessMode::Edit {
                     active.spawn_eager_start(Some(sandbox_err_tx));

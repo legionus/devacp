@@ -549,6 +549,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         .as_ref()
         .or_else(|| cwd_repo.as_ref().filter(|r| r.is_git));
     let ref_registry = Arc::new(cfg.resolve_effective_refs(initial_repo, &cli_refs)?);
+    let skill_registry = Arc::new(cfg.resolve_effective_skills(initial_repo)?);
     let cli_sandbox_override = args.common.sandbox.clone();
     let session_defaults = SessionStore::from_config(&cfg.sessions)
         .ok()
@@ -591,6 +592,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         cli_sandbox: effective_cli_sandbox,
         base_refs: cfg.refs,
         cli_refs,
+        base_skills_dir: cfg.skills_dir,
         base_sandbox_allow_commands: cfg.sandbox_allow_commands,
     };
     let ui_cfg = TuiUiConfig {
@@ -632,6 +634,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         config: cfg.sessions,
         memory: cfg.memory,
         refs: ref_registry,
+        skills: skill_registry,
         sandbox: resolved_sandbox,
         project_defaults,
         start,

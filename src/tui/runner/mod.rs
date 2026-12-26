@@ -33,6 +33,7 @@ use crate::repo::RepoContext;
 use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxStartError};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
+use crate::skills::SkillRegistry;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tui::app::{
@@ -231,6 +232,7 @@ pub(crate) struct TuiSessionOptions {
     pub config: SessionsConfig,
     pub memory: MemoryConfig,
     pub refs: Arc<RefRepoRegistry>,
+    pub skills: Arc<SkillRegistry>,
     pub sandbox: Option<(String, Arc<SandboxConfig>)>,
     pub project_defaults: ProjectRuntimeDefaults,
     pub start: TuiStartMode,
@@ -420,6 +422,7 @@ pub(crate) async fn run_tui(
         mcp_opts,
         store_ctx: mcp_store_ctx,
         refs: Arc::clone(&sess_opts.refs),
+        skills: Arc::clone(&sess_opts.skills),
         sandbox_cfg: sess_opts.sandbox,
         project_defaults: sess_opts.project_defaults,
         config_path: sess_opts.config_path.clone(),

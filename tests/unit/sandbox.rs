@@ -141,7 +141,8 @@ fn podman_args_enforce_network_none_and_mount_only_flagged_refs() {
     });
     cfg.env.insert("LLVM".into(), "1".into());
 
-    let start_args = podman::build_start_args("devacp-env-test", &cfg, &repo, &refs, None).unwrap();
+    let start_args =
+        podman::build_start_args("devacp-env-test", &cfg, &repo, &refs, None, None).unwrap();
     assert!(start_args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(
         start_args
@@ -244,7 +245,7 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
         ..Default::default()
     });
 
-    let mut session = SandboxSession::new("local".into(), cfg, repo, refs);
+    let mut session = SandboxSession::new("local".into(), cfg, repo, refs, None);
     assert!(!session.is_running());
 
     // Normal execution in relative subdir with injected env var.
@@ -389,6 +390,7 @@ fn isolates_effective_build_dir_per_linked_git_worktree() {
         &wt_repo,
         &RefRepoRegistry::default(),
         None,
+        None,
     )
     .unwrap();
     assert!(podman_args.contains(&format!("{}:/build:rw", expected_wt_build.display())));
@@ -408,6 +410,7 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
         local_cfg,
         Arc::clone(&repo),
         Arc::new(RefRepoRegistry::default()),
+        None,
     );
     assert_eq!(active.live_state.load(), SandboxLiveState::Idle);
     let (err_tx, mut err_rx) = mpsc::unbounded_channel();
@@ -438,6 +441,7 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
         bad_cfg,
         repo,
         Arc::new(RefRepoRegistry::default()),
+        None,
     );
     let (bad_tx, mut bad_rx) = mpsc::unbounded_channel();
     bad_active.spawn_eager_start(Some(bad_tx));
@@ -689,6 +693,7 @@ async fn qemu_sandbox_session_start_failure_sets_live_state_to_error() {
         Arc::new(cfg),
         Arc::new(repo),
         Arc::new(refs),
+        None,
     );
     assert!(session.start().await.is_err());
     assert_eq!(session.state_handle().load(), SandboxLiveState::Error);
@@ -711,6 +716,7 @@ async fn local_sandbox_with_prepare_ignores_prepare_and_starts() {
         Arc::new(cfg),
         Arc::new(repo),
         Arc::new(RefRepoRegistry::default()),
+        None,
     );
     assert!(session.start().await.is_ok());
     assert!(session.is_running());
@@ -970,6 +976,7 @@ async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
         Arc::new(cfg),
         Arc::clone(&repo),
         Arc::clone(&refs),
+        None,
     );
     assert!(!session.is_running());
     assert!(session.podman_container_name().is_none());
@@ -1063,6 +1070,7 @@ async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
             }),
             Arc::clone(&repo),
             Arc::clone(&refs),
+            None,
         );
         assert!(
             s.exec(ExecRequest {

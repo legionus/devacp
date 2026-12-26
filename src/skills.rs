@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_SKILLS: usize = 64;
 pub(crate) const MAX_SKILL_MD_BYTES: usize = 64 * 1024;
+pub(crate) const SANDBOX_SKILLS_MOUNT: &str = "/skills";
 const MAX_SKILL_DESC_CHARS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

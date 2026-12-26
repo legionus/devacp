@@ -365,6 +365,7 @@ impl ToolRegistry {
                     active.allow_root,
                     active.live_state.load(),
                     active.platform.load(),
+                    active.skills_dir.clone(),
                     Arc::clone(&active.jobs),
                 )),
                 None => None,
@@ -372,7 +373,8 @@ impl ToolRegistry {
             (info, mounted)
         };
 
-        let Some((name, driver, allow_root, live_state, platform, jobs)) = info_opt else {
+        let Some((name, driver, allow_root, live_state, platform, skills_dir, jobs)) = info_opt
+        else {
             return Ok(ToolExecOutput::simple(
                 "No sandbox is currently selected (pick one with Ctrl+S or pass --sandbox)."
                     .to_string(),
@@ -397,6 +399,21 @@ impl ToolRegistry {
             let _ = writeln!(out, "Mounted refs (RO): (none)");
         } else {
             let _ = writeln!(out, "Mounted refs (RO): {}", mounted_refs.join(", "));
+        }
+        if let Some(dir) = skills_dir.as_deref() {
+            match driver {
+                SandboxDriverKind::Podman | SandboxDriverKind::Qemu => {
+                    let _ = writeln!(
+                        out,
+                        "Mounted skills (RO): {}",
+                        crate::skills::SANDBOX_SKILLS_MOUNT
+                    );
+                }
+                SandboxDriverKind::Local => {
+                    let _ = writeln!(out, "Skills dir (RO): {}", dir.display());
+                }
+                SandboxDriverKind::Ssh => {}
+            }
         }
 
         let snapshots = jobs.list_snapshots().await;

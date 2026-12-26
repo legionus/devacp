@@ -202,7 +202,7 @@ fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
         ..Default::default()
     };
 
-    let mounts = collect_qemu_mounts(&cfg, &repo, &refs).unwrap();
+    let mounts = collect_qemu_mounts(&cfg, &repo, &refs, None).unwrap();
     assert_eq!(mounts.len(), 3);
     assert_eq!(mounts[0].tag, "work");
     assert!(mounts[0].read_only);

@@ -735,6 +735,7 @@ async fn registry_emits_structured_tool_display_events() {
         Arc::new(SandboxConfig::default()),
         Arc::clone(&repo_arc),
         Arc::new(crate::refs::RefRepoRegistry::default()),
+        None,
     )));
 
     let reg = Arc::new(ToolRegistry::with_tool_context(

@@ -103,6 +103,7 @@ async fn runtime_manager_status_project_apply_hot_swap_and_boot_error() {
             ..Default::default()
         },
         sandbox_cfg: None,
+        skills_dir: None,
         sandbox_allow_commands: Vec::new(),
         sandbox_err_tx: err_tx,
         config_path: None,
@@ -155,6 +156,7 @@ async fn boot_repo_runtime_succeeds_with_mock_agent_and_preserves_infra_on_switc
             ..Default::default()
         },
         sandbox_cfg: Some(sb_cfg.clone()),
+        skills_dir: None,
         sandbox_allow_commands: Vec::new(),
         sandbox_err_tx: err_tx,
         config_path: None,

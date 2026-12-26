@@ -263,6 +263,7 @@ pub(crate) fn setup_runner_harness() -> (
         },
         store_ctx: None,
         refs: Arc::new(RefRepoRegistry::default()),
+        skills: Arc::new(crate::skills::SkillRegistry::default()),
         sandbox_cfg: None,
         project_defaults: ProjectRuntimeDefaults::default(),
         config_path: None,

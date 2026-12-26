@@ -391,6 +391,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         sandbox_cfg,
         Arc::clone(&primary),
         Arc::clone(&refs),
+        None,
     )));
 
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();

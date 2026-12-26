@@ -149,6 +149,7 @@ pub(crate) struct ActiveSandbox {
     pub name: String,
     pub driver: SandboxDriverKind,
     pub allow_root: bool,
+    pub skills_dir: Option<PathBuf>,
     pub session: Arc<Mutex<SandboxSession>>,
     pub jobs: Arc<jobs::SandboxJobRegistry>,
     pub live_state: AtomicSandboxState,
@@ -162,16 +163,18 @@ impl ActiveSandbox {
         config: Arc<SandboxConfig>,
         repo: Arc<RepoContext>,
         refs: Arc<RefRepoRegistry>,
+        skills_dir: Option<PathBuf>,
     ) -> Self {
         let driver = config.driver;
         let allow_root = config.allow_root;
-        let sess = SandboxSession::new(name.clone(), config, repo, refs);
+        let sess = SandboxSession::new(name.clone(), config, repo, refs, skills_dir.clone());
         let live_state = sess.state_handle();
         let platform = sess.platform_handle();
         Self {
             name,
             driver,
             allow_root,
+            skills_dir,
             session: Arc::new(Mutex::new(sess)),
             jobs: Arc::new(jobs::SandboxJobRegistry::new()),
             live_state,
@@ -1076,6 +1079,7 @@ pub(crate) struct SandboxSession {
     config: Arc<SandboxConfig>,
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
+    skills_dir: Option<PathBuf>,
     state: SandboxState,
     /// Lock-free mirror of session liveness so the TUI can read it while a
     /// `sandbox_exec` call holds the session mutex.
@@ -1094,6 +1098,7 @@ impl SandboxSession {
         config: Arc<SandboxConfig>,
         repo: Arc<RepoContext>,
         refs: Arc<RefRepoRegistry>,
+        skills_dir: Option<PathBuf>,
     ) -> Self {
         let platform = SharedSandboxPlatform::new(SandboxPlatform::from_config(&config));
         Self {
@@ -1101,6 +1106,7 @@ impl SandboxSession {
             config,
             repo,
             refs,
+            skills_dir,
             state: SandboxState::Idle,
             live_state: AtomicSandboxState::new(SandboxLiveState::Idle),
             platform,
@@ -1508,6 +1514,7 @@ impl SandboxSession {
                     &self.config,
                     &self.repo,
                     &self.refs,
+                    self.skills_dir.as_deref(),
                 )
                 .await
                 {
@@ -1582,6 +1589,7 @@ impl SandboxSession {
                         &self.config,
                         &self.repo,
                         &self.refs,
+                        self.skills_dir.as_deref(),
                         image_override.as_deref(),
                     )
                     .await

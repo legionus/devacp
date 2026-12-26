@@ -487,6 +487,7 @@ pub(crate) fn collect_qemu_mounts(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
+    skills_dir: Option<&Path>,
 ) -> Result<Vec<QemuHostMount>> {
     validate_host_bind_path(&repo.root, "repository root")?;
     let mut mounts = vec![QemuHostMount {
@@ -515,6 +516,16 @@ pub(crate) fn collect_qemu_mounts(
             tag: format!("ref-{idx}"),
             host_path: entry.context().root.clone(),
             guest_path: format!("/refs/{}", entry.name),
+            read_only: true,
+        });
+    }
+
+    if let Some(dir) = skills_dir {
+        validate_host_bind_path(dir, "skills_dir")?;
+        mounts.push(QemuHostMount {
+            tag: "skills".to_string(),
+            host_path: dir.to_path_buf(),
+            guest_path: crate::skills::SANDBOX_SKILLS_MOUNT.to_string(),
             read_only: true,
         });
     }
@@ -1582,6 +1593,7 @@ impl QemuInstance {
         cfg: &SandboxConfig,
         repo: &RepoContext,
         refs: &RefRepoRegistry,
+        skills_dir: Option<&Path>,
     ) -> Result<Self> {
         let base_image = ensure_base_image(cfg).await?;
         let backing_disk = if !cfg.sandbox_prepare.is_empty() && cfg.commit_changes {
@@ -1590,7 +1602,7 @@ impl QemuInstance {
             base_image
         };
 
-        let mounts = collect_qemu_mounts(cfg, repo, refs)?;
+        let mounts = collect_qemu_mounts(cfg, repo, refs, skills_dir)?;
         if repo.is_worktree
             && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
         {

@@ -414,6 +414,7 @@ pub(crate) fn build_start_args(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
+    skills_dir: Option<&Path>,
     image_override: Option<&str>,
 ) -> Result<Vec<String>> {
     let image = image_override
@@ -483,6 +484,16 @@ pub(crate) fn build_start_args(
         ));
     }
 
+    if let Some(dir) = skills_dir {
+        validate_host_bind_path(dir, "skills_dir")?;
+        args.push("-v".to_string());
+        args.push(format!(
+            "{}:{}:ro",
+            dir.display(),
+            crate::skills::SANDBOX_SKILLS_MOUNT
+        ));
+    }
+
     let mut env_pairs: Vec<(&String, &String)> = cfg.env.iter().collect();
     env_pairs.sort_by(|a, b| a.0.cmp(b.0));
     for (k, v) in env_pairs {
@@ -549,6 +560,7 @@ pub(crate) async fn start_container(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
+    skills_dir: Option<&Path>,
     image_override: Option<&str>,
 ) -> Result<()> {
     if repo.is_worktree
@@ -561,7 +573,7 @@ pub(crate) async fn start_container(
             )
         })?;
     }
-    let args = build_start_args(container_name, cfg, repo, refs, image_override)?;
+    let args = build_start_args(container_name, cfg, repo, refs, skills_dir, image_override)?;
     let mut cmd = Command::new("podman");
     cmd.args(&args);
     let out = run_command_bounded(&mut cmd, Duration::from_secs(60), 64 * 1024).await?;

@@ -21,6 +21,7 @@ fn start_args_keep_detached_run_and_sleep_infinity() {
         &repo,
         &RefRepoRegistry::default(),
         None,
+        None,
     )
     .unwrap();
     // The container must stay detached (`-d`) so `start_container` can check
@@ -120,8 +121,15 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
         network: Some("none".into()),
         ..Default::default()
     };
-    let args =
-        build_start_args("c1", &cfg, &repo, &RefRepoRegistry::default(), Some(&tag1)).unwrap();
+    let args = build_start_args(
+        "c1",
+        &cfg,
+        &repo,
+        &RefRepoRegistry::default(),
+        None,
+        Some(&tag1),
+    )
+    .unwrap();
     assert!(args.windows(2).any(|w| w == ["--network", "none"]));
     assert!(args.contains(&tag1));
     assert!(!args.contains(&"fedora:41".to_string()));
@@ -130,15 +138,22 @@ fn prepared_image_tag_and_containerfile_and_image_override() {
     // With auto_pull = true and no override, --pull=never is omitted;
     // with auto_pull = false, --pull=never is enforced.
     let default_args =
-        build_start_args("c2", &cfg, &repo, &RefRepoRegistry::default(), None).unwrap();
+        build_start_args("c2", &cfg, &repo, &RefRepoRegistry::default(), None, None).unwrap();
     assert!(!default_args.contains(&"--pull=never".to_string()));
 
     let no_pull_cfg = SandboxConfig {
         auto_pull: false,
         ..cfg
     };
-    let no_pull_args =
-        build_start_args("c3", &no_pull_cfg, &repo, &RefRepoRegistry::default(), None).unwrap();
+    let no_pull_args = build_start_args(
+        "c3",
+        &no_pull_cfg,
+        &repo,
+        &RefRepoRegistry::default(),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(no_pull_args.contains(&"--pull=never".to_string()));
 }
 
@@ -188,8 +203,15 @@ fn platform_arg_inspect_parsing_and_start_args() {
 
     let dir = tempfile::tempdir().unwrap();
     let repo = RepoContext::discover(Some(dir.path())).unwrap();
-    let args =
-        build_start_args("c-riscv", &full, &repo, &RefRepoRegistry::default(), None).unwrap();
+    let args = build_start_args(
+        "c-riscv",
+        &full,
+        &repo,
+        &RefRepoRegistry::default(),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(
         args.windows(2)
             .any(|w| w == ["--platform", "linux/riscv64"])
@@ -201,6 +223,7 @@ fn platform_arg_inspect_parsing_and_start_args() {
         &full,
         &repo,
         &RefRepoRegistry::default(),
+        None,
         Some("localhost/devacp-prepared:0123456789abcdef"),
     )
     .unwrap();
@@ -255,7 +278,13 @@ async fn podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery() {
     };
 
     let sandbox_name = format!("ci-podman-e2e-{}", uuid::Uuid::new_v4());
-    let mut session = SandboxSession::new(sandbox_name.clone(), Arc::new(cfg.clone()), repo, refs);
+    let mut session = SandboxSession::new(
+        sandbox_name.clone(),
+        Arc::new(cfg.clone()),
+        repo,
+        refs,
+        None,
+    );
 
     // 1. Prepared layer and mounted work repo.
     let args1: Vec<String> = [

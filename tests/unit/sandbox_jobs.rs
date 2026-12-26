@@ -21,6 +21,7 @@ fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {
         cfg,
         Arc::clone(repo),
         Arc::new(RefRepoRegistry::default()),
+        None,
     )))
 }
 

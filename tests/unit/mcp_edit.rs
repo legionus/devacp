@@ -251,6 +251,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
                 Arc::clone(&sandbox_cfg),
                 Arc::clone(&repo),
                 Arc::clone(&refs),
+                None,
             ))),
             ..Default::default()
         },
@@ -315,6 +316,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         Arc::clone(&sandbox_cfg),
         Arc::clone(&repo),
         Arc::clone(&refs),
+        None,
     );
     let deny_sandbox_sess = Arc::clone(&deny_active.session);
     let deny_reg = Arc::new(ToolRegistry::with_tool_context(
@@ -354,6 +356,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         sandbox_cfg,
         Arc::clone(&repo),
         refs,
+        None,
     )));
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -466,6 +469,7 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
         cfg,
         Arc::clone(&repo),
         Arc::new(RefRepoRegistry::default()),
+        None,
     );
     let session = Arc::clone(&active.session);
     // Hold the session mutex externally to simulate a long-running build job.
@@ -515,6 +519,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
                 cfg,
                 repo,
                 Arc::new(RefRepoRegistry::default()),
+                None,
             ))),
             ..Default::default()
         },
@@ -573,6 +578,7 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
                 cfg,
                 repo,
                 Arc::new(RefRepoRegistry::default()),
+                None,
             ))),
             ..Default::default()
         },
@@ -652,6 +658,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
                 cfg,
                 repo,
                 Arc::new(RefRepoRegistry::default()),
+                None,
             ))),
             sandbox_exec_approval_wait: Duration::from_millis(40),
             sandbox_job_status_wait: Duration::from_secs(5),
@@ -749,6 +756,7 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
                 sandbox_cfg,
                 repo,
                 Arc::new(RefRepoRegistry::default()),
+                None,
             ))),
             ..Default::default()
         },
@@ -1520,6 +1528,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
                 cfg,
                 Arc::clone(&repo),
                 refs,
+                None,
             ))),
             ..Default::default()
         },
@@ -1569,6 +1578,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
                 }),
                 Arc::clone(&repo),
                 Arc::clone(&refs),
+                None,
             ))),
             ..Default::default()
         },
@@ -1606,6 +1616,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
                 }),
                 Arc::clone(&repo),
                 Arc::clone(&refs),
+                None,
             ))),
             ..Default::default()
         },
@@ -1638,6 +1649,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
                 }),
                 repo,
                 refs,
+                None,
             ))),
             ..Default::default()
         },

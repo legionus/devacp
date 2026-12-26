@@ -104,6 +104,7 @@ fn test_runtime_and_app(
         },
         store_ctx,
         refs: Arc::new(RefRepoRegistry::default()),
+        skills: Arc::new(crate::skills::SkillRegistry::default()),
         sandbox_cfg: None,
         project_defaults: ProjectRuntimeDefaults {
             base_sandbox_allow_commands: Vec::new(),
@@ -266,6 +267,7 @@ async fn runtime_manager_stays_idle_without_initial_agent_until_selected() {
         mcp_opts: runtime_mgr.mcp_opts.clone(),
         store_ctx: None,
         refs: Arc::new(RefRepoRegistry::default()),
+        skills: Arc::new(crate::skills::SkillRegistry::default()),
         sandbox_cfg: None,
         project_defaults: ProjectRuntimeDefaults::default(),
         config_path: None,
@@ -443,6 +445,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         sandbox_cfg,
         repo,
         Arc::new(RefRepoRegistry::default()),
+        None,
     )));
     let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
     let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
@@ -576,6 +579,7 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         },
         store_ctx: None,
         refs: Arc::new(RefRepoRegistry::default()),
+        skills: Arc::new(crate::skills::SkillRegistry::default()),
         sandbox_cfg: None,
         project_defaults: ProjectRuntimeDefaults {
             base_sandbox_allow_commands: Vec::new(),
@@ -707,6 +711,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
         cli_sandbox: None,
         base_refs: BTreeMap::new(),
         cli_refs: Vec::new(),
+        base_skills_dir: None,
         base_sandbox_allow_commands: Vec::new(),
     };
 
