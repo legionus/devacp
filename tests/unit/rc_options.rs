@@ -228,3 +228,20 @@ fn collapse_tools_option_defaults_and_mutations() {
     reset_option(&mut cfg, "collapse_tools").unwrap();
     assert!(!cfg.collapse_tools);
 }
+
+#[test]
+fn mouse_option_defaults_and_mutations() {
+    let mut cfg = AppConfig::default();
+    assert!(cfg.mouse);
+
+    unset_option(&mut cfg, "mouse").unwrap();
+    assert!(!cfg.mouse);
+    assert!(toggle_option(&mut cfg, "mouse").unwrap());
+    set_option(&mut cfg, "mouse", "false", None).unwrap();
+    assert!(!cfg.mouse);
+    set_bool_shorthand(&mut cfg, "mouse").unwrap();
+    assert!(cfg.mouse);
+    set_option(&mut cfg, "mouse", "off", None).unwrap();
+    reset_option(&mut cfg, "mouse").unwrap();
+    assert!(cfg.mouse);
+}

@@ -4577,3 +4577,111 @@ fn terminal_notification_and_window_title_formatting_and_states() {
         format!("⚠ devacp ({repo_name}) — attention needed")
     );
 }
+
+#[test]
+fn mouse_left_clicks_navigate_chat_and_index_and_respect_option() {
+    use crate::config::PlanBannerMode;
+    use crate::sessions::{CreateSessionParams, SessionLogger};
+    use crate::test_support::setup_runner_harness;
+    use crate::tui::app::{ActiveModal, ChatFocus, ChatItem, cursor_char_at_click};
+    use crate::tui::index::{AppView, IndexMode};
+    use crate::tui::runner::handle_mouse_event;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    let (_tmp, store, mut app, _mgr) = setup_runner_harness();
+    let click = |column: u16, row: u16| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    // Pure cursor mapping across lines with scroll offset and clamping.
+    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 0, 1, 2), 5);
+    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 1, 0, 99), 7);
+
+    app.view = AppView::Chat;
+    app.plan_banner_mode = PlanBannerMode::Compact;
+    app.mouse_layout.plan_banner_area = Some(Rect::new(0, 8, 80, 1));
+    app.mouse_layout.input_area = Some(Rect::new(0, 10, 80, 2));
+    app.mouse_layout.transcript_area = Some(Rect::new(0, 0, 80, 8));
+    app.mouse_layout.transcript_row_items = vec![(2, 0), (4, 1)];
+    app.items = vec![
+        ChatItem::user("first".into()),
+        ChatItem::ToolCallBlock {
+            seq: None,
+            id: "t1".into(),
+            title: "read src/a.rs".into(),
+            kind: Some("read".into()),
+            status: "completed".into(),
+            input_preview: None,
+            output_preview: Some("ok".into()),
+            display: None,
+            location: None,
+            mime_type: None,
+            job_id: None,
+        },
+    ];
+
+    // Disabled mouse option ignores clicks.
+    app.mouse = false;
+    handle_mouse_event(&mut app, click(5, 8), &store);
+    assert_eq!(app.plan_banner_mode, PlanBannerMode::Compact);
+
+    // Enabled: click on plan banner cycles mode.
+    app.mouse = true;
+    handle_mouse_event(&mut app, click(5, 8), &store);
+    assert_eq!(app.plan_banner_mode, PlanBannerMode::Expanded);
+
+    // Click on transcript row focuses and selects item; second click opens DetailViewer.
+    handle_mouse_event(&mut app, click(10, 4), &store);
+    assert_eq!(app.chat_focus, ChatFocus::Transcript);
+    assert_eq!(app.selected_message_index(), Some(1));
+    assert!(app.modal.is_none());
+    handle_mouse_event(&mut app, click(10, 4), &store);
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+    app.modal = None;
+
+    // Click on input focuses input and positions cursor.
+    app.input = "hello\nworld".into();
+    app.input_viewport.scroll = 0;
+    handle_mouse_event(&mut app, click(5, 11), &store);
+    assert_eq!(app.chat_focus, ChatFocus::Input);
+    assert_eq!(app.cursor_chars, 9);
+
+    // Index click selects row (skipping header row 0).
+    for (id, title, ts) in [
+        ("m-s1", "one", 1_700_000_001),
+        ("m-s2", "two", 1_700_000_002),
+    ] {
+        let _ = SessionLogger::create_new(
+            &store,
+            &CreateSessionParams {
+                id: id.into(),
+                parent_session_id: None,
+                repo_root: "/r".into(),
+                repo_name: "r".into(),
+                git_branch: String::new(),
+                agent: "a".into(),
+                model: "m".into(),
+                mode: String::new(),
+                sandbox: String::new(),
+                acp_session_id: String::new(),
+                title: title.into(),
+                ts,
+            },
+        )
+        .unwrap();
+    }
+    app.index.refresh(&store).unwrap();
+    app.view = AppView::Index;
+    app.index.mode = IndexMode::Sessions;
+    app.index.selected_row = 0;
+    app.mouse_layout.index_table_area = Some(Rect::new(0, 0, 80, 10));
+    app.mouse_layout.index_scroll_offset = 0;
+    handle_mouse_event(&mut app, click(4, 0), &store);
+    assert_eq!(app.index.selected_row, 0);
+    handle_mouse_event(&mut app, click(4, 2), &store);
+    assert_eq!(app.index.selected_row, 1);
+}
