@@ -219,6 +219,112 @@ pub(crate) fn apply_permissions_command(
     }
 }
 
+pub(crate) fn format_inline_sandbox_notice(
+    argv: &[String],
+    sandbox_name: &str,
+    out: &crate::sandbox::ExecOutput,
+) -> String {
+    let status = if out.timed_out {
+        "timed out".to_string()
+    } else if let Some(code) = out.exit_code {
+        format!("exit {code}")
+    } else {
+        "terminated".to_string()
+    };
+    let mut lines = vec![format!(
+        "$ {} [sandbox:{sandbox_name}] ({status})",
+        crate::sanitize::sanitize_single_line(&format_argv_inline(argv))
+    )];
+    let stdout = crate::sanitize::sanitize_terminal_text(&out.stdout);
+    if !stdout.is_empty() {
+        lines.push(stdout.trim_end_matches('\n').to_string());
+    }
+    let stderr = crate::sanitize::sanitize_terminal_text(&out.stderr);
+    if !stderr.is_empty() {
+        lines.push(format!("[stderr]\n{}", stderr.trim_end_matches('\n')));
+    }
+    if out.truncated {
+        lines.push("(output truncated)".to_string());
+    }
+    lines.join("\n")
+}
+
+async fn handle_inline_sandbox_command(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    raw_cmd: &str,
+) {
+    let trimmed = raw_cmd.trim();
+    if trimmed.is_empty() {
+        app.items.push(ChatItem::SystemNotice(
+            "Usage: !<command> [args...] (runs directly in the active sandbox)".to_string(),
+        ));
+        return;
+    }
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.is_generating {
+        app.items.push(ChatItem::SystemNotice(
+            "Wait for generation to finish or cancel before running !<cmd>.".to_string(),
+        ));
+        return;
+    }
+    let argv = match crate::config::split_shell_words(trimmed) {
+        Ok(words) if !words.is_empty() => words,
+        Ok(_) => {
+            app.items.push(ChatItem::SystemNotice(
+                "Usage: !<command> [args...] (runs directly in the active sandbox)".to_string(),
+            ));
+            return;
+        }
+        Err(e) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Invalid !<cmd> syntax: {}",
+                crate::sanitize::sanitize_single_line(&e.to_string())
+            )));
+            return;
+        }
+    };
+    let active = match &runtime_mgr.state {
+        RuntimeState::Ready(rt) => rt
+            .sandbox
+            .read()
+            .await
+            .as_ref()
+            .map(|s| (s.name.clone(), Arc::clone(&s.session))),
+        _ => None,
+    };
+    let Some((sandbox_name, session)) = active else {
+        app.items.push(ChatItem::SystemNotice(
+            "No active sandbox configured for !<cmd>. Select a sandbox with Ctrl+o s or :sandbox-popup."
+                .to_string(),
+        ));
+        return;
+    };
+    let req = crate::sandbox::ExecRequest {
+        argv: &argv,
+        rel_cwd: None,
+        run_as: crate::sandbox::SandboxExecUser::User,
+        timeout: std::time::Duration::from_secs(30),
+        max_output_bytes: 32 * 1024,
+    };
+    let notice = match session.lock().await.exec(req).await {
+        Ok(out) => format_inline_sandbox_notice(&argv, &sandbox_name, &out),
+        Err(e) => format!(
+            "$ {} [sandbox:{sandbox_name}] failed: {}",
+            crate::sanitize::sanitize_single_line(&format_argv_inline(&argv)),
+            crate::sanitize::sanitize_single_line(&e.to_string())
+        ),
+    };
+    app.items.push(ChatItem::SystemNotice(notice));
+    flush_unlogged_items(app, logger);
+}
+
 /// Submit the current chat input buffer directly to the active ACP agent.
 pub(crate) async fn submit_chat_input(
     app: &mut AppState,
@@ -228,6 +334,11 @@ pub(crate) async fn submit_chat_input(
 ) -> Option<TerminalExternalAction> {
     let raw = app.take_input();
     if raw.trim().is_empty() {
+        return None;
+    }
+    if let Some(cmd_rest) = raw.trim_start().strip_prefix('!') {
+        handle_inline_sandbox_command(app, runtime_mgr, logger, cmd_rest).await;
+        let _ = app.restore_stashed_prompt_if_empty();
         return None;
     }
     forward_prompt_to_agent(app, runtime_mgr, logger, env, raw).await;
