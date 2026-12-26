@@ -127,3 +127,39 @@ fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
         e.contains("clipboard_command 'definitely-nonexistent-clipboard-bin-xyz' failed")
     }));
 }
+
+#[test]
+fn detects_image_mime_types_and_extensions_from_magic_bytes() {
+    assert_eq!(
+        detect_image_mime_from_bytes(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]),
+        Some("image/png")
+    );
+    assert_eq!(
+        detect_image_mime_from_bytes(&[0xFF, 0xD8, 0xFF, 0xE0]),
+        Some("image/jpeg")
+    );
+    assert_eq!(
+        detect_image_mime_from_bytes(b"GIF87a..."),
+        Some("image/gif")
+    );
+    assert_eq!(
+        detect_image_mime_from_bytes(b"GIF89a..."),
+        Some("image/gif")
+    );
+    assert_eq!(
+        detect_image_mime_from_bytes(b"RIFF\x00\x00\x00\x00WEBP"),
+        Some("image/webp")
+    );
+    assert_eq!(
+        detect_image_mime_from_bytes(b"RIFF\x00\x00\x00\x00WAVE"),
+        None
+    );
+    assert_eq!(detect_image_mime_from_bytes(b"plain text"), None);
+    assert_eq!(detect_image_mime_from_bytes(&[]), None);
+
+    assert_eq!(image_ext_for_mime("image/png"), "png");
+    assert_eq!(image_ext_for_mime("image/jpeg"), "jpg");
+    assert_eq!(image_ext_for_mime("image/gif"), "gif");
+    assert_eq!(image_ext_for_mime("image/webp"), "webp");
+    assert_eq!(image_ext_for_mime("application/octet-stream"), "bin");
+}

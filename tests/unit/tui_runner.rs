@@ -4429,3 +4429,63 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('l'), env).await;
     assert_eq!(app.input, "rebound text");
 }
+
+#[test]
+fn detect_dropped_repo_file_path_validates_formats_and_containment() {
+    use crate::tui::runner::detect_dropped_repo_file_path;
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    std::fs::write(repo_dir.join(".git/config"), "[core]\n").unwrap();
+    std::fs::write(repo_dir.join("README.md"), "# hi\n").unwrap();
+    std::fs::write(repo_dir.join("my file.txt"), "data\n").unwrap();
+    let outside = dir.path().join("secret.txt");
+    std::fs::write(&outside, "secret\n").unwrap();
+
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let readme = repo.root.join("README.md");
+    let spaced = repo.root.join("my file.txt");
+
+    // Plain absolute, quoted, escaped-space, and file:// URI forms resolve inside repo.
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &readme.display().to_string()),
+        Some("README.md".into())
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &format!("'{}'", readme.display())),
+        Some("README.md".into())
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &format!("\"{}\"", readme.display())),
+        Some("README.md".into())
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &spaced.display().to_string().replace(' ', "\\ ")),
+        Some("my file.txt".into())
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(
+            &repo,
+            &format!(
+                "file://{}",
+                spaced.display().to_string().replace(' ', "%20")
+            )
+        ),
+        Some("my file.txt".into())
+    );
+
+    // Bare relative filenames, multiline pastes, .git/ internals, and outside paths are ignored.
+    assert_eq!(detect_dropped_repo_file_path(&repo, "README.md"), None);
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &format!("{}\nextra", readme.display())),
+        None
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &repo.root.join(".git/config").display().to_string()),
+        None
+    );
+    assert_eq!(
+        detect_dropped_repo_file_path(&repo, &outside.display().to_string()),
+        None
+    );
+}

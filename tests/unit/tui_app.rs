@@ -3459,3 +3459,50 @@ fn history_search_deduplicates_filters_cycles_and_clears_on_close() {
     app.close_minibuffer();
     assert!(app.history_search.is_none());
 }
+
+#[test]
+fn pasted_chips_fold_delete_atomically_and_expand_single_pass() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    // Short paste stays inline.
+    app.insert_pasted_text("line1\nline2");
+    assert_eq!(app.input, "line1\nline2");
+    assert!(app.pasted_chunks.is_empty());
+    app.input.clear();
+    app.cursor_chars = 0;
+
+    // Multi-line paste >= PASTE_CHIP_MIN_LINES becomes a chip.
+    let big_lines = "l1\nl2\nl3\nl4\nl5\nl6";
+    app.insert_pasted_text(big_lines);
+    assert_eq!(app.input, "[Pasted #1 +6L]");
+    assert_eq!(app.pasted_chunks.len(), 1);
+
+    // Single backspace deletes the entire chip atomically and resets id counter.
+    app.backspace();
+    assert!(app.input.is_empty());
+    assert!(app.pasted_chunks.is_empty());
+    assert_eq!(app.next_paste_id, 1);
+
+    // Single-line paste >= PASTE_CHIP_MIN_CHARS also folds and expands cleanly.
+    let long_line = "a".repeat(PASTE_CHIP_MIN_CHARS);
+    app.insert_pasted_text(&long_line);
+    assert_eq!(app.input, "[Pasted #1 400c]");
+    // Second chip containing first chip's token must NOT expand recursively.
+    let with_token = "x\ny\nz\n[Pasted #1 400c]\nw\nq";
+    app.insert_str(" ");
+    app.insert_pasted_text(with_token);
+    assert_eq!(app.input, "[Pasted #1 400c] [Pasted #2 +6L]");
+
+    let expanded = app.take_input();
+    assert_eq!(expanded, format!("{long_line} {with_token}"));
+    assert!(app.pasted_chunks.is_empty());
+    assert_eq!(app.next_paste_id, 1);
+}
