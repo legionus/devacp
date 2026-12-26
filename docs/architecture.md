@@ -30,6 +30,7 @@ The working formula is three orthogonal layers that never leak into each other:
   │ • One generic image per agent    │   │ • Clean toolchain                │
   │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
   │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
+  │   (skill-dirs masked via tmpfs)  │   │ • Optional skills (RO: /skills)  │
   │ • NO sources and NO keys         │   │ • NO agents and NO auth tokens   │
   │ • Network only to LLM APIs       │   │ • Can run --network=none         │
   └──────────────────────────────────┘   └──────────────────────────────────┘

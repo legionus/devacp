@@ -67,6 +67,7 @@ rejected at config load time):
 |---|---|---|
 | `default_agent` | unset | Agent preset launched automatically; unset/missing opens the Agent Picker (`Ctrl+G` / `:agent-popup`) |
 | `default_sandbox` | unset | Sandbox preset selected on repo attach (overridden by `--sandbox`) |
+| `skills_dir` | unset | Directory of `<name>/SKILL.md` Agent Skills mounted read-only at `/skills` in Podman/QEMU sandboxes, exposed via `/` autocomplete and `skill_list`/`skill_read` MCP tools |
 | `interactive_shell` | guest `$SHELL`, then `/bin/sh` | Shell for the TUI `/shell` command and `devacp sandbox shell`; may include arguments, validated at load time |
 | `message_format` | `"markdown"` | `"markdown"` or `"raw"` transcript rendering (toggle via `%message-format`) |
 | `plan_banner_mode` | `"compact"` | `"compact"`, `"expanded"`, or `"hidden"` session plan banner (cycle via `:plan-toggle`) |
@@ -126,6 +127,7 @@ agent opencode_podman {
     login-args "auth" "login"
     dir ".local/share/opencode"
     dir ".config/opencode" --ro
+    skill-dirs ".config/opencode/skills" ".config/opencode/commands" ".local/share/opencode/skills" ".agents/skills"
 }
 
 agent opencode_ssh {
@@ -183,6 +185,11 @@ Security guards on agent presets:
   `.config/containers`) are unconditionally rejected. Missing `dir` paths are
   created automatically on launch and login for both `host` and `podman`
   runtimes.
+- `skill-dirs "<dir1>" "<dir2>" ...` (alias `skill_dirs`, clear with
+  `unset skill_dirs`) lists home-relative agent skill directories to overlay
+  with read-only empty `--tmpfs` mounts on Podman ACP launches (skipping
+  missing paths under `--ro` parent `dir` mounts). Login containers do not
+  mask `skill-dirs`, and `host`/`ssh`/`ollama` runtimes ignore the directive.
 - Podman/ssh fields (`image`, `network`, `host`) may be present in
   any preset regardless of `runtime`; fields not applicable to the selected
   runtime are ignored with a warning rather than rejected, so presets can be
@@ -299,9 +306,9 @@ sandbox linux-clang {
     distro paths, and Homebrew (`/opt/homebrew/share/qemu/...`). Use
     `firmware = "/path/to/..."` to override (passed via `-kernel` for RISC-V
     U-Boot ELF/bin, or `-bios` otherwise).
-  - The primary repository, optional `build_dir`, `cache_dirs`, and `ref add`
-    entries with `--mount-in-sandbox` are shared into the guest via
-    `share_backend`:
+  - The primary repository, optional `build_dir`, `cache_dirs`, optional
+    `skills_dir` (read-only at `/skills`), and `ref add` entries with
+    `--mount-in-sandbox` are shared into the guest via `share_backend`:
     - `"virtiofs"` (default on Linux host + Linux guest): `virtiofsd`
       (`--sandbox namespace --seccomp kill`, adding `--readonly` for read-only
       mounts).
@@ -371,8 +378,8 @@ command word, so it can never inject additional shell syntax.
 
 Bind a repository (and its linked `git worktree` checkouts via `common_root`)
 to per-repo overrides (`default_agent`, `mcp_access`, `message_format`,
-`sandbox`, `prepare`, `sandbox-allow`, and `ref add`) inline in `devacprc` or
-via `source "projects/*.rc"`:
+`sandbox`, `skills_dir`, `prepare`, `sandbox-allow`, and `ref add`) inline in
+`devacprc` or via `source "projects/*.rc"`:
 
 ```text
 project kbd {
@@ -520,6 +527,8 @@ Read-only tools (available in both `readonly` and `edit` modes; accept optional
 | Tool | Purpose |
 |---|---|
 | `repo_refs_list` | List configured read-only reference repositories (`name`, description, branch/`HEAD`) |
+| `skill_list` | List configured `devacp` skills (`name`, description, `/skills/<name>` sandbox path, and auxiliary files) when `skills_dir` has skills |
+| `skill_read` | Read `SKILL.md` (default) or a bounded text file strictly inside a configured skill directory |
 | `repo_overview` | Git root, branch, HEAD, dirty count, extension breakdown, key manifests, depth-2 tree |
 | `repo_tree` | `.gitignore`-aware directory listing with depth, glob, and entry limits |
 | `repo_search` | Ripgrep search (`grep-searcher`) with regex, case, glob, context, and `files_only` |

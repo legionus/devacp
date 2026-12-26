@@ -17,6 +17,7 @@ engineering rules live in [Contributing](contributing.md).
 | `src/repo.rs` | `RepoContext`: repository discovery, safe path resolution, `.git/` isolation, git helpers |
 | `src/worktree.rs` | Lightweight `git worktree` helpers backing the `devacp ws` subcommands (parallel patchsets) |
 | `src/refs.rs` | Read-only reference repository registry (`ref add`, `--ref`) |
+| `src/skills.rs` | Validated `skills_dir` Agent Skills discovery, containment-checked file reading, and `/<skill>` prompt expansion |
 | `src/agents/` | Built-in ACP agent recipes, availability probing, and Podman agent-image build/upgrade (`devacp agent`) |
 | `src/sandbox/` | Build sandbox drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, session lifecycle, container watcher, background job registry |
 | `src/acp/` | ACP client, agent launcher (host/podman/ssh/ollama), protocol types |

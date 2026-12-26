@@ -30,6 +30,7 @@
 # ----------------------------------------------------------------------------
 # set default_agent = "opencode"     # optional; Agent Picker opens if unset or missing
 # set default_sandbox = "linux-clang"
+# set skills_dir = "~/.config/devacp/skills"
 set interactive_shell = "/bin/bash"
 set message_format = "markdown"      # "markdown" or "raw"
 set plan_banner_mode = "compact"     # "compact", "expanded", or "hidden"
