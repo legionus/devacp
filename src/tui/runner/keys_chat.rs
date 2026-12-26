@@ -238,9 +238,17 @@ pub(crate) async fn forward_prompt_to_agent(
             .keymap
             .primary_key_for(BindContext::Chat, CommandId::Cancel)
             .unwrap_or_else(|| "/quit".to_string());
-        app.items.push(ChatItem::SystemNotice(format!(
-            "Agent is still generating; press {cancel_label} to cancel first."
-        )));
+        if !app.enqueue_prompt(prompt_text.clone()) {
+            if app.input.is_empty() {
+                app.input = prompt_text;
+                app.cursor_chars = app.input.chars().count();
+                app.input_viewport.follow_cursor = true;
+            }
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Prompt queue is full (max {}); press {cancel_label} to cancel or Up to edit queued prompt.",
+                crate::tui::app::MAX_QUEUED_PROMPTS
+            )));
+        }
         return;
     }
     if app.needs_acp_rebuild

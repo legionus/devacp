@@ -866,6 +866,16 @@ async fn event_loop(
                                     || app.session_id.is_empty()
                                     || session_id == &app.session_id
                         );
+                        let turn_completed_ok = matches!(
+                            &ev,
+                            AcpEvent::TurnFinished {
+                                session_id,
+                                result: Ok(outcome),
+                            } if outcome.stop_reason == "end_turn"
+                                && (session_id.is_empty()
+                                    || app.session_id.is_empty()
+                                    || session_id == &app.session_id)
+                        );
                         events::handle_acp_event(app, ev, logger);
                         if app.is_generating
                             && app.loop_guard.mode == crate::loop_guard::LoopGuardMode::Cancel
@@ -880,6 +890,21 @@ async fn event_loop(
                         if turn_finished {
                             runtime_mgr.finish_active_turn_checkpoint().await;
                             runtime_mgr.sync_cockpit_status(app).await;
+                            if turn_completed_ok
+                                && !app.is_generating
+                                && app.modal.is_none()
+                                && !app.read_only
+                                && let Some(next_prompt) = app.pop_queued_prompt_front()
+                            {
+                                keys_chat::forward_prompt_to_agent(
+                                    app,
+                                    runtime_mgr,
+                                    logger,
+                                    env,
+                                    next_prompt,
+                                )
+                                .await;
+                            }
                         }
                     }
                     RuntimeChannelEvent::McpTool(ev) => {

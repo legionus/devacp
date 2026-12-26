@@ -21,39 +21,62 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     };
 
     // Unified layout: transcript fills the top, optional pinned plan strip
-    // sits directly above the divider when an active plan is visible, then the
+    // and queued prompt strip sit directly above the divider, then the
     // input/minibuffer zone with its own background, then the status bar.
-    let available_for_plan = area.height.saturating_sub(layout.height.saturating_add(5));
+    let base_reserved = layout.height.saturating_add(5);
+    let queued_height = u16::from(!app.queued_prompts.is_empty() && area.height > base_reserved);
+    let available_for_plan = area
+        .height
+        .saturating_sub(base_reserved.saturating_add(queued_height));
     let plan_height = measure_plan_banner_height(app, available_for_plan);
 
-    let (transcript_rect, plan_rect, divider_rect, input_rect, status_rect) = if plan_height > 0 {
-        let [transcript, plan, divider, input, status] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(3),
-                Constraint::Length(plan_height),
-                Constraint::Length(1),
-                Constraint::Length(layout.height),
-                Constraint::Length(1),
-            ])
-            .areas(area);
-        (transcript, Some(plan), divider, input, status)
+    let mut constraints = vec![Constraint::Min(3)];
+    if plan_height > 0 {
+        constraints.push(Constraint::Length(plan_height));
+    }
+    if queued_height > 0 {
+        constraints.push(Constraint::Length(queued_height));
+    }
+    constraints.push(Constraint::Length(1));
+    constraints.push(Constraint::Length(layout.height));
+    constraints.push(Constraint::Length(1));
+    let rects = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+    let mut cursor = 0usize;
+    let Some(&transcript_rect) = rects.get(cursor) else {
+        return;
+    };
+    cursor += 1;
+    let plan_rect = if plan_height > 0 {
+        let r = rects.get(cursor).copied();
+        cursor += 1;
+        r
     } else {
-        let [transcript, divider, input, status] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(3),
-                Constraint::Length(1),
-                Constraint::Length(layout.height),
-                Constraint::Length(1),
-            ])
-            .areas(area);
-        (transcript, None, divider, input, status)
+        None
+    };
+    let queued_rect = if queued_height > 0 {
+        let r = rects.get(cursor).copied();
+        cursor += 1;
+        r
+    } else {
+        None
+    };
+    let (Some(&divider_rect), Some(&input_rect), Some(&status_rect)) = (
+        rects.get(cursor),
+        rects.get(cursor + 1),
+        rects.get(cursor + 2),
+    ) else {
+        return;
     };
 
     render_transcript(frame, transcript_rect, app);
     if let Some(rect) = plan_rect {
         render_plan_banner(frame, rect, app);
+    }
+    if let Some(rect) = queued_rect {
+        render_queued_prompts_strip(frame, rect, app);
     }
     render_divider(frame, divider_rect, app);
     let cursor_pos = if mb_kind.is_some() {
@@ -321,6 +344,67 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
     frame.render_widget(
         Paragraph::new(out).style(Style::default().bg(theme.chat_bg.color())),
         area,
+    );
+}
+
+fn render_chat_strip(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    gutter: Color,
+    label: &str,
+    preview: &str,
+    hint: &str,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let mut spans = vec![Span::styled(
+        label.to_string(),
+        fg_style(gutter).add_modifier(Modifier::BOLD),
+    )];
+    let left_w = spans_width(&spans) as usize;
+    let hint_w = display_width(hint);
+    let reserve_hint = !hint.is_empty() && inner_w > left_w + hint_w + 10;
+    let avail_preview = inner_w.saturating_sub(left_w + if reserve_hint { hint_w + 2 } else { 0 });
+    if avail_preview > 0 && !preview.is_empty() {
+        spans.push(Span::styled(
+            truncate_chars(preview, avail_preview),
+            fg_style(theme.ui_text.color()),
+        ));
+    }
+    if reserve_hint {
+        let cur_w = spans_width(&spans) as usize;
+        append_right_aligned_span(
+            &mut spans,
+            cur_w,
+            inner_w,
+            hint.to_string(),
+            theme.ui_muted.color(),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(vec![gutter_line(Some(gutter), spans)])
+            .style(Style::default().bg(theme.chat_bg.color())),
+        area,
+    );
+}
+
+fn render_queued_prompts_strip(frame: &mut Frame, area: Rect, app: &AppState) {
+    let Some(first) = app.queued_prompts.front() else {
+        return;
+    };
+    let label = format!("Queued ({}): ", app.queued_prompts.len());
+    let preview = sanitize_single_line(first);
+    render_chat_strip(
+        frame,
+        area,
+        &app.theme,
+        app.theme.status_pending.color(),
+        &label,
+        &preview,
+        "↑:edit  Esc:clear",
     );
 }
 

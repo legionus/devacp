@@ -170,11 +170,11 @@ async fn forward_prompt_covers_not_ready_empty_session_generating_and_popups() {
 
     app.is_generating = true;
     forward_prompt_to_agent(&mut app, &mut mgr, &mut logger, env, "hello".into()).await;
-    assert!(
-        app.items
-            .iter()
-            .any(|i| matches!(i, ChatItem::SystemNotice(m) if m.contains("still generating")))
+    assert_eq!(
+        app.queued_prompts.front().map(String::as_str),
+        Some("hello")
     );
+    app.queued_prompts.clear();
     app.is_generating = false;
 
     // Slash popup Tab and non-exact Enter substitute and close properly.

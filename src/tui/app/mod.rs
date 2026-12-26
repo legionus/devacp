@@ -277,6 +277,7 @@ impl ChatItem {
 
 pub(crate) const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
 pub(crate) const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
+pub(crate) const MAX_QUEUED_PROMPTS: usize = 8;
 const MAX_ACTIVE_URL_ELICITATIONS: usize = 64;
 
 pub(crate) struct PendingAcpPermission {
@@ -578,6 +579,7 @@ pub(crate) struct AppState {
     pub available_commands: Vec<AvailableCommand>,
     pub skills: Arc<SkillRegistry>,
     pub pending_attachments: Vec<PendingAttachment>,
+    pub queued_prompts: VecDeque<String>,
     pub usage_used: u64,
     pub usage_size: u64,
     pub usage_cost: Option<UsageCost>,
@@ -907,6 +909,7 @@ impl AppState {
             available_commands: Vec::new(),
             skills,
             pending_attachments: Vec::new(),
+            queued_prompts: VecDeque::new(),
             usage_used: 0,
             usage_size: 0,
             usage_cost: None,
@@ -1030,6 +1033,7 @@ impl AppState {
         self.config_options = sanitize_config_options(sess.config_options.clone());
         self.available_commands = sanitize_available_commands(sess.available_commands.clone());
         self.pending_attachments.clear();
+        self.queued_prompts.clear();
         self.reset_usage();
         self.rebuild_slash_matcher();
     }
@@ -1152,6 +1156,7 @@ impl AppState {
         self.session_id.clear();
         self.available_commands.clear();
         self.pending_attachments.clear();
+        self.queued_prompts.clear();
         self.rebuild_slash_matcher();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
@@ -1834,6 +1839,38 @@ impl AppState {
             self.input_history.push(trimmed);
         }
         taken
+    }
+
+    pub(crate) fn enqueue_prompt(&mut self, text: String) -> bool {
+        if self.queued_prompts.len() >= MAX_QUEUED_PROMPTS {
+            return false;
+        }
+        self.queued_prompts.push_back(text);
+        true
+    }
+
+    pub(crate) fn pop_queued_prompt_front(&mut self) -> Option<String> {
+        self.queued_prompts.pop_front()
+    }
+
+    pub(crate) fn pop_queued_prompt_back_into_input(&mut self) -> bool {
+        let Some(text) = self.queued_prompts.pop_back() else {
+            return false;
+        };
+        self.kill_buffer.break_chain();
+        self.input = text;
+        self.cursor_chars = self.input.chars().count();
+        self.input_viewport.scroll = 0;
+        self.input_viewport.follow_cursor = true;
+        self.history_idx = None;
+        self.refresh_slash_popup();
+        true
+    }
+
+    pub(crate) fn clear_queued_prompts(&mut self) -> usize {
+        let n = self.queued_prompts.len();
+        self.queued_prompts.clear();
+        n
     }
 
     pub(crate) fn history_up(&mut self) {

@@ -160,6 +160,14 @@ async fn execute_command_call(
                 let _ = client.cancel(app.session_id.clone());
                 app.items
                     .push(ChatItem::SystemNotice("Cancel requested...".to_string()));
+            } else if app.view == AppView::Chat
+                && !app.is_generating
+                && !app.queued_prompts.is_empty()
+            {
+                let cleared = app.clear_queued_prompts();
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Cleared {cleared} queued prompt(s)."
+                )));
             }
         }
         CommandId::Help => {
@@ -234,7 +242,9 @@ async fn execute_command_call(
             app.scroll_down(step);
         }
         CommandId::HistoryPrev => {
-            if !app.move_input_up() {
+            if app.input.is_empty() && app.pop_queued_prompt_back_into_input() {
+                // Pulled the latest queued prompt back into the editor.
+            } else if !app.move_input_up() {
                 app.history_up();
             }
         }
@@ -254,6 +264,7 @@ async fn execute_command_call(
             app.auto_scroll = true;
             app.window_start_seq = None;
             app.pending_attachments.clear();
+            app.queued_prompts.clear();
             app.items
                 .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
             app.flushed_item_count = app.items.len();
