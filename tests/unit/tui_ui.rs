@@ -4289,3 +4289,21 @@ fn renders_model_picker_with_aligned_columns_and_collapses_duplicate_ids() {
         "active marker should stay visible on narrow terminal:\n{nscreen}"
     );
 }
+
+#[test]
+fn renders_queued_prompts_strip_above_divider() {
+    let (_tmp, mut app) = make_test_app();
+    app.enqueue_prompt("follow-up question".into());
+    app.enqueue_prompt("second question".into());
+    app.is_generating = true;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let strip = row_text(buf, 8);
+    let divider = row_text(buf, 9);
+    assert!(strip.contains("Queued (2):"), "got: {strip:?}");
+    assert!(strip.contains("follow-up question"), "got: {strip:?}");
+    assert!(strip.contains("↑:edit  Esc:clear"), "got: {strip:?}");
+    assert!(divider.contains(": cancel)"), "got: {divider:?}");
+}

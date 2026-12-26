@@ -1269,3 +1269,81 @@ async fn text_edit_commands_apply_in_chat_input_and_guard_other_views() {
     assert_eq!(app.input, "hello world");
     assert_ne!(app.index.status_flash, before_flash);
 }
+
+#[tokio::test]
+async fn prompt_queue_commands_pop_cancel_and_clear() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    app.view = AppView::Chat;
+    app.chat_focus = ChatFocus::Input;
+
+    // Non-empty input must NOT pop from queue on HistoryPrev.
+    app.enqueue_prompt("first".into());
+    app.enqueue_prompt("second".into());
+    app.input = "draft".into();
+    app.cursor_chars = 5;
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::HistoryPrev, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "draft");
+    assert_eq!(app.queued_prompts.len(), 2);
+
+    // Empty input pops the newest queued prompt back into the editor.
+    app.input.clear();
+    app.cursor_chars = 0;
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::HistoryPrev, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.input, "second");
+    assert_eq!(app.queued_prompts.len(), 1);
+
+    // Cancel while idle clears remaining queued prompts with a notice.
+    app.is_generating = false;
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::Cancel, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.queued_prompts.is_empty());
+    assert!(
+        app.items
+            .iter()
+            .any(|i| matches!(i, ChatItem::SystemNotice(m) if m.contains("Cleared 1 queued")))
+    );
+
+    // Clear removes any queued prompts.
+    app.enqueue_prompt("to clear".into());
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::Clear, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.queued_prompts.is_empty());
+}

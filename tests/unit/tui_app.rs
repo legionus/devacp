@@ -3227,3 +3227,38 @@ fn text_edit_commands_cover_navigation_kills_transpose_utf8_and_kill_buffer() {
     );
     assert_eq!(tr.text, "ab\nба");
 }
+
+#[test]
+fn queued_prompts_enforce_limit_fifo_lifo_and_clear_on_detach() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    for i in 0..MAX_QUEUED_PROMPTS {
+        assert!(app.enqueue_prompt(format!("prompt {i}")));
+    }
+    assert!(!app.enqueue_prompt("overflow".into()));
+    assert_eq!(app.queued_prompts.len(), MAX_QUEUED_PROMPTS);
+
+    // FIFO dispatch order for auto-submit.
+    assert_eq!(app.pop_queued_prompt_front().as_deref(), Some("prompt 0"));
+    assert_eq!(app.queued_prompts.len(), MAX_QUEUED_PROMPTS - 1);
+
+    // LIFO pop back into input for editing puts cursor at end.
+    assert!(app.pop_queued_prompt_back_into_input());
+    assert_eq!(app.input, format!("prompt {}", MAX_QUEUED_PROMPTS - 1));
+    assert_eq!(app.cursor_chars, app.input.chars().count());
+
+    assert_eq!(app.clear_queued_prompts(), MAX_QUEUED_PROMPTS - 2);
+    assert!(app.queued_prompts.is_empty());
+    assert!(!app.pop_queued_prompt_back_into_input());
+
+    assert!(app.enqueue_prompt("after detach".into()));
+    app.detach_agent_runtime("disconnected".into());
+    assert!(app.queued_prompts.is_empty());
+}
