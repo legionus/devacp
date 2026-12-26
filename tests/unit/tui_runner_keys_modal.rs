@@ -2037,3 +2037,62 @@ async fn permissions_picker_navigates_revokes_resets_and_closes() {
     .await;
     assert!(app.modal.is_none());
 }
+
+#[tokio::test]
+async fn detail_viewer_c_copies_code_block_and_stays_open() {
+    use crate::tui::app::ChatItem;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Message".into(),
+        subtitle: "assistant".into(),
+        body: "plain text only".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('c')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("No code block found in details.")
+    ));
+
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Message".into(),
+        subtitle: "assistant".into(),
+        body: "Example:\n```sh\necho ok\n```\n".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('c')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("Copied code block")
+    ));
+}

@@ -401,3 +401,27 @@ fn permissions_popup_command_default_binding_and_alias() {
         Some(CommandId::PermissionsPopup)
     );
 }
+
+#[test]
+fn copy_code_selected_command_and_transcript_binding() {
+    use crate::keybindings::{BindContext, KeyChord};
+
+    assert_eq!(
+        CommandId::parse("%copy-code-selected"),
+        Some(CommandId::CopyCodeSelected)
+    );
+    assert!(
+        CommandId::all_metadata()
+            .iter()
+            .any(|(id, name, _)| *id == CommandId::CopyCodeSelected
+                && *name == "%copy-code-selected")
+    );
+
+    let cfg = crate::config::AppConfig::default();
+    let parsed = KeyChord::parse("c").unwrap();
+    let seq = cfg
+        .keymap
+        .resolve_chord(BindContext::Transcript, &parsed.0)
+        .unwrap();
+    assert_eq!(seq.single_id(), Some(CommandId::CopyCodeSelected));
+}

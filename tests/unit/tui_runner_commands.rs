@@ -1468,3 +1468,67 @@ async fn stash_prompt_and_cycle_mode_commands() {
     .await;
     assert_eq!(app.current_mode, "code");
 }
+
+#[tokio::test]
+async fn copy_code_selected_extracts_fenced_block_and_handles_empty() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    app.view = AppView::Chat;
+    app.chat_focus = ChatFocus::Transcript;
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CopyCodeSelected, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("Nothing selected to copy.")
+    ));
+
+    app.items.push(ChatItem::assistant("no code here".into()));
+    app.selected_message_key = app.selection_key_at(app.items.len() - 1);
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CopyCodeSelected, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("No code block found in the selected message.")
+    ));
+
+    app.items.push(ChatItem::assistant(
+        "Here:\n```rust\nfn answer() -> u32 { 42 }\n```\n".into(),
+    ));
+    app.selected_message_key = app.selection_key_at(app.items.len() - 1);
+    execute_command_seq(
+        &mut app,
+        &mut mgr,
+        &cmd(CommandId::CopyCodeSelected, &[]),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("Copied selected code block")
+    ));
+}

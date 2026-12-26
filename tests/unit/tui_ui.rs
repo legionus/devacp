@@ -4871,3 +4871,58 @@ fn renders_permissions_picker_above_divider_empty_and_populated() {
         "got:\n{screen}"
     );
 }
+
+#[test]
+fn highlights_transcript_search_matches_without_mutating_cache_and_shows_copy_code_hint() {
+    let (_tmp, mut app) = make_test_app();
+    app.items = vec![ChatItem::user("Hello Привет world".into())];
+    app.chat_focus = ChatFocus::Transcript;
+    app.selected_message_key = app.selection_key_at(0);
+    app.transcript_search_query = "привет".into();
+
+    let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let match_bg = app.theme.ui_search_match.color();
+    let match_fg = app.theme.ui_selected_fg.color();
+    let mut found_highlighted = false;
+    for y in 0..9 {
+        for x in 0..80 {
+            let cell = &buf[(x, y)];
+            if cell.symbol() == "П" && cell.bg == match_bg && cell.fg == match_fg {
+                found_highlighted = true;
+            }
+        }
+    }
+    assert!(
+        found_highlighted,
+        "expected case-insensitive UTF-8 search match highlight"
+    );
+
+    // Clearing the query restores clean un-highlighted cached rendering.
+    app.transcript_search_query.clear();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf_clear = term.backend().buffer();
+    let still_highlighted = (0..9).any(|y| (0..80).any(|x| buf_clear[(x, y)].bg == match_bg));
+    assert!(
+        !still_highlighted,
+        "cache must remain clean after clearing search query"
+    );
+
+    // DetailViewer advertises c=copy code in its header controls.
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Details".into(),
+        subtitle: "sub".into(),
+        body: "```rs\nlet x = 1;\n```".into(),
+        scroll: 0,
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let detail_screen = (0..12)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        detail_screen.contains("c=copy code"),
+        "got:\n{detail_screen}"
+    );
+}
