@@ -146,3 +146,118 @@ async fn mcp_client_handles_init_list_json_and_sse_tool_calls() {
     assert_eq!(sse_out.text, "sse ok");
     assert!(!sse_out.is_error);
 }
+
+#[tokio::test]
+async fn mcp_client_handles_errors_cancellation_and_header_validation() {
+    assert!(
+        McpHttpClient::new(
+            "bad".to_string(),
+            "http://127.0.0.1:1/mcp".to_string(),
+            vec![("bad header".to_string(), "v".to_string())],
+        )
+        .is_err()
+    );
+    assert_eq!(
+        McpCallError::Cancelled.to_string(),
+        "MCP tool call cancelled"
+    );
+    assert!(
+        McpCallError::Other(anyhow::anyhow!("boom"))
+            .to_string()
+            .contains("boom")
+    );
+    assert_eq!(
+        extract_mcp_result_text(&json!({ "plain": 1 })),
+        "{\"plain\":1}"
+    );
+    assert_eq!(
+        extract_mcp_result_text(&json!({ "content": [{ "type": "image" }, { "text": "ok" }] })),
+        "[image]\nok"
+    );
+
+    let app = Router::new().route(
+        "/mcp",
+        post(|body: String| async move {
+            let req: Value = serde_json::from_str(&body).unwrap();
+            let id = req.get("id").cloned();
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            match method {
+                "initialize" => (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -1, "message": "denied" } })
+                        .to_string(),
+                )
+                    .into_response(),
+                "tools/list" => Response::builder()
+                    .status(500)
+                    .body(axum::body::Body::from("fail"))
+                    .unwrap()
+                    .into_response(),
+                "tools/call" => {
+                    let name = req
+                        .pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if name == "rpc_err" {
+                        (
+                            [(header::CONTENT_TYPE, "application/json")],
+                            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "bad args" } })
+                                .to_string(),
+                        )
+                            .into_response()
+                    } else if name == "sse_eof" {
+                        Sse::new(futures_util::stream::iter(Vec::<Result<Event, Infallible>>::new()))
+                            .into_response()
+                    } else {
+                        Response::builder()
+                            .status(502)
+                            .body(axum::body::Body::from("bad gateway"))
+                            .unwrap()
+                            .into_response()
+                    }
+                }
+                _ => axum::http::StatusCode::BAD_REQUEST.into_response(),
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut client = McpHttpClient::new(
+        "err-mcp".to_string(),
+        format!("http://{addr}/mcp"),
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(client.initialize().await.is_err());
+    assert!(client.list_tools().await.is_err());
+
+    let (_tx, rx_cancel) = watch::channel(true);
+    assert!(matches!(
+        client.call_tool("x", json!({}), rx_cancel).await,
+        Err(McpCallError::Cancelled)
+    ));
+
+    let (_tx2, rx_ok) = watch::channel(false);
+    let rpc_err = client
+        .call_tool("rpc_err", json!({}), rx_ok.clone())
+        .await
+        .unwrap();
+    assert!(rpc_err.is_error);
+    assert!(rpc_err.text.contains("bad args"));
+    assert!(
+        client
+            .call_tool("sse_eof", json!({}), rx_ok.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .call_tool("http_err", json!({}), rx_ok)
+            .await
+            .is_err()
+    );
+}

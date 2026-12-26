@@ -222,3 +222,173 @@ async fn client_lists_shows_and_streams_ndjson_with_tool_calls() {
     assert_eq!(turn.tool_calls[0].function.arguments, json!({ "depth": 2 }));
     assert!(!deltas.is_empty());
 }
+
+#[test]
+fn thinking_helpers_cover_bool_fallbacks_and_edge_cases() {
+    let bool_only = OllamaModelInfo::from_show_json(&json!({
+        "capabilities": ["thinking"],
+        "thinking": { "values": [false, true, "", 42], "default": true }
+    }));
+    let ids: Vec<String> = build_thinking_choices(&bool_only)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, vec!["off", "on"]);
+    assert_eq!(
+        default_thinking_choice_id(&bool_only).as_deref(),
+        Some("on")
+    );
+    assert_eq!(
+        resolve_thinking_wire_value(Some("on"), &bool_only),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        resolve_thinking_wire_value(Some("off"), &bool_only),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        resolve_thinking_wire_value(Some("bogus"), &bool_only),
+        Some(Value::Bool(true))
+    );
+
+    let str_subset = OllamaModelInfo::from_show_json(&json!({
+        "capabilities": ["thinking"],
+        "thinking": { "values": ["off", "low", "high"], "default": "off" }
+    }));
+    assert_eq!(
+        resolve_thinking_wire_value(Some("on"), &str_subset),
+        Some(json!("low"))
+    );
+    assert_eq!(
+        resolve_thinking_wire_value(Some("xhigh"), &str_subset),
+        Some(json!("high"))
+    );
+    assert_eq!(
+        resolve_thinking_wire_value(Some("low"), &str_subset),
+        Some(json!("low"))
+    );
+    assert_eq!(
+        resolve_effective_num_ctx(
+            Some(200_000),
+            &OllamaModelInfo {
+                max_context_length: Some(100_000),
+                ..Default::default()
+            }
+        ),
+        200_000
+    );
+
+    // Flush trailing buffered text on ThinkTagParser::finish.
+    let mut parser = ThinkTagParser::new();
+    let _ = parser.push("abc<th");
+    assert_eq!(parser.finish(), Some(StreamDelta::Text("<th".to_string())));
+}
+
+#[tokio::test]
+async fn client_handles_http_errors_stream_error_and_pre_cancel() {
+    let app = Router::new()
+        .route(
+            "/api/tags",
+            get(|| async {
+                Response::builder()
+                    .status(500)
+                    .body(Body::from("boom"))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/api/show",
+            post(|| async {
+                Response::builder()
+                    .status(404)
+                    .body(Body::from("missing"))
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/api/chat",
+            post(|body: String| async move {
+                if body.contains("stream-err") {
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "application/x-ndjson")
+                        .body(Body::from("{\"error\":\"out of memory\"}\n"))
+                        .unwrap()
+                } else {
+                    Response::builder()
+                        .status(503)
+                        .body(Body::from("unavailable"))
+                        .unwrap()
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = OllamaClient::new(format!("http://{addr}"), Some("tok".to_string())).unwrap();
+    assert!(client.list_models().await.is_err());
+    assert!(client.show_model("m").await.is_err());
+
+    let msgs = vec![OllamaMessage::user("hi".to_string())];
+    let (_tx, rx) = watch::channel(true);
+    let pre = client
+        .chat_stream(
+            OllamaChatRequest {
+                model: "m",
+                messages: &msgs,
+                tools: &[],
+                num_ctx: 32_768,
+                thinking: None,
+                keep_alive: None,
+                temperature: None,
+            },
+            rx,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert!(pre.cancelled);
+
+    let (_tx2, rx2) = watch::channel(false);
+    assert!(
+        client
+            .chat_stream(
+                OllamaChatRequest {
+                    model: "m",
+                    messages: &msgs,
+                    tools: &[],
+                    num_ctx: 32_768,
+                    thinking: None,
+                    keep_alive: None,
+                    temperature: None,
+                },
+                rx2.clone(),
+                |_| {},
+            )
+            .await
+            .is_err()
+    );
+    let err_msgs = vec![OllamaMessage::user("stream-err".to_string())];
+    assert!(
+        client
+            .chat_stream(
+                OllamaChatRequest {
+                    model: "m",
+                    messages: &err_msgs,
+                    tools: &[],
+                    num_ctx: 32_768,
+                    thinking: None,
+                    keep_alive: None,
+                    temperature: None,
+                },
+                rx2,
+                |_| {},
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("out of memory")
+    );
+}
