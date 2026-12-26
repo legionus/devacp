@@ -3968,3 +3968,91 @@ fn renders_elicitation_form_and_url_modals_cleanly() {
     let mut tiny = Terminal::new(TestBackend::new(20, 8)).unwrap();
     tiny.draw(|f| render(f, &mut app)).unwrap();
 }
+
+#[test]
+fn renders_empty_pickers_and_empty_auth_dialog() {
+    let (_tmp, mut app) = make_test_app();
+    app.available_modes.clear();
+    app.available_models.clear();
+    app.config_options.clear();
+    app.available_agents.clear();
+    app.available_sandboxes.clear();
+    app.ref_options.clear();
+
+    let render_screen = |app: &mut AppState| -> String {
+        let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        term.draw(|f| render(f, app)).unwrap();
+        (0..20)
+            .map(|y| row_text(term.backend().buffer(), y))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let cases: [(&str, &str, fn(&mut AppState)); 6] = [
+        (
+            "Select Mode (Esc/Enter/q=close)",
+            "No selectable modes advertised by this agent.",
+            AppState::open_mode_picker,
+        ),
+        (
+            "Select Model (Esc/Enter/q=close)",
+            "No selectable models advertised by this agent.",
+            AppState::open_model_picker,
+        ),
+        (
+            "Session Config (Esc/Enter/q=close)",
+            "No session config options advertised by this agent.",
+            AppState::open_config_picker,
+        ),
+        (
+            "Select Agent (Esc/Enter/q=close)",
+            "No agent presets or recipes available.",
+            AppState::open_agent_picker,
+        ),
+        (
+            "Select Sandbox (Esc/Enter/q=close)",
+            "No sandbox presets configured.",
+            AppState::open_sandbox_picker,
+        ),
+        (
+            "Reference Repositories (Esc/Enter/q=close)",
+            "No reference repositories attached.",
+            AppState::open_refs_picker,
+        ),
+    ];
+
+    for (title, body, open) in cases {
+        app.modal = None;
+        app.items.clear();
+        open(&mut app);
+        assert!(app.modal.is_some(), "expected modal for {title}");
+        assert!(
+            app.items.is_empty(),
+            "expected no SystemNotice for empty {title}"
+        );
+        let screen = render_screen(&mut app);
+        assert!(screen.contains(title), "missing title '{title}':\n{screen}");
+        assert!(screen.contains(body), "missing body '{body}':\n{screen}");
+    }
+
+    for msg in [
+        "ACP agent is not connected.",
+        "Active ACP agent does not advertise any authentication methods.",
+    ] {
+        app.open_empty_auth_dialog(msg);
+        let screen = render_screen(&mut app);
+        assert!(
+            screen.contains("ACP Authentication (Esc/Enter/q=close)"),
+            "{screen}"
+        );
+        assert!(screen.contains(msg), "missing '{msg}':\n{screen}");
+        assert!(
+            !screen.contains("Authentication required by ACP agent."),
+            "{screen}"
+        );
+        assert!(
+            !screen.contains("Choose an authentication method"),
+            "{screen}"
+        );
+    }
+}

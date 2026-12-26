@@ -3716,3 +3716,156 @@ async fn root_sandbox_exec_permission_modal_only_offers_allow_once() {
     let ids: Vec<&str> = req.options.iter().map(|o| o.option_id.as_str()).collect();
     assert_eq!(ids, vec!["allow", "deny", "deny_reason"]);
 }
+
+#[tokio::test]
+async fn empty_pickers_and_auth_dialog_ignore_other_keys_and_close_cleanly() {
+    use super::RunnerEnv;
+    use super::keys_modal::handle_modal_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.available_modes.clear();
+    app.available_models.clear();
+    app.config_options.clear();
+    app.available_agents.clear();
+    app.available_sandboxes.clear();
+    app.ref_options.clear();
+
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    let openers: [fn(&mut AppState); 7] = [
+        AppState::open_mode_picker,
+        AppState::open_model_picker,
+        AppState::open_config_picker,
+        AppState::open_agent_picker,
+        AppState::open_sandbox_picker,
+        AppState::open_refs_picker,
+        |a| a.open_empty_auth_dialog("ACP agent is not connected."),
+    ];
+
+    for close_key in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
+        for open in openers {
+            app.items.clear();
+            open(&mut app);
+            assert!(app.modal.is_some());
+
+            // Non-close keys leave empty modal open without activating filter or emitting notices.
+            for ignored in [KeyCode::Char('j'), KeyCode::Char('/'), KeyCode::Char('x')] {
+                handle_modal_key(
+                    &mut app,
+                    &mut runtime_mgr,
+                    KeyEvent::new(ignored, KeyModifiers::NONE),
+                    &mut logger,
+                    env,
+                )
+                .await;
+                assert!(app.modal.is_some(), "modal closed on {ignored:?}");
+                assert!(app.items.is_empty(), "unexpected notice on {ignored:?}");
+            }
+
+            handle_modal_key(
+                &mut app,
+                &mut runtime_mgr,
+                KeyEvent::new(close_key, KeyModifiers::NONE),
+                &mut logger,
+                env,
+            )
+            .await;
+            assert!(app.modal.is_none(), "modal stayed open on {close_key:?}");
+            assert!(app.items.is_empty(), "unexpected notice on {close_key:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn plan_popup_plan_toggle_and_set_plan_banner_mode_execute_live() {
+    use super::RunnerEnv;
+    use super::commands::execute_command_seq;
+    use crate::config::PlanBannerMode;
+    use crate::rc::commands::{CommandLineAction, parse_command_line};
+    use crate::tui::app::ActiveModal;
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.view = AppView::Chat;
+    app.commands = crate::config::AppConfig::default().commands;
+
+    let sandboxes = BTreeMap::new();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    // :plan-popup opens the PlanViewer modal.
+    let CommandLineAction::RunCommands(seq) =
+        parse_command_line("plan-popup", &app.commands).unwrap()
+    else {
+        panic!("expected RunCommands");
+    };
+    execute_command_seq(&mut app, &mut runtime_mgr, &seq, &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::PlanViewer { .. })));
+    app.modal = None;
+
+    // :plan-toggle cycles Compact -> Expanded -> Hidden -> Compact.
+    assert_eq!(app.plan_banner_mode, PlanBannerMode::Compact);
+    let CommandLineAction::RunCommands(toggle_seq) =
+        parse_command_line("plan-toggle", &app.commands).unwrap()
+    else {
+        panic!("expected RunCommands");
+    };
+    execute_command_seq(&mut app, &mut runtime_mgr, &toggle_seq, &mut logger, env).await;
+    assert_eq!(app.plan_banner_mode, PlanBannerMode::Expanded);
+
+    // :set plan_banner_mode = hidden applies live.
+    let CommandLineAction::EvalRc(rc_line) =
+        parse_command_line("set plan_banner_mode = hidden", &app.commands).unwrap()
+    else {
+        panic!("expected EvalRc");
+    };
+    super::commands::eval_runtime_rc_line(&mut app, &mut runtime_mgr, &rc_line, None);
+    assert_eq!(app.plan_banner_mode, PlanBannerMode::Hidden);
+    assert!(
+        !app.items.iter().any(|i| matches!(
+            i,
+            ChatItem::SystemNotice(msg) if msg.contains("Startup-only")
+        )),
+        "plan_banner_mode should apply live"
+    );
+
+    // :login when disconnected opens empty AuthDialog with explanation.
+    let CommandLineAction::RunCommands(login_seq) =
+        parse_command_line("login", &app.commands).unwrap()
+    else {
+        panic!("expected RunCommands");
+    };
+    execute_command_seq(&mut app, &mut runtime_mgr, &login_seq, &mut logger, env).await;
+    assert!(matches!(
+        &app.modal,
+        Some(ActiveModal::AuthDialog {
+            methods,
+            has_terminal_login: false,
+            empty_message: Some(msg),
+            ..
+        }) if methods.is_empty() && msg.contains("not connected")
+    ));
+}
