@@ -483,10 +483,22 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
     } else {
         None
     };
-    let right_badge = match (app.loop_warning.as_deref(), unseen_or_search) {
-        (Some(warn), Some(extra)) => Some(format!("{warn}{extra}")),
-        (Some(warn), None) => Some(warn.to_string()),
-        (None, extra) => extra,
+    let stashed_badge = app.stashed_prompt.is_some().then_some(" [stashed] ");
+    let right_badge = match (app.loop_warning.as_deref(), stashed_badge, unseen_or_search) {
+        (None, None, None) => None,
+        (warn, stash, extra) => {
+            let mut s = String::new();
+            if let Some(w) = warn {
+                s.push_str(w);
+            }
+            if let Some(st) = stash {
+                s.push_str(st);
+            }
+            if let Some(e) = extra {
+                s.push_str(&e);
+            }
+            Some(s)
+        }
     };
 
     let (left_label, left_color) = if app

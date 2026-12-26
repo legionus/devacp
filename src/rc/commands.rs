@@ -69,6 +69,8 @@ pub(crate) enum CommandId {
     MessageFormat,
     Send,
     NewChat,
+    CycleMode,
+    StashPrompt,
 
     // Prompt / text editing
     MoveLeft,
@@ -185,6 +187,8 @@ impl CommandId {
             "message-format" => Some(Self::MessageFormat),
             "send" => Some(Self::Send),
             "new-chat" => Some(Self::NewChat),
+            "cycle-mode" => Some(Self::CycleMode),
+            "stash-prompt" => Some(Self::StashPrompt),
 
             "move-left" => Some(Self::MoveLeft),
             "move-right" => Some(Self::MoveRight),
@@ -386,6 +390,12 @@ impl CommandId {
             ),
             (Self::Send, "%send", "Send prompt text to active agent"),
             (Self::NewChat, "%new-chat", "Open a new empty chat session"),
+            (Self::CycleMode, "%cycle-mode", "Cycle to next ACP mode"),
+            (
+                Self::StashPrompt,
+                "%stash-prompt",
+                "Stash or restore chat prompt draft",
+            ),
             (
                 Self::MoveLeft,
                 "%move-left",

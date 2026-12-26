@@ -141,6 +141,8 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
 | `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
 | `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+| `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
+| `Ctrl+s` | `%stash-prompt` | Stash or restore chat prompt draft |
 | `Tab` | `%focus-transcript` | Focus transcript for message selection |
 
 ### Transcript selection bindings
@@ -172,6 +174,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
 | `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
 | `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+| `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
 
 ### Sessions & Memories Index bindings
 
@@ -262,7 +265,8 @@ via `python3 contrib/gen-keybindings-doc.py`.
   `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
   `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
   `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`, `%thoughts`,
-  `%message-format [markdown|raw]`, `%send <text>`
+  `%message-format [markdown|raw]`, `%send <text>`, `%cycle-mode`,
+  `%stash-prompt`
 - **Prompt / text editing** (also active in minibuffer and modal text inputs):
   `%move-left`, `%move-right`, `%move-word-left`, `%move-word-right`,
   `%move-line-start`, `%move-line-end`, `%move-input-start`, `%move-input-end`,

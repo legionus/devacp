@@ -202,6 +202,7 @@ pub(crate) async fn submit_chat_input(
         return None;
     }
     forward_prompt_to_agent(app, runtime_mgr, logger, env, raw).await;
+    let _ = app.restore_stashed_prompt_if_empty();
     None
 }
 

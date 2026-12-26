@@ -194,6 +194,41 @@ async fn execute_command_call(
         CommandId::AgentPopup => app.open_agent_picker(),
         CommandId::ModelPopup => app.open_model_picker(),
         CommandId::ModePopup => app.open_mode_picker(),
+        CommandId::CycleMode => {
+            if app.read_only {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session is read-only (repository directory missing on disk).".to_string(),
+                ));
+            } else if app.available_modes.is_empty() {
+                app.items.push(ChatItem::SystemNotice(
+                    "No ACP modes advertised by this agent.".to_string(),
+                ));
+            } else if app.available_modes.len() == 1 {
+                app.items.push(ChatItem::SystemNotice(
+                    "Only one ACP mode is available.".to_string(),
+                ));
+            } else if let Some((mode_id, mode_name)) = app.next_mode_candidate() {
+                if let Some(client) = runtime_mgr.ready_client()
+                    && !app.session_id.is_empty()
+                {
+                    crate::tui::runner::actions::switch_mode(
+                        app, &client, mode_id, &mode_name, logger,
+                    )
+                    .await;
+                } else {
+                    app.items.push(ChatItem::SystemNotice(
+                        "ACP agent is not ready; cannot switch mode.".to_string(),
+                    ));
+                }
+            }
+        }
+        CommandId::StashPrompt => {
+            if app.view == AppView::Chat && app.chat_focus == ChatFocus::Input {
+                let _ = app.stash_or_restore_prompt();
+            } else {
+                app.push_notice("Available only in Chat input.".to_string());
+            }
+        }
         CommandId::SandboxPopup => app.open_sandbox_picker(),
         CommandId::RefsPopup => app.open_refs_picker(),
         CommandId::ConfigPopup => app.open_config_picker(),
@@ -265,6 +300,7 @@ async fn execute_command_call(
             app.window_start_seq = None;
             app.pending_attachments.clear();
             app.queued_prompts.clear();
+            app.stashed_prompt = None;
             app.items
                 .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
             app.flushed_item_count = app.items.len();

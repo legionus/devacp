@@ -634,6 +634,7 @@ pub(crate) struct AppState {
     pub max_scroll: usize,
     pub auto_scroll: bool,
     pub input: String,
+    pub stashed_prompt: Option<String>,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes!
     pub cursor_chars: usize,
     pub kill_buffer: KillBuffer,
@@ -955,6 +956,7 @@ impl AppState {
             max_scroll: 0,
             auto_scroll: true,
             input: String::new(),
+            stashed_prompt: None,
             cursor_chars: 0,
             kill_buffer: KillBuffer::default(),
             input_viewport: InputViewport::default(),
@@ -1158,6 +1160,7 @@ impl AppState {
         self.available_commands.clear();
         self.pending_attachments.clear();
         self.queued_prompts.clear();
+        self.stashed_prompt = None;
         self.rebuild_slash_matcher();
         self.mcp_call_count = None;
         self.pending_workspace_hint = None;
@@ -1926,6 +1929,55 @@ impl AppState {
         let n = self.queued_prompts.len();
         self.queued_prompts.clear();
         n
+    }
+
+    pub(crate) fn stash_or_restore_prompt(&mut self) -> bool {
+        if !self.input.is_empty() {
+            let prev = self.stashed_prompt.replace(std::mem::take(&mut self.input));
+            self.input = prev.unwrap_or_default();
+        } else if let Some(prev) = self.stashed_prompt.take() {
+            self.input = prev;
+        } else {
+            return false;
+        }
+        self.kill_buffer.break_chain();
+        self.cursor_chars = self.input.chars().count();
+        self.input_viewport.scroll = 0;
+        self.input_viewport.follow_cursor = true;
+        self.history_idx = None;
+        self.refresh_slash_popup();
+        true
+    }
+
+    pub(crate) fn restore_stashed_prompt_if_empty(&mut self) -> bool {
+        if !self.input.is_empty() {
+            return false;
+        }
+        let Some(prev) = self.stashed_prompt.take() else {
+            return false;
+        };
+        self.kill_buffer.break_chain();
+        self.input = prev;
+        self.cursor_chars = self.input.chars().count();
+        self.input_viewport.scroll = 0;
+        self.input_viewport.follow_cursor = true;
+        self.history_idx = None;
+        self.refresh_slash_popup();
+        true
+    }
+
+    pub(crate) fn next_mode_candidate(&self) -> Option<(String, String)> {
+        if self.available_modes.len() < 2 {
+            return None;
+        }
+        let cur_idx = self
+            .available_modes
+            .iter()
+            .position(|m| m.id == self.current_mode);
+        let next_idx = cur_idx.map_or(0, |i| (i + 1) % self.available_modes.len());
+        self.available_modes
+            .get(next_idx)
+            .map(|m| (m.id.clone(), m.name.clone()))
     }
 
     pub(crate) fn history_up(&mut self) {

@@ -52,6 +52,8 @@ bind chat "Ctrl+x Ctrl+e"   "%external-editor"          "Edit prompt in $VISUAL 
 bind chat "Ctrl+x Ctrl+d"   "%diff"                     "View working tree git diff in $PAGER"
 bind chat "Ctrl+x Ctrl+z"   "%rollback"                 "Roll back last agent checkpoint"
 bind chat "Ctrl+x Ctrl+n"   "%new-chat"                 "Open a new empty chat session"
+bind chat "Shift+Tab"       "%cycle-mode"               "Cycle to next ACP mode"
+bind chat "Ctrl+s"          "%stash-prompt"             "Stash or restore chat prompt draft"
 bind chat "Tab"             "%focus-transcript"         "Focus transcript for message selection"
 
 # ---------------------------------------------------------------------------
@@ -89,6 +91,7 @@ bind transcript "F4"        "%plan-popup"               "Open session plans view
 bind transcript "Ctrl+x Ctrl+d" "%diff"                 "View working tree git diff in $PAGER"
 bind transcript "Ctrl+x Ctrl+z" "%rollback"             "Roll back last agent checkpoint"
 bind transcript "Ctrl+x Ctrl+n" "%new-chat"             "Open a new empty chat session"
+bind transcript "Shift+Tab" "%cycle-mode"               "Cycle to next ACP mode"
 
 # ---------------------------------------------------------------------------
 # Sessions & Memories Index bindings
