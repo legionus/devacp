@@ -455,6 +455,9 @@ pub(crate) enum ActiveModal {
         scroll: usize,
     },
     RewindPicker(RewindModalState),
+    ContextViewer {
+        scroll: usize,
+    },
     Help,
 }
 

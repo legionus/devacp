@@ -1021,6 +1021,13 @@ async fn handle_modal_key_inner(
             apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }
+        ActiveModal::ContextViewer { scroll } => {
+            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+                return None;
+            }
+            apply_text_viewer_scroll_key(scroll, key);
+            app.modal = Some(modal);
+        }
         ActiveModal::PlanViewer {
             selected_plan,
             scroll,

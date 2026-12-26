@@ -49,6 +49,7 @@ pub(crate) enum StatusVar {
     CtxUsed,
     CtxSize,
     CtxPct,
+    CtxBar,
     Cost,
     Help,
     HelpKey,
@@ -88,6 +89,7 @@ impl StatusVar {
             "ctx_used" => Ok(Self::CtxUsed),
             "ctx_size" => Ok(Self::CtxSize),
             "ctx_pct" => Ok(Self::CtxPct),
+            "ctx_bar" => Ok(Self::CtxBar),
             "cost" => Ok(Self::Cost),
             "help" => Ok(Self::Help),
             "help_key" => Ok(Self::HelpKey),
@@ -778,7 +780,7 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
                         format_compact_tokens(ctx.usage_used),
                         format_compact_tokens(ctx.usage_size)
                     ),
-                    fg_style(theme.status_bar_ctx.color()),
+                    ctx_usage_style(pct, theme),
                 )
             } else if ctx.usage_used > 0 {
                 (
@@ -812,7 +814,18 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
         StatusVar::CtxPct => {
             if ctx.usage_size > 0 {
                 let pct = (ctx.usage_used as f64 / ctx.usage_size as f64) * 100.0;
-                (format!("{pct:.1}%"), fg_style(theme.status_bar_ctx.color()))
+                (format!("{pct:.1}%"), ctx_usage_style(pct, theme))
+            } else {
+                (String::new(), Style::default())
+            }
+        }
+        StatusVar::CtxBar => {
+            if ctx.usage_size > 0 {
+                let pct = (ctx.usage_used as f64 / ctx.usage_size as f64) * 100.0;
+                (
+                    format_ctx_bar(ctx.usage_used, ctx.usage_size),
+                    ctx_usage_style(pct, theme),
+                )
             } else {
                 (String::new(), Style::default())
             }
@@ -836,6 +849,26 @@ fn eval_var(var: StatusVar, ctx: &StatusBarContext<'_>, theme: &Theme) -> (Strin
             fg_style(theme.status_bar_ctx.color()),
         ),
     }
+}
+
+pub(crate) fn ctx_usage_style(pct: f64, theme: &Theme) -> Style {
+    if pct >= 85.0 {
+        fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD)
+    } else if pct >= 70.0 {
+        fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD)
+    } else {
+        fg_style(theme.status_bar_ctx.color())
+    }
+}
+
+pub(crate) fn format_ctx_bar(used: u64, size: u64) -> String {
+    if size == 0 {
+        return String::new();
+    }
+    const CELLS: usize = 8;
+    let ratio = (used as f64 / size as f64).clamp(0.0, 1.0);
+    let filled = (ratio * CELLS as f64).round() as usize;
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(CELLS - filled))
 }
 
 pub(crate) fn fg_style(color: Color) -> Style {

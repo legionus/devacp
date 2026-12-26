@@ -1440,6 +1440,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         } => {
             render_plan_viewer_modal(frame, area, app, *selected_plan, *scroll);
         }
+        ActiveModal::ContextViewer { scroll } => {
+            render_context_viewer_modal(frame, area, app, *scroll);
+        }
         ActiveModal::AuthDialog {
             methods,
             selected,
@@ -2288,6 +2291,314 @@ fn render_plan_viewer_modal(
         let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, body_area, &mut sb_state);
+    }
+}
+
+fn push_wrapped_kv(
+    lines: &mut Vec<Line<'static>>,
+    label: &str,
+    value: &str,
+    wrap_w: usize,
+    label_style: Style,
+    value_style: Style,
+) {
+    let prefix = format!("  {label}: ");
+    let prefix_w = prefix.chars().count();
+    let avail = wrap_w.saturating_sub(prefix_w).max(8);
+    let wrapped = wrap_plain_lines(value, avail);
+    if wrapped.is_empty() {
+        lines.push(Line::from(Span::styled(prefix, label_style)));
+        return;
+    }
+    let indent = " ".repeat(prefix_w);
+    for (idx, chunk) in wrapped.into_iter().enumerate() {
+        let lead = if idx == 0 {
+            prefix.as_str()
+        } else {
+            indent.as_str()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(lead.to_string(), label_style),
+            Span::styled(chunk, value_style),
+        ]));
+    }
+}
+
+fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, scroll: usize) {
+    let theme = &app.theme;
+    let accent = theme.status_bar_ctx.color();
+    // Anchor directly above the divider row like every other devacp modal.
+    let popup = popup_rect(app, (76, 62), area);
+    let inner = render_panel(
+        frame,
+        popup,
+        theme,
+        " Context Breakdown (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
+        accent,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let wrap_w = if inner.width > 12 {
+        (inner.width - 1) as usize
+    } else {
+        inner.width as usize
+    };
+    let section_style = fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD);
+    let label_style = fg_style(theme.ui_muted.color());
+    let value_style = fg_style(theme.ui_text.color());
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // Session metadata
+    lines.push(Line::from(Span::styled("Session", section_style)));
+    let agent = if app.agent_name.is_empty() {
+        app.agent_label.as_str()
+    } else {
+        app.agent_name.as_str()
+    };
+    let model = if app.current_model.is_empty() {
+        "default-model"
+    } else {
+        app.current_model.as_str()
+    };
+    let mode = if app.current_mode.is_empty() {
+        "default"
+    } else {
+        app.current_mode.as_str()
+    };
+    push_wrapped_kv(
+        &mut lines,
+        "Agent",
+        &sanitize_single_line(agent),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Model",
+        &sanitize_single_line(model),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Mode",
+        &sanitize_single_line(mode),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    if let Some(sb) = app.sandbox_name.as_deref() {
+        push_wrapped_kv(
+            &mut lines,
+            "Sandbox",
+            &sanitize_single_line(sb),
+            wrap_w,
+            label_style,
+            value_style,
+        );
+    }
+
+    // Context window usage
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("Context Usage", section_style)));
+    if app.usage_size > 0 {
+        let pct = (app.usage_used as f64 / app.usage_size as f64) * 100.0;
+        let bar = crate::status_bar::format_ctx_bar(app.usage_used, app.usage_size);
+        let usage_style = crate::status_bar::ctx_usage_style(pct, theme);
+        let text = format!(
+            "{} / {} ({pct:.1}%) {bar}",
+            crate::status_bar::format_compact_tokens(app.usage_used),
+            crate::status_bar::format_compact_tokens(app.usage_size)
+        );
+        push_wrapped_kv(
+            &mut lines,
+            "Window",
+            &text,
+            wrap_w,
+            label_style,
+            usage_style,
+        );
+    } else if app.usage_used > 0 {
+        let text = format!(
+            "{} tokens (window size unknown)",
+            crate::status_bar::format_compact_tokens(app.usage_used)
+        );
+        push_wrapped_kv(
+            &mut lines,
+            "Window",
+            &text,
+            wrap_w,
+            label_style,
+            value_style,
+        );
+    } else {
+        lines.push(Line::from(Span::styled(
+            "  No token usage reported yet.",
+            label_style,
+        )));
+    }
+    if let Some(cost) = app
+        .usage_cost
+        .as_ref()
+        .map(crate::acp::types::UsageCost::format_compact)
+    {
+        push_wrapped_kv(&mut lines, "Cost", &cost, wrap_w, label_style, value_style);
+    }
+
+    // Transcript breakdown
+    let mut user_inc = 0usize;
+    let mut user_exc = 0usize;
+    let mut user_chars = 0usize;
+    let mut asst_inc = 0usize;
+    let mut asst_exc = 0usize;
+    let mut asst_chars = 0usize;
+    let mut thoughts = 0usize;
+    let mut tools = 0usize;
+    for item in &app.items {
+        match item {
+            ChatItem::UserMessage { excluded, text, .. } => {
+                if *excluded {
+                    user_exc += 1;
+                } else {
+                    user_inc += 1;
+                    user_chars += text.chars().count();
+                }
+            }
+            ChatItem::AssistantMessage { excluded, text, .. } => {
+                if *excluded {
+                    asst_exc += 1;
+                } else {
+                    asst_inc += 1;
+                    asst_chars += text.chars().count();
+                }
+            }
+            ChatItem::ThoughtBlock { .. } => thoughts += 1,
+            ChatItem::ToolCallBlock { .. } => tools += 1,
+            ChatItem::SystemNotice(_) => {}
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Transcript Breakdown",
+        section_style,
+    )));
+    push_wrapped_kv(
+        &mut lines,
+        "User",
+        &format!("{user_inc} included ({user_chars} chars), {user_exc} excluded"),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Assistant",
+        &format!("{asst_inc} included ({asst_chars} chars), {asst_exc} excluded"),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Thoughts",
+        &thoughts.to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Tool calls",
+        &tools.to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+
+    // Staged & active context
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Staged & Active Context",
+        section_style,
+    )));
+    push_wrapped_kv(
+        &mut lines,
+        "Attachments",
+        &app.pending_attachments.len().to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Queued prompts",
+        &app.queued_prompts.len().to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Pasted chips",
+        &app.pasted_chunks.len().to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Reference repos",
+        &app.refs_count.to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Skills",
+        &app.skills.len().to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Checkpoints",
+        &app.checkpoint_count.to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+    push_wrapped_kv(
+        &mut lines,
+        "Active plans",
+        &app.active_plan_count().to_string(),
+        wrap_w,
+        label_style,
+        value_style,
+    );
+
+    let has_scrollbar = lines.len() > inner.height as usize && inner.width > 12;
+    let max_scroll = lines.len().saturating_sub(inner.height as usize);
+    let clamped = scroll.min(max_scroll);
+    let text_area = if has_scrollbar {
+        Rect {
+            width: inner.width - 1,
+            ..inner
+        }
+    } else {
+        inner
+    };
+    frame.render_widget(Paragraph::new(lines).scroll((clamped as u16, 0)), text_area);
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
     }
 }
 

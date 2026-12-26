@@ -69,6 +69,7 @@ pub(crate) enum CommandId {
     Thoughts,
     PlanPopup,
     PlanToggle,
+    ContextPopup,
     MessageFormat,
     Send,
     NewChat,
@@ -190,6 +191,7 @@ impl CommandId {
             "thoughts" => Some(Self::Thoughts),
             "plan-popup" => Some(Self::PlanPopup),
             "plan-toggle" => Some(Self::PlanToggle),
+            "context-popup" => Some(Self::ContextPopup),
             "message-format" => Some(Self::MessageFormat),
             "send" => Some(Self::Send),
             "new-chat" => Some(Self::NewChat),
@@ -404,6 +406,11 @@ impl CommandId {
             (Self::Thoughts, "%thoughts", "Toggle reasoning visibility"),
             (Self::PlanPopup, "%plan-popup", "Open session plans viewer"),
             (Self::PlanToggle, "%plan-toggle", "Cycle plan banner mode"),
+            (
+                Self::ContextPopup,
+                "%context-popup",
+                "Open context window usage breakdown",
+            ),
             (
                 Self::MessageFormat,
                 "%message-format",

@@ -137,6 +137,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+o m` | `%mode-popup` | Open ACP mode selector |
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
+| `Ctrl+o c` | `%context-popup` | Open context window usage breakdown |
 | `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
 | `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
@@ -172,6 +173,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+o m` | `%mode-popup` | Open ACP mode selector |
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
+| `Ctrl+o c` | `%context-popup` | Open context window usage breakdown |
 | `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
 | `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
@@ -222,6 +224,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `:thoughts` | `%thoughts` | Toggle reasoning visibility |
 | `:plan-popup` | `%plan-popup` | Open session plans viewer |
 | `:plan-toggle` | `%plan-toggle` | Cycle plan banner mode |
+| `:context` | `%context-popup` | Open context window usage breakdown |
 | `:message_format` | `%message-format` | Get or set message format markdown\|raw |
 | `:repo` | `%repo` | Show repository info |
 | `:refs-popup` | `%refs-popup` | Show reference repositories popup |
@@ -260,7 +263,8 @@ via `python3 contrib/gen-keybindings-doc.py`.
   `%quit`, `%quit-or-cancel`, `%cancel`, `%help`, `%command-line`, `%sessions`,
   `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent-popup`,
   `%model-popup`, `%mode-popup`, `%sandbox-popup`, `%refs-popup`,
-  `%config-popup`, `%folder-popup`, `%plan-popup`, `%plan-toggle`, `%login`,
+  `%config-popup`, `%folder-popup`, `%plan-popup`, `%plan-toggle`,
+  `%context-popup`, `%login`,
   `%set`,
   `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
   `%color`, `%source`, `%logout`

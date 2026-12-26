@@ -428,6 +428,9 @@ async fn execute_command_call(
             }
         }
         CommandId::PlanPopup => app.open_plan_viewer(),
+        CommandId::ContextPopup => {
+            app.modal = Some(ActiveModal::ContextViewer { scroll: 0 });
+        }
         CommandId::PlanToggle => {
             app.plan_banner_mode = app.plan_banner_mode.cycle();
             if app.active_plan_count() == 0 {
