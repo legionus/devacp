@@ -580,10 +580,10 @@ command zap "%clear"
     app.view = AppView::Chat;
     app.modal = Some(ActiveModal::Help);
 
-    let backend = TestBackend::new(120, 80);
+    let backend = TestBackend::new(120, 120);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal.draw(|f| render(f, &mut app)).unwrap();
-    let help_full: String = (0..80)
+    let help_full: String = (0..120)
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
@@ -2138,9 +2138,9 @@ fn help_modal_renders_tables_and_scrolls_across_sections() {
         "expected keybinding descriptions in top help viewport:\n{top}"
     );
 
-    // Middle view (`scroll = 20`): previous sections must scroll off the top,
+    // Middle view (`scroll = 40`): previous sections must scroll off the top,
     // advancing smoothly into later sections/slash commands without overlap.
-    app.help_scroll.offset = 20;
+    app.help_scroll.offset = 40;
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let mid: String = (0..18)
         .map(|y| row_text(terminal.backend().buffer(), y))

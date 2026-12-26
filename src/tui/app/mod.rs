@@ -10,10 +10,10 @@ pub(crate) use elicitation::{
     ElicitationAction, ElicitationFormState, ElicitationModalKind, ElicitationModalState,
     ElicitationUrlState, FormFieldInput, FormFocus,
 };
-pub(crate) use text_buffer::TextBuffer;
+pub(crate) use text_buffer::{KillBuffer, TextBuffer, TextEditOptions, apply_text_edit_command};
 use text_buffer::{
-    buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, char_to_byte,
-    move_wrapped_vertical,
+    buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, buf_move_line_end,
+    buf_move_line_start, char_to_byte, move_wrapped_vertical,
 };
 pub(crate) use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{ToolCallIncoming, compact_json_preview_bounded, display_tool_title};
@@ -633,6 +633,7 @@ pub(crate) struct AppState {
     pub input: String,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes!
     pub cursor_chars: usize,
+    pub kill_buffer: KillBuffer,
     pub input_viewport: InputViewport,
     pub input_history: Vec<String>,
     pub history_idx: Option<usize>,
@@ -951,6 +952,7 @@ impl AppState {
             auto_scroll: true,
             input: String::new(),
             cursor_chars: 0,
+            kill_buffer: KillBuffer::default(),
             input_viewport: InputViewport::default(),
             input_history: Vec::new(),
             history_idx: None,
@@ -1684,36 +1686,42 @@ impl AppState {
     }
 
     pub(crate) fn insert_char(&mut self, c: char) {
+        self.kill_buffer.break_chain();
         buf_insert_char(&mut self.input, &mut self.cursor_chars, c);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn insert_str(&mut self, s: &str) {
+        self.kill_buffer.break_chain();
         buf_insert_str(&mut self.input, &mut self.cursor_chars, s);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn backspace(&mut self) {
+        self.kill_buffer.break_chain();
         buf_backspace(&mut self.input, &mut self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn delete_char(&mut self) {
+        self.kill_buffer.break_chain();
         buf_delete_char(&mut self.input, self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn move_left(&mut self) {
+        self.kill_buffer.break_chain();
         self.cursor_chars = self.cursor_chars.saturating_sub(1);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn move_right(&mut self) {
+        self.kill_buffer.break_chain();
         let max = self.input.chars().count();
         if self.cursor_chars < max {
             self.cursor_chars += 1;
@@ -1722,21 +1730,53 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
+    #[cfg(test)]
     pub(crate) fn move_home(&mut self) {
+        self.kill_buffer.break_chain();
         self.cursor_chars = 0;
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
-    pub(crate) fn move_end(&mut self) {
-        self.cursor_chars = self.input.chars().count();
+    pub(crate) fn move_line_start(&mut self) {
+        self.kill_buffer.break_chain();
+        buf_move_line_start(&self.input, &mut self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
+    }
+
+    pub(crate) fn move_line_end(&mut self) {
+        self.kill_buffer.break_chain();
+        buf_move_line_end(&self.input, &mut self.cursor_chars);
+        self.input_viewport.follow_cursor = true;
+        self.refresh_slash_popup();
+    }
+
+    pub(crate) fn apply_input_edit(&mut self, id: crate::rc::commands::CommandId) -> bool {
+        let outcome = apply_text_edit_command(
+            &mut self.input,
+            &mut self.cursor_chars,
+            &mut self.kill_buffer,
+            id,
+            TextEditOptions {
+                multiline: true,
+                max_bytes: Some(crate::tui::editor::MAX_CHAT_EDITOR_BYTES),
+            },
+        );
+        if outcome.handled {
+            self.input_viewport.follow_cursor = true;
+            if outcome.changed {
+                self.history_idx = None;
+            }
+            self.refresh_slash_popup();
+        }
+        outcome.handled
     }
 
     /// Move the input cursor up by one wrapped visual row. Returns `false` when
     /// already on the top visual row so callers can fall back to history.
     pub(crate) fn move_input_up(&mut self) -> bool {
+        self.kill_buffer.break_chain();
         if !move_wrapped_vertical(
             &self.input,
             &mut self.cursor_chars,
@@ -1752,6 +1792,7 @@ impl AppState {
     /// Move the input cursor down by one wrapped visual row. Returns `false`
     /// when already on the bottom visual row so callers can fall back to history.
     pub(crate) fn move_input_down(&mut self) -> bool {
+        self.kill_buffer.break_chain();
         if !move_wrapped_vertical(
             &self.input,
             &mut self.cursor_chars,
@@ -1779,6 +1820,7 @@ impl AppState {
     }
 
     pub(crate) fn take_input(&mut self) -> String {
+        self.kill_buffer.break_chain();
         let taken = std::mem::take(&mut self.input);
         self.cursor_chars = 0;
         self.input_viewport.scroll = 0;
@@ -1795,6 +1837,7 @@ impl AppState {
     }
 
     pub(crate) fn history_up(&mut self) {
+        self.kill_buffer.break_chain();
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, true) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();
@@ -1804,6 +1847,7 @@ impl AppState {
     }
 
     pub(crate) fn history_down(&mut self) {
+        self.kill_buffer.break_chain();
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, false) {
             self.input = val;
             self.cursor_chars = self.input.chars().count();

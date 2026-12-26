@@ -70,6 +70,26 @@ pub(crate) enum CommandId {
     Send,
     NewChat,
 
+    // Prompt / text editing
+    MoveLeft,
+    MoveRight,
+    MoveWordLeft,
+    MoveWordRight,
+    MoveLineStart,
+    MoveLineEnd,
+    MoveInputStart,
+    MoveInputEnd,
+    Backspace,
+    DeleteChar,
+    DeleteWordBackward,
+    DeleteSubwordBackward,
+    DeleteWordForward,
+    KillLineEnd,
+    KillLineStart,
+    ClearInput,
+    TransposeChars,
+    Yank,
+
     // Transcript selection mode
     ExitTranscript,
     SelectPrev,
@@ -165,6 +185,25 @@ impl CommandId {
             "message-format" => Some(Self::MessageFormat),
             "send" => Some(Self::Send),
             "new-chat" => Some(Self::NewChat),
+
+            "move-left" => Some(Self::MoveLeft),
+            "move-right" => Some(Self::MoveRight),
+            "move-word-left" => Some(Self::MoveWordLeft),
+            "move-word-right" => Some(Self::MoveWordRight),
+            "move-line-start" => Some(Self::MoveLineStart),
+            "move-line-end" => Some(Self::MoveLineEnd),
+            "move-input-start" => Some(Self::MoveInputStart),
+            "move-input-end" => Some(Self::MoveInputEnd),
+            "backspace" => Some(Self::Backspace),
+            "delete-char" => Some(Self::DeleteChar),
+            "delete-word-backward" => Some(Self::DeleteWordBackward),
+            "delete-subword-backward" => Some(Self::DeleteSubwordBackward),
+            "delete-word-forward" => Some(Self::DeleteWordForward),
+            "kill-line-end" => Some(Self::KillLineEnd),
+            "kill-line-start" => Some(Self::KillLineStart),
+            "clear-input" => Some(Self::ClearInput),
+            "transpose-chars" => Some(Self::TransposeChars),
+            "yank" => Some(Self::Yank),
 
             "exit-transcript" => Some(Self::ExitTranscript),
             "select-prev" => Some(Self::SelectPrev),
@@ -348,6 +387,88 @@ impl CommandId {
             (Self::Send, "%send", "Send prompt text to active agent"),
             (Self::NewChat, "%new-chat", "Open a new empty chat session"),
             (
+                Self::MoveLeft,
+                "%move-left",
+                "Move cursor one character left",
+            ),
+            (
+                Self::MoveRight,
+                "%move-right",
+                "Move cursor one character right",
+            ),
+            (
+                Self::MoveWordLeft,
+                "%move-word-left",
+                "Move cursor one word left",
+            ),
+            (
+                Self::MoveWordRight,
+                "%move-word-right",
+                "Move cursor one word right",
+            ),
+            (
+                Self::MoveLineStart,
+                "%move-line-start",
+                "Move cursor to start of line",
+            ),
+            (
+                Self::MoveLineEnd,
+                "%move-line-end",
+                "Move cursor to end of line",
+            ),
+            (
+                Self::MoveInputStart,
+                "%move-input-start",
+                "Move cursor to start of input",
+            ),
+            (
+                Self::MoveInputEnd,
+                "%move-input-end",
+                "Move cursor to end of input",
+            ),
+            (
+                Self::Backspace,
+                "%backspace",
+                "Delete character before cursor",
+            ),
+            (
+                Self::DeleteChar,
+                "%delete-char",
+                "Delete character at cursor",
+            ),
+            (
+                Self::DeleteWordBackward,
+                "%delete-word-backward",
+                "Kill whitespace-delimited word before cursor",
+            ),
+            (
+                Self::DeleteSubwordBackward,
+                "%delete-subword-backward",
+                "Kill word segment before cursor",
+            ),
+            (
+                Self::DeleteWordForward,
+                "%delete-word-forward",
+                "Kill word after cursor",
+            ),
+            (
+                Self::KillLineEnd,
+                "%kill-line-end",
+                "Kill from cursor to end of line",
+            ),
+            (
+                Self::KillLineStart,
+                "%kill-line-start",
+                "Kill from start of line to cursor",
+            ),
+            (Self::ClearInput, "%clear-input", "Kill entire input buffer"),
+            (
+                Self::TransposeChars,
+                "%transpose-chars",
+                "Transpose characters around cursor",
+            ),
+            (Self::Yank, "%yank", "Paste text from kill buffer"),
+            (
                 Self::ExitTranscript,
                 "%exit-transcript",
                 "Return focus to chat input",
@@ -465,6 +586,31 @@ impl CommandId {
         matches!(
             self,
             Self::Title | Self::Send | Self::Tag | Self::Attach | Self::MessageFormat
+        )
+    }
+
+    /// Return true for commands that edit or navigate an active text input buffer.
+    pub(crate) const fn is_text_edit(self) -> bool {
+        matches!(
+            self,
+            Self::MoveLeft
+                | Self::MoveRight
+                | Self::MoveWordLeft
+                | Self::MoveWordRight
+                | Self::MoveLineStart
+                | Self::MoveLineEnd
+                | Self::MoveInputStart
+                | Self::MoveInputEnd
+                | Self::Backspace
+                | Self::DeleteChar
+                | Self::DeleteWordBackward
+                | Self::DeleteSubwordBackward
+                | Self::DeleteWordForward
+                | Self::KillLineEnd
+                | Self::KillLineStart
+                | Self::ClearInput
+                | Self::TransposeChars
+                | Self::Yank
         )
     }
 }

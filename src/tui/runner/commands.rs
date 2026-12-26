@@ -94,6 +94,15 @@ async fn execute_command_call(
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
 ) -> Option<TerminalExternalAction> {
+    if call.id.is_text_edit() {
+        if app.view == AppView::Chat && app.chat_focus == ChatFocus::Input {
+            let _ = app.apply_input_edit(call.id);
+        } else {
+            app.push_notice("Available only in Chat input.".to_string());
+        }
+        return None;
+    }
+    app.kill_buffer.break_chain();
     if is_transcript_command(call.id)
         && (app.view != AppView::Chat || app.chat_focus != ChatFocus::Transcript)
     {
@@ -106,6 +115,24 @@ async fn execute_command_call(
     }
     let (store, sess_cfg, mem_cfg) = (env.store, env.sess_cfg, env.mem_cfg);
     match call.id {
+        CommandId::MoveLeft
+        | CommandId::MoveRight
+        | CommandId::MoveWordLeft
+        | CommandId::MoveWordRight
+        | CommandId::MoveLineStart
+        | CommandId::MoveLineEnd
+        | CommandId::MoveInputStart
+        | CommandId::MoveInputEnd
+        | CommandId::Backspace
+        | CommandId::DeleteChar
+        | CommandId::DeleteWordBackward
+        | CommandId::DeleteSubwordBackward
+        | CommandId::DeleteWordForward
+        | CommandId::KillLineEnd
+        | CommandId::KillLineStart
+        | CommandId::ClearInput
+        | CommandId::TransposeChars
+        | CommandId::Yank => {}
         // Global / pickers
         CommandId::Quit => {
             app.should_quit = true;

@@ -1094,6 +1094,7 @@ async fn handle_key_event(
         .keymap
         .matches_command(ctx, key, CommandId::QuitOrCancel)
     {
+        app.chord_matcher.reset();
         if app.view == AppView::Chat && app.is_generating {
             cancel_active_turn(
                 app,

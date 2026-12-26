@@ -319,19 +319,19 @@ pub(crate) fn handle_chat_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
 
 /// Handle plain text editing keys for the chat input box (unbound keys only).
 pub(crate) fn handle_chat_text_input(app: &mut AppState, key: KeyEvent) {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    if !plain {
+        return;
+    }
     match key.code {
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete_char(),
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
-        KeyCode::Home => app.move_home(),
-        KeyCode::End => app.move_end(),
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
-            app.insert_char(c);
-        }
+        KeyCode::Home => app.move_line_start(),
+        KeyCode::End => app.move_line_end(),
+        KeyCode::Char(c) => app.insert_char(c),
         _ => {}
     }
 }
