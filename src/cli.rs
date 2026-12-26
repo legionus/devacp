@@ -480,10 +480,12 @@ pub(crate) async fn run() -> Result<()> {
             let cli_refs = parse_cli_refs(&refs)?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
+            let skill_registry = Arc::new(cfg.resolve_effective_skills(Some(repo_ctx.as_ref()))?);
             let store_ctx = build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
             let tool_ctx = McpToolContext {
                 store: store_ctx,
                 refs: ref_registry,
+                skills: skill_registry,
                 access_mode: cfg.resolve_effective_mcp_access(mcp_access, Some(repo_ctx.as_ref())),
                 loop_guard: cfg.loop_guard.clone(),
                 ..Default::default()
@@ -810,6 +812,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let tool_ctx = McpToolContext {
         store: mcp_store_ctx,
         refs: Arc::new(ref_registry),
+        skills: Arc::new(skill_registry),
         access_mode: mcp_opts.access,
         loop_guard: cfg.loop_guard.clone(),
         ..Default::default()

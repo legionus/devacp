@@ -69,6 +69,7 @@ pub(crate) fn build_isolated_workspace_hint(
     runtime: AgentRuntime,
     access: McpAccessMode,
     has_refs: bool,
+    has_skills: bool,
     has_env: bool,
 ) -> Option<String> {
     let runtime_desc = match runtime {
@@ -81,6 +82,12 @@ pub(crate) fn build_isolated_workspace_hint(
     if has_refs {
         extras.push(
             "Use repo_refs_list and pass repo=\"<name>\" to inspect attached reference trees."
+                .to_string(),
+        );
+    }
+    if has_skills {
+        extras.push(
+            "Use skill_list and skill_read to inspect configured devacp skills; skill scripts are mounted read-only at /skills/<name> inside podman/qemu sandboxes (not in host $HOME)."
                 .to_string(),
         );
     }

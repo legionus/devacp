@@ -352,6 +352,7 @@ impl RuntimeManager {
             rt.runtime_kind,
             self.mcp_opts.access,
             !self.refs.is_empty(),
+            !self.skills.is_empty(),
             self.sandbox_cfg.is_some(),
         )
     }
@@ -660,6 +661,7 @@ impl RuntimeManager {
         let tool_ctx = McpToolContext {
             store: self.store_ctx.clone(),
             refs: Arc::clone(&self.refs),
+            skills: Arc::clone(&self.skills),
             access_mode: self.mcp_opts.access,
             loop_guard: self.mcp_opts.loop_guard.clone(),
             ..Default::default()

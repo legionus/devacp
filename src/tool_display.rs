@@ -278,6 +278,14 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
             let word = if count == 1 { "item" } else { "items" };
             format!("{count} {word}")
         }
+        "skill_list" => "skills".to_string(),
+        "skill_read" => {
+            let name = str_field(map, "name")?;
+            match str_field(map, "path") {
+                Some(path) => format!("{name}:{path}"),
+                None => name.to_string(),
+            }
+        }
         "repo_search" => {
             let query = str_field(map, "query")?;
             let is_regex = map.get("is_regex").and_then(Value::as_bool) == Some(true);

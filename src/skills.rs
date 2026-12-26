@@ -2,16 +2,22 @@
 
 //! Validated discovery and metadata parsing for Agent Skills in `skills_dir`.
 
+use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::sanitize_single_line;
 use crate::util::truncate_chars;
-use crate::validate::{expand_tilde_path, validate_host_bind_path, validate_identifier};
+use crate::validate::{
+    expand_tilde_path, validate_host_bind_path, validate_identifier, validate_no_control_chars,
+};
 use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(crate) const MAX_SKILLS: usize = 64;
 pub(crate) const MAX_SKILL_MD_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_SKILL_FILE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_SKILL_LIST_FILES: usize = 64;
+pub(crate) const MAX_SKILL_WALK_DEPTH: usize = 4;
 pub(crate) const SANDBOX_SKILLS_MOUNT: &str = "/skills";
 const MAX_SKILL_DESC_CHARS: usize = 200;
 
@@ -115,8 +121,8 @@ impl SkillRegistry {
                 break;
             }
 
-            let content = match read_bounded_utf8(&canon_md, MAX_SKILL_MD_BYTES) {
-                Ok(text) => text,
+            let (content, _) = match read_bounded_utf8_with_flag(&canon_md, MAX_SKILL_MD_BYTES) {
+                Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!("Skipping skill '{raw_name}': {err}");
                     continue;
@@ -143,26 +149,174 @@ impl SkillRegistry {
         self.root.as_deref()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&SkillEntry> {
+        self.entries.get(name)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &SkillEntry)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
+
+    /// Return the path where `name` is visible inside the active sandbox, if mounted.
+    pub(crate) fn sandbox_path_for(
+        &self,
+        name: &str,
+        driver: Option<SandboxDriverKind>,
+    ) -> Option<String> {
+        let entry = self.get(name)?;
+        match driver {
+            Some(SandboxDriverKind::Podman | SandboxDriverKind::Qemu) => {
+                Some(format!("{SANDBOX_SKILLS_MOUNT}/{}", entry.name))
+            }
+            Some(SandboxDriverKind::Local) => Some(entry.dir.to_string_lossy().into_owned()),
+            Some(SandboxDriverKind::Ssh) | None => None,
+        }
+    }
+
+    /// List auxiliary files inside skill `name` (excluding `SKILL.md`), bounded
+    /// by depth and entry count and rejecting symlinks escaping the skill directory.
+    pub(crate) fn list_skill_files(&self, name: &str) -> Result<Vec<String>> {
+        let entry = self
+            .get(name)
+            .ok_or_else(|| anyhow!("Unknown skill '{name}'"))?;
+        let mut files = Vec::new();
+        let mut stack: Vec<(PathBuf, usize)> = vec![(entry.dir.clone(), 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            if files.len() >= MAX_SKILL_LIST_FILES {
+                break;
+            }
+            let Ok(read_dir) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
+            children.sort();
+            for child in children {
+                let Some(fname) = child.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if fname == ".git" {
+                    continue;
+                }
+                let Ok(canon) = std::fs::canonicalize(&child) else {
+                    continue;
+                };
+                if !canon.starts_with(&entry.dir) {
+                    continue;
+                }
+                if canon.is_dir() {
+                    if depth + 1 < MAX_SKILL_WALK_DEPTH {
+                        stack.push((canon, depth + 1));
+                    }
+                } else if canon.is_file()
+                    && let Ok(rel) = canon.strip_prefix(&entry.dir)
+                {
+                    let rel_posix = format_posix_rel(rel);
+                    if !rel_posix.is_empty() && rel_posix != "SKILL.md" {
+                        files.push(rel_posix);
+                        if files.len() >= MAX_SKILL_LIST_FILES {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// Read `SKILL.md` (or a validated relative file) strictly inside skill `name`.
+    pub(crate) fn read_skill_file(
+        &self,
+        name: &str,
+        rel_path: Option<&str>,
+    ) -> Result<(String, String, bool)> {
+        let entry = self
+            .get(name)
+            .ok_or_else(|| anyhow!("Unknown skill '{name}'"))?;
+        let raw_rel = rel_path.unwrap_or("SKILL.md").trim();
+        validate_no_control_chars(raw_rel, "skill file path")?;
+        if raw_rel.is_empty() {
+            return Err(anyhow!("Skill file path cannot be empty"));
+        }
+        let rel = Path::new(raw_rel);
+        if rel.is_absolute() {
+            return Err(anyhow!(
+                "Skill file path '{raw_rel}' must be relative to the skill directory"
+            ));
+        }
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) if seg == ".git" => {
+                    return Err(anyhow!("Access to .git internals is not permitted"));
+                }
+                Component::Normal(_) | Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(anyhow!(
+                        "Skill file path '{raw_rel}' must stay inside the skill directory"
+                    ));
+                }
+            }
+        }
+
+        let joined = entry.dir.join(rel);
+        let canon = std::fs::canonicalize(&joined)
+            .with_context(|| format!("File '{raw_rel}' not found in skill '{name}'"))?;
+        if !canon.starts_with(&entry.dir) {
+            return Err(anyhow!(
+                "Skill file path '{raw_rel}' escapes skill '{name}' directory"
+            ));
+        }
+        if !canon.is_file() {
+            return Err(anyhow!(
+                "Skill path '{raw_rel}' in skill '{name}' is not a regular file"
+            ));
+        }
+        let clean_rel = canon
+            .strip_prefix(&entry.dir)
+            .map(format_posix_rel)
+            .unwrap_or_else(|_| raw_rel.to_string());
+        if clean_rel.split('/').any(|seg| seg == ".git") {
+            return Err(anyhow!("Access to .git internals is not permitted"));
+        }
+        let (content, truncated) = read_bounded_utf8_with_flag(&canon, MAX_SKILL_FILE_BYTES)?;
+        Ok((clean_rel, content, truncated))
+    }
 }
 
-fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String> {
+fn format_posix_rel(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|c| match c {
+            Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn read_bounded_utf8_with_flag(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("Failed to open '{}'", path.display()))?;
     let mut buf = Vec::new();
-    file.take(max_bytes as u64)
+    file.take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut buf)
         .with_context(|| format!("Failed to read '{}'", path.display()))?;
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        buf.truncate(max_bytes);
+    }
     if buf.contains(&0) {
         return Err(anyhow!("file '{}' appears to be binary", path.display()));
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
 }
 
 fn strip_matching_quotes(raw: &str) -> &str {

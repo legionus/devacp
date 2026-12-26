@@ -664,6 +664,11 @@ fn canonical_tool_lists_match_full_registry_descriptors() {
         },
     );
     let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+    let skills_dir = tempfile::tempdir().unwrap();
+    let sample_skill = skills_dir.path().join("demo-skill");
+    std::fs::create_dir_all(&sample_skill).unwrap();
+    std::fs::write(sample_skill.join("SKILL.md"), "# Demo skill\n").unwrap();
+    let skills = Arc::new(SkillRegistry::discover(Some(skills_dir.path())).unwrap());
     let db_dir = tempfile::tempdir().unwrap();
     let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
 
@@ -681,6 +686,7 @@ fn canonical_tool_lists_match_full_registry_descriptors() {
                 "test",
             )),
             refs,
+            skills,
             access_mode: McpAccessMode::Edit,
             ..Default::default()
         },

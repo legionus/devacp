@@ -6,6 +6,7 @@
 mod git;
 mod repo;
 mod sandbox;
+mod skills;
 mod store;
 
 use crate::checkpoint::CheckpointManager;
@@ -23,6 +24,7 @@ use crate::repo::RepoContext;
 use crate::sandbox::{SandboxDriverKind, SharedSandbox, new_shared_sandbox};
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::SessionStore;
+use crate::skills::SkillRegistry;
 use crate::tool_display::{
     McpToolEvent, ToolDisplay, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
     format_mcp_arg_summary,
@@ -44,6 +46,7 @@ pub(crate) use sandbox::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub(crate) use skills::{SkillListArgs, SkillReadArgs};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -173,6 +176,7 @@ impl McpStoreContext {
 pub(crate) struct McpToolContext {
     pub store: Option<McpStoreContext>,
     pub refs: Arc<RefRepoRegistry>,
+    pub skills: Arc<SkillRegistry>,
     pub access_mode: McpAccessMode,
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
@@ -189,6 +193,7 @@ impl Default for McpToolContext {
         Self {
             store: None,
             refs: Arc::new(RefRepoRegistry::default()),
+            skills: Arc::new(SkillRegistry::default()),
             access_mode: McpAccessMode::ReadOnly,
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
@@ -219,6 +224,8 @@ pub(crate) const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_git_refs",
     "repo_related_files",
     "repo_refs_list",
+    "skill_list",
+    "skill_read",
     "repo_session_search",
     "repo_session_read",
     "repo_memory_list",
@@ -266,6 +273,8 @@ pub(crate) const ALL_MCP_TOOLS: &[&str] = &[
     "repo_git_refs",
     "repo_related_files",
     "repo_refs_list",
+    "skill_list",
+    "skill_read",
     "repo_session_search",
     "repo_session_read",
     "repo_memory_list",
@@ -386,6 +395,7 @@ impl ToolExecOutput {
 pub(crate) struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
+    skills: Arc<SkillRegistry>,
     store_ctx: Option<McpStoreContext>,
     access_mode: McpAccessMode,
     permission_gate: Arc<dyn McpPermissionGate>,
@@ -429,6 +439,7 @@ impl ToolRegistry {
         Self {
             repo,
             refs: ctx.refs,
+            skills: ctx.skills,
             store_ctx: ctx.store,
             access_mode: ctx.access_mode,
             permission_gate: ctx.permission_gate,
@@ -609,6 +620,11 @@ impl ToolRegistry {
                 "call repo_refs_list and pass repo=\"<name>\" to read-only tools to inspect attached reference repositories".to_string(),
             );
         }
+        if !self.skills.is_empty() {
+            steps.push(
+                "call skill_list and skill_read to load configured devacp skills (skill scripts and assets are mounted read-only at /skills/<name> in podman/qemu sandboxes)".to_string(),
+            );
+        }
         if self.memory_ctx_enabled().is_some() {
             if self.memory_ctx_writable().is_some() {
                 steps.push(
@@ -730,6 +746,21 @@ impl ToolRegistry {
                 name: "repo_refs_list",
                 description: "List read-only reference repositories attached to this session. Pass any returned name as the `repo` parameter to read-only repo_* tools.",
                 input_schema: schema_json::<RepoRefsListArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            });
+        }
+
+        if !self.skills.is_empty() {
+            list.push(ToolDescriptor {
+                name: "skill_list",
+                description: "List configured devacp skills (name, description, sandbox mount path under /skills/<name>, and auxiliary script/reference files).",
+                input_schema: schema_json::<SkillListArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            });
+            list.push(ToolDescriptor {
+                name: "skill_read",
+                description: "Read SKILL.md (default) or a bounded text file strictly inside a configured devacp skill directory.",
+                input_schema: schema_json::<SkillReadArgs>(),
                 annotations: ToolAnnotations::read_only(),
             });
         }
@@ -907,6 +938,8 @@ impl ToolRegistry {
     pub(crate) fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
         let normalized_args = if args.is_null() { json!({}) } else { args };
         let known_refs_list = !self.refs.is_empty() && name == "repo_refs_list";
+        let known_skills_tool =
+            !self.skills.is_empty() && matches!(name, "skill_list" | "skill_read");
         let known_session_tool = self.session_store_enabled().is_some()
             && matches!(name, "repo_session_search" | "repo_session_read");
         let known_memory_read = self.memory_ctx_enabled().is_some()
@@ -917,6 +950,7 @@ impl ToolRegistry {
         let known_memory_write = self.memory_ctx_writable().is_some()
             && matches!(name, "repo_memory_save" | "repo_memory_delete");
         if !known_refs_list
+            && !known_skills_tool
             && !known_session_tool
             && !known_memory_read
             && !known_memory_write
@@ -948,6 +982,8 @@ impl ToolRegistry {
             "repo_refs_list" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_refs_list(p)))
             }
+            "skill_list" => wrap_text(parse_args(normalized_args).and_then(|p| self.skill_list(p))),
+            "skill_read" => wrap_text(parse_args(normalized_args).and_then(|p| self.skill_read(p))),
             "repo_overview" => {
                 wrap_text(parse_args(normalized_args).and_then(|p| self.repo_overview(p)))
             }
