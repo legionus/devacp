@@ -129,6 +129,9 @@ pub(crate) fn set_option(
         "window_title" => {
             cfg.window_title = parse_bool("window_title", value)?;
         }
+        "mouse" => {
+            cfg.mouse = parse_bool("mouse", value)?;
+        }
 
         // Status bar
         "chat_format" => {
@@ -297,6 +300,7 @@ pub(crate) fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> 
         "show_thoughts" => cfg.show_thoughts = true,
         "collapse_tools" => cfg.collapse_tools = true,
         "window_title" => cfg.window_title = true,
+        "mouse" => cfg.mouse = true,
         "mcp_enabled" => cfg.mcp.enabled = true,
         "sessions_enabled" => cfg.sessions.enabled = true,
         "sessions_delete_agent_session_on_exit" => {
@@ -319,6 +323,7 @@ pub(crate) fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "show_thoughts" => cfg.show_thoughts = false,
         "collapse_tools" => cfg.collapse_tools = false,
         "window_title" => cfg.window_title = false,
+        "mouse" => cfg.mouse = false,
         "mcp_enabled" => cfg.mcp.enabled = false,
         "sessions_enabled" => cfg.sessions.enabled = false,
         "sessions_delete_agent_session_on_exit" => {
@@ -362,6 +367,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "collapse_tools" => cfg.collapse_tools = def.collapse_tools,
         "notify_mode" => cfg.notify_mode = def.notify_mode,
         "window_title" => cfg.window_title = def.window_title,
+        "mouse" => cfg.mouse = def.mouse,
         "chat_format" => {
             cfg.status_bar.chat_format = FormatTemplate::parse(DEFAULT_CHAT_STATUS_BAR_FORMAT)?;
         }
@@ -438,6 +444,7 @@ pub(crate) fn toggle_option(cfg: &mut AppConfig, name: &str) -> Result<bool> {
         "show_thoughts" => &mut cfg.show_thoughts,
         "collapse_tools" => &mut cfg.collapse_tools,
         "window_title" => &mut cfg.window_title,
+        "mouse" => &mut cfg.mouse,
         "mcp_enabled" => &mut cfg.mcp.enabled,
         "sessions_enabled" => &mut cfg.sessions.enabled,
         "sessions_delete_agent_session_on_exit" => &mut cfg.sessions.delete_agent_session_on_exit,

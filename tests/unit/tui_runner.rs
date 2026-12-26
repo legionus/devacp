@@ -4155,6 +4155,7 @@ fn prepare_resumed_app_covers_existing_missing_repo_and_agent_resolution() {
         collapse_tools: false,
         notify_mode: crate::config::NotifyMode::Off,
         window_title: true,
+        mouse: true,
         plan_banner_mode: crate::config::PlanBannerMode::Compact,
         default_message_format: MessageFormat::Markdown,
         edit_preview_lines: 10,

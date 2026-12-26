@@ -87,6 +87,10 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         return;
     };
 
+    app.mouse_layout = crate::tui::app::MouseLayoutCache::default();
+    app.mouse_layout.transcript_area = Some(transcript_rect);
+    app.mouse_layout.plan_banner_area = plan_rect;
+    app.mouse_layout.input_area = Some(input_rect);
     render_transcript(frame, transcript_rect, app);
     if let Some(rect) = plan_rect {
         render_plan_banner(frame, rect, app);
@@ -988,6 +992,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 other,
             } => {
                 if line_cursor + 1 > app.scroll_offset {
+                    let row_y = area.y.saturating_add(visible.len() as u16);
+                    app.mouse_layout.transcript_row_items.push((row_y, idx));
                     visible.push(render_collapsed_tool_group_line(
                         count, reads, searches, other, theme,
                     ));
@@ -1029,6 +1035,12 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                                 fg_style(theme.status_running.color()),
                             ),
                         );
+                    }
+                    let base_row = visible.len();
+                    for rel in 0..sliced.len() {
+                        app.mouse_layout
+                            .transcript_row_items
+                            .push((area.y.saturating_add((base_row + rel) as u16), idx));
                     }
                     visible.extend(sliced);
                 }

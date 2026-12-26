@@ -79,6 +79,7 @@ rejected at config load time):
 | `collapse_tools` | false | Collapse consecutive completed read-only tool calls into a summary line (toggle via `Ctrl+x Ctrl+o`) |
 | `notify_mode` | `"off"` | Out-of-focus terminal notifications (`"off"`, `"bel"`, `"osc9"`, or `"osc777"`) for permission/input prompts and long turns |
 | `window_title` | true | Update the terminal window title (OSC 2) with repository and live agent status |
+| `mouse` | true | Enable terminal mouse capture for scrolling and click navigation |
 | `chat_format` / `index_format` | see [Status Bar](status-bar.md) | tmux-style status bar templates |
 | `mcp_*`, `loop_guard_*` | see below | Embedded MCP server and read-only loop guard settings |
 | `container_*`, `containerfiles_dir` | see below | Generated agent `Containerfile` recipe |

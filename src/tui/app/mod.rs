@@ -649,6 +649,43 @@ pub(crate) struct HistorySearchState {
     pub selected: usize,
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct MouseLayoutCache {
+    pub transcript_area: Option<ratatui::layout::Rect>,
+    pub transcript_row_items: Vec<(u16, usize)>,
+    pub plan_banner_area: Option<ratatui::layout::Rect>,
+    pub input_area: Option<ratatui::layout::Rect>,
+    pub index_table_area: Option<ratatui::layout::Rect>,
+    pub index_scroll_offset: usize,
+}
+
+/// Map a mouse click inside the chat input box to a global char index.
+pub(crate) fn cursor_char_at_click(
+    text: &str,
+    scroll_top: usize,
+    rel_row: usize,
+    rel_col: usize,
+) -> usize {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.is_empty() {
+        return 0;
+    }
+    let target_line = scroll_top
+        .saturating_add(rel_row)
+        .min(lines.len().saturating_sub(1));
+    let mut offset = 0usize;
+    for line in lines.iter().take(target_line) {
+        offset = offset
+            .saturating_add(line.chars().count())
+            .saturating_add(1);
+    }
+    let line_len = lines
+        .get(target_line)
+        .map(|l| l.chars().count())
+        .unwrap_or(0);
+    offset.saturating_add(rel_col.min(line_len))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct MinibufferState {
     pub kind: MinibufferKind,
@@ -732,6 +769,10 @@ pub(crate) struct AppState {
     pub collapse_tools: bool,
     pub notify_mode: crate::config::NotifyMode,
     pub window_title: bool,
+    pub mouse: bool,
+    pub last_mouse_capture: Option<bool>,
+    pub mouse_layout: MouseLayoutCache,
+    pub last_transcript_click: Option<(usize, std::time::Instant)>,
     pub terminal_focused: bool,
     pub last_window_title: Option<String>,
     pub message_format: MessageFormat,
@@ -1071,6 +1112,10 @@ impl AppState {
             collapse_tools: false,
             notify_mode: crate::config::NotifyMode::default(),
             window_title: true,
+            mouse: true,
+            last_mouse_capture: None,
+            mouse_layout: MouseLayoutCache::default(),
+            last_transcript_click: None,
             terminal_focused: true,
             last_window_title: None,
             message_format: MessageFormat::Markdown,

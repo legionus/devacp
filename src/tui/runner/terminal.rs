@@ -132,16 +132,33 @@ pub(crate) enum ExternalActionOutcome {
 
 const DEFAULT_TASK_BRIEF_TEMPLATE: &str = "# Task Brief\n\n## Goal\n\n## Constraints\n\n## Notes";
 
-pub(crate) fn enter_tui_terminal() -> Result<()> {
+pub(crate) fn sync_mouse_capture(app: &mut AppState) {
+    if app.last_mouse_capture == Some(app.mouse) {
+        return;
+    }
+    let mut stdout = io::stdout();
+    let res = if app.mouse {
+        execute!(stdout, EnableMouseCapture)
+    } else {
+        execute!(stdout, DisableMouseCapture)
+    };
+    if res.is_ok() {
+        app.last_mouse_capture = Some(app.mouse);
+    }
+}
+
+pub(crate) fn enter_tui_terminal(mouse: bool) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(
         stdout,
         EnterAlternateScreen,
-        EnableMouseCapture,
         EnableBracketedPaste,
         EnableFocusChange
     )?;
+    if mouse {
+        execute!(stdout, EnableMouseCapture)?;
+    }
     if supports_keyboard_enhancement().unwrap_or(false)
         && execute!(
             stdout,
@@ -181,7 +198,7 @@ pub(crate) async fn run_external_action(
     match action {
         TerminalExternalAction::EditChatInput => {
             let initial_text = app.input.clone();
-            let outcome = suspend_run_blocking(terminal, move || {
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
                 editor::edit_in_external_editor(&initial_text, ".md", editor::MAX_CHAT_EDITOR_BYTES)
             })
             .await?;
@@ -206,7 +223,7 @@ pub(crate) async fn run_external_action(
                 _ => return Ok(ExternalActionOutcome::Done),
             };
             let max_bytes = mem_cfg.max_memory_bytes;
-            let outcome = suspend_run_blocking(terminal, move || {
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
                 editor::edit_in_external_editor(&initial_text, ".md", max_bytes)
             })
             .await?;
@@ -238,7 +255,7 @@ pub(crate) async fn run_external_action(
                 .map(|m| m.content.clone())
                 .unwrap_or_else(|| DEFAULT_TASK_BRIEF_TEMPLATE.to_string());
             let max_bytes = mem_cfg.max_memory_bytes;
-            let outcome = suspend_run_blocking(terminal, move || {
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
                 editor::edit_in_external_editor(&initial_text, ".md", max_bytes)
             })
             .await?;
@@ -289,9 +306,10 @@ pub(crate) async fn run_external_action(
         }
         TerminalExternalAction::ViewGitDiff => {
             let repo = app.repo.clone();
-            let outcome =
-                suspend_run_blocking(terminal, move || editor::view_git_diff_in_pager(&repo))
-                    .await?;
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
+                editor::view_git_diff_in_pager(&repo)
+            })
+            .await?;
             match outcome {
                 Ok(true) => {}
                 Ok(false) => {
@@ -308,7 +326,7 @@ pub(crate) async fn run_external_action(
         }
         TerminalExternalAction::OpenSandboxShell(endpoint, run_as) => {
             let shell = interactive_shell.map(str::to_string);
-            let outcome = suspend_run_blocking(terminal, move || {
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
                 let (program, args) = crate::sandbox::inspect::build_interactive_shell_command(
                     &endpoint,
                     shell.as_deref(),
@@ -330,7 +348,7 @@ pub(crate) async fn run_external_action(
             agent_label,
             preset,
         } => {
-            let outcome = suspend_run_blocking(terminal, move || {
+            let outcome = suspend_run_blocking(terminal, app.mouse, move || {
                 crate::acp::launcher::run_agent_login_blocking(&agent_label, &preset)
             })
             .await?;
@@ -372,6 +390,7 @@ pub(crate) async fn run_external_action(
 
 async fn suspend_run_blocking<T, F>(
     terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
+    mouse: bool,
     f: F,
 ) -> Result<Result<T>>
 where
@@ -380,7 +399,7 @@ where
 {
     restore_terminal()?;
     let res = tokio::task::spawn_blocking(f).await;
-    enter_tui_terminal()?;
+    enter_tui_terminal(mouse)?;
     terminal.clear()?;
     match res {
         Ok(inner) => Ok(inner),

@@ -606,6 +606,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         collapse_tools: cfg.collapse_tools,
         notify_mode: cfg.notify_mode,
         window_title: cfg.window_title,
+        mouse: cfg.mouse,
         plan_banner_mode: cfg.plan_banner_mode,
         default_message_format,
         edit_preview_lines: cfg.edit_preview_lines,

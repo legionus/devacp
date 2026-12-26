@@ -28,10 +28,18 @@ pub(super) fn render_index(frame: &mut Frame, area: Rect, app: &mut AppState) {
         ])
         .areas(area);
 
+    app.mouse_layout = crate::tui::app::MouseLayoutCache::default();
     match app.index.mode {
-        IndexMode::Sessions => render_sessions_table(frame, table_area, app),
-        IndexMode::Memories => render_memories_table(frame, table_area, app),
+        IndexMode::Sessions => {
+            render_sessions_table(frame, table_area, app);
+            app.mouse_layout.index_scroll_offset = app.index.scroll_offset;
+        }
+        IndexMode::Memories => {
+            render_memories_table(frame, table_area, app);
+            app.mouse_layout.index_scroll_offset = app.index.memory_scroll_offset;
+        }
     }
+    app.mouse_layout.index_table_area = Some(table_area);
 
     render_index_divider(frame, divider_area, app, mb_kind);
 

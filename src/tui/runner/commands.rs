@@ -1436,6 +1436,7 @@ fn snapshot_runtime_config(
         collapse_tools: app.collapse_tools,
         notify_mode: app.notify_mode,
         window_title: app.window_title,
+        mouse: app.mouse,
         keymap: app.keymap.clone(),
         commands: app.commands.clone(),
         theme: app.theme.clone(),
@@ -1467,6 +1468,7 @@ fn apply_runtime_config(
     app.collapse_tools = cfg.collapse_tools;
     app.notify_mode = cfg.notify_mode;
     app.window_title = cfg.window_title;
+    app.mouse = cfg.mouse;
     if (thoughts_changed || collapse_changed) && app.chat_focus == ChatFocus::Transcript {
         app.sync_selection_after_visibility_change();
     }

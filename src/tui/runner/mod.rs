@@ -57,7 +57,7 @@ use crate::tui::runner::terminal::{
 };
 pub(crate) use actions::build_agent_catalog;
 use anyhow::Result;
-use crossterm::event::{Event, EventStream, KeyEventKind, MouseEvent, MouseEventKind};
+use crossterm::event::{Event, EventStream, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use futures_util::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -88,6 +88,7 @@ pub(crate) struct TuiUiConfig {
     pub collapse_tools: bool,
     pub notify_mode: crate::config::NotifyMode,
     pub window_title: bool,
+    pub mouse: bool,
     pub plan_banner_mode: PlanBannerMode,
     pub default_message_format: MessageFormat,
     pub edit_preview_lines: usize,
@@ -394,6 +395,7 @@ pub(crate) async fn run_tui(
     initial_app.collapse_tools = ui_cfg.collapse_tools;
     initial_app.notify_mode = ui_cfg.notify_mode;
     initial_app.window_title = ui_cfg.window_title;
+    initial_app.mouse = ui_cfg.mouse;
     initial_app.plan_banner_mode = ui_cfg.plan_banner_mode;
     initial_app.message_format = preset
         .as_ref()
@@ -497,7 +499,8 @@ pub(crate) async fn run_tui(
         orig_hook(info);
     }));
 
-    enter_tui_terminal()?;
+    enter_tui_terminal(initial_app.mouse)?;
+    initial_app.last_mouse_capture = Some(initial_app.mouse);
     let backend = CrosstermBackend::new(io::stdout());
     let terminal = Terminal::new(backend)?;
     let mut fixed_terminal = crate::tui::render_pipeline::FixedDiffTerminal::new(terminal);
@@ -674,6 +677,7 @@ async fn event_loop(
             app.promote_pending_sandbox_error();
         }
         terminal::sync_window_title(app);
+        terminal::sync_mouse_capture(app);
         terminal.draw(|frame| {
             crate::tui::ui::render(frame, app);
             app.cursor_pos
@@ -1026,7 +1030,17 @@ async fn event_loop(
     Ok(())
 }
 
+fn rect_contains(rect: ratatui::layout::Rect, col: u16, row: u16) -> bool {
+    col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
 pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &SessionStore) {
+    if !app.mouse {
+        return;
+    }
     if let Some(modal) = &mut app.modal {
         match mouse.kind {
             MouseEventKind::ScrollUp => match modal {
@@ -1115,7 +1129,98 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                 }
             }
         }
+        MouseEventKind::Down(MouseButton::Left) => {
+            handle_left_click(app, mouse);
+        }
         _ => {}
+    }
+}
+
+fn handle_left_click(app: &mut AppState, mouse: MouseEvent) {
+    match app.view {
+        AppView::Chat => {
+            if app
+                .mouse_layout
+                .plan_banner_area
+                .is_some_and(|r| rect_contains(r, mouse.column, mouse.row))
+            {
+                app.plan_banner_mode = app.plan_banner_mode.cycle();
+                return;
+            }
+            if app.minibuffer.is_none()
+                && let Some(input_rect) = app.mouse_layout.input_area
+                && rect_contains(input_rect, mouse.column, mouse.row)
+            {
+                app.exit_transcript_focus();
+                let rel_row = mouse.row.saturating_sub(input_rect.y) as usize;
+                let rel_col = mouse.column.saturating_sub(input_rect.x.saturating_add(2)) as usize;
+                app.cursor_chars = crate::tui::app::cursor_char_at_click(
+                    &app.input,
+                    app.input_viewport.scroll,
+                    rel_row,
+                    rel_col,
+                );
+                app.input_viewport.follow_cursor = true;
+                app.last_transcript_click = None;
+                return;
+            }
+            if app
+                .mouse_layout
+                .transcript_area
+                .is_some_and(|r| rect_contains(r, mouse.column, mouse.row))
+                && let Some(item_idx) = app
+                    .mouse_layout
+                    .transcript_row_items
+                    .iter()
+                    .find(|&&(y, _)| y == mouse.row)
+                    .map(|&(_, idx)| idx)
+                && let Some(item) = app.items.get(item_idx)
+                && item.is_selectable(app.show_thoughts)
+                && !crate::tui::app::is_folded_tool_member(&app.items, item_idx, app.collapse_tools)
+            {
+                app.chat_focus = ChatFocus::Transcript;
+                app.auto_scroll = false;
+                app.selection_pinned = true;
+                app.selected_message_key = app.selection_key_at(item_idx);
+                let now = std::time::Instant::now();
+                let is_double = app
+                    .last_transcript_click
+                    .is_some_and(|(prev_idx, prev_ts)| {
+                        prev_idx == item_idx
+                            && now.saturating_duration_since(prev_ts) <= Duration::from_millis(400)
+                    });
+                if is_double {
+                    app.last_transcript_click = None;
+                    let _ = app.open_selected_item_viewer();
+                } else {
+                    app.last_transcript_click = Some((item_idx, now));
+                }
+            }
+        }
+        AppView::Index => {
+            if app.minibuffer.is_none()
+                && let Some(table_area) = app.mouse_layout.index_table_area
+                && rect_contains(table_area, mouse.column, mouse.row)
+                && mouse.row > table_area.y
+            {
+                let target = app
+                    .mouse_layout
+                    .index_scroll_offset
+                    .saturating_add((mouse.row - table_area.y - 1) as usize);
+                match app.index.mode {
+                    IndexMode::Sessions => {
+                        if target < app.index.rows.len() {
+                            app.index.selected_row = target;
+                        }
+                    }
+                    IndexMode::Memories => {
+                        if target < app.index.memory_rows.len() {
+                            app.index.selected_memory_row = target;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
