@@ -1732,3 +1732,58 @@ fn long_first_user_message_keeps_full_subject_preview() {
     assert_eq!(list[0].preview, long);
     assert_eq!(list[0].display_subject(), long.as_str());
 }
+
+#[test]
+fn search_sessions_supports_tag_only_and_unfiltered_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let store = SessionStore::open(dir.path().join("sessions.db")).unwrap();
+
+    let mut l1 = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: "s-tag-1".into(),
+            parent_session_id: None,
+            repo_root: repo.display().to_string(),
+            repo_name: "demo".into(),
+            git_branch: "main".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: String::new(),
+            sandbox: String::new(),
+            acp_session_id: String::new(),
+            title: "Tagged".into(),
+            ts: 100,
+        },
+    )
+    .unwrap();
+    l1.modify_tags(&["auth".into()], &[]).unwrap();
+
+    let _l2 = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: "s-tag-2".into(),
+            parent_session_id: None,
+            repo_root: repo.display().to_string(),
+            repo_name: "demo".into(),
+            git_branch: "main".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: String::new(),
+            sandbox: String::new(),
+            acp_session_id: String::new(),
+            title: "Untagged".into(),
+            ts: 200,
+        },
+    )
+    .unwrap();
+
+    let by_tag = store
+        .search_sessions_for_repo(repo, "", Some("auth"), 10)
+        .unwrap();
+    assert_eq!(by_tag.len(), 1);
+    assert_eq!(by_tag[0].summary.id, "s-tag-1");
+
+    let all = store.search_sessions_for_repo(repo, "", None, 10).unwrap();
+    assert_eq!(all.len(), 2);
+}

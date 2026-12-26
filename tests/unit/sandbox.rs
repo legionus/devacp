@@ -356,39 +356,16 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
 
 #[test]
 fn isolates_effective_build_dir_per_linked_git_worktree() {
-    let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        assert!(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    run(&["init"]);
-    run(&["config", "user.email", "t@example.com"]);
-    run(&["config", "user.name", "Test"]);
-    std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
-    run(&["add", "."]);
-    run(&["commit", "-m", "init"]);
+    let (dir, main_repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
 
     let wt_parent = tempfile::tempdir().unwrap();
     let wt_path = wt_parent.path().join("kernel-fix");
-    assert!(
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(["worktree", "add", "-b", "fix/build", "--"])
-            .arg(&wt_path)
-            .status()
-            .unwrap()
-            .success()
+    let wt_str = wt_path.to_string_lossy();
+    crate::test_support::run_git(
+        dir.path(),
+        &["worktree", "add", "-b", "fix/build", "--", &wt_str],
     );
 
-    let main_repo = RepoContext::discover(Some(dir.path())).unwrap();
     let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
     let build_root = wt_parent.path().join("build-out");
     let cfg = SandboxConfig {
@@ -698,15 +675,7 @@ sandbox ubuntu-vm {
 async fn qemu_sandbox_session_start_failure_sets_live_state_to_error() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    assert!(
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo_dir)
-            .status()
-            .unwrap()
-            .success()
-    );
+    crate::test_support::populate_git_repo(&repo_dir, &[], "init");
     let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
     let refs = RefRepoRegistry::default();
     let cfg = SandboxConfig {
@@ -984,4 +953,127 @@ fn validates_freebsd_guest_os_and_share_backend_constraints() {
         .validate("podman-share")
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
+    let (_tmp, repo) = crate::test_support::init_git_repo_arc(&[]);
+    let refs = Arc::new(RefRepoRegistry::default());
+    let mut cfg = SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    };
+    cfg.sandbox_prepare
+        .push(PrepareStep::new(SandboxExecUser::User, "echo ignored"));
+    let mut session = SandboxSession::new(
+        "local-test".into(),
+        Arc::new(cfg),
+        Arc::clone(&repo),
+        Arc::clone(&refs),
+    );
+    assert!(!session.is_running());
+    assert!(session.podman_container_name().is_none());
+    assert_eq!(session.state_handle().load(), SandboxLiveState::Idle);
+    session.merge_inspected_platform((Some("linux".into()), Some("x86_64".into())));
+    assert_eq!(
+        session.platform_handle().load().os.as_deref(),
+        Some("linux")
+    );
+
+    let empty_argv: Vec<String> = Vec::new();
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &empty_argv,
+                rel_cwd: None,
+                run_as: SandboxExecUser::User,
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 1024,
+            })
+            .await
+            .is_err()
+    );
+    let ctrl_argv = vec!["echo".into(), "bad\narg".into()];
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &ctrl_argv,
+                rel_cwd: None,
+                run_as: SandboxExecUser::User,
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 1024,
+            })
+            .await
+            .is_err()
+    );
+    let ok_argv = vec!["echo".into(), "hello".into()];
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &ok_argv,
+                rel_cwd: None,
+                run_as: SandboxExecUser::Root,
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 1024,
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        session
+            .exec(ExecRequest {
+                argv: &ok_argv,
+                rel_cwd: Some(Path::new("../escape")),
+                run_as: SandboxExecUser::User,
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 1024,
+            })
+            .await
+            .is_err()
+    );
+
+    session.start().await.unwrap();
+    assert!(session.is_running());
+    let out = session
+        .exec(ExecRequest {
+            argv: &ok_argv,
+            rel_cwd: None,
+            run_as: SandboxExecUser::User,
+            timeout: Duration::from_secs(5),
+            max_output_bytes: 1024,
+        })
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, Some(0));
+    assert!(out.stdout.contains("hello"));
+
+    // reset_after_cancel is a no-op for local; shutdown returns to Idle.
+    session.reset_after_cancel().await;
+    session.shutdown().await;
+    assert!(!session.is_running());
+
+    // SSH and Podman disallow root when allow_root = false.
+    for drv in [SandboxDriverKind::Ssh, SandboxDriverKind::Podman] {
+        let mut s = SandboxSession::new(
+            "no-root".into(),
+            Arc::new(SandboxConfig {
+                driver: drv,
+                allow_root: false,
+                ..Default::default()
+            }),
+            Arc::clone(&repo),
+            Arc::clone(&refs),
+        );
+        assert!(
+            s.exec(ExecRequest {
+                argv: &ok_argv,
+                rel_cwd: None,
+                run_as: SandboxExecUser::Root,
+                timeout: Duration::from_secs(5),
+                max_output_bytes: 1024,
+            })
+            .await
+            .is_err()
+        );
+    }
 }

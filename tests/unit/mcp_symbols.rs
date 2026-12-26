@@ -131,3 +131,128 @@ pub fn compute(
         func.signature
     );
 }
+
+#[test]
+fn extracts_symbols_across_remaining_languages_and_regex_fallbacks() {
+    // Rust: enum, trait, trait impl, mod, type, const, static, fn signature.
+    let rs = r#"
+pub enum State { Idle, Running }
+pub trait Worker {
+    fn work(&self);
+}
+impl Worker for State {
+    fn work(&self) {}
+}
+pub mod inner {
+    pub type Id = u64;
+    pub const LIMIT: usize = 10;
+    pub static FLAG: bool = true;
+}
+"#;
+    assert!(is_supported_symbol_file(Path::new("a.rs")));
+    assert!(!is_supported_symbol_file(Path::new("a.unknown")));
+    assert!(extract_file_symbols(Path::new("a.unknown"), "fn x() {}").is_empty());
+    assert!(find_symbols_in_file(Path::new("a.rs"), rs, "  ").is_empty());
+    let rs_syms = extract_file_symbols(Path::new("a.rs"), rs);
+    for (k, n) in [
+        ("enum", "State"),
+        ("trait", "Worker"),
+        ("impl", "Worker for State"),
+        ("mod", "inner"),
+    ] {
+        assert!(
+            rs_syms.iter().any(|s| s.kind == k && s.name == n),
+            "missing {k} {n}: {rs_syms:?}"
+        );
+    }
+    assert!(find_symbol_in_file(Path::new("a.rs"), rs, "LIMIT").is_some());
+    assert!(find_symbol_in_file(Path::new("a.rs"), rs, "worker.work").is_some());
+    assert!(find_symbol_in_file(Path::new("a.rs"), rs, "inner::id").is_some());
+
+    // Python decorated async def.
+    let py = "@cache\nasync def fetch():\n    return 1\n";
+    let py_syms = extract_file_symbols(Path::new("a.py"), py);
+    assert_eq!(py_syms[0].name, "fetch");
+    assert_eq!(py_syms[0].start_line, 1);
+
+    // Go interface & custom type.
+    let go = "package p\ntype Reader interface { Read() }\ntype Alias int\n";
+    let go_syms = extract_file_symbols(Path::new("a.go"), go);
+    assert!(
+        go_syms
+            .iter()
+            .any(|s| s.kind == "interface" && s.name == "Reader")
+    );
+    assert!(
+        go_syms
+            .iter()
+            .any(|s| s.kind == "type" && s.name == "Alias")
+    );
+
+    // TypeScript / TSX: type alias, enum, function, generator.
+    let tsx = "export type ID = string;\nexport enum Kind { A }\nfunction render() { return <div/>; }\nfunction* gen() { yield 1; }\n";
+    let tsx_syms = extract_file_symbols(Path::new("c.tsx"), tsx);
+    for n in ["ID", "Kind", "render", "gen"] {
+        assert!(
+            tsx_syms.iter().any(|s| s.name == n),
+            "missing {n}: {tsx_syms:?}"
+        );
+    }
+
+    // C++ namespace, class, enum, method declaration, pointer decl.
+    let cpp = r#"
+namespace core {
+enum Mode { Fast };
+class Engine {
+    void start();
+};
+int *make_ptr(int x);
+}
+"#;
+    let cpp_syms = extract_file_symbols(Path::new("a.cpp"), cpp);
+    assert!(
+        cpp_syms
+            .iter()
+            .any(|s| s.kind == "namespace" && s.name == "core")
+    );
+    let ns_children = &cpp_syms[0].children;
+    assert!(
+        ns_children
+            .iter()
+            .any(|s| s.kind == "enum" && s.name == "Mode")
+    );
+    assert!(
+        ns_children
+            .iter()
+            .any(|s| s.kind == "class" && s.name == "Engine")
+    );
+    assert!(
+        ns_children
+            .iter()
+            .any(|s| s.kind == "decl" && s.name == "make_ptr")
+    );
+
+    // Regex fallbacks: TOML, YAML, Shell, Java/Kotlin, Ruby.
+    let toml_syms = extract_file_symbols(
+        Path::new("Cargo.toml"),
+        "[package]\nname = \"x\"\n[[bin]]\n",
+    );
+    assert_eq!(toml_syms.len(), 2);
+    let yaml_syms = extract_file_symbols(Path::new("ci.yml"), "name: CI\njobs:\n  test: {}\n");
+    assert_eq!(yaml_syms.len(), 2);
+    let sh_syms = extract_file_symbols(
+        Path::new("run.sh"),
+        "function setup() {\n  :\n}\ncleanup() {\n  :\n}\n",
+    );
+    assert_eq!(sh_syms.len(), 2);
+    let kt_syms = extract_file_symbols(
+        Path::new("Main.kt"),
+        "public class App {}\nprivate fun start() {}\n",
+    );
+    assert_eq!(kt_syms.len(), 2);
+    let rb_syms = extract_file_symbols(
+        Path::new("app.rb"),
+        "module Core\n  class Bot\n    def run!\n    end\n  end\nend\n",
+    );
+    assert_eq!(rb_syms.len(), 3);
+}

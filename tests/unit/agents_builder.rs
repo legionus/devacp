@@ -97,3 +97,63 @@ fn prefers_custom_containerfile_override_when_present() {
     assert_eq!(rendered.source, ContainerfileSource::Custom(custom_file));
     assert!(rendered.content.contains("echo custom"));
 }
+
+#[test]
+fn containerfile_source_label_temp_dir_log_and_validation() {
+    assert_eq!(
+        ContainerfileSource::Generated.display_label(),
+        "generated from recipe"
+    );
+    assert_eq!(
+        ContainerfileSource::Custom(PathBuf::from("/tmp/Containerfile")).display_label(),
+        "custom (/tmp/Containerfile)"
+    );
+    assert!(build_log_path("opencode").ends_with("opencode.log"));
+
+    let opencode = AgentRecipe::find("opencode").unwrap();
+    let bad_cfg = AgentBuildConfig {
+        install_cmd: "   ".to_string(),
+        ..Default::default()
+    };
+    assert!(resolve_containerfile(opencode, &bad_cfg, None).is_err());
+
+    let bad_pkg_cfg = AgentBuildConfig {
+        extra_packages: "curl\nbad".to_string(),
+        ..Default::default()
+    };
+    assert!(resolve_containerfile(opencode, &bad_pkg_cfg, None).is_err());
+
+    let dir = TempBuildDir::create("unit").unwrap();
+    let p = dir.path().to_path_buf();
+    assert!(p.exists());
+    drop(dir);
+    assert!(!p.exists());
+
+    let log_dir = tempfile::tempdir().unwrap();
+    let log_path = log_dir.path().join("nested/build.log");
+    let log_file = open_build_log(&log_path);
+    assert!(log_file.is_some());
+    assert!(log_path.exists());
+}
+
+#[tokio::test]
+async fn pump_build_stream_sanitizes_and_writes_raw_log() {
+    let log_dir = tempfile::tempdir().unwrap();
+    let log_path = log_dir.path().join("stream.log");
+    let log = open_build_log(&log_path);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let input = b"\x1b[32mStep 1\x1b[0m\n   \nStep 2\n";
+    pump_build_stream(&input[..], log, tx).await;
+
+    let mut got = Vec::new();
+    while let Ok(line) = rx.try_recv() {
+        got.push(line);
+    }
+    assert_eq!(
+        got.iter().map(|s| s.trim()).collect::<Vec<_>>(),
+        vec!["Step 1", "", "Step 2"]
+    );
+    let raw = std::fs::read_to_string(&log_path).unwrap();
+    assert!(raw.contains("\x1b[32mStep 1"));
+}

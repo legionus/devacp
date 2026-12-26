@@ -413,8 +413,6 @@ agent beta { set command = "beta" }
 
 #[test]
 fn resolves_projects_worktrees_allowlists_and_overrides() {
-    use std::process::Command;
-
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repos/kbd");
     let wt_dir = tmp.path().join("worktrees/kbd-fix");
@@ -422,21 +420,8 @@ fn resolves_projects_worktrees_allowlists_and_overrides() {
     std::fs::create_dir_all(&repo_dir).unwrap();
     std::fs::create_dir_all(&ref_xkb).unwrap();
 
-    let git = |cwd: &Path, args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    git(&repo_dir, &["init"]);
-    git(&repo_dir, &["config", "user.name", "Test"]);
-    git(&repo_dir, &["config", "user.email", "t@example.com"]);
-    std::fs::write(repo_dir.join("README"), "hi\n").unwrap();
-    git(&repo_dir, &["add", "README"]);
-    git(&repo_dir, &["commit", "-m", "init"]);
+    let git = crate::test_support::run_git;
+    crate::test_support::populate_git_repo(&repo_dir, &[("README", "hi\n")], "init");
     git(
         &repo_dir,
         &["worktree", "add", &wt_dir.to_string_lossy(), "-b", "fix"],
@@ -683,4 +668,27 @@ fn agent_preset_validates_acp_version() {
     preset.acp_version = Some(3);
     let err = preset.validate("opencode").unwrap_err().to_string();
     assert!(err.contains("Invalid acp_version '3'"), "got: {err}");
+}
+
+#[test]
+fn clipboard_command_parses_serializes_deserializes_and_rejects_invalid() {
+    let from_str = ClipboardCommand::parse_str("wl-copy --type text/plain").unwrap();
+    assert_eq!(from_str.program, "wl-copy");
+    assert_eq!(from_str.args, vec!["--type", "text/plain"]);
+
+    let single = ClipboardCommand::parse_str("pbcopy").unwrap();
+    let json_single = serde_json::to_string(&single).unwrap();
+    assert_eq!(json_single, "\"pbcopy\"");
+    let round_single: ClipboardCommand = serde_json::from_str(&json_single).unwrap();
+    assert_eq!(round_single, single);
+
+    let json_vec = serde_json::to_string(&from_str).unwrap();
+    let round_vec: ClipboardCommand = serde_json::from_str(&json_vec).unwrap();
+    assert_eq!(round_vec, from_str);
+
+    assert!(ClipboardCommand::from_parts(Vec::new()).is_err());
+    assert!(ClipboardCommand::from_parts(vec!["   ".into()]).is_err());
+    assert!(ClipboardCommand::from_parts(vec!["xclip".into(), "bad\narg".into()]).is_err());
+    assert!(serde_json::from_str::<ClipboardCommand>("42").is_err());
+    assert!(serde_json::from_str::<ClipboardCommand>("[]").is_err());
 }

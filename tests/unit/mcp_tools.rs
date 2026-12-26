@@ -4,40 +4,20 @@ use super::*;
 use std::process::Command;
 
 fn setup_sample_git_repo() -> (tempfile::TempDir, RepoContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        assert!(
-            Command::new("git")
-                .args(args)
-                .current_dir(dir.path())
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    run(&["init"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test User"]);
-
-    std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    std::fs::write(
-        dir.path().join("Cargo.toml"),
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("src/helper.rs"),
-        "pub fn compute_answer() -> i32 {\n    42\n}\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("src/main.rs"),
-        "mod helper;\n\nfn main() {\n    println!(\"{}\", helper::compute_answer());\n}\n",
-    )
-    .unwrap();
-
-    run(&["add", "."]);
-    run(&["commit", "-m", "initial commit"]);
+    let (dir, repo) = crate::test_support::init_git_repo_ctx(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/helper.rs",
+            "pub fn compute_answer() -> i32 {\n    42\n}\n",
+        ),
+        (
+            "src/main.rs",
+            "mod helper;\n\nfn main() {\n    println!(\"{}\", helper::compute_answer());\n}\n",
+        ),
+    ]);
 
     std::fs::write(
         dir.path().join("src/helper.rs"),
@@ -46,7 +26,6 @@ fn setup_sample_git_repo() -> (tempfile::TempDir, RepoContext) {
     .unwrap();
     std::fs::write(dir.path().join("notes.txt"), "todo item\n").unwrap();
 
-    let repo = RepoContext::discover(Some(dir.path())).unwrap();
     (dir, repo)
 }
 
@@ -94,14 +73,14 @@ fn all_ten_tools_execute_against_git_repo() {
     assert!(diff.contains("+    43"));
 
     let show = reg.call_tool("repo_git_show", json!({})).unwrap();
-    assert!(show.contains("initial commit"));
+    assert!(show.contains("initial"));
     assert!(show.contains("src/helper.rs"));
     assert!(show.contains("+    42"));
 
     let show_stat_only = reg
         .call_tool("repo_git_show", json!({ "rev": "HEAD", "patch": false }))
         .unwrap();
-    assert!(show_stat_only.contains("initial commit"));
+    assert!(show_stat_only.contains("initial"));
     assert!(show_stat_only.contains("src/helper.rs"));
     assert!(!show_stat_only.contains("diff --git"));
 
@@ -114,7 +93,7 @@ fn all_ten_tools_execute_against_git_repo() {
     let log = reg
         .call_tool("repo_git_log", json!({ "limit": 5 }))
         .unwrap();
-    assert!(log.contains("initial commit"));
+    assert!(log.contains("initial"));
 
     let related = reg
         .call_tool("repo_related_files", json!({ "path": "src/main.rs" }))
@@ -738,24 +717,12 @@ fn canonical_tool_lists_match_full_registry_descriptors() {
 #[tokio::test]
 async fn registry_emits_structured_tool_display_events() {
     use crate::checkpoint::CheckpointManager;
-    use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
     use crate::sandbox::{ActiveSandbox, SandboxConfig, new_shared_sandbox};
+    use crate::test_support::ApproveAllGate;
     use crate::tool_display::{
         McpToolEvent, ToolDisplayBody, fingerprint_json_args, fingerprint_output_prefix,
     };
-    use std::future::Future;
-    use std::pin::Pin;
     use tokio::sync::{Mutex, mpsc};
-
-    struct ApproveAllGate;
-    impl McpPermissionGate for ApproveAllGate {
-        fn request_approval<'a>(
-            &'a self,
-            _req: McpApprovalRequest,
-        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
-            Box::pin(async { McpApprovalDecision::Approved })
-        }
-    }
 
     let (dir, repo) = setup_sample_git_repo();
     std::fs::write(dir.path().join("dirty.txt"), "untracked change\n").unwrap();
@@ -1464,4 +1431,131 @@ fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
         reg.call_tool("repo_git_log", json!({ "rev": "HEAD:app.rs" }))
             .is_err()
     );
+}
+
+#[test]
+fn covers_error_and_edge_branches_across_repo_and_git_tools() {
+    let (dir, repo) = setup_sample_git_repo();
+    let reg = ToolRegistry::new(repo);
+
+    // Invalid tool name & missing required args.
+    assert!(reg.call_tool("no_such_tool", json!({})).is_err());
+    assert!(reg.call_tool("repo_read_context", json!({})).is_err());
+    assert!(
+        reg.call_tool("repo_read_batch", json!({ "items": [] }))
+            .is_err()
+    );
+    assert!(reg.call_tool("repo_search", json!({})).is_err());
+    assert!(reg.call_tool("repo_symbols", json!({})).is_err());
+    assert!(reg.call_tool("repo_git_show", json!({})).is_ok());
+    assert!(
+        reg.call_tool("repo_git_show", json!({ "rev": "--all" }))
+            .is_err()
+    );
+    assert!(reg.call_tool("repo_git_blame", json!({})).is_err());
+
+    // repo_search: empty matches, regex, glob filter, case sensitivity, invalid regex.
+    let no_hit = reg
+        .call_tool("repo_search", json!({ "query": "ZZZ_NEVER_EXISTS_999" }))
+        .unwrap();
+    assert!(no_hit.contains("No matches") || no_hit.contains("0 match"));
+    assert!(
+        reg.call_tool(
+            "repo_search",
+            json!({ "query": "compute_answer", "glob": "*.rs", "case_sensitive": true })
+        )
+        .is_ok()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_search",
+            json!({ "query": "[unclosed", "is_regex": true })
+        )
+        .is_err()
+    );
+
+    // repo_tree with nonexistent path and depth limit.
+    assert!(
+        reg.call_tool("repo_tree", json!({ "path": "no/such/dir" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_tree", json!({ "path": "src", "max_depth": 1 }))
+            .is_ok()
+    );
+
+    // repo_read_context with binary file, missing file, and out-of-range lines.
+    std::fs::write(dir.path().join("bin.dat"), [0u8, 159, 146, 150, 0]).unwrap();
+    assert!(
+        reg.call_tool("repo_read_context", json!({ "path": "bin.dat" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_read_context", json!({ "path": "missing.rs" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_read_context",
+            json!({ "path": "src/main.rs", "start_line": 500, "end_line": 510 })
+        )
+        .is_ok()
+    );
+
+    // repo_symbols on unsupported file and nonexistent symbol.
+    assert!(
+        reg.call_tool("repo_symbols", json!({ "path": "notes.txt" }))
+            .is_ok()
+    );
+    assert!(
+        reg.call_tool("repo_symbols", json!({ "path": "missing.rs" }))
+            .is_err()
+    );
+
+    // repo_related_files on missing file and valid file.
+    assert!(
+        reg.call_tool("repo_related_files", json!({ "path": "missing.rs" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_related_files", json!({ "path": "src/main.rs" }))
+            .is_ok()
+    );
+
+    // git tools invalid rev & stat/path variations.
+    assert!(
+        reg.call_tool("repo_git_diff", json!({ "base": "--exec=evil" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_git_diff",
+            json!({ "stat_only": true, "path": "src/helper.rs" })
+        )
+        .is_ok()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_git_show",
+            json!({ "rev": "HEAD", "path": "src/helper.rs" })
+        )
+        .is_ok()
+    );
+    assert!(
+        reg.call_tool("repo_git_show", json!({ "rev": "-bad" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_git_blame",
+            json!({ "path": "src/helper.rs", "start_line": 1, "end_line": 2 })
+        )
+        .is_ok()
+    );
+    assert!(
+        reg.call_tool("repo_git_blame", json!({ "path": "missing.rs" }))
+            .is_err()
+    );
+    assert!(reg.call_tool("repo_git_refs", json!({})).is_ok());
+    assert!(reg.call_tool("repo_refs_list", json!({})).is_err());
 }

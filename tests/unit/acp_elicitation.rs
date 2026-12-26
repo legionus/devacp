@@ -442,3 +442,77 @@ fn encodes_elicitation_outcomes() {
         json!({ "action": "cancel" })
     );
 }
+
+#[test]
+fn validates_all_string_formats_and_number_integer_boolean_edge_cases() {
+    for (fmt, good, bad) in [
+        (ElicitationStringFormat::Email, "a@b.co", "not-an-email"),
+        (
+            ElicitationStringFormat::Uri,
+            "https://example.com/x",
+            "not a uri",
+        ),
+        (ElicitationStringFormat::Date, "2026-12-26", "2026-13-40"),
+        (
+            ElicitationStringFormat::DateTime,
+            "2026-12-26T10:00:00Z",
+            "not-a-datetime",
+        ),
+    ] {
+        assert!(validate_string_format(fmt, good).is_ok(), "good {good}");
+        assert!(validate_string_format(fmt, bad).is_err(), "bad {bad}");
+    }
+
+    let text_field = ElicitationField {
+        name: "t".into(),
+        title: "T".into(),
+        description: None,
+        required: true,
+        kind: ElicitationFieldKind::Text {
+            min_length: Some(3),
+            max_length: Some(5),
+            format: None,
+            default: None,
+        },
+    };
+    assert!(validate_text_input(&text_field, "").is_err());
+    assert!(validate_text_input(&text_field, "ab").is_err());
+    assert!(validate_text_input(&text_field, "abcdef").is_err());
+    assert!(validate_text_input(&text_field, "abcd").is_ok());
+
+    let int_field = ElicitationField {
+        name: "n".into(),
+        title: "N".into(),
+        description: None,
+        required: true,
+        kind: ElicitationFieldKind::Number {
+            integer_only: true,
+            minimum: Some(1.0),
+            maximum: Some(10.0),
+            default: None,
+        },
+    };
+    assert!(validate_text_input(&int_field, "3.5").is_err());
+    assert!(validate_text_input(&int_field, "0").is_err());
+    assert!(validate_text_input(&int_field, "11").is_err());
+    assert_eq!(
+        validate_text_input(&int_field, "5").unwrap(),
+        Some(ElicitationValue::Integer(5))
+    );
+
+    let float_field = ElicitationField {
+        name: "f".into(),
+        title: "F".into(),
+        description: None,
+        required: false,
+        kind: ElicitationFieldKind::Number {
+            integer_only: false,
+            minimum: Some(-1.0),
+            maximum: Some(2.0),
+            default: None,
+        },
+    };
+    assert_eq!(validate_text_input(&float_field, " ").unwrap(), None);
+    assert!(validate_text_input(&float_field, "nan").is_err());
+    assert!(validate_text_input(&float_field, "1.5").is_ok());
+}

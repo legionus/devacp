@@ -91,3 +91,80 @@ fn sets_unsets_and_resets_all_option_groups() {
     assert!(set_option(&mut cfg, "unknown_opt", "1", None).is_err());
     assert!(set_bool_shorthand(&mut cfg, "default_agent").is_err());
 }
+
+#[test]
+fn covers_all_unset_reset_toggle_and_parse_errors() {
+    let mut cfg = AppConfig::default();
+
+    for opt in [
+        "show_thoughts",
+        "mcp_enabled",
+        "sessions_enabled",
+        "sessions_delete_agent_session_on_exit",
+        "memory_enabled",
+        "memory_allow_agent_write",
+    ] {
+        set_bool_shorthand(&mut cfg, opt).unwrap();
+        unset_option(&mut cfg, opt).unwrap();
+        let toggled = toggle_option(&mut cfg, opt).unwrap();
+        assert!(toggled);
+        reset_option(&mut cfg, opt).unwrap();
+    }
+    assert!(unset_option(&mut cfg, "default_sandbox").is_ok());
+    assert!(unset_option(&mut cfg, "interactive_shell").is_ok());
+    assert!(unset_option(&mut cfg, "mcp_advertise_url").is_ok());
+    assert!(unset_option(&mut cfg, "sessions_db_path").is_ok());
+    assert!(unset_option(&mut cfg, "container_extra_packages").is_ok());
+    assert!(unset_option(&mut cfg, "containerfiles_dir").is_ok());
+    assert!(unset_option(&mut cfg, "message_format").is_err());
+    assert!(toggle_option(&mut cfg, "default_agent").is_err());
+
+    for opt in [
+        "default_sandbox",
+        "interactive_shell",
+        "message_format",
+        "edit_preview_lines",
+        "search_preview_lines",
+        "clipboard_command",
+        "chord_timeout_ms",
+        "chat_format",
+        "index_format",
+        "mcp_transport",
+        "mcp_access",
+        "mcp_bind",
+        "mcp_advertise_url",
+        "mcp_max_search_matches",
+        "mcp_max_tree_entries",
+        "loop_guard_mode",
+        "loop_guard_window_size",
+        "loop_guard_mcp_warn_after",
+        "loop_guard_mcp_error_after",
+        "loop_guard_tui_trigger_after",
+        "sessions_db_path",
+        "sessions_max_replay_bytes",
+        "memory_max_memories_per_repo",
+        "memory_max_memory_bytes",
+        "container_base_image",
+        "container_image_prefix",
+        "container_install_cmd",
+        "container_packages",
+        "container_packages_npm",
+        "container_packages_pip",
+        "container_packages_scr",
+        "container_extra_packages",
+        "container_pip_venv",
+        "container_run_npm",
+        "container_run_pip",
+        "container_run_scr",
+        "containerfiles_dir",
+    ] {
+        reset_option(&mut cfg, opt).unwrap();
+    }
+    assert!(reset_option(&mut cfg, "no_such_option").is_err());
+    assert!(set_option(&mut cfg, "show_thoughts", "maybe", None).is_err());
+    assert!(set_option(&mut cfg, "edit_preview_lines", "abc", None).is_err());
+    assert!(set_option(&mut cfg, "mcp_transport", "grpc", None).is_err());
+    assert!(set_option(&mut cfg, "mcp_access", "admin", None).is_err());
+    assert!(set_option(&mut cfg, "loop_guard_mode", "bogus", None).is_err());
+    assert!(set_option(&mut cfg, "message_format", "xml", None).is_err());
+}

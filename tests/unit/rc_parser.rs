@@ -150,3 +150,40 @@ fn glob_source_loads_sorted_files_and_ignores_empty_or_missing_dirs() {
     assert!(wildcard_match("0[12]-*.rc", "02-b.rc"));
     assert!(!wildcard_match("0[34]-*.rc", "02-b.rc"));
 }
+
+#[test]
+fn rejects_malformed_directives_and_handles_unbind_uncommand_and_ref_remove() {
+    let mut cfg = AppConfig::default();
+    let mut stack = Vec::new();
+    let rc = r#"
+bind chat "Ctrl+Y" "%copy"
+unbind chat "Ctrl+Y"
+command custom "%help"
+uncommand custom
+ref add docs /tmp/docs
+ref remove docs
+"#;
+    eval_rc_str(&mut cfg, rc, "t.rc", None, &mut stack).unwrap();
+    assert!(!cfg.refs.contains_key("docs"));
+    assert!(cfg.commands.get("custom").is_none());
+
+    for bad in [
+        "unknown_directive foo",
+        "set",
+        "unset",
+        "reset",
+        "source",
+        "bind chat",
+        "unbind chat",
+        "command",
+        "uncommand",
+        "color ui_divider",
+        "ref bad_sub foo",
+        "sandbox-allow",
+    ] {
+        assert!(
+            eval_rc_str(&mut cfg, bad, "bad.rc", None, &mut stack).is_err(),
+            "expected error for: {bad}"
+        );
+    }
+}

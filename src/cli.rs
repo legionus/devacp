@@ -1949,3 +1949,7 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/cli.rs"]
+mod tests;

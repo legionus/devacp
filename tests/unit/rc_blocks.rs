@@ -362,3 +362,84 @@ sandbox mac_vm {
     .to_string();
     assert!(bad_share.contains("expected 'virtiofs' or '9p'"));
 }
+
+#[test]
+fn sandbox_unset_all_optional_fields_and_rejects_invalid_block_statements() {
+    let ok = eval(
+        r#"
+sandbox full {
+    set driver = "qemu"
+    set description = "d"
+    set os = "linux"
+    set arch = "x86_64"
+    set image = "i"
+    set container = "c"
+    set mount = "ro"
+    set build_dir = "/tmp/b"
+    set network = "bridge"
+    set host = "h"
+    set workdir = "/w"
+    set commit_changes = true
+    set auto_pull = true
+    set allow_root = true
+    set image_url = "https://example.invalid/vm.img"
+    set image_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+    set memory_mb = 2048
+    set cpus = 2
+    set disk_size_gb = 10
+    set accel = "tcg"
+    set virtiofsd_bin = "/usr/bin/virtiofsd"
+    set qemu_bin = "/usr/bin/qemu-system-x86_64"
+    set firmware = "/usr/share/OVMF.fd"
+    set ssh_user = "user"
+    unset description
+    unset os
+    unset arch
+    unset image
+    unset container
+    unset build_dir
+    unset network
+    unset host
+    unset workdir
+    unset sandbox_shell
+    unset commit_changes
+    unset auto_pull
+    unset allow_root
+    unset image_url
+    unset image_sha256
+    unset memory_mb
+    unset cpus
+    unset disk_size_gb
+    unset accel
+    unset share_backend
+    unset virtiofsd_bin
+    unset qemu_bin
+    unset firmware
+    unset ssh_user
+    set image = "/tmp/vm.qcow2"
+    cache-dir /tmp/h /tmp/c --ro
+}
+"#,
+        None,
+    )
+    .unwrap();
+    let sb = &ok.sandboxes["full"];
+    assert_eq!(sb.mount, SandboxMountMode::Ro);
+    assert_eq!(sb.cache_dirs.len(), 1);
+    assert!(sb.cache_dirs[0].read_only);
+    assert!(sb.description.is_none());
+
+    for bad in [
+        r#"sandbox b { set mount = "rwro" }"#,
+        r#"sandbox b { set bogus = "1" }"#,
+        r#"sandbox b { unset driver }"#,
+        r#"sandbox b { cache-dir /tmp/h }"#,
+        r#"sandbox b { cache-dir /tmp/h /tmp/c --rw }"#,
+        r#"sandbox b { unknown_stmt foo }"#,
+        r#"agent a { set unknown = "1" }"#,
+        r#"agent a { unknown_stmt foo }"#,
+        r#"project p { set path = "/tmp"; unknown_stmt foo }"#,
+    ] {
+        assert!(eval(bad, None).is_err(), "expected error for: {bad}");
+    }
+}
