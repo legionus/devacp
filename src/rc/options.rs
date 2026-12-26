@@ -84,6 +84,9 @@ pub(crate) fn set_option(
         "default_sandbox" => {
             cfg.default_sandbox = parse_opt_string("default_sandbox", value)?;
         }
+        "skills_dir" => {
+            cfg.skills_dir = parse_opt_path("skills_dir", value, base_dir)?;
+        }
         "interactive_shell" => {
             let parsed = parse_opt_string("interactive_shell", value)?;
             if let Some(shell) = parsed.as_deref() {
@@ -312,6 +315,7 @@ pub(crate) fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "memory_allow_agent_write" => cfg.memory.allow_agent_write = false,
         "default_agent" => cfg.default_agent = None,
         "default_sandbox" => cfg.default_sandbox = None,
+        "skills_dir" => cfg.skills_dir = None,
         "interactive_shell" => cfg.interactive_shell = None,
         "clipboard_command" => cfg.clipboard_command = None,
         "mcp_advertise_url" => cfg.mcp.advertise_url = None,
@@ -333,6 +337,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
     match name.trim() {
         "default_agent" => cfg.default_agent = def.default_agent,
         "default_sandbox" => cfg.default_sandbox = def.default_sandbox,
+        "skills_dir" => cfg.skills_dir = def.skills_dir,
         "interactive_shell" => cfg.interactive_shell = def.interactive_shell,
         "message_format" => cfg.message_format = def.message_format,
         "plan_banner_mode" => cfg.plan_banner_mode = def.plan_banner_mode,

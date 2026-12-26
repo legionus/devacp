@@ -12,13 +12,14 @@ use crate::repo::RepoContext;
 use crate::sandbox::{
     PrepareStep, SandboxConfig, SandboxDriverKind, SandboxShell, validate_prepare_commands,
 };
+use crate::skills::SkillRegistry;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::util::xdg_path;
 use crate::validate::{
     expand_tilde_path, is_valid_env_var_name, normalize_http_url, validate_env_map,
-    validate_identifier, validate_no_control_chars, validate_safe_token, validate_temperature,
-    validate_thinking_level,
+    validate_host_bind_path, validate_identifier, validate_no_control_chars, validate_safe_token,
+    validate_temperature, validate_thinking_level,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -334,6 +335,8 @@ pub(crate) struct ProjectConfig {
     #[serde(default)]
     pub sandbox_allow_commands: Vec<Vec<String>>,
     #[serde(default)]
+    pub skills_dir: Option<PathBuf>,
+    #[serde(default)]
     pub refs: BTreeMap<String, RefRepoConfig>,
 }
 
@@ -373,6 +376,9 @@ impl ProjectConfig {
             if let Some(desc) = ref_cfg.description.as_deref() {
                 validate_no_control_chars(desc, &format!("description of ref '{ref_name}'"))?;
             }
+        }
+        if let Some(skills_dir) = self.skills_dir.as_deref() {
+            validate_host_bind_path(skills_dir, &format!("skills_dir of project '{name}'"))?;
         }
 
         if let Some(sname) = self.sandbox.as_deref() {
@@ -787,6 +793,7 @@ pub(crate) struct AppConfig {
     pub sandbox_allow_commands: Vec<Vec<String>>,
     /// Sandbox presets discovered from sandboxes directories (not part of the main config).
     pub sandboxes: BTreeMap<String, SandboxConfig>,
+    pub skills_dir: Option<PathBuf>,
     pub refs: BTreeMap<String, RefRepoConfig>,
     pub projects: BTreeMap<String, ProjectConfig>,
     /// Customizable Podman build settings (`set container_*` / `set containerfiles_dir`).
@@ -837,6 +844,7 @@ impl AppConfig {
             interactive_shell: None,
             sandbox_allow_commands: Vec::new(),
             sandboxes: BTreeMap::new(),
+            skills_dir: None,
             refs: BTreeMap::new(),
             projects: BTreeMap::new(),
             container_build: AgentBuildConfig::default(),
@@ -892,6 +900,9 @@ impl AppConfig {
             .with_context(|| format!("Invalid loop_guard config: {display_path}"))?;
         for name in self.refs.keys() {
             validate_ref_name(name)?;
+        }
+        if let Some(skills_dir) = self.skills_dir.as_deref() {
+            validate_host_bind_path(skills_dir, "skills_dir")?;
         }
         if let Some(shell) = self.interactive_shell.as_deref() {
             parse_command_words(shell, "interactive_shell")?;
@@ -1054,6 +1065,13 @@ impl AppConfig {
         resolve_refs_for_repo(&self.refs, &self.projects, cli_refs, repo)
     }
 
+    pub(crate) fn resolve_effective_skills(
+        &self,
+        repo: Option<&RepoContext>,
+    ) -> Result<SkillRegistry> {
+        resolve_skills_for_repo(self.skills_dir.as_deref(), &self.projects, repo)
+    }
+
     pub(crate) fn resolve_effective_agent(
         &self,
         cli_agent: Option<&str>,
@@ -1209,6 +1227,20 @@ pub(crate) fn resolve_refs_for_repo(
         }
     }
     RefRepoRegistry::build(&merged, cli_refs)
+}
+
+/// Resolve the effective `skills_dir` (project override taking precedence over
+/// global config) and discover its validated read-only skills registry.
+pub(crate) fn resolve_skills_for_repo(
+    base_skills_dir: Option<&Path>,
+    projects: &BTreeMap<String, ProjectConfig>,
+    repo: Option<&RepoContext>,
+) -> Result<SkillRegistry> {
+    let effective = repo
+        .and_then(|r| match_project_in(projects, r))
+        .and_then(|(_, proj)| proj.skills_dir.as_deref())
+        .or(base_skills_dir);
+    SkillRegistry::discover(effective)
 }
 
 /// Check whether `target_path` is matched by any recorded glob `source` directive.

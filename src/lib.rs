@@ -20,6 +20,7 @@ mod refs;
 mod repo;
 mod sandbox;
 mod sessions;
+mod skills;
 mod status_bar;
 mod theme;
 mod tool_display;

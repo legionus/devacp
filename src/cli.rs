@@ -696,6 +696,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let cli_refs = parse_cli_refs(&common.refs)?;
     let repo_ctx = Arc::new(RepoContext::discover(common.repo.as_deref())?);
     let ref_registry = cfg.resolve_effective_refs(Some(repo_ctx.as_ref()), &cli_refs)?;
+    let skill_registry = cfg.resolve_effective_skills(Some(repo_ctx.as_ref()))?;
     let resolved_sandbox =
         cfg.resolve_effective_sandbox(common.sandbox.as_deref(), Some(repo_ctx.as_ref()))?;
     let matched_project = cfg.match_project(&repo_ctx).map(|(n, _)| n.to_string());
@@ -730,6 +731,26 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                 entry.context().root.display(),
                 entry.is_read_only(),
                 entry.mount_in_sandbox,
+                desc_suffix
+            );
+        }
+    }
+    if let Some(root) = skill_registry.root() {
+        println!(
+            "Skills dir      : {} ({} skill(s))",
+            root.display(),
+            skill_registry.len()
+        );
+        for (_, entry) in skill_registry.iter() {
+            let desc_suffix = if entry.description.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", entry.description)
+            };
+            println!(
+                "Skill           : {} -> {}{}",
+                entry.name,
+                entry.dir.display(),
                 desc_suffix
             );
         }

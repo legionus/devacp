@@ -222,6 +222,7 @@ async fn apply_project_for_repo_and_ensure_repo_connected_cover_branches() {
                 },
             )]),
             sandbox_allow_commands: Vec::new(),
+            skills_dir: None,
         },
     );
     app.view = crate::tui::index::AppView::Chat;

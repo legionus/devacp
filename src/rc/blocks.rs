@@ -117,6 +117,7 @@ impl ActiveBlock {
                     prepare_timeout_sec: None,
                     sandbox_prepare: Vec::new(),
                     sandbox_allow_commands: Vec::new(),
+                    skills_dir: None,
                     refs: std::collections::BTreeMap::new(),
                 }),
                 has_path: false,
@@ -637,6 +638,7 @@ fn eval_project_stmt(
                 "mcp_access" => proj.mcp_access = Some(parse_mcp_access(&val)?),
                 "message_format" => proj.message_format = Some(MessageFormat::parse(&val)?),
                 "sandbox" => proj.sandbox = parse_opt_string("sandbox", &val)?,
+                "skills_dir" => proj.skills_dir = parse_opt_path("skills_dir", &val, base_dir)?,
                 "sandbox_shell" => proj.sandbox_shell = Some(SandboxShell::parse_str(&val)?),
                 "commit_changes" => {
                     proj.commit_changes = Some(parse_bool("commit_changes", &val)?);
@@ -652,6 +654,7 @@ fn eval_project_stmt(
             "mcp_access" => proj.mcp_access = None,
             "message_format" => proj.message_format = None,
             "sandbox" => proj.sandbox = None,
+            "skills_dir" => proj.skills_dir = None,
             "sandbox_shell" => proj.sandbox_shell = None,
             "commit_changes" => proj.commit_changes = None,
             "prepare_timeout_sec" => proj.prepare_timeout_sec = None,

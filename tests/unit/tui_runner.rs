@@ -693,6 +693,7 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
                 "dnf install -y flex",
             )],
             sandbox_allow_commands: Vec::new(),
+            skills_dir: None,
             refs: proj_refs,
         },
     );
@@ -1218,6 +1219,7 @@ async fn apply_project_for_repo_reports_config_error_via_notice_not_sandbox_moda
             prepare_timeout_sec: None,
             sandbox_prepare: Vec::new(),
             sandbox_allow_commands: Vec::new(),
+            skills_dir: None,
             refs: BTreeMap::new(),
         },
     );
