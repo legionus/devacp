@@ -172,3 +172,44 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
 
     assert!(parse_command_line("no-such-cmd", &table).is_err());
 }
+
+#[test]
+fn default_commands_use_popup_suffix_and_reject_old_names() {
+    let cfg = crate::config::AppConfig::default();
+
+    let expected = [
+        ("mode-popup", "%mode-popup", CommandId::ModePopup),
+        ("model-popup", "%model-popup", CommandId::ModelPopup),
+        ("agent-popup", "%agent-popup", CommandId::AgentPopup),
+        ("sandbox-popup", "%sandbox-popup", CommandId::SandboxPopup),
+        ("refs-popup", "%refs-popup", CommandId::RefsPopup),
+        ("config-popup", "%config-popup", CommandId::ConfigPopup),
+        ("folder-popup", "%folder-popup", CommandId::FolderPopup),
+        ("plan-popup", "%plan-popup", CommandId::PlanPopup),
+        ("plan-toggle", "%plan-toggle", CommandId::PlanToggle),
+        ("help", "%help", CommandId::Help),
+        ("login", "%login", CommandId::Login),
+        ("auth", "%login", CommandId::Login),
+    ];
+    for (alias, pct, id) in expected {
+        assert_eq!(CommandId::parse(pct), Some(id), "expected {pct}");
+        match parse_command_line(alias, &cfg.commands).unwrap() {
+            CommandLineAction::RunCommands(seq) => assert_eq!(seq.single_id(), Some(id)),
+            other => panic!("expected RunCommands for :{alias}, got {other:?}"),
+        }
+    }
+
+    let removed = [
+        "mode", "model", "agent", "sandbox", "refs", "config", "folder", "plan", "plans",
+    ];
+    for old in removed {
+        assert!(
+            CommandId::parse(&format!("%{old}")).is_none(),
+            "old %{old} should be removed"
+        );
+        assert!(
+            parse_command_line(old, &cfg.commands).is_err(),
+            "old :{old} should be rejected"
+        );
+    }
+}

@@ -9,6 +9,7 @@ fn sets_unsets_and_resets_all_option_groups() {
 
     set_option(&mut cfg, "default_agent", "opencode", None).unwrap();
     set_option(&mut cfg, "message_format", "raw", None).unwrap();
+    set_option(&mut cfg, "plan_banner_mode", "expanded", None).unwrap();
     set_option(&mut cfg, "edit_preview_lines", "0", None).unwrap();
     set_option(&mut cfg, "search_preview_lines", "12", None).unwrap();
     set_option(&mut cfg, "clipboard_command", "wl-copy", None).unwrap();
@@ -41,6 +42,7 @@ fn sets_unsets_and_resets_all_option_groups() {
 
     assert_eq!(cfg.default_agent.as_deref(), Some("opencode"));
     assert_eq!(cfg.message_format, MessageFormat::Raw);
+    assert_eq!(cfg.plan_banner_mode, PlanBannerMode::Expanded);
     assert_eq!(cfg.edit_preview_lines, 0);
     assert_eq!(cfg.search_preview_lines, 12);
     assert_eq!(cfg.clipboard_command.as_ref().unwrap().program, "wl-copy");
@@ -76,9 +78,15 @@ fn sets_unsets_and_resets_all_option_groups() {
     assert!(cfg.default_agent.is_none());
     set_option(&mut cfg, "default_agent", "custom", None).unwrap();
     reset_option(&mut cfg, "default_agent").unwrap();
+    reset_option(&mut cfg, "plan_banner_mode").unwrap();
     reset_option(&mut cfg, "show_thoughts").unwrap();
     assert!(cfg.default_agent.is_none());
+    assert_eq!(cfg.plan_banner_mode, PlanBannerMode::Compact);
     assert!(cfg.show_thoughts);
+
+    set_option(&mut cfg, "plan_banner_mode", "off", None).unwrap();
+    assert_eq!(cfg.plan_banner_mode, PlanBannerMode::Hidden);
+    assert!(set_option(&mut cfg, "plan_banner_mode", "bogus", None).is_err());
 
     assert!(set_option(&mut cfg, "unknown_opt", "1", None).is_err());
     assert!(set_bool_shorthand(&mut cfg, "default_agent").is_err());
