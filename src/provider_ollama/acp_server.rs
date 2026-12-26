@@ -427,24 +427,28 @@ async fn connect_first_http_mcp(params: &Value) -> Result<Option<McpHttpClient>>
     Ok(None)
 }
 
+fn ollama_model_description(m: &OllamaTagModel) -> Option<String> {
+    let mut desc_parts = Vec::new();
+    if let Some(ref sz) = m.details.parameter_size {
+        desc_parts.push(sz.clone());
+    }
+    if let Some(ref q) = m.details.quantization_level {
+        desc_parts.push(q.clone());
+    }
+    if !m.supports_tools() {
+        desc_parts.push("no-tools".to_string());
+    }
+    (!desc_parts.is_empty()).then(|| desc_parts.join(" · "))
+}
+
 fn build_models_payload(current_model: &str, models: &[OllamaTagModel]) -> Value {
     let mut available: Vec<Value> = models
         .iter()
         .map(|m| {
-            let mut desc_parts = Vec::new();
-            if let Some(ref sz) = m.details.parameter_size {
-                desc_parts.push(sz.clone());
-            }
-            if let Some(ref q) = m.details.quantization_level {
-                desc_parts.push(q.clone());
-            }
-            if !m.supports_tools() {
-                desc_parts.push("no-tools".to_string());
-            }
             json!({
                 "modelId": m.name,
                 "name": m.name,
-                "description": (!desc_parts.is_empty()).then(|| desc_parts.join(" · "))
+                "description": ollama_model_description(m)
             })
         })
         .collect();
@@ -477,7 +481,8 @@ fn build_config_options(
         .map(|m| {
             json!({
                 "value": m.name,
-                "name": m.name
+                "name": m.name,
+                "description": ollama_model_description(m)
             })
         })
         .collect();
