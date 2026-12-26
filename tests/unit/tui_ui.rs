@@ -4630,3 +4630,185 @@ fn collapses_consecutive_read_only_tools_and_animates_active_tool() {
         "spinner should not render when idle:\n{expanded}"
     );
 }
+
+#[test]
+fn renders_context_viewer_modal_above_divider_with_breakdown() {
+    use crate::acp::types::{PlanContent, PlanState, PromptBlock, UsageCost};
+    use crate::skills::SkillRegistry;
+    use crate::tui::app::{PastedChunk, PendingAttachment};
+    use std::sync::Arc;
+
+    let (tmp, mut app) = make_test_app();
+    let skills_root = tmp.path().join("skills");
+    let demo_skill = skills_root.join("demo");
+    std::fs::create_dir_all(&demo_skill).unwrap();
+    std::fs::write(
+        demo_skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: \"Demo skill\"\n---\nBody\n",
+    )
+    .unwrap();
+    app.skills = Arc::new(SkillRegistry::discover(Some(&skills_root)).unwrap());
+
+    app.agent_name = "OpenCode".into();
+    app.current_model = "gpt-test".into();
+    app.current_mode = "code".into();
+    app.sandbox_name = Some("podman".into());
+    app.usage_used = 80_000;
+    app.usage_size = 100_000;
+    app.usage_cost = Some(UsageCost {
+        amount: 0.12,
+        currency: "USD".into(),
+    });
+    app.refs_count = 2;
+    app.checkpoint_count = 3;
+    app.pending_attachments.push(PendingAttachment {
+        label: "notes.txt".into(),
+        block: PromptBlock::Text {
+            text: "note".into(),
+            annotations: None,
+        },
+    });
+    app.queued_prompts.push_back("next prompt".into());
+    app.pasted_chunks.push(PastedChunk {
+        token: "[Pasted #1 +6L]".into(),
+        content: "a\nb\nc\nd\ne\nf".into(),
+    });
+    app.plans.push(PlanState {
+        plan_id: "p1".into(),
+        content: PlanContent::Markdown {
+            content: "step 1".into(),
+            path: None,
+        },
+        completed: false,
+    });
+    app.items = vec![
+        ChatItem::UserMessage {
+            seq: None,
+            excluded: false,
+            ts: None,
+            text: "hello".into(),
+        },
+        ChatItem::UserMessage {
+            seq: None,
+            excluded: true,
+            ts: None,
+            text: "skip".into(),
+        },
+        ChatItem::AssistantMessage {
+            seq: None,
+            excluded: false,
+            message_id: None,
+            text: "world!".into(),
+        },
+        ChatItem::thought("thinking".into()),
+        ChatItem::ToolCallBlock {
+            seq: None,
+            id: "t1".into(),
+            title: "read src/a.rs".into(),
+            kind: Some("read".into()),
+            status: "completed".into(),
+            input_preview: None,
+            output_preview: None,
+            display: None,
+            location: None,
+            mime_type: None,
+            job_id: None,
+        },
+    ];
+
+    // Top view on 96x24: bottom border of modal must sit directly above divider
+    // row (row 21), keeping input (row 22) and status bar (row 23) visible.
+    app.modal = Some(ActiveModal::ContextViewer { scroll: 0 });
+    let mut term = Terminal::new(TestBackend::new(96, 24)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let top_screen = (0..24)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let accent = app.theme.status_bar_ctx.color();
+    let title_row = row_text(buf, 7);
+    assert_eq!(
+        buf[(0, 7)].bg,
+        accent,
+        "expected panel accent bar starting at row 7"
+    );
+    assert_eq!(
+        buf[(0, 20)].bg,
+        accent,
+        "expected panel bottom row directly above divider at row 20"
+    );
+    assert_ne!(
+        buf[(0, 6)].bg,
+        accent,
+        "expected row 6 above panel not to belong to modal"
+    );
+    assert!(
+        title_row.contains("Context Breakdown"),
+        "expected panel title at row 7, got {title_row:?}"
+    );
+    assert_eq!(
+        buf[(0, 21)].bg,
+        app.theme.ui_divider.color(),
+        "expected divider row directly below modal at row 21"
+    );
+    assert!(
+        top_screen.contains("Context Breakdown"),
+        "got:\n{top_screen}"
+    );
+    assert!(top_screen.contains("OpenCode"), "got:\n{top_screen}");
+    assert!(
+        top_screen.contains("80.0k / 100.0k (80.0%) [██████░░]"),
+        "got:\n{top_screen}"
+    );
+    assert!(top_screen.contains("$0.12"), "got:\n{top_screen}");
+
+    // Scrolled view reveals transcript breakdown and staged/active context counts.
+    app.modal = Some(ActiveModal::ContextViewer { scroll: usize::MAX });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let bottom_screen = (0..21)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        bottom_screen.contains("1 included (5 chars), 1 excluded"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("1 included (6 chars), 0 excluded"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Thoughts: 1"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Tool calls: 1"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Attachments: 1"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Queued prompts: 1"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Pasted chips: 1"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Reference repos: 2"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(bottom_screen.contains("Skills: 1"), "got:\n{bottom_screen}");
+    assert!(
+        bottom_screen.contains("Checkpoints: 3"),
+        "got:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Active plans: 1"),
+        "got:\n{bottom_screen}"
+    );
+}

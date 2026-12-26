@@ -314,3 +314,54 @@ fn renders_plan_variable_and_conditional() {
         .collect();
     assert_eq!(active, " | plan:2/5(+1)");
 }
+
+#[test]
+fn renders_ctx_bar_and_applies_usage_thresholds() {
+    use ratatui::style::Modifier;
+
+    let theme = Theme::default();
+    let fmt = ChatStatusBarFormat::parse("#{ctx}|#{ctx_pct}|#{ctx_bar}").unwrap();
+    let mut ctx = sample_ctx();
+
+    // Unknown window size hides pct and bar.
+    ctx.usage_size = 0;
+    ctx.usage_used = 1_000;
+    let unknown: String = fmt.render_sections(&ctx, &theme)[0]
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(unknown, "ctx:1.0k||");
+    assert_eq!(format_ctx_bar(1_000, 0), "");
+
+    // Exact bar rendering across 0%, 50%, and 100%.
+    assert_eq!(format_ctx_bar(0, 100), "[░░░░░░░░]");
+    assert_eq!(format_ctx_bar(50, 100), "[████░░░░]");
+    assert_eq!(format_ctx_bar(100, 100), "[████████]");
+
+    // Below 70%: normal ctx color, not bold.
+    ctx.usage_size = 100_000;
+    ctx.usage_used = 50_000;
+    let low_spans = &fmt.render_sections(&ctx, &theme)[0];
+    assert_eq!(low_spans[0].style.fg, Some(theme.status_bar_ctx.color()));
+    assert!(!low_spans[0].style.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(low_spans[2].content.as_ref(), "50.0%");
+    assert_eq!(low_spans[2].style.fg, Some(theme.status_bar_ctx.color()));
+    assert_eq!(low_spans[4].content.as_ref(), "[████░░░░]");
+    assert_eq!(low_spans[4].style.fg, Some(theme.status_bar_ctx.color()));
+
+    // 70–84%: bold warning style.
+    ctx.usage_used = 75_000;
+    let warn_spans = &fmt.render_sections(&ctx, &theme)[0];
+    for idx in [0, 2, 4] {
+        assert_eq!(warn_spans[idx].style.fg, Some(theme.status_warning.color()));
+        assert!(warn_spans[idx].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    // >=85%: bold error style.
+    ctx.usage_used = 90_000;
+    let err_spans = &fmt.render_sections(&ctx, &theme)[0];
+    for idx in [0, 2, 4] {
+        assert_eq!(err_spans[idx].style.fg, Some(theme.status_error.color()));
+        assert!(err_spans[idx].style.add_modifier.contains(Modifier::BOLD));
+    }
+}

@@ -1831,3 +1831,62 @@ async fn rewind_picker_handles_nav_toggles_cancel_and_truncate_rollback() {
     assert!(app.items[2].is_excluded());
     assert!(app.needs_acp_rebuild);
 }
+
+#[tokio::test]
+async fn context_viewer_modal_scrolls_and_closes() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    app.modal = Some(ActiveModal::ContextViewer { scroll: 0 });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('j')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ContextViewer { scroll: 1 })
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('k')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ContextViewer { scroll: 0 })
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageDown), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ContextViewer { scroll }) if scroll > 0
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageUp), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::ContextViewer { scroll: 0 })
+    ));
+
+    for close_key in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
+        app.modal = Some(ActiveModal::ContextViewer { scroll: 2 });
+        handle_modal_key(&mut app, &mut mgr, key(close_key), &mut logger, env).await;
+        assert!(app.modal.is_none(), "expected {close_key:?} to close modal");
+    }
+}

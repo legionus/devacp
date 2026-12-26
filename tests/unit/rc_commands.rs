@@ -341,3 +341,31 @@ fn collapse_tools_default_binding_in_chat_and_transcript() {
         assert_eq!(cmd.args, vec!["collapse_tools".to_string()]);
     }
 }
+
+#[test]
+fn context_popup_command_default_binding_and_alias() {
+    use crate::keybindings::{BindContext, KeyChord};
+
+    assert_eq!(
+        CommandId::parse("%context-popup"),
+        Some(CommandId::ContextPopup)
+    );
+    assert!(
+        CommandId::all_metadata()
+            .iter()
+            .any(|(id, name, _)| *id == CommandId::ContextPopup && *name == "%context-popup")
+    );
+
+    let cfg = crate::config::AppConfig::default();
+    let parsed = KeyChord::parse("Ctrl+o c").unwrap();
+    for ctx in [BindContext::Chat, BindContext::Transcript] {
+        let seq = cfg.keymap.resolve_chord(ctx, &parsed.0).unwrap();
+        assert_eq!(seq.single_id(), Some(CommandId::ContextPopup));
+    }
+
+    let alias = cfg
+        .commands
+        .get("context")
+        .expect(":context alias should exist");
+    assert_eq!(alias.commands.single_id(), Some(CommandId::ContextPopup));
+}
