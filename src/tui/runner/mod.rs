@@ -936,7 +936,7 @@ async fn event_loop(
                         handle_mouse_event(app, mouse, env.store);
                     }
                     Some(Ok(Event::Paste(raw))) => {
-                        handle_paste_event(app, &raw);
+                        handle_paste_event_with_runtime(app, Some(runtime_mgr), &raw);
                     }
                     Some(Ok(Event::Resize(_, _) | Event::FocusGained)) => {
                         terminal.invalidate();
@@ -1181,7 +1181,52 @@ async fn handle_key_event(
     None
 }
 
+pub(crate) fn detect_dropped_repo_file_path(repo: &RepoContext, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') {
+        return None;
+    }
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+            })
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let (had_file_uri, without_uri) = match unquoted.strip_prefix("file://") {
+        Some(rest) => (true, rest.replace("%20", " ")),
+        None => (false, unquoted.to_string()),
+    };
+    let unescaped = without_uri.replace("\\ ", " ");
+    if !had_file_uri && !unescaped.starts_with('/') {
+        return None;
+    }
+    let resolved = repo.resolve_safe_path(&unescaped).ok()?;
+    if repo.is_git_internal_path(&resolved) || !resolved.is_file() {
+        return None;
+    }
+    Some(repo.relative_display(&resolved))
+}
+
+#[cfg(test)]
 fn handle_paste_event(app: &mut AppState, raw: &str) {
+    handle_paste_event_with_runtime(app, None, raw);
+}
+
+fn handle_paste_event_with_runtime(
+    app: &mut AppState,
+    runtime_mgr: Option<&RuntimeManager>,
+    raw: &str,
+) {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     if let Some(ActiveModal::MemoryEditor(ed)) = &mut app.modal {
         let is_content = ed.focus == MemoryEditorField::Content;
@@ -1253,12 +1298,37 @@ fn handle_paste_event(app: &mut AppState, raw: &str) {
     }
 
     if app.chat_focus == ChatFocus::Input {
-        let sanitized = sanitize_terminal_text(&normalized);
-        let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(app.input.len());
-        let bounded = truncate_utf8_bytes(&sanitized, remaining);
-        if !bounded.is_empty() {
-            app.insert_str(bounded);
+        if let Some(rt_mgr) = runtime_mgr
+            && let Some(rel_path) = detect_dropped_repo_file_path(&app.repo, &normalized)
+            && !app.read_only
+            && app.pending_attachments.len() < actions::MAX_PENDING_ATTACHMENTS
+            && let RuntimeState::Ready(rt) = &rt_mgr.state
+        {
+            match actions::build_attachment_from_path(
+                &app.repo,
+                &rel_path,
+                &rt.init.agent_capabilities.prompt,
+                rt.runtime_kind,
+            ) {
+                Ok(att) => {
+                    let label = att.label.clone();
+                    app.pending_attachments.push(att);
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Attached dropped file: {label}"
+                    )));
+                }
+                Err(e) => {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Cannot attach dropped file '{}': {}",
+                        sanitize_single_line(&rel_path),
+                        sanitize_single_line(&e.to_string())
+                    )));
+                }
+            }
+            return;
         }
+        let sanitized = sanitize_terminal_text(&normalized);
+        app.insert_pasted_text(&sanitized);
     }
 }
 

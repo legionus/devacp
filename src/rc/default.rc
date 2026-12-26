@@ -44,6 +44,7 @@ bind chat "Ctrl+k"          "%kill-line-end"            "Kill from cursor to end
 bind chat "Ctrl+u"          "%kill-line-start"          "Kill from start of line to cursor"
 bind chat "Ctrl+t"          "%transpose-chars"          "Transpose characters around cursor"
 bind chat "Ctrl+y"          "%yank"                     "Paste text from kill buffer"
+bind chat "Ctrl+v"          "%paste-attachment"         "Paste clipboard image as attachment"
 bind chat "Ctrl+o m"        "%mode-popup"               "Open ACP mode selector"
 bind chat "Ctrl+o o"        "%model-popup"              "Open ACP model selector"
 bind chat "Ctrl+o r"        "%refs-popup"               "Show reference repositories popup"

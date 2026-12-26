@@ -310,6 +310,8 @@ async fn execute_command_call(
             app.window_start_seq = None;
             app.pending_attachments.clear();
             app.queued_prompts.clear();
+            app.pasted_chunks.clear();
+            app.next_paste_id = 1;
             app.stashed_prompt = None;
             app.items
                 .push(ChatItem::SystemNotice("Transcript cleared.".to_string()));
@@ -368,6 +370,9 @@ async fn execute_command_call(
         },
         CommandId::Attach => {
             handle_attach_command(app, runtime_mgr, &call.args);
+        }
+        CommandId::PasteAttachment => {
+            handle_paste_attachment_command(app, runtime_mgr).await;
         }
         CommandId::Thoughts => {
             app.show_thoughts = !app.show_thoughts;
@@ -939,6 +944,71 @@ fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args:
             app.items.push(ChatItem::SystemNotice(format!(
                 "Cannot attach '{}': {}",
                 sanitize_single_line(&path),
+                sanitize_single_line(&e.to_string())
+            )));
+        }
+    }
+}
+
+async fn handle_paste_attachment_command(app: &mut AppState, runtime_mgr: &RuntimeManager) {
+    if app.view != AppView::Chat || app.chat_focus != ChatFocus::Input {
+        app.push_notice("Available only in Chat input.".to_string());
+        return;
+    }
+    if app.read_only {
+        app.items.push(ChatItem::SystemNotice(
+            "Session is read-only (repository directory missing on disk).".to_string(),
+        ));
+        return;
+    }
+    if app.pending_attachments.len() >= MAX_PENDING_ATTACHMENTS {
+        app.items.push(ChatItem::SystemNotice(format!(
+            "Attachment limit reached (max {MAX_PENDING_ATTACHMENTS}); send prompt or `/attach clear`."
+        )));
+        return;
+    }
+    let RuntimeState::Ready(rt) = &runtime_mgr.state else {
+        app.items.push(ChatItem::SystemNotice(
+            "ACP agent is not connected yet; cannot inspect prompt capabilities for image paste."
+                .to_string(),
+        ));
+        return;
+    };
+    if !rt.init.agent_capabilities.prompt.image {
+        app.items.push(ChatItem::SystemNotice(
+            "Active ACP agent does not advertise promptCapabilities.image.".to_string(),
+        ));
+        return;
+    }
+    let res = tokio::task::spawn_blocking(crate::tui::clipboard::try_read_clipboard_image).await;
+    match res {
+        Ok(Ok(img)) => {
+            let ext = crate::tui::clipboard::image_ext_for_mime(img.mime_type);
+            let len = img.bytes.len();
+            app.pending_attachments
+                .push(crate::tui::app::PendingAttachment {
+                    label: format!("clipboard.{ext} (image, {len} bytes)"),
+                    block: crate::acp::types::PromptBlock::Image {
+                        data: crate::tui::clipboard::base64_encode(&img.bytes),
+                        mime_type: img.mime_type.to_string(),
+                        uri: None,
+                        annotations: None,
+                    },
+                });
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Attached clipboard image via {} ({len} bytes).",
+                img.backend
+            )));
+        }
+        Ok(Err(msg)) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Cannot paste image: {}",
+                sanitize_single_line(&msg)
+            )));
+        }
+        Err(e) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Cannot paste image: {}",
                 sanitize_single_line(&e.to_string())
             )));
         }

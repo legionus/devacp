@@ -133,6 +133,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+u` | `%kill-line-start` | Kill from start of line to cursor |
 | `Ctrl+t` | `%transpose-chars` | Transpose characters around cursor |
 | `Ctrl+y` | `%yank` | Paste text from kill buffer |
+| `Ctrl+v` | `%paste-attachment` | Paste clipboard image as attachment |
 | `Ctrl+o m` | `%mode-popup` | Open ACP mode selector |
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
@@ -266,7 +267,8 @@ via `python3 contrib/gen-keybindings-doc.py`.
   `%history-search`,
   `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
   `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
-  `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`, `%thoughts`,
+  `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`,
+  `%paste-attachment`, `%thoughts`,
   `%message-format [markdown|raw]`, `%send <text>`, `%cycle-mode`,
   `%stash-prompt`
 - **Prompt / text editing** (also active in minibuffer and modal text inputs):

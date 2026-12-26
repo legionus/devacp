@@ -278,7 +278,40 @@ impl ChatItem {
 pub(crate) const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
 pub(crate) const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
 pub(crate) const MAX_QUEUED_PROMPTS: usize = 8;
+pub(crate) const PASTE_CHIP_MIN_LINES: usize = 6;
+pub(crate) const PASTE_CHIP_MIN_CHARS: usize = 400;
+pub(crate) const MAX_PASTED_CHIPS: usize = 16;
 const MAX_ACTIVE_URL_ELICITATIONS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PastedChunk {
+    pub token: String,
+    pub content: String,
+}
+
+pub(crate) fn expand_pasted_chunks(raw: &str, chunks: &[PastedChunk]) -> String {
+    if chunks.is_empty() {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let matched = chunks
+            .iter()
+            .find_map(|c| rest.strip_prefix(c.token.as_str()).map(|after| (c, after)));
+        if let Some((chunk, after)) = matched {
+            out.push_str(&chunk.content);
+            rest = after;
+        } else {
+            let mut chars = rest.chars();
+            if let Some(ch) = chars.next() {
+                out.push(ch);
+            }
+            rest = chars.as_str();
+        }
+    }
+    out
+}
 
 pub(crate) struct PendingAcpPermission {
     pub req: PermissionRequest,
@@ -645,6 +678,8 @@ pub(crate) struct AppState {
     pub max_scroll: usize,
     pub auto_scroll: bool,
     pub input: String,
+    pub pasted_chunks: Vec<PastedChunk>,
+    pub next_paste_id: usize,
     pub stashed_prompt: Option<String>,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes!
     pub cursor_chars: usize,
@@ -968,6 +1003,8 @@ impl AppState {
             max_scroll: 0,
             auto_scroll: true,
             input: String::new(),
+            pasted_chunks: Vec::new(),
+            next_paste_id: 1,
             stashed_prompt: None,
             cursor_chars: 0,
             kill_buffer: KillBuffer::default(),
@@ -1050,6 +1087,8 @@ impl AppState {
         self.available_commands = sanitize_available_commands(sess.available_commands.clone());
         self.pending_attachments.clear();
         self.queued_prompts.clear();
+        self.pasted_chunks.clear();
+        self.next_paste_id = 1;
         self.reset_usage();
         self.rebuild_slash_matcher();
     }
@@ -1173,6 +1212,8 @@ impl AppState {
         self.available_commands.clear();
         self.pending_attachments.clear();
         self.queued_prompts.clear();
+        self.pasted_chunks.clear();
+        self.next_paste_id = 1;
         self.stashed_prompt = None;
         self.rebuild_slash_matcher();
         self.mcp_call_count = None;
@@ -1775,8 +1816,84 @@ impl AppState {
         self.refresh_slash_popup();
     }
 
+    pub(crate) fn insert_pasted_text(&mut self, sanitized: &str) {
+        let current_expanded_bytes = self.input.len()
+            + self
+                .pasted_chunks
+                .iter()
+                .map(|c| c.content.len())
+                .sum::<usize>();
+        let remaining =
+            crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(current_expanded_bytes);
+        let bounded = crate::util::truncate_utf8_bytes(sanitized, remaining);
+        if bounded.is_empty() {
+            return;
+        }
+        let line_count = bounded.lines().count();
+        let char_count = bounded.chars().count();
+        if (line_count >= PASTE_CHIP_MIN_LINES || char_count >= PASTE_CHIP_MIN_CHARS)
+            && self.pasted_chunks.len() < MAX_PASTED_CHIPS
+        {
+            let id = self.next_paste_id;
+            self.next_paste_id = self.next_paste_id.saturating_add(1);
+            let token = if line_count > 1 {
+                format!("[Pasted #{id} +{line_count}L]")
+            } else {
+                format!("[Pasted #{id} {char_count}c]")
+            };
+            self.pasted_chunks.push(PastedChunk {
+                token: token.clone(),
+                content: bounded.to_string(),
+            });
+            self.insert_str(&token);
+        } else {
+            self.insert_str(bounded);
+        }
+    }
+
+    fn try_delete_paste_chip_before_cursor(&mut self) -> bool {
+        if self.pasted_chunks.is_empty() || self.cursor_chars == 0 {
+            return false;
+        }
+        let cursor_byte = char_to_byte(&self.input, self.cursor_chars);
+        let Some(prefix) = self.input.get(..cursor_byte) else {
+            return false;
+        };
+        let found = self
+            .pasted_chunks
+            .iter()
+            .find(|c| prefix.ends_with(c.token.as_str()))
+            .map(|c| (c.token.len(), c.token.chars().count()));
+        let Some((token_bytes, token_chars)) = found else {
+            return false;
+        };
+        let start_byte = cursor_byte.saturating_sub(token_bytes);
+        self.input.replace_range(start_byte..cursor_byte, "");
+        self.cursor_chars = self.cursor_chars.saturating_sub(token_chars);
+        self.prune_unused_pasted_chunks();
+        self.input_viewport.follow_cursor = true;
+        self.history_idx = None;
+        self.refresh_slash_popup();
+        true
+    }
+
+    fn prune_unused_pasted_chunks(&mut self) {
+        if self.pasted_chunks.is_empty() {
+            return;
+        }
+        let input = &self.input;
+        self.pasted_chunks
+            .retain(|c| input.contains(c.token.as_str()));
+        if self.pasted_chunks.is_empty() {
+            self.next_paste_id = 1;
+        }
+    }
+
     pub(crate) fn backspace(&mut self) {
         self.kill_buffer.break_chain();
+        if self.try_delete_paste_chip_before_cursor() {
+            return;
+        }
         buf_backspace(&mut self.input, &mut self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
@@ -1829,6 +1946,12 @@ impl AppState {
     }
 
     pub(crate) fn apply_input_edit(&mut self, id: crate::rc::commands::CommandId) -> bool {
+        if id == crate::rc::commands::CommandId::Backspace {
+            self.kill_buffer.break_chain();
+            if self.try_delete_paste_chip_before_cursor() {
+                return true;
+            }
+        }
         let outcome = apply_text_edit_command(
             &mut self.input,
             &mut self.cursor_chars,
@@ -1843,6 +1966,7 @@ impl AppState {
             self.input_viewport.follow_cursor = true;
             if outcome.changed {
                 self.history_idx = None;
+                self.prune_unused_pasted_chunks();
             }
             self.refresh_slash_popup();
         }
@@ -1898,6 +2022,13 @@ impl AppState {
     pub(crate) fn take_input(&mut self) -> String {
         self.kill_buffer.break_chain();
         let taken = std::mem::take(&mut self.input);
+        let chunks = std::mem::take(&mut self.pasted_chunks);
+        self.next_paste_id = 1;
+        let expanded = if chunks.is_empty() {
+            taken
+        } else {
+            expand_pasted_chunks(&taken, &chunks)
+        };
         self.cursor_chars = 0;
         self.input_viewport.scroll = 0;
         self.input_viewport.max_scroll = 0;
@@ -1905,11 +2036,11 @@ impl AppState {
         self.history_idx = None;
         self.slash_popup = None;
         self.file_popup = None;
-        let trimmed = taken.trim().to_string();
+        let trimmed = expanded.trim().to_string();
         if !trimmed.is_empty() && self.input_history.last() != Some(&trimmed) {
             self.input_history.push(trimmed);
         }
-        taken
+        expanded
     }
 
     pub(crate) fn enqueue_prompt(&mut self, text: String) -> bool {

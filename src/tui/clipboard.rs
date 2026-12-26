@@ -2,12 +2,20 @@
 
 use crate::config::ClipboardCommand;
 use crate::sanitize::sanitize_single_line;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_OSC52_BYTES: usize = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClipboardImage {
+    pub bytes: Vec<u8>,
+    pub mime_type: &'static str,
+    pub backend: &'static str,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct SystemClipboardResult {
@@ -205,6 +213,124 @@ pub(crate) fn format_copy_summary(
         msg.push_str(&format!(" ({err})"));
     }
     Ok(msg)
+}
+
+/// Detect common raster image MIME types from magic bytes.
+pub(crate) fn detect_image_mime_from_bytes(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// File extension corresponding to a raster image MIME type.
+pub(crate) fn image_ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "bin",
+    }
+}
+
+fn clipboard_image_candidates() -> Vec<(&'static str, &'static [&'static str])> {
+    if cfg!(target_os = "macos") {
+        return vec![("pngpaste", &["-"])];
+    }
+    let mut out = Vec::new();
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    if has_wayland {
+        out.push(("wl-paste", &["--no-newline", "--type", "image/png"][..]));
+        out.push(("wl-paste", &["--no-newline", "--type", "image/jpeg"][..]));
+        out.push(("wl-paste", &["--no-newline", "--type", "image/webp"][..]));
+    }
+    if has_x11 {
+        out.push((
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/png", "-o"][..],
+        ));
+        out.push((
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/jpeg", "-o"][..],
+        ));
+    }
+    out
+}
+
+fn run_clipboard_image_command(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+
+    let mut bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let cap = (MAX_CLIPBOARD_IMAGE_BYTES as u64).saturating_add(1);
+        if let Err(e) = stdout.take(cap).read_to_end(&mut bytes) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("read failed: {e}"));
+        }
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "clipboard image exceeds {MAX_CLIPBOARD_IMAGE_BYTES} byte limit"
+        ));
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Ok(bytes),
+        Ok(status) => Err(format!("exited with status {status}")),
+        Err(e) => Err(format!("wait failed: {e}")),
+    }
+}
+
+/// Read a bounded raster image from the system clipboard without spawning a shell.
+pub(crate) fn try_read_clipboard_image() -> Result<ClipboardImage, String> {
+    let candidates = clipboard_image_candidates();
+    if candidates.is_empty() {
+        return Err(
+            "no supported clipboard environment detected (WAYLAND_DISPLAY/DISPLAY/macOS)"
+                .to_string(),
+        );
+    }
+    let mut last_err = "no image found in clipboard".to_string();
+    for (program, args) in candidates {
+        match run_clipboard_image_command(program, args) {
+            Ok(bytes) if !bytes.is_empty() => {
+                if let Some(mime_type) = detect_image_mime_from_bytes(&bytes) {
+                    return Ok(ClipboardImage {
+                        bytes,
+                        mime_type,
+                        backend: program,
+                    });
+                }
+                last_err = format!("{program} returned unrecognized image data");
+            }
+            Ok(_) => {
+                last_err = "clipboard image was empty".to_string();
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
 }
 
 #[cfg(test)]
