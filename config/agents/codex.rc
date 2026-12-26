@@ -2,4 +2,5 @@ agent codex {
     set description = "OpenAI Codex"
     set command = "codex-acp"
     dir ".codex"
+    skill-dirs ".codex/skills" ".agents/skills"
 }

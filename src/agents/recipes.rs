@@ -53,6 +53,7 @@ pub(crate) struct AgentRecipe {
     pub acp_args: &'static [&'static str],
     pub login_args: &'static [&'static str],
     pub dirs: &'static [AgentDirSpec],
+    pub skill_dirs: &'static [&'static str],
 }
 
 static OPENCODE_DIRS: &[AgentDirSpec] = &[
@@ -139,6 +140,12 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["acp"],
         login_args: &["auth", "login"],
         dirs: OPENCODE_DIRS,
+        skill_dirs: &[
+            ".config/opencode/skills",
+            ".config/opencode/commands",
+            ".local/share/opencode/skills",
+            ".agents/skills",
+        ],
     },
     AgentRecipe {
         id: "agy",
@@ -152,6 +159,12 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["acp"],
         login_args: &["acp", "--login"],
         dirs: AGY_DIRS,
+        skill_dirs: &[
+            ".gemini/config/skills",
+            ".gemini/antigravity/skills",
+            ".gemini/skills",
+            ".agents/skills",
+        ],
     },
     AgentRecipe {
         id: "claude",
@@ -164,6 +177,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &[],
         login_args: &[],
         dirs: CLAUDE_DIRS,
+        skill_dirs: &[".claude/skills", ".claude/commands", ".agents/skills"],
     },
     AgentRecipe {
         id: "codex",
@@ -176,6 +190,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &[],
         login_args: &[],
         dirs: CODEX_DIRS,
+        skill_dirs: &[".codex/skills", ".agents/skills"],
     },
     AgentRecipe {
         id: "gemini",
@@ -188,6 +203,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["--acp"],
         login_args: &[],
         dirs: GEMINI_DIRS,
+        skill_dirs: &[".gemini/skills", ".gemini/commands", ".agents/skills"],
     },
     AgentRecipe {
         id: "goose",
@@ -201,6 +217,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["acp"],
         login_args: &[],
         dirs: GOOSE_DIRS,
+        skill_dirs: &[".config/goose/skills", ".agents/skills"],
     },
     AgentRecipe {
         id: "qwen",
@@ -213,6 +230,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["--acp"],
         login_args: &[],
         dirs: QWEN_DIRS,
+        skill_dirs: &[".qwen/skills", ".agents/skills"],
     },
     AgentRecipe {
         id: "kimi",
@@ -225,6 +243,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["acp"],
         login_args: &[],
         dirs: KIMI_DIRS,
+        skill_dirs: &[".kimi-code/skills", ".agents/skills"],
     },
     AgentRecipe {
         id: "copilot",
@@ -238,6 +257,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &["--acp"],
         login_args: &[],
         dirs: COPILOT_DIRS,
+        skill_dirs: &[".copilot/skills", ".agents/skills"],
     },
     AgentRecipe {
         id: "vibe",
@@ -250,6 +270,7 @@ pub(crate) static ACP_RECIPES: &[AgentRecipe] = &[
         acp_args: &[],
         login_args: &[],
         dirs: VIBE_DIRS,
+        skill_dirs: &[".vibe/skills", ".agents/skills"],
     },
 ];
 
@@ -294,6 +315,7 @@ impl AgentRecipe {
                     read_only: d.read_only,
                 })
                 .collect(),
+            skill_dirs: self.skill_dirs.iter().map(PathBuf::from).collect(),
             network: None,
             message_format: None,
             acp_version: None,

@@ -4,4 +4,5 @@ agent agy {
     args "acp"
     login-args "acp" "--login"
     dir ".gemini"
+    skill-dirs ".gemini/config/skills" ".gemini/antigravity/skills" ".gemini/skills" ".agents/skills"
 }

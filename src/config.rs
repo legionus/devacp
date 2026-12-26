@@ -188,60 +188,62 @@ pub(crate) struct AgentDirMount {
     pub read_only: bool,
 }
 
-impl AgentDirMount {
-    fn validate(&self, agent_name: &str) -> Result<()> {
-        let label = format!("dir entry in agent '{agent_name}'");
-        let raw = self
-            .path
-            .to_str()
-            .ok_or_else(|| anyhow!("{label} must be valid UTF-8"))?;
-        if raw.trim().is_empty() {
-            return Err(anyhow!("{label} cannot be empty"));
-        }
-        validate_no_control_chars(raw, &label)?;
-        if raw.contains(':') || raw.contains(',') {
-            return Err(anyhow!("{label} ('{raw}') must not contain ':' or ','"));
-        }
-        if self.path.is_absolute() {
-            return Err(anyhow!(
-                "{label} ('{raw}') must be relative to the user's home directory"
-            ));
-        }
+fn validate_home_relative_dir_path(path: &Path, label: &str) -> Result<()> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| anyhow!("{label} must be valid UTF-8"))?;
+    if raw.trim().is_empty() {
+        return Err(anyhow!("{label} cannot be empty"));
+    }
+    validate_no_control_chars(raw, label)?;
+    if raw.contains(':') || raw.contains(',') {
+        return Err(anyhow!("{label} ('{raw}') must not contain ':' or ','"));
+    }
+    if path.is_absolute() {
+        return Err(anyhow!(
+            "{label} ('{raw}') must be relative to the user's home directory"
+        ));
+    }
 
-        let mut normal_comps: Vec<&str> = Vec::new();
-        for comp in self.path.components() {
-            match comp {
-                Component::Normal(seg) => {
-                    let s = seg
-                        .to_str()
-                        .ok_or_else(|| anyhow!("{label} contains non-UTF-8 component"))?;
-                    normal_comps.push(s);
-                }
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(anyhow!(
-                        "{label} ('{raw}') must stay within the home directory without '..' or root components"
-                    ));
-                }
+    let mut normal_comps: Vec<&str> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg
+                    .to_str()
+                    .ok_or_else(|| anyhow!("{label} contains non-UTF-8 component"))?;
+                normal_comps.push(s);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(anyhow!(
+                    "{label} ('{raw}') must stay within the home directory without '..' or root components"
+                ));
             }
         }
+    }
 
-        if normal_comps.is_empty() {
-            return Err(anyhow!("{label} ('{raw}') cannot refer to '.'"));
-        }
+    if normal_comps.is_empty() {
+        return Err(anyhow!("{label} ('{raw}') cannot refer to '.'"));
+    }
 
-        const FORBIDDEN_TOP_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
-        let first_forbidden = normal_comps
-            .first()
-            .is_some_and(|top| FORBIDDEN_TOP_DIRS.contains(top));
-        let podman_config = matches!(normal_comps.as_slice(), [".config", "containers", ..]);
-        if first_forbidden || podman_config || normal_comps.contains(&".git") {
-            return Err(anyhow!(
-                "{label} ('{raw}') points to a forbidden sensitive host directory"
-            ));
-        }
+    const FORBIDDEN_TOP_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".git"];
+    let first_forbidden = normal_comps
+        .first()
+        .is_some_and(|top| FORBIDDEN_TOP_DIRS.contains(top));
+    let podman_config = matches!(normal_comps.as_slice(), [".config", "containers", ..]);
+    if first_forbidden || podman_config || normal_comps.contains(&".git") {
+        return Err(anyhow!(
+            "{label} ('{raw}') points to a forbidden sensitive host directory"
+        ));
+    }
 
-        Ok(())
+    Ok(())
+}
+
+impl AgentDirMount {
+    fn validate(&self, agent_name: &str) -> Result<()> {
+        validate_home_relative_dir_path(&self.path, &format!("dir entry in agent '{agent_name}'"))
     }
 }
 
@@ -417,6 +419,8 @@ pub(crate) struct AgentPreset {
     #[serde(default)]
     pub dirs: Vec<AgentDirMount>,
     #[serde(default)]
+    pub skill_dirs: Vec<PathBuf>,
+    #[serde(default)]
     pub network: Option<String>,
     #[serde(default)]
     pub message_format: Option<MessageFormat>,
@@ -438,6 +442,7 @@ impl AgentPreset {
             login_args: Vec::new(),
             env: HashMap::new(),
             dirs: Vec::new(),
+            skill_dirs: Vec::new(),
             network: None,
             message_format: None,
             acp_version: None,
@@ -479,14 +484,24 @@ impl AgentPreset {
                 for dir in &self.dirs {
                     dir.validate(name)?;
                 }
+                for skill_dir in &self.skill_dirs {
+                    validate_home_relative_dir_path(
+                        skill_dir,
+                        &format!("skill-dirs entry in agent '{name}'"),
+                    )?;
+                }
             }
             AgentRuntime::Ssh => {
                 if self.command.trim().is_empty() {
                     return Err(anyhow!("Agent '{name}' command cannot be empty"));
                 }
-                if self.image.is_some() || !self.dirs.is_empty() || self.network.is_some() {
+                if self.image.is_some()
+                    || !self.dirs.is_empty()
+                    || !self.skill_dirs.is_empty()
+                    || self.network.is_some()
+                {
                     tracing::warn!(
-                        "Agent '{name}' with runtime = \"ssh\" ignores podman fields (image, dirs, network)"
+                        "Agent '{name}' with runtime = \"ssh\" ignores podman fields (image, dirs, skill_dirs, network)"
                     );
                 }
                 let host = self.host.as_deref().ok_or_else(|| {
@@ -501,9 +516,19 @@ impl AgentPreset {
                 for dir in &self.dirs {
                     dir.validate(name)?;
                 }
-                if self.image.is_some() || self.network.is_some() || self.host.is_some() {
+                for skill_dir in &self.skill_dirs {
+                    validate_home_relative_dir_path(
+                        skill_dir,
+                        &format!("skill-dirs entry in agent '{name}'"),
+                    )?;
+                }
+                if self.image.is_some()
+                    || self.network.is_some()
+                    || self.host.is_some()
+                    || !self.skill_dirs.is_empty()
+                {
                     tracing::warn!(
-                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, network, host)"
+                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, network, host, skill_dirs)"
                     );
                 }
             }
@@ -513,9 +538,10 @@ impl AgentPreset {
                     || self.network.is_some()
                     || self.host.is_some()
                     || !self.dirs.is_empty()
+                    || !self.skill_dirs.is_empty()
                 {
                     tracing::warn!(
-                        "Agent '{name}' with runtime = \"ollama\" ignores podman/ssh fields (image, network, host, dirs)"
+                        "Agent '{name}' with runtime = \"ollama\" ignores podman/ssh fields (image, network, host, dirs, skill_dirs)"
                     );
                 }
             }

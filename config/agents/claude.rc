@@ -2,4 +2,5 @@ agent claude {
     set description = "Claude Code"
     set command = "claude-acp"
     dir ".claude"
+    skill-dirs ".claude/skills" ".claude/commands" ".agents/skills"
 }

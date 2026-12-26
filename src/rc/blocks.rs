@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 pub(crate) enum ActiveBlock {
     Agent {
         name: String,
-        preset: AgentPreset,
+        preset: Box<AgentPreset>,
         source_name: String,
         open_line: usize,
         open_col: usize,
@@ -39,7 +39,7 @@ pub(crate) enum ActiveBlock {
     },
     Project {
         name: String,
-        config: ProjectConfig,
+        config: Box<ProjectConfig>,
         has_path: bool,
         source_name: String,
         open_line: usize,
@@ -91,7 +91,7 @@ impl ActiveBlock {
         match kind {
             "agent" => Ok(Self::Agent {
                 name,
-                preset: AgentPreset::host(String::new(), Vec::new()),
+                preset: Box::new(AgentPreset::host(String::new(), Vec::new())),
                 source_name: source_name.to_string(),
                 open_line: line_no,
                 open_col: col,
@@ -106,7 +106,7 @@ impl ActiveBlock {
             }),
             "project" => Ok(Self::Project {
                 name,
-                config: ProjectConfig {
+                config: Box::new(ProjectConfig {
                     path: PathBuf::new(),
                     default_agent: None,
                     mcp_access: None,
@@ -118,7 +118,7 @@ impl ActiveBlock {
                     sandbox_prepare: Vec::new(),
                     sandbox_allow_commands: Vec::new(),
                     refs: std::collections::BTreeMap::new(),
-                },
+                }),
                 has_path: false,
                 source_name: source_name.to_string(),
                 open_line: line_no,
@@ -175,7 +175,7 @@ impl ActiveBlock {
                 preset
                     .validate(&name)
                     .map_err(|e| anyhow!("{source_name}:{open_line}:{open_col}: {e}"))?;
-                cfg.agents.insert(name, preset);
+                cfg.agents.insert(name, *preset);
                 Ok(())
             }
             Self::Sandbox {
@@ -210,7 +210,7 @@ impl ActiveBlock {
                         "{source_name}:{open_line}:{open_col}: project '{name}' must specify 'path'"
                     ));
                 }
-                cfg.projects.insert(name, config);
+                cfg.projects.insert(name, *config);
                 Ok(())
             }
         }
@@ -392,6 +392,7 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
             "temperature" => preset.ollama.temperature = None,
             "max_steps" => preset.ollama.max_steps = None,
             "api_key_env" => preset.ollama.api_key_env = None,
+            "skill_dirs" | "skill-dirs" => preset.skill_dirs.clear(),
             other => return Err(anyhow!("agent option '{other}' cannot be unset")),
         },
         "args" => {
@@ -421,6 +422,14 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 path: PathBuf::from(raw_path),
                 read_only,
             });
+        }
+        "skill-dirs" | "skill_dirs" => {
+            for raw_path in parse_word_list(args, source_name, line_no, "skill-dirs")? {
+                let path = PathBuf::from(raw_path);
+                if !preset.skill_dirs.contains(&path) {
+                    preset.skill_dirs.push(path);
+                }
+            }
         }
         "env" => parse_env_entry(&mut preset.env, args, source_name, line_no)?,
         _ => return Err(unknown_block_stmt("agent", ctx)),

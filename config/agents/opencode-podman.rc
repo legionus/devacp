@@ -6,4 +6,5 @@ agent opencode-podman {
     args "acp"
     dir ".local/share/opencode"
     dir ".config/opencode" --ro
+    skill-dirs ".config/opencode/skills" ".config/opencode/commands" ".local/share/opencode/skills" ".agents/skills"
 }

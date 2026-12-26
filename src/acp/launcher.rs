@@ -235,13 +235,31 @@ pub(crate) fn run_agent_login_blocking(agent_label: &str, preset: &AgentPreset) 
     Ok(status.success())
 }
 
+fn normalize_relative_components(path: &Path) -> Vec<&std::ffi::OsStr> {
+    path.components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(seg) => Some(seg),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_under_read_only_agent_dir(skill_rel: &Path, dirs: &[crate::config::AgentDirMount]) -> bool {
+    let skill_comps = normalize_relative_components(skill_rel);
+    dirs.iter().filter(|d| d.read_only).any(|d| {
+        let dir_comps = normalize_relative_components(&d.path);
+        skill_comps.starts_with(&dir_comps)
+    })
+}
+
 fn append_podman_agent_dirs(
     args: &mut Vec<String>,
     preset: &AgentPreset,
     home_dir: Option<&Path>,
     force_rw: bool,
 ) -> Result<()> {
-    if preset.dirs.is_empty() {
+    let mask_skills = !force_rw && !preset.skill_dirs.is_empty();
+    if preset.dirs.is_empty() && !mask_skills {
         return Ok(());
     }
     let home = home_dir
@@ -264,6 +282,21 @@ fn append_podman_agent_dirs(
             host_dir.display(),
             host_dir.display()
         ));
+    }
+
+    if mask_skills {
+        for skill_rel in &preset.skill_dirs {
+            let target = home.join(skill_rel);
+            validate_host_bind_path(&target, "agent skill-dirs target path")?;
+            if is_under_read_only_agent_dir(skill_rel, &preset.dirs) && !target.is_dir() {
+                continue;
+            }
+            args.push("--tmpfs".to_string());
+            args.push(format!(
+                "{}:ro,noexec,nosuid,size=1m,mode=0555",
+                target.display()
+            ));
+        }
     }
     Ok(())
 }

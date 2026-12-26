@@ -94,6 +94,15 @@ pub(crate) fn format_agent_rc(name: &str, preset: &AgentPreset) -> String {
             rc_quote(&dir.path.to_string_lossy())
         ));
     }
+    if !preset.skill_dirs.is_empty() {
+        let quoted = preset
+            .skill_dirs
+            .iter()
+            .map(|p| rc_quote(&p.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("    skill-dirs {quoted}\n"));
+    }
     let mut env_pairs: Vec<(&String, &String)> = preset.env.iter().collect();
     env_pairs.sort_by(|a, b| a.0.cmp(b.0));
     for (k, v) in env_pairs {
