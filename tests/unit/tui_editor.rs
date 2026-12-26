@@ -150,3 +150,54 @@ fn view_git_diff_in_pager_rejects_non_git_and_returns_false_when_clean() {
     let (_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
     assert!(!view_git_diff_in_pager(&repo).unwrap());
 }
+
+#[test]
+fn parses_unified_diff_files_and_collects_repo_diff() {
+    let raw = concat!(
+        "diff --git a/src/a.rs b/src/a.rs\n",
+        "index 1111111..2222222 100644\n",
+        "--- a/src/a.rs\n",
+        "+++ b/src/a.rs\n",
+        "@@ -1 +1,2 @@\n",
+        "-old\n",
+        "+new \x1b[31mred\x1b[0m\n",
+        "+extra\n",
+        "diff --git a/src/b.rs b/src/b.rs\n",
+        "--- a/src/b.rs\n",
+        "+++ b/src/b.rs\n",
+        "@@ -1 +1 @@\n",
+        "-foo\n",
+        "+bar\n",
+    );
+    let (files, truncated) = parse_unified_diff_files(raw, 100);
+    assert!(!truncated);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, "src/a.rs");
+    assert_eq!(files[0].additions, 2);
+    assert_eq!(files[0].deletions, 1);
+    assert!(files[0].lines.iter().any(|l| l == "+new red"));
+    assert_eq!(files[1].path, "src/b.rs");
+    assert_eq!(files[1].additions, 1);
+    assert_eq!(files[1].deletions, 1);
+
+    let (capped, was_trunc) = parse_unified_diff_files(raw, 4);
+    assert!(was_trunc);
+    assert_eq!(capped.iter().map(|f| f.lines.len()).sum::<usize>(), 4);
+
+    let plain = tempfile::tempdir().unwrap();
+    let plain_repo = RepoContext::discover(Some(plain.path())).unwrap();
+    assert!(collect_git_diff_files(&plain_repo).is_err());
+
+    let (dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (clean, clean_trunc) = collect_git_diff_files(&repo).unwrap();
+    assert!(clean.is_empty());
+    assert!(!clean_trunc);
+
+    std::fs::write(dir.path().join("README.md"), "hi\nworld\n").unwrap();
+    let (dirty, dirty_trunc) = collect_git_diff_files(&repo).unwrap();
+    assert!(!dirty_trunc);
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].path, "README.md");
+    assert_eq!(dirty[0].additions, 1);
+    assert_eq!(dirty[0].deletions, 0);
+}

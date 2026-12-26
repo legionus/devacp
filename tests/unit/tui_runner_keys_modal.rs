@@ -2096,3 +2096,145 @@ async fn detail_viewer_c_copies_code_block_and_stays_open() {
         Some(ChatItem::SystemNotice(m)) if m.contains("Copied code block")
     ));
 }
+
+#[tokio::test]
+async fn diff_viewer_modal_cycles_files_scrolls_refreshes_and_closes() {
+    use crate::tui::app::{DiffFileEntry, DiffViewerState};
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let (repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("a.txt", "one\n")]);
+    app.repo = repo;
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    app.modal = Some(ActiveModal::DiffViewer(DiffViewerState {
+        files: vec![
+            DiffFileEntry {
+                path: "a.txt".into(),
+                additions: 1,
+                deletions: 0,
+                lines: (0..20).map(|i| format!("+line {i}")).collect(),
+            },
+            DiffFileEntry {
+                path: "b.txt".into(),
+                additions: 0,
+                deletions: 1,
+                lines: vec!["-gone".into()],
+            },
+        ],
+        selected_file: 0,
+        scroll: 0,
+        truncated: false,
+        error: None,
+    }));
+
+    // Scroll down/up on first file.
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('j')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageDown), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.scroll > 1
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageUp), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('k')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.scroll == 0
+    ));
+
+    // Switch files forward/backward and reset scroll.
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.selected_file == 1 && s.scroll == 0
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::BackTab), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.selected_file == 0
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('l')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.selected_file == 1
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('h')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s)) if s.selected_file == 0
+    ));
+
+    // Refresh loads live diff from app.repo.
+    std::fs::write(repo_dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::DiffViewer(ref s))
+            if s.files.len() == 1 && s.files[0].path == "a.txt" && s.error.is_none()
+    ));
+
+    // Close on Esc and q.
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+    app.modal = Some(ActiveModal::DiffViewer(DiffViewerState {
+        files: Vec::new(),
+        selected_file: 0,
+        scroll: 0,
+        truncated: false,
+        error: None,
+    }));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+}

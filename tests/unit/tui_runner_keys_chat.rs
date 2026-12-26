@@ -218,3 +218,89 @@ async fn forward_prompt_covers_not_ready_empty_session_generating_and_popups() {
     mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
         .await;
 }
+
+#[tokio::test]
+async fn inline_sandbox_command_guards_and_runs_in_local_sandbox() {
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind};
+    use std::sync::Arc;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let repo = crate::repo::RepoContext::discover(Some(_tmp.path())).unwrap();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // Empty `!` prints usage notice.
+    app.input = "!   ".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("Usage: !<command>")
+    ));
+
+    // Unclosed quote prints syntax error notice.
+    app.input = "!\"oops".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("Invalid !<cmd> syntax:")
+    ));
+
+    // Without an active sandbox prints helpful notice.
+    app.input = "!echo hi".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("No active sandbox configured")
+    ));
+
+    // Attach mock ACP runtime + Local ActiveSandbox and execute `!echo hello-sandbox`.
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s-sb\"}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
+    if let RuntimeState::Ready(ref rt) = mgr.state {
+        let cfg = Arc::new(SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            ..Default::default()
+        });
+        let sb = ActiveSandbox::new(
+            "local".into(),
+            cfg,
+            Arc::new(repo),
+            Arc::new(RefRepoRegistry::default()),
+            None,
+        );
+        *rt.sandbox.write().await = Some(sb);
+    }
+
+    app.input = "!echo hello-sandbox".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(!app.is_generating);
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m))
+            if m.contains("$ echo hello-sandbox [sandbox:local] (exit 0)")
+                && m.contains("hello-sandbox")
+    ));
+
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+}

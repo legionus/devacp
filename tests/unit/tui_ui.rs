@@ -4926,3 +4926,92 @@ fn highlights_transcript_search_matches_without_mutating_cache_and_shows_copy_co
         "got:\n{detail_screen}"
     );
 }
+
+#[test]
+fn renders_diff_viewer_above_divider_empty_error_and_split_pane() {
+    use crate::tui::app::{DiffFileEntry, DiffViewerState};
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(96, 24)).unwrap();
+    let accent = app.theme.diff_header.color();
+
+    // Empty state anchored directly above divider (row 20 above row 21).
+    app.modal = Some(ActiveModal::DiffViewer(DiffViewerState {
+        files: Vec::new(),
+        selected_file: 0,
+        scroll: 0,
+        truncated: false,
+        error: None,
+    }));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let ebuf = term.backend().buffer();
+    assert_eq!(ebuf[(0, 20)].bg, accent);
+    assert_eq!(ebuf[(0, 21)].bg, app.theme.ui_divider.color());
+    let empty_text = (0..21)
+        .map(|y| row_text(ebuf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        empty_text.contains("Working tree has no tracked git diff."),
+        "got:\n{empty_text}"
+    );
+
+    // Error state.
+    app.modal = Some(ActiveModal::DiffViewer(DiffViewerState {
+        files: Vec::new(),
+        selected_file: 0,
+        scroll: 0,
+        truncated: false,
+        error: Some("not a git repository".into()),
+    }));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let err_text = (0..21)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        err_text.contains("not a git repository"),
+        "got:\n{err_text}"
+    );
+
+    // Populated multi-file split pane with [truncated] tag.
+    app.modal = Some(ActiveModal::DiffViewer(DiffViewerState {
+        files: vec![
+            DiffFileEntry {
+                path: "src/main.rs".into(),
+                additions: 2,
+                deletions: 1,
+                lines: vec![
+                    "@@ -1 +1,2 @@".into(),
+                    "-old line".into(),
+                    "+new line".into(),
+                    "+another line".into(),
+                ],
+            },
+            DiffFileEntry {
+                path: "README.md".into(),
+                additions: 1,
+                deletions: 0,
+                lines: vec!["+doc".into()],
+            },
+        ],
+        selected_file: 0,
+        scroll: 0,
+        truncated: true,
+        error: None,
+    }));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    assert_eq!(buf[(0, 20)].bg, accent);
+    assert_eq!(buf[(0, 21)].bg, app.theme.ui_divider.color());
+    let screen = (0..21)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("[truncated]"), "got:\n{screen}");
+    assert!(screen.contains("src/main.rs +2/-1"), "got:\n{screen}");
+    assert!(screen.contains("README.md +1/-0"), "got:\n{screen}");
+    assert!(screen.contains("@@ -1 +1,2 @@"), "got:\n{screen}");
+    assert!(screen.contains("+new line"), "got:\n{screen}");
+    assert!(screen.contains("-old line"), "got:\n{screen}");
+}
