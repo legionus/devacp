@@ -1063,6 +1063,9 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                 ActiveModal::Elicitation(state) => {
                     state.scroll = state.scroll.saturating_sub(3);
                 }
+                ActiveModal::DiffViewer(state) => {
+                    state.scroll = state.scroll.saturating_sub(3);
+                }
                 _ => {}
             },
             MouseEventKind::ScrollDown => match modal {
@@ -1083,6 +1086,9 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
                     state.scroll = state.scroll.saturating_add(3);
                 }
                 ActiveModal::Elicitation(state) => {
+                    state.scroll = state.scroll.saturating_add(3);
+                }
+                ActiveModal::DiffViewer(state) => {
                     state.scroll = state.scroll.saturating_add(3);
                 }
                 _ => {}

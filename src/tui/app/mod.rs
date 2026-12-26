@@ -463,7 +463,25 @@ pub(crate) enum ActiveModal {
         selected: usize,
         notice: Option<String>,
     },
+    DiffViewer(DiffViewerState),
     Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffFileEntry {
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffViewerState {
+    pub files: Vec<DiffFileEntry>,
+    pub selected_file: usize,
+    pub scroll: usize,
+    pub truncated: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

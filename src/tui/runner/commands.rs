@@ -334,7 +334,44 @@ async fn execute_command_call(
             handle_repo_command(app);
         }
         CommandId::Diff => {
-            return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+            if matches!(call.args.as_slice(), [arg] if arg.eq_ignore_ascii_case("pager")) {
+                return guard_external_action(app, TerminalExternalAction::ViewGitDiff);
+            }
+            if app.read_only {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session is read-only (repository directory missing on disk).".to_string(),
+                ));
+            } else {
+                let repo = app.repo.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::tui::editor::collect_git_diff_files(&repo)
+                })
+                .await;
+                let state = match res {
+                    Ok(Ok((files, truncated))) => crate::tui::app::DiffViewerState {
+                        files,
+                        selected_file: 0,
+                        scroll: 0,
+                        truncated,
+                        error: None,
+                    },
+                    Ok(Err(e)) => crate::tui::app::DiffViewerState {
+                        files: Vec::new(),
+                        selected_file: 0,
+                        scroll: 0,
+                        truncated: false,
+                        error: Some(sanitize_single_line(&e.to_string())),
+                    },
+                    Err(e) => crate::tui::app::DiffViewerState {
+                        files: Vec::new(),
+                        selected_file: 0,
+                        scroll: 0,
+                        truncated: false,
+                        error: Some(sanitize_single_line(&format!("Diff task failed: {e}"))),
+                    },
+                };
+                app.modal = Some(ActiveModal::DiffViewer(state));
+            }
         }
         CommandId::Shell => {
             return handle_shell_command(app, &call.args);

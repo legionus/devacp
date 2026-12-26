@@ -334,7 +334,7 @@ async fn execute_command_seq_covers_global_chat_transcript_and_index_commands() 
         execute_command_seq(
             &mut app,
             &mut mgr,
-            &cmd(CommandId::Diff, &[]),
+            &cmd(CommandId::Diff, &["pager"]),
             &mut logger,
             env
         )

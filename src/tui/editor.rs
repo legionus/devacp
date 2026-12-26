@@ -229,6 +229,123 @@ pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) const MAX_INAPP_DIFF_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_INAPP_DIFF_LINES: usize = 4000;
+
+fn extract_diff_header_path(header_line: &str) -> String {
+    let rest = header_line
+        .strip_prefix("diff --git ")
+        .unwrap_or(header_line);
+    let raw = rest
+        .rsplit_once(" b/")
+        .map(|(_, path)| path)
+        .unwrap_or(rest)
+        .trim();
+    let clean = crate::sanitize::sanitize_single_line(raw);
+    if clean.is_empty() {
+        "(unknown)".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Parse unified `git diff` output into per-file entries with bounded line count.
+pub(crate) fn parse_unified_diff_files(
+    raw: &str,
+    max_lines: usize,
+) -> (Vec<crate::tui::app::DiffFileEntry>, bool) {
+    let mut files: Vec<crate::tui::app::DiffFileEntry> = Vec::new();
+    let mut total_lines = 0usize;
+    let mut truncated = false;
+
+    for line in raw.lines() {
+        if let Some(after) = line.strip_prefix("diff --git ") {
+            if total_lines >= max_lines {
+                truncated = true;
+                break;
+            }
+            let path = extract_diff_header_path(&format!("diff --git {after}"));
+            files.push(crate::tui::app::DiffFileEntry {
+                path,
+                additions: 0,
+                deletions: 0,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        let Some(current) = files.last_mut() else {
+            continue;
+        };
+        if total_lines >= max_lines {
+            truncated = true;
+            break;
+        }
+        let clean = crate::sanitize::sanitize_single_line(line);
+        if clean.starts_with('+') && !clean.starts_with("+++") {
+            current.additions += 1;
+        } else if clean.starts_with('-') && !clean.starts_with("---") {
+            current.deletions += 1;
+        }
+        current.lines.push(clean);
+        total_lines += 1;
+    }
+
+    (files, truncated)
+}
+
+/// Collect bounded working-tree `git diff` output for the in-app Diff Viewer modal.
+pub(crate) fn collect_git_diff_files(
+    repo: &RepoContext,
+) -> Result<(Vec<crate::tui::app::DiffFileEntry>, bool)> {
+    if !repo.is_git {
+        return Err(anyhow!(
+            "Directory '{}' is not a git repository",
+            repo.root.display()
+        ));
+    }
+
+    let has_head = repo.run_git(&["rev-parse", "--verify", "HEAD"]).is_ok();
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(&repo.root)
+        .args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
+    if has_head {
+        cmd.arg("HEAD");
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().context("Failed to start git diff")?;
+    let mut buf = Vec::new();
+    let mut byte_truncated = false;
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take((MAX_INAPP_DIFF_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .context("Failed to read git diff output")?;
+        if buf.len() > MAX_INAPP_DIFF_BYTES {
+            buf.truncate(MAX_INAPP_DIFF_BYTES);
+            byte_truncated = true;
+        }
+    }
+    let mut stderr_buf = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_end(&mut stderr_buf);
+    }
+    let status = child.wait().context("Failed waiting on git diff")?;
+    if !byte_truncated && !status.success() {
+        let err = crate::sanitize::sanitize_single_line(&String::from_utf8_lossy(&stderr_buf));
+        return Err(anyhow!(
+            "git diff failed (status {}): {}",
+            status.code().unwrap_or(-1),
+            err
+        ));
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let (files, line_truncated) = parse_unified_diff_files(&text, MAX_INAPP_DIFF_LINES);
+    Ok((files, byte_truncated || line_truncated))
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/tui_editor.rs"]
 mod tests;

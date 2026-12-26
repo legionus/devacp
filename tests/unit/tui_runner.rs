@@ -4398,7 +4398,12 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
     let diff = send(&mut app, &mut runtime_mgr, &mut logger, ctrl('d'), env).await;
-    assert_eq!(diff, Some(TerminalExternalAction::ViewGitDiff));
+    assert_eq!(diff, None);
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::DiffViewer(_))
+    ));
+    app.modal = None;
 
     let thoughts_before = app.show_thoughts;
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;

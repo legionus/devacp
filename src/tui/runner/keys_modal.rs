@@ -1038,6 +1038,59 @@ async fn handle_modal_key_inner(
                 }
             }
         }
+        ActiveModal::DiffViewer(state) => {
+            if is_cancel || (key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::NONE)
+            {
+                return None;
+            }
+            let no_mods = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
+            let file_count = state.files.len();
+            match key.code {
+                KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('n')
+                    if no_mods && file_count > 0 =>
+                {
+                    state.selected_file = (state.selected_file + 1) % file_count;
+                    state.scroll = 0;
+                }
+                KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('p')
+                    if no_mods && file_count > 0 =>
+                {
+                    state.selected_file = (state.selected_file + file_count - 1) % file_count;
+                    state.scroll = 0;
+                }
+                KeyCode::Char('r') if no_mods => {
+                    let repo = app.repo.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        crate::tui::editor::collect_git_diff_files(&repo)
+                    })
+                    .await
+                    {
+                        Ok(Ok((files, truncated))) => {
+                            state.selected_file =
+                                state.selected_file.min(files.len().saturating_sub(1));
+                            state.files = files;
+                            state.truncated = truncated;
+                            state.scroll = 0;
+                            state.error = None;
+                        }
+                        Ok(Err(e)) => {
+                            state.error =
+                                Some(crate::sanitize::sanitize_single_line(&e.to_string()));
+                        }
+                        Err(e) => {
+                            state.error = Some(crate::sanitize::sanitize_single_line(&format!(
+                                "Diff task failed: {e}"
+                            )));
+                        }
+                    }
+                }
+                _ => {
+                    apply_text_viewer_scroll_key(&mut state.scroll, key);
+                }
+            }
+            app.modal = Some(modal);
+        }
         ActiveModal::Help => {
             if app
                 .keymap

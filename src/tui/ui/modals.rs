@@ -1450,6 +1450,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         } => {
             render_permissions_picker_modal(frame, area, app, rules, *selected, notice.as_deref());
         }
+        ActiveModal::DiffViewer(state) => {
+            render_diff_viewer_modal(frame, area, app, state);
+        }
         ActiveModal::AuthDialog {
             methods,
             selected,
@@ -2328,6 +2331,181 @@ fn push_wrapped_kv(
             Span::styled(lead.to_string(), label_style),
             Span::styled(chunk, value_style),
         ]));
+    }
+}
+
+fn render_diff_viewer_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: &crate::tui::app::DiffViewerState,
+) {
+    let theme = &app.theme;
+    let accent = theme.diff_header.color();
+    // Anchor directly above the divider row like every other devacp modal.
+    let popup = popup_rect(app, (92, 74), area);
+    let trunc_tag = if state.truncated { "[truncated] " } else { "" };
+    let title = if state.files.is_empty() {
+        format!(" Git Diff {trunc_tag}(r=refresh, Esc/q=close) ")
+    } else {
+        format!(
+            " Git Diff {trunc_tag}(Tab/h/l=file, j/k/PgUp/PgDn=scroll, r=refresh, Esc/q=close) "
+        )
+    };
+    let inner = render_panel(frame, popup, theme, &title, accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    if let Some(err) = state.error.as_deref() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_chars(&sanitize_single_line(err), inner.width as usize),
+                fg_style(theme.status_error.color()),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    if state.files.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Working tree has no tracked git diff.",
+                fg_style(theme.ui_muted.color()),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let sel_idx = state.selected_file.min(state.files.len() - 1);
+    let Some(active_file) = state.files.get(sel_idx) else {
+        return;
+    };
+
+    let diff_area = if inner.width >= 48 {
+        let left_w = ((inner.width as u32 * 30) / 100).clamp(18, 34) as u16;
+        let [list_area, sep_area, right_area] = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(left_w),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(inner);
+
+        let list_h = list_area.height as usize;
+        let list_scroll = sel_idx.saturating_sub(list_h.saturating_sub(1));
+        let items: Vec<ListItem> = state
+            .files
+            .iter()
+            .enumerate()
+            .skip(list_scroll)
+            .take(list_h)
+            .map(|(idx, f)| {
+                let is_sel = idx == sel_idx;
+                let stats = format!(" +{}/-{}", f.additions, f.deletions);
+                let avail_path = (list_area.width as usize).saturating_sub(stats.chars().count());
+                let short_path = truncate_chars(&f.path, avail_path);
+                if is_sel {
+                    ListItem::new(Line::from(Span::styled(
+                        format!("{short_path}{stats}"),
+                        fg_style(theme.ui_selected_fg.color())
+                            .bg(accent)
+                            .add_modifier(Modifier::BOLD),
+                    )))
+                } else {
+                    ListItem::new(Line::from(vec![
+                        Span::styled(short_path, fg_style(theme.ui_text.color())),
+                        Span::styled(
+                            format!(" +{}", f.additions),
+                            fg_style(theme.diff_added.color()),
+                        ),
+                        Span::styled("/", fg_style(theme.ui_muted.color())),
+                        Span::styled(
+                            format!("-{}", f.deletions),
+                            fg_style(theme.diff_removed.color()),
+                        ),
+                    ]))
+                }
+            })
+            .collect();
+        frame.render_widget(List::new(items), list_area);
+
+        let sep_lines: Vec<Line<'static>> = (0..sep_area.height)
+            .map(|_| Line::from(Span::styled("│", fg_style(theme.ui_muted.color()))))
+            .collect();
+        frame.render_widget(Paragraph::new(sep_lines), sep_area);
+        right_area
+    } else {
+        let [hdr_area, body_area] = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(1)])
+            .areas(inner);
+        let hdr = format!(
+            " [{}/{}] {} (+{}/-{})",
+            sel_idx + 1,
+            state.files.len(),
+            active_file.path,
+            active_file.additions,
+            active_file.deletions
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_chars(&hdr, hdr_area.width as usize),
+                fg_style(accent).add_modifier(Modifier::BOLD),
+            ))),
+            hdr_area,
+        );
+        body_area
+    };
+
+    let has_scrollbar = active_file.lines.len() > diff_area.height as usize && diff_area.width > 8;
+    let text_area = if has_scrollbar {
+        Rect {
+            width: diff_area.width - 1,
+            ..diff_area
+        }
+    } else {
+        diff_area
+    };
+    let max_scroll = active_file
+        .lines
+        .len()
+        .saturating_sub(text_area.height as usize);
+    let clamped_scroll = state.scroll.min(max_scroll);
+
+    let rendered: Vec<Line<'static>> = active_file
+        .lines
+        .iter()
+        .skip(clamped_scroll)
+        .take(text_area.height as usize)
+        .map(|l| {
+            let color = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("index ") {
+                theme.diff_header.color()
+            } else if l.starts_with("@@") {
+                theme.diff_hunk.color()
+            } else if l.starts_with('+') {
+                theme.diff_added.color()
+            } else if l.starts_with('-') {
+                theme.diff_removed.color()
+            } else {
+                theme.diff_context.color()
+            };
+            let padded = format!(" {l}");
+            Line::from(Span::styled(
+                truncate_chars(&padded, text_area.width as usize),
+                fg_style(color),
+            ))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rendered), text_area);
+
+    if has_scrollbar {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped_scroll);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
+        frame.render_stateful_widget(scrollbar, diff_area, &mut sb_state);
     }
 }
 
