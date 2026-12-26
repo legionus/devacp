@@ -464,12 +464,10 @@ impl ChordMatcher {
             self.reset();
         }
 
-        if kb.resolve_solo(ctx, key).is_some() {
-            self.reset();
-            return ChordFeedResult::Passthrough;
-        }
-
         if self.buffer.is_empty() {
+            if kb.resolve_solo(ctx, key).is_some() {
+                return ChordFeedResult::Passthrough;
+            }
             if kb.has_chord_start(ctx, &combo) {
                 self.active_ctx = Some(ctx);
                 self.buffer.push(combo);
@@ -493,6 +491,9 @@ impl ChordMatcher {
         }
 
         self.reset();
+        if kb.resolve_solo(ctx, key).is_some() {
+            return ChordFeedResult::Passthrough;
+        }
         if kb.has_chord_start(ctx, &combo) {
             self.active_ctx = Some(ctx);
             self.buffer.push(combo);
