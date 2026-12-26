@@ -264,14 +264,14 @@ fn text_edit_commands_metadata_and_default_bindings_use_no_alt_modifiers() {
         ),
         (BindContext::Chat, "Ctrl+x Ctrl+d", CommandId::Diff),
         (BindContext::Chat, "Ctrl+x Ctrl+t", CommandId::Toggle),
-        (BindContext::Chat, "Ctrl+x Ctrl+z", CommandId::Rollback),
+        (BindContext::Chat, "Ctrl+x Ctrl+z", CommandId::RewindPopup),
         (BindContext::Chat, "Ctrl+x Ctrl+n", CommandId::NewChat),
         (BindContext::Transcript, "Ctrl+x Ctrl+d", CommandId::Diff),
         (BindContext::Transcript, "Ctrl+x Ctrl+t", CommandId::Toggle),
         (
             BindContext::Transcript,
             "Ctrl+x Ctrl+z",
-            CommandId::Rollback,
+            CommandId::RewindPopup,
         ),
         (BindContext::Transcript, "Ctrl+x Ctrl+n", CommandId::NewChat),
     ] {

@@ -141,7 +141,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `F4` | `%plan-popup` | Open session plans viewer |
 | `Ctrl+x Ctrl+e` | `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
-| `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
+| `Ctrl+x Ctrl+z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
 | `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
 | `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
 | `Ctrl+s` | `%stash-prompt` | Stash or restore chat prompt draft |
@@ -174,7 +174,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
 | `F4` | `%plan-popup` | Open session plans viewer |
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
-| `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
+| `Ctrl+x Ctrl+z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
 | `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
 | `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
 
@@ -226,6 +226,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `:diff` | `%diff` | View current git diff in $PAGER |
 | `:shell` | `%shell` | Open interactive shell in active sandbox |
 | `:rollback` | `%rollback` | Roll back last agent checkpoint [force] |
+| `:rewind` | `%rewind-popup` | Open interactive checkpoint rewind picker |
 | `:permissions`, `:perms` | `%permissions` | List or revoke MCP permission rules [reset\|remove &lt;N&gt;] |
 | `:attach` | `%attach` | Attach a repository file/image to next prompt &lt;path\|clear&gt; |
 | `:brief` | `%brief` | Edit task-brief note in $EDITOR |
@@ -266,7 +267,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
   `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,
   `%history-search`,
   `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
-  `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
+  `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`, `%rewind-popup`,
   `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`,
   `%paste-attachment`, `%thoughts`,
   `%message-format [markdown|raw]`, `%send <text>`, `%cycle-mode`,

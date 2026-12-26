@@ -354,6 +354,48 @@ async fn execute_command_call(
             };
             perform_rollback_checkpoint(app, runtime_mgr, force).await;
         }
+        CommandId::RewindPopup => {
+            if app.read_only {
+                app.items.push(ChatItem::SystemNotice(
+                    "Session is read-only (repository directory missing on disk).".to_string(),
+                ));
+            } else if app.is_generating {
+                app.items.push(ChatItem::SystemNotice(
+                    "Wait for generation to finish or cancel before rewinding checkpoints."
+                        .to_string(),
+                ));
+            } else {
+                let options = runtime_mgr
+                    .inspect_checkpoints()
+                    .await
+                    .into_iter()
+                    .map(|s| crate::tui::app::RewindOption {
+                        checkpoint_id: s.id,
+                        created_ts: s.created_ts,
+                        label: sanitize_single_line(&s.label),
+                        modified_files: s
+                            .modified_files
+                            .into_iter()
+                            .map(|p| sanitize_single_line(&p))
+                            .collect(),
+                        added_files: s
+                            .added_files
+                            .into_iter()
+                            .map(|p| sanitize_single_line(&p))
+                            .collect(),
+                    })
+                    .collect();
+                app.modal = Some(ActiveModal::RewindPicker(
+                    crate::tui::app::RewindModalState {
+                        options,
+                        selected: 0,
+                        action: crate::tui::app::RewindAction::FilesOnly,
+                        force: false,
+                        error: None,
+                    },
+                ));
+            }
+        }
         CommandId::Permissions => match parse_permissions_command(&call.args) {
             Ok(cmd) => {
                 let policy_opt = runtime_mgr.active_mcp_policy();

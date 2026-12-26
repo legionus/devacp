@@ -363,6 +363,27 @@ impl RuntimeManager {
         }
     }
 
+    pub(crate) async fn inspect_checkpoints(
+        &self,
+    ) -> Vec<crate::checkpoint::CheckpointDiffSummary> {
+        let RuntimeState::Ready(rt) = &self.state else {
+            return Vec::new();
+        };
+        rt.checkpoints.lock().await.inspect_checkpoints()
+    }
+
+    pub(crate) async fn rollback_to_checkpoint(
+        &self,
+        checkpoint_id: u64,
+        force: bool,
+    ) -> std::result::Result<RollbackReport, RollbackError> {
+        let RuntimeState::Ready(rt) = &self.state else {
+            return Err(RollbackError::Empty);
+        };
+        let mut guard = rt.checkpoints.lock().await;
+        guard.rollback_to(checkpoint_id, force)
+    }
+
     pub(crate) async fn rollback_latest_checkpoint(
         &self,
         force: bool,

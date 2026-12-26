@@ -62,6 +62,7 @@ pub(crate) enum CommandId {
     Shell,
     Brief,
     Rollback,
+    RewindPopup,
     Permissions,
     Attach,
     PasteAttachment,
@@ -182,6 +183,7 @@ impl CommandId {
             "shell" => Some(Self::Shell),
             "brief" => Some(Self::Brief),
             "rollback" => Some(Self::Rollback),
+            "rewind-popup" => Some(Self::RewindPopup),
             "permissions" => Some(Self::Permissions),
             "attach" => Some(Self::Attach),
             "paste-attachment" => Some(Self::PasteAttachment),
@@ -378,6 +380,11 @@ impl CommandId {
                 Self::Rollback,
                 "%rollback",
                 "Roll back last agent checkpoint",
+            ),
+            (
+                Self::RewindPopup,
+                "%rewind-popup",
+                "Open interactive checkpoint rewind picker",
             ),
             (
                 Self::Permissions,

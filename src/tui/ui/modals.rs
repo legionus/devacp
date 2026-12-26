@@ -1468,6 +1468,9 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
             );
         }
+        ActiveModal::RewindPicker(state) => {
+            render_rewind_picker_modal(frame, area, app, state);
+        }
         ActiveModal::Help => {
             render_help_modal(frame, area, app, theme);
         }
@@ -2297,6 +2300,174 @@ fn pad_cell_lines<S: AsRef<str>>(lines: &[S]) -> String {
         .map(|line| format!(" {}", line.as_ref()))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn render_rewind_picker_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    state: &crate::tui::app::RewindModalState,
+) {
+    let theme = &app.theme;
+    let accent = theme.modal_permission.color();
+    let popup = popup_rect(app, (76, 68), area);
+    if state.options.is_empty() {
+        let inner = render_panel(
+            frame,
+            popup,
+            theme,
+            " Checkpoint Rewind (Esc/Enter/q=close) ",
+            accent,
+        );
+        frame.render_widget(
+            Paragraph::new("No agent checkpoints recorded in this session yet.")
+                .style(fg_style(theme.ui_muted.color())),
+            inner,
+        );
+        return;
+    }
+
+    let inner = render_panel(frame, popup, theme, " Checkpoint Rewind ", accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let error_rows = u16::from(state.error.is_some());
+    let [list_area, files_area, action_area, footer_area] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length((state.options.len() as u16).clamp(2, 8)),
+            Constraint::Min(3),
+            Constraint::Length(2u16.saturating_add(error_rows)),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
+
+    let scroll = state
+        .selected
+        .saturating_sub(list_area.height.saturating_sub(1) as usize);
+    let list_items: Vec<ListItem> = state
+        .options
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(list_area.height as usize)
+        .map(|(i, opt)| {
+            let is_sel = i == state.selected;
+            let prefix = if is_sel { "▶ " } else { "  " };
+            let ts = format_unix_datetime(opt.created_ts);
+            let label = truncate_chars(
+                &opt.label,
+                list_area.width.saturating_sub(42).max(12) as usize,
+            );
+            let line = format!(
+                "{prefix}#{}  {ts}  {label}  (~{} mod, -{} new)",
+                opt.checkpoint_id,
+                opt.modified_files.len(),
+                opt.added_files.len()
+            );
+            let style = if is_sel {
+                fg_style(theme.ui_selected_fg.color())
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg_style(theme.ui_text.color())
+            };
+            ListItem::new(line).style(style)
+        })
+        .collect();
+    frame.render_widget(List::new(list_items), list_area);
+
+    let mut file_lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+        "Affected files:",
+        fg_style(theme.ui_muted.color()).add_modifier(Modifier::BOLD),
+    ))];
+    if let Some(opt) = state.options.get(state.selected) {
+        if opt.modified_files.is_empty() && opt.added_files.is_empty() {
+            file_lines.push(Line::from(Span::styled(
+                "  No working-tree changes since this checkpoint.",
+                fg_style(theme.ui_muted.color()),
+            )));
+        } else {
+            for p in &opt.modified_files {
+                file_lines.push(Line::from(Span::styled(
+                    format!("  ~ {p}"),
+                    fg_style(theme.diff_hunk.color()),
+                )));
+            }
+            for p in &opt.added_files {
+                file_lines.push(Line::from(Span::styled(
+                    format!("  - {p} (remove new file)"),
+                    fg_style(theme.diff_removed.color()),
+                )));
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(file_lines), files_area);
+
+    let files_only_mark = if state.action == crate::tui::app::RewindAction::FilesOnly {
+        "*"
+    } else {
+        " "
+    };
+    let both_mark = if state.action == crate::tui::app::RewindAction::FilesAndTruncateChat {
+        "*"
+    } else {
+        " "
+    };
+    let mut action_lines = vec![
+        Line::from(vec![
+            Span::styled(
+                format!("[{files_only_mark}] 1: Restore files only"),
+                fg_style(
+                    if state.action == crate::tui::app::RewindAction::FilesOnly {
+                        theme.ui_text.color()
+                    } else {
+                        theme.ui_muted.color()
+                    },
+                ),
+            ),
+            Span::raw("    "),
+            Span::styled(
+                format!("[{both_mark}] 2: Restore files + exclude later turns"),
+                fg_style(
+                    if state.action == crate::tui::app::RewindAction::FilesAndTruncateChat {
+                        theme.ui_text.color()
+                    } else {
+                        theme.ui_muted.color()
+                    },
+                ),
+            ),
+        ]),
+        Line::from(Span::styled(
+            format!(
+                "[f] Force overwrite external edits: {}",
+                if state.force { "on" } else { "off" }
+            ),
+            fg_style(if state.force {
+                theme.status_warning.color()
+            } else {
+                theme.ui_muted.color()
+            }),
+        )),
+    ];
+    if let Some(err) = state.error.as_deref() {
+        action_lines.push(Line::from(Span::styled(
+            truncate_chars(&sanitize_single_line(err), action_area.width as usize),
+            fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+        )));
+    }
+    frame.render_widget(Paragraph::new(action_lines), action_area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_chars(
+                "Up/Down:select  Tab/1/2:mode  f:force  Enter:rewind  Esc:cancel",
+                footer_area.width as usize,
+            ),
+            fg_style(theme.ui_muted.color()),
+        ))),
+        footer_area,
+    );
 }
 
 fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {

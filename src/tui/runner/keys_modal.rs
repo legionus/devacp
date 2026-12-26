@@ -824,6 +824,128 @@ async fn handle_modal_key_inner(
             }
             app.modal = Some(modal);
         }
+        ActiveModal::RewindPicker(state) => {
+            if state.options.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
+            let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
+            if is_cancel || (plain && key.code == KeyCode::Char('q')) {
+                return None;
+            }
+            if handle_list_nav(key.code, &mut state.selected, state.options.len()) {
+                app.modal = Some(modal);
+                return None;
+            }
+            match key.code {
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+                    state.action = match state.action {
+                        crate::tui::app::RewindAction::FilesOnly => {
+                            crate::tui::app::RewindAction::FilesAndTruncateChat
+                        }
+                        crate::tui::app::RewindAction::FilesAndTruncateChat => {
+                            crate::tui::app::RewindAction::FilesOnly
+                        }
+                    };
+                    app.modal = Some(modal);
+                }
+                KeyCode::Char('1') if plain => {
+                    state.action = crate::tui::app::RewindAction::FilesOnly;
+                    app.modal = Some(modal);
+                }
+                KeyCode::Char('2') if plain => {
+                    state.action = crate::tui::app::RewindAction::FilesAndTruncateChat;
+                    app.modal = Some(modal);
+                }
+                KeyCode::Char('f') if plain => {
+                    state.force = !state.force;
+                    state.error = None;
+                    app.modal = Some(modal);
+                }
+                KeyCode::Enter if plain => {
+                    let opt = state.options.get(state.selected).cloned()?;
+                    match runtime_mgr
+                        .rollback_to_checkpoint(opt.checkpoint_id, state.force)
+                        .await
+                    {
+                        Ok(report) => {
+                            runtime_mgr.sync_cockpit_status(app).await;
+                            let mut excluded_count = 0usize;
+                            if state.action == crate::tui::app::RewindAction::FilesAndTruncateChat {
+                                let cutoff = app
+                                    .items
+                                    .iter()
+                                    .rposition(|item| {
+                                        matches!(
+                                            item,
+                                            ChatItem::UserMessage { ts: Some(ts), .. }
+                                                if *ts <= opt.created_ts
+                                        )
+                                    })
+                                    .map_or(0, |idx| idx + 1);
+                                let persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
+                                let sid = app.devacp_session_id.clone();
+                                for item in app.items.iter_mut().skip(cutoff) {
+                                    if matches!(
+                                        item,
+                                        ChatItem::UserMessage {
+                                            excluded: false,
+                                            ..
+                                        } | ChatItem::AssistantMessage {
+                                            excluded: false,
+                                            ..
+                                        }
+                                    ) {
+                                        item.set_excluded(true);
+                                        excluded_count += 1;
+                                        if persisted
+                                            && let (Some(session_id), Some(seq)) =
+                                                (&sid, item.event_seq())
+                                        {
+                                            let _ =
+                                                env.store.set_event_excluded(session_id, seq, true);
+                                        }
+                                    }
+                                }
+                                if excluded_count > 0 {
+                                    app.needs_acp_rebuild = true;
+                                    app.transcript_cache.invalidate_all();
+                                }
+                            }
+                            let extra = if excluded_count > 0 {
+                                format!(", {excluded_count} message(s) excluded from context")
+                            } else {
+                                String::new()
+                            };
+                            app.items.push(ChatItem::SystemNotice(format!(
+                                "Rewound to checkpoint #{}: {} restored, {} removed{extra}.",
+                                report.checkpoint_id,
+                                report.restored_files.len(),
+                                report.removed_files.len()
+                            )));
+                        }
+                        Err(crate::checkpoint::RollbackError::ExternalEditsDetected(paths)) => {
+                            state.error = Some(format!(
+                                "External edits detected ({}). Press 'f' to force overwrite, then Enter.",
+                                paths.join(", ")
+                            ));
+                            app.modal = Some(modal);
+                        }
+                        Err(e) => {
+                            state.error =
+                                Some(crate::sanitize::sanitize_single_line(&e.to_string()));
+                            app.modal = Some(modal);
+                        }
+                    }
+                }
+                _ => {
+                    app.modal = Some(modal);
+                }
+            }
+        }
         ActiveModal::Help => {
             if app
                 .keymap

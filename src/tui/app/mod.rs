@@ -329,6 +329,30 @@ pub(crate) struct ConfigPickerState {
     pub selecting_value: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RewindAction {
+    FilesOnly,
+    FilesAndTruncateChat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RewindOption {
+    pub checkpoint_id: u64,
+    pub created_ts: u64,
+    pub label: String,
+    pub modified_files: Vec<String>,
+    pub added_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RewindModalState {
+    pub options: Vec<RewindOption>,
+    pub selected: usize,
+    pub action: RewindAction,
+    pub force: bool,
+    pub error: Option<String>,
+}
+
 pub(crate) enum ActiveModal {
     Permission {
         req: PermissionRequest,
@@ -396,6 +420,7 @@ pub(crate) enum ActiveModal {
         empty_message: Option<String>,
         scroll: usize,
     },
+    RewindPicker(RewindModalState),
     Help,
 }
 

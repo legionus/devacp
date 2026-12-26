@@ -4403,10 +4403,13 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('t'), env).await;
     assert_ne!(app.show_thoughts, thoughts_before);
 
-    let notices_before = app.items.len();
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('z'), env).await;
-    assert!(app.items.len() > notices_before);
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::RewindPicker(_))
+    ));
+    app.modal = None;
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('n'), env).await;

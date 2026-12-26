@@ -22,6 +22,17 @@ pub(crate) struct Checkpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckpointDiffSummary {
+    pub id: u64,
+    pub created_ts: u64,
+    pub label: String,
+    pub modified_files: Vec<String>,
+    pub added_files: Vec<String>,
+}
+
+const MAX_INSPECT_FILES_PER_KIND: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RollbackReport {
     pub checkpoint_id: u64,
     pub restored_files: Vec<String>,
@@ -148,7 +159,71 @@ impl CheckpointManager {
         &mut self,
         force: bool,
     ) -> std::result::Result<RollbackReport, RollbackError> {
-        let target = self.entries.back().cloned().ok_or(RollbackError::Empty)?;
+        let id = self.entries.back().ok_or(RollbackError::Empty)?.id;
+        self.rollback_to(id, force)
+    }
+
+    /// Inspect all stored checkpoints newest-first with files changed since each snapshot.
+    pub(crate) fn inspect_checkpoints(&self) -> Vec<CheckpointDiffSummary> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let current_tree = snapshot_working_tree(&self.repo).ok();
+        let mut out = Vec::with_capacity(self.entries.len());
+        for cp in self.entries.iter().rev() {
+            let mut modified_files = Vec::new();
+            let mut added_files = Vec::new();
+            if let Some(ref cur) = current_tree
+                && cur != &cp.tree_oid
+                && let Ok(diff_raw) = run_git_raw(
+                    &self.repo.root,
+                    &[
+                        "diff-tree",
+                        "-r",
+                        "--no-renames",
+                        "--name-status",
+                        "-z",
+                        &cp.tree_oid,
+                        cur,
+                    ],
+                    None,
+                )
+            {
+                let mut iter = diff_raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+                while let (Some(status), Some(path_bytes)) = (iter.next(), iter.next()) {
+                    let path_str = String::from_utf8_lossy(path_bytes).into_owned();
+                    if status.starts_with(b"A") {
+                        if added_files.len() < MAX_INSPECT_FILES_PER_KIND {
+                            added_files.push(path_str);
+                        }
+                    } else if modified_files.len() < MAX_INSPECT_FILES_PER_KIND {
+                        modified_files.push(path_str);
+                    }
+                }
+            }
+            out.push(CheckpointDiffSummary {
+                id: cp.id,
+                created_ts: cp.created_ts,
+                label: cp.label.clone(),
+                modified_files,
+                added_files,
+            });
+        }
+        out
+    }
+
+    /// Restore the working tree to `checkpoint_id` and discard it plus any newer checkpoints.
+    pub(crate) fn rollback_to(
+        &mut self,
+        checkpoint_id: u64,
+        force: bool,
+    ) -> std::result::Result<RollbackReport, RollbackError> {
+        let pos = self
+            .entries
+            .iter()
+            .position(|c| c.id == checkpoint_id)
+            .ok_or(RollbackError::Empty)?;
+        let target = self.entries.get(pos).cloned().ok_or(RollbackError::Empty)?;
 
         if !force {
             let external = self.detect_external_edits()?;
@@ -230,7 +305,7 @@ impl CheckpointManager {
             }
         }
 
-        self.entries.pop_back();
+        self.entries.truncate(pos);
         self.active_turn_checkpoint = None;
         self.post_turn_tree = None;
 
