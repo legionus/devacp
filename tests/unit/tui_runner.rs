@@ -4491,3 +4491,84 @@ fn detect_dropped_repo_file_path_validates_formats_and_containment() {
         None
     );
 }
+
+#[test]
+fn terminal_notification_and_window_title_formatting_and_states() {
+    use crate::acp::types::{PermissionRequest, PermissionToolCall};
+    use crate::config::NotifyMode;
+    use crate::tui::app::ActiveModal;
+    use crate::tui::runner::terminal::{
+        compute_window_title, format_terminal_notification, format_window_title_sequence,
+    };
+    use tokio::sync::oneshot;
+
+    assert_eq!(
+        format_terminal_notification(NotifyMode::Off, "t", "b"),
+        None
+    );
+    assert_eq!(
+        format_terminal_notification(NotifyMode::Bel, "t", "b"),
+        Some("\x07".into())
+    );
+    assert_eq!(
+        format_terminal_notification(NotifyMode::Osc9, "devacp", "Done"),
+        Some("\x1b]9;devacp: Done\x07".into())
+    );
+    assert_eq!(
+        format_terminal_notification(NotifyMode::Osc9, "devacp", ""),
+        Some("\x1b]9;devacp\x07".into())
+    );
+    // Semicolons, BEL, and ANSI escapes are stripped to prevent injection.
+    let osc777 =
+        format_terminal_notification(NotifyMode::Osc777, "dev;acp\x07", "hi\x1b[31m;there")
+            .unwrap();
+    assert_eq!(osc777, "\x1b]777;notify;devacp;hithere\x07");
+
+    let title_seq = format_window_title_sequence("devacp (repo)\x07\x1b]0;evil");
+    assert!(!title_seq.contains("]0;"));
+    assert!(title_seq.starts_with("\x1b]2;devacp (repo)"));
+    assert!(title_seq.ends_with('\x07'));
+
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    let repo_name = app.repo.repo_name();
+    assert_eq!(compute_window_title(&app), format!("devacp ({repo_name})"));
+    app.is_generating = true;
+    assert_eq!(
+        compute_window_title(&app),
+        format!("● devacp ({repo_name}) — working")
+    );
+    let (tx, _rx) = oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: None,
+                title: Some("run".into()),
+                kind: None,
+                status: None,
+                raw_input: None,
+                locations: Vec::new(),
+                text_content: None,
+                diffs: Vec::new(),
+            },
+            options: Vec::new(),
+        },
+        reply: Some(tx),
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    assert_eq!(
+        compute_window_title(&app),
+        format!("⚠ devacp ({repo_name}) — attention needed")
+    );
+}

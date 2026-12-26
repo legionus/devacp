@@ -177,3 +177,37 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
     assert!(set_option(&mut cfg, "loop_guard_mode", "bogus", None).is_err());
     assert!(set_option(&mut cfg, "message_format", "xml", None).is_err());
 }
+
+#[test]
+fn notify_mode_and_window_title_options() {
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.notify_mode, NotifyMode::Off);
+    assert!(cfg.window_title);
+
+    for (raw, expected) in [
+        ("bel", NotifyMode::Bel),
+        ("bell", NotifyMode::Bel),
+        ("osc9", NotifyMode::Osc9),
+        ("osc777", NotifyMode::Osc777),
+        ("off", NotifyMode::Off),
+        ("none", NotifyMode::Off),
+    ] {
+        set_option(&mut cfg, "notify_mode", raw, None).unwrap();
+        assert_eq!(cfg.notify_mode, expected, "raw={raw}");
+    }
+    assert!(set_option(&mut cfg, "notify_mode", "desktop", None).is_err());
+    set_option(&mut cfg, "notify_mode", "osc9", None).unwrap();
+    reset_option(&mut cfg, "notify_mode").unwrap();
+    assert_eq!(cfg.notify_mode, NotifyMode::Off);
+
+    unset_option(&mut cfg, "window_title").unwrap();
+    assert!(!cfg.window_title);
+    assert!(toggle_option(&mut cfg, "window_title").unwrap());
+    set_option(&mut cfg, "window_title", "false", None).unwrap();
+    assert!(!cfg.window_title);
+    set_bool_shorthand(&mut cfg, "window_title").unwrap();
+    assert!(cfg.window_title);
+    set_option(&mut cfg, "window_title", "off", None).unwrap();
+    reset_option(&mut cfg, "window_title").unwrap();
+    assert!(cfg.window_title);
+}
