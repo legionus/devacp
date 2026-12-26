@@ -1431,3 +1431,7 @@ fn rc_directive_name(id: CommandId) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_commands.rs"]
+mod tests;

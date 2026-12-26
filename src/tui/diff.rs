@@ -249,3 +249,7 @@ pub(crate) const fn is_skip(cell: &Cell) -> bool {
 fn previous_style_is_visible_on_blank(cell: &Cell) -> bool {
     cell.bg != Color::Reset || cell.modifier.intersects(VISIBLE_ON_BLANK)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/tui_diff.rs"]
+mod tests;

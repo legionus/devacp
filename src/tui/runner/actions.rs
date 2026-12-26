@@ -1491,3 +1491,7 @@ pub(crate) fn build_prompt_blocks_for_submit(
 
     filter_prompt_blocks_for_capabilities(blocks, caps)
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_actions.rs"]
+mod tests;

@@ -909,3 +909,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
     // Full transcript is resident after a resume load.
     app.window_start_seq = app.min_resident_seq();
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_runtime.rs"]
+mod tests;

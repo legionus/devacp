@@ -197,3 +197,125 @@ pub(crate) fn make_minimal_app() -> (tempfile::TempDir, AppState) {
     };
     make_app_with("test", &init, &sess)
 }
+
+/// Default empty session startup options for runner unit tests.
+pub(crate) const EMPTY_INITIAL_DEFAULTS: crate::tui::runner::InitialSessionDefaults =
+    crate::tui::runner::InitialSessionDefaults {
+        cli_mode: None,
+        defaults_agent: None,
+        saved_mode: None,
+        saved_model: None,
+    };
+
+/// Build an isolated `(TempDir, SessionStore, AppState, RuntimeManager)` harness for TUI runner tests.
+pub(crate) fn setup_runner_harness() -> (
+    tempfile::TempDir,
+    crate::sessions::SessionStore,
+    AppState,
+    crate::tui::runner::runtime::RuntimeManager,
+) {
+    use crate::agents::build_config::AgentBuildConfig;
+    use crate::config::{AgentPreset, McpAccessMode, McpTransportMode, MessageFormat};
+    use crate::refs::RefRepoRegistry;
+    use crate::sessions::SessionStore;
+    use crate::status_bar::StatusBarConfig;
+    use crate::tui::runner::TuiMcpOptions;
+    use crate::tui::runner::runtime::{
+        ProjectRuntimeDefaults, RuntimeManager, RuntimeManagerConfig,
+    };
+    use std::collections::BTreeMap;
+    use tokio::sync::mpsc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+    let app = AppState::new_standalone(
+        None,
+        None,
+        "opencode".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        StatusBarConfig::default(),
+    );
+    let mut presets = BTreeMap::new();
+    presets.insert(
+        "opencode".into(),
+        AgentPreset::host("opencode", vec!["acp".into()]),
+    );
+    let (boot_tx, _brx) = mpsc::unbounded_channel();
+    let (pipe_tx, _prx) = mpsc::unbounded_channel();
+    let (sandbox_err_tx, _srx) = mpsc::unbounded_channel();
+    let mgr = RuntimeManager::new(RuntimeManagerConfig {
+        agent_label: "opencode".into(),
+        preset: presets.get("opencode").cloned(),
+        presets,
+        container_build: AgentBuildConfig::default(),
+        sourced_globs: Vec::new(),
+        default_message_format: MessageFormat::Markdown,
+        clipboard_command: None,
+        mcp_opts: TuiMcpOptions {
+            enabled: false,
+            transport: McpTransportMode::Auto,
+            access: McpAccessMode::ReadOnly,
+            bind: "127.0.0.1:0".into(),
+            advertise_url: None,
+            loop_guard: crate::loop_guard::LoopGuardConfig::default(),
+        },
+        store_ctx: None,
+        refs: Arc::new(RefRepoRegistry::default()),
+        sandbox_cfg: None,
+        project_defaults: ProjectRuntimeDefaults::default(),
+        config_path: None,
+        boot_tx,
+        pipe_tx,
+        sandbox_err_tx,
+    });
+    (tmp, store, app, mgr)
+}
+
+/// Spawn a mock ACP client running `script_body`, initialize it, and attach it as
+/// the ready `RepoRuntime` on `mgr`.
+#[cfg(unix)]
+pub(crate) async fn attach_mock_acp_runtime(
+    dir: &Path,
+    repo: RepoContext,
+    mgr: &mut crate::tui::runner::runtime::RuntimeManager,
+    script_body: &str,
+) -> (Arc<crate::acp::client::AcpClient>, InitializeResult) {
+    use crate::acp::client::AcpClient;
+    use crate::checkpoint::CheckpointManager;
+    use crate::config::AgentRuntime;
+    use crate::mcp::gate::McpPermissionPolicy;
+    use crate::sandbox::new_shared_sandbox;
+    use crate::tui::runner::runtime::{RepoRuntime, RuntimeState};
+    use tokio::sync::{Mutex, mpsc};
+
+    let spec = mock_acp_spec(dir, "mock-runtime.sh", script_body);
+    let (client, event_rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    let rt = RepoRuntime {
+        repo: repo.clone(),
+        agent_label: mgr.agent_label.clone(),
+        runtime_kind: AgentRuntime::Host,
+        client: Arc::clone(&client),
+        event_rx,
+        mcp_approval_rx,
+        mcp_tool_rx,
+        init: init.clone(),
+        attached_servers: Vec::new(),
+        mcp_label: "off".into(),
+        mcp_server: None,
+        mcp_call_count: None,
+        checkpoints: Arc::new(Mutex::new(CheckpointManager::new(Arc::new(repo)))),
+        sandbox: new_shared_sandbox(None),
+        sandbox_state: None,
+        sandbox_platform: None,
+        approval_tx,
+        mcp_tool_tx,
+        mcp_policy: Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default())),
+    };
+    mgr.state = RuntimeState::Ready(Box::new(rt));
+    (client, init)
+}

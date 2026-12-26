@@ -1716,3 +1716,7 @@ async fn activate_agent_picker_entry(
     crate::tui::runner::events::switch_agent_preset(&target_name, app, runtime_mgr, logger, env)
         .await;
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_keys_modal.rs"]
+mod tests;

@@ -585,3 +585,7 @@ pub(crate) async fn switch_sandbox_preset(
     runtime_mgr.hot_swap_sandbox(next_cfg, app).await;
     report_agent_switch_msg(app, msg);
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_events.rs"]
+mod tests;

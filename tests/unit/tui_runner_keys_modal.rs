@@ -1,0 +1,1483 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+use super::*;
+use crate::acp::elicitation::{ElicitationField, ElicitationOption, ElicitationRequest};
+use crate::acp::types::{
+    AuthMethod, AuthMethodKind, ConfigOptionType, ModeInfo, ModelInfo, PermissionOption,
+    PermissionOptionKind, PermissionOutcome, PermissionRequest, PermissionToolCall, PlanContent,
+    PlanState, SessionConfigOption, SessionConfigOptionEntry, SessionConfigSelectOption,
+};
+use crate::config::SessionsConfig;
+use crate::test_support::{EMPTY_INITIAL_DEFAULTS, setup_runner_harness};
+use crate::tui::app::{AgentOption, ConfigPickerState, RefOption, SandboxOption};
+use std::collections::BTreeMap;
+use tokio::sync::oneshot;
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn perm_modal(with_reason: bool) -> (ActiveModal, oneshot::Receiver<PermissionOutcome>) {
+    let (tx, rx) = oneshot::channel();
+    let mut options = vec![
+        PermissionOption {
+            option_id: "allow".into(),
+            name: "Allow".into(),
+            kind: Some(PermissionOptionKind::AllowOnce),
+        },
+        PermissionOption {
+            option_id: "deny".into(),
+            name: "Deny".into(),
+            kind: Some(PermissionOptionKind::RejectOnce),
+        },
+    ];
+    if with_reason {
+        options.push(PermissionOption {
+            option_id: "deny_reason".into(),
+            name: "Deny with reason".into(),
+            kind: Some(PermissionOptionKind::RejectOnce),
+        });
+    }
+    let modal = ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc1".into()),
+                title: Some("repo_edit".into()),
+                kind: None,
+                status: None,
+                raw_input: None,
+                locations: Vec::new(),
+                text_content: None,
+                diffs: Vec::new(),
+            },
+            options,
+        },
+        reply: Some(tx),
+        selected: 0,
+        reason_input: None,
+        is_acp: true,
+    };
+    (modal, rx)
+}
+
+#[tokio::test]
+async fn permission_modal_handles_nav_shortcuts_reason_and_cancel() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // Nav + 'y' shortcut
+    let (m, rx) = perm_modal(false);
+    app.modal = Some(m);
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Up), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('y')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx.await.unwrap(),
+        PermissionOutcome::Selected(ref s) if s == "allow"
+    ));
+
+    // 'n' shortcut
+    let (m, rx) = perm_modal(false);
+    app.modal = Some(m);
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('n')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx.await.unwrap(),
+        PermissionOutcome::Selected(ref s) if s == "deny"
+    ));
+
+    // Digit '2' shortcut
+    let (m, rx) = perm_modal(false);
+    app.modal = Some(m);
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('2')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        rx.await.unwrap(),
+        PermissionOutcome::Selected(ref s) if s == "deny"
+    ));
+
+    // 'r' enters reason input, Esc backs out, 'r' again + type + Enter submits deny:<reason>
+    let (m, rx) = perm_modal(true);
+    app.modal = Some(m);
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_some());
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    for ch in "unsafe".chars() {
+        handle_modal_key(&mut app, &mut mgr, key(KeyCode::Char(ch)), &mut logger, env).await;
+    }
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(
+        rx.await.unwrap(),
+        PermissionOutcome::Selected(ref s) if s == "deny:unsafe"
+    ));
+
+    // Esc cancels
+    let (m, rx) = perm_modal(false);
+    app.modal = Some(m);
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(matches!(rx.await.unwrap(), PermissionOutcome::Cancelled));
+}
+
+#[tokio::test]
+async fn pickers_viewers_help_plan_and_sandbox_error_modals() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // ModePicker filtering & Enter/Esc
+    app.available_modes = vec![
+        ModeInfo {
+            id: "build".into(),
+            name: "Build".into(),
+            description: None,
+        },
+        ModeInfo {
+            id: "plan".into(),
+            name: "Plan".into(),
+            description: None,
+        },
+    ];
+    app.modal = Some(ActiveModal::ModePicker {
+        filter: PickerFilter::new(0),
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('/')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('p')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Backspace),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Backspace),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // ModelPicker with empty & non-empty items
+    app.open_model_picker();
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+    app.available_models = vec![ModelInfo {
+        model_id: "m1".into(),
+        name: "Model 1".into(),
+        description: Some("fast".into()),
+    }];
+    app.open_model_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // ConfigPicker select & boolean branches
+    app.config_options = vec![
+        SessionConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            category: None,
+            description: None,
+            option_type: ConfigOptionType::Select,
+            options: vec![
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "a".into(),
+                    name: "A".into(),
+                    description: None,
+                }),
+                SessionConfigOptionEntry::Option(SessionConfigSelectOption {
+                    value: "b".into(),
+                    name: "B".into(),
+                    description: None,
+                }),
+            ],
+            current_value: Some(ConfigOptionValue::String("a".into())),
+        },
+        SessionConfigOption {
+            id: "auto".into(),
+            name: "Auto".into(),
+            category: None,
+            description: None,
+            option_type: ConfigOptionType::Boolean,
+            options: Vec::new(),
+            current_value: Some(ConfigOptionValue::Bool(false)),
+        },
+    ];
+    app.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState {
+        selected_option: 0,
+        selecting_value: None,
+    }));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char(' ')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+
+    // RefsPicker
+    app.ref_options = vec![RefOption {
+        name: "linux".into(),
+        description: None,
+        git_summary: "git branch=master".into(),
+        mount: None,
+    }];
+    app.modal = Some(ActiveModal::RefsPicker {
+        filter: PickerFilter::new(0),
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('/')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('l')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // SandboxPicker
+    app.available_sandboxes = vec![SandboxOption {
+        name: Some("local".into()),
+        driver: Some(crate::sandbox::SandboxDriverKind::Local),
+        platform: Some("linux".into()),
+        description: Some("local host".into()),
+    }];
+    app.modal = Some(ActiveModal::SandboxPicker {
+        filter: PickerFilter::new(0),
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('/')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('l')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // Help viewer scroll + close
+    app.modal = Some(ActiveModal::Help);
+    for code in [
+        KeyCode::Down,
+        KeyCode::Up,
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::End,
+        KeyCode::Home,
+        KeyCode::Esc,
+    ] {
+        handle_modal_key(&mut app, &mut mgr, key(code), &mut logger, env).await;
+    }
+    assert!(app.modal.is_none());
+
+    // ErrorDialog + DetailViewer scroll + close
+    app.modal = Some(ActiveModal::ErrorDialog {
+        title: "Err".into(),
+        summary: "sum".into(),
+        details: "det".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('j')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('k')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('G')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('g')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "Det".into(),
+        subtitle: "sub".into(),
+        body: "line".into(),
+        scroll: 0,
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageDown), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // PlanViewer cycling & close
+    app.plans = vec![
+        PlanState {
+            plan_id: "p1".into(),
+            content: PlanContent::Markdown {
+                content: "one".into(),
+                path: None,
+            },
+            completed: false,
+        },
+        PlanState {
+            plan_id: "p2".into(),
+            content: PlanContent::Markdown {
+                content: "two".into(),
+                path: None,
+            },
+            completed: false,
+        },
+    ];
+    app.modal = Some(ActiveModal::PlanViewer {
+        selected_plan: 0,
+        scroll: 0,
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Right), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Left), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('2')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // SandboxError retry blocked while generating & close
+    app.is_generating = true;
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "sb".into(),
+        message: "boom".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+}
+
+#[tokio::test]
+async fn agent_picker_build_auth_memory_and_elicitation_modals() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // AgentPicker missing host & missing ollama show informational DetailViewer.
+    app.available_agents = vec![
+        AgentOption {
+            name: "missing-ollama".into(),
+            runtime: AgentRuntime::Ollama,
+            status: AgentAvailability::Missing,
+            command_summary: "devacp-provider-ollama".into(),
+            description: None,
+            configured: false,
+            recipe_id: None,
+        },
+        AgentOption {
+            name: "missing-host".into(),
+            runtime: AgentRuntime::Host,
+            status: AgentAvailability::Missing,
+            command_summary: "no-such-bin".into(),
+            description: None,
+            configured: true,
+            recipe_id: None,
+        },
+    ];
+    app.modal = Some(ActiveModal::AgentPicker {
+        filter: PickerFilter::new(0),
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    app.modal = Some(ActiveModal::AgentPicker {
+        filter: PickerFilter::new(1),
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    // AgentBuild confirm -> building -> cancel -> failed -> retry -> back to picker
+    app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+        recipe_id: "opencode",
+        preset_name: "opencode-podman".into(),
+        image: "img:1".into(),
+        containerfile_source: "generated".into(),
+        upgrade: false,
+        phase: AgentBuildPhase::Confirm,
+        log_path: build_log_path("opencode"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(app.pending_agent_build_start.is_some());
+    handle_modal_key(&mut app, &mut mgr, ctrl('c'), &mut logger, env).await;
+    assert!(app.cancel_agent_build);
+    if let Some(ActiveModal::AgentBuild(ref mut st)) = app.modal {
+        st.phase = AgentBuildPhase::Failed("boom".into());
+    }
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    if let Some(ActiveModal::AgentBuild(ref mut st)) = app.modal {
+        st.phase = AgentBuildPhase::Confirm;
+    }
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::AgentPicker { .. })));
+
+    // AuthDialog empty, terminal login, disconnected agent error, cancel
+    app.open_empty_auth_dialog("No auth methods.");
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    app.open_auth_dialog(
+        &[AuthMethod {
+            id: "api-key".into(),
+            name: "API Key".into(),
+            description: None,
+            kind: AuthMethodKind::Agent,
+        }],
+        true,
+        None,
+    );
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::AuthDialog { error: Some(_), .. })
+    ));
+    let ext = handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('t')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        ext,
+        Some(TerminalExternalAction::AgentLogin { .. })
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // MemoryEditor navigation + save + MemoryViewer edit
+    let repo_root = _tmp.path().to_path_buf();
+    let mut ed = MemoryEditorState::new_blank(repo_root.clone(), "demo".into());
+    ed.key = TextBuffer::new("arch-note".into());
+    ed.title = TextBuffer::new("Arch".into());
+    ed.tags = TextBuffer::new("core,design".into());
+    ed.content = TextBuffer::new("details".into());
+    app.modal = Some(ActiveModal::MemoryEditor(ed));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::BackTab), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Up), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('s'), &mut logger, env).await;
+    assert!(app.modal.is_none());
+    let saved = store.get_memory(&repo_root, "arch-note").unwrap().unwrap();
+    app.modal = Some(ActiveModal::MemoryViewer {
+        entry: saved,
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('j')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('e')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::MemoryEditor(_))));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+
+    // Elicitation Form (text, boolean, single select, multi select) & submit
+    let (etx, erx) = oneshot::channel();
+    let form_req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: Some("tc1".into()),
+        request_id: Some(serde_json::json!(1)),
+        message: "Fill".into(),
+        mode: ElicitationMode::Form {
+            fields: vec![
+                ElicitationField {
+                    name: "name".into(),
+                    title: "Name".into(),
+                    description: None,
+                    required: true,
+                    kind: ElicitationFieldKind::Text {
+                        default: None,
+                        min_length: None,
+                        max_length: None,
+                        format: None,
+                    },
+                },
+                ElicitationField {
+                    name: "ok".into(),
+                    title: "Ok".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::Boolean {
+                        default: Some(false),
+                    },
+                },
+                ElicitationField {
+                    name: "env".into(),
+                    title: "Env".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::SingleSelect {
+                        options: vec![
+                            ElicitationOption {
+                                value: "dev".into(),
+                                label: "Dev".into(),
+                            },
+                            ElicitationOption {
+                                value: "prod".into(),
+                                label: "Prod".into(),
+                            },
+                        ],
+                        default: None,
+                    },
+                },
+                ElicitationField {
+                    name: "tags".into(),
+                    title: "Tags".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::MultiSelect {
+                        options: vec![ElicitationOption {
+                            value: "a".into(),
+                            label: "A".into(),
+                        }],
+                        default: Vec::new(),
+                        min_items: None,
+                        max_items: None,
+                    },
+                },
+            ],
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(form_req, etx),
+    )));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('x')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char(' ')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Right), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char(' ')),
+        &mut logger,
+        env,
+    )
+    .await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('s'), &mut logger, env).await;
+    assert!(matches!(
+        erx.await.unwrap(),
+        ElicitationOutcome::Accept { .. }
+    ));
+
+    // Elicitation URL accept & decline
+    let (utx, urx) = oneshot::channel();
+    let url_req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: None,
+        request_id: Some(serde_json::json!(2)),
+        message: "Open".into(),
+        mode: ElicitationMode::Url {
+            elicitation_id: "e1".into(),
+            url: "https://example.com/auth".into(),
+            host_display: "example.com".into(),
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(url_req, utx),
+    )));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Right), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Left), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('n')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(urx.await.unwrap(), ElicitationOutcome::Decline));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn modal_connected_pickers_auth_in_progress_memory_errors_and_recipe_persist() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let cfg_path = _tmp.path().join("devacprc");
+    std::fs::write(&cfg_path, "").unwrap();
+    mgr.config_path = Some(cfg_path);
+
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let mut sandboxes = BTreeMap::new();
+    sandboxes.insert(
+        "local".into(),
+        crate::sandbox::SandboxConfig {
+            driver: crate::sandbox::SandboxDriverKind::Local,
+            ..Default::default()
+        },
+    );
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"acp-m1\"}}\\n' \"$id\" ;;\n",
+        "    *session/set_config_option*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"configOptions\":[]}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
+    app.repo = repo.clone();
+    app.session_id = "acp-m1".into();
+
+    // ModePicker, ModelPicker, SandboxPicker, FolderPicker Enter paths with ready client
+    app.available_modes = vec![ModeInfo {
+        id: "plan".into(),
+        name: "Plan".into(),
+        description: None,
+    }];
+    app.open_mode_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+
+    app.available_models = vec![ModelInfo {
+        model_id: "m1".into(),
+        name: "M1".into(),
+        description: None,
+    }];
+    app.open_model_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+
+    app.available_sandboxes = vec![SandboxOption {
+        name: Some("local".into()),
+        driver: Some(crate::sandbox::SandboxDriverKind::Local),
+        platform: Some("linux".into()),
+        description: None,
+    }];
+    app.open_sandbox_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+
+    app.open_folder_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+
+    // AuthDialog in_progress scroll + dismiss
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: vec![AuthMethod {
+            id: "oauth".into(),
+            name: "OAuth".into(),
+            description: None,
+            kind: AuthMethodKind::Agent,
+        }],
+        selected: 0,
+        has_terminal_login: false,
+        in_progress: Some("oauth".into()),
+        auth_url: Some("https://example.com".into()),
+        output_lines: vec!["waiting".into()],
+        error: None,
+        empty_message: None,
+        scroll: 0,
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Up), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // AuthDialog terminal method without terminal login shows instructions error
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: vec![AuthMethod {
+            id: "term".into(),
+            name: "Term".into(),
+            description: None,
+            kind: AuthMethodKind::Terminal,
+        }],
+        selected: 0,
+        has_terminal_login: false,
+        in_progress: None,
+        auth_url: None,
+        output_lines: Vec::new(),
+        error: None,
+        empty_message: None,
+        scroll: 0,
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::AuthDialog { error: Some(_), .. })
+    ));
+    app.modal = None;
+
+    // save_memory_from_editor error & rename paths
+    let mut ed = MemoryEditorState::new_blank(repo.root.clone(), "demo".into());
+    ed.key = TextBuffer::new("k1".into());
+    ed.content = TextBuffer::new("   ".into());
+    assert!(save_memory_from_editor(&ed, &store, &mem_cfg).is_err());
+
+    let disabled_cfg = MemoryConfig {
+        enabled: false,
+        ..Default::default()
+    };
+    ed.content = TextBuffer::new("body".into());
+    assert!(save_memory_from_editor(&ed, &store, &disabled_cfg).is_err());
+
+    let saved = save_memory_from_editor(&ed, &store, &mem_cfg).unwrap();
+    let mut renamed = MemoryEditorState::from_entry(&saved);
+    renamed.key = TextBuffer::new("k2".into());
+    let _ = save_memory_from_editor(&renamed, &store, &mem_cfg).unwrap();
+    assert!(store.get_memory(&repo.root, "k1").unwrap().is_none());
+    assert!(store.get_memory(&repo.root, "k2").unwrap().is_some());
+
+    // ensure_recipe_preset_registered creates & reuses preset
+    let recipe = AgentRecipe::find("opencode").unwrap();
+    let name = ensure_recipe_preset_registered(recipe, AgentRuntime::Podman, &mut app, &mut mgr);
+    assert!(mgr.presets.contains_key(&name));
+    assert_eq!(
+        ensure_recipe_preset_registered(recipe, AgentRuntime::Podman, &mut app, &mut mgr),
+        name
+    );
+
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+}
+
+#[tokio::test]
+async fn modal_elicitation_validation_url_accept_and_config_picker_connected() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // Elicitation Form validation error keeps modal open, then Decline closes it.
+    let (tx, rx) = oneshot::channel();
+    let req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: None,
+        request_id: Some(serde_json::json!(1)),
+        message: "Req".into(),
+        mode: ElicitationMode::Form {
+            fields: vec![ElicitationField {
+                name: "email".into(),
+                title: "Email".into(),
+                description: None,
+                required: true,
+                kind: ElicitationFieldKind::Text {
+                    default: None,
+                    min_length: Some(3),
+                    max_length: None,
+                    format: None,
+                },
+            }],
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(req, tx),
+    )));
+    handle_modal_key(&mut app, &mut mgr, ctrl('s'), &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::Elicitation(_))));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Right), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Left), &mut logger, env).await;
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('d')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(rx.await.unwrap(), ElicitationOutcome::Decline));
+
+    // Elicitation URL accept & scroll.
+    let (utx, urx) = oneshot::channel();
+    let url_req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: None,
+        request_id: Some(serde_json::json!(2)),
+        message: "Open".into(),
+        mode: ElicitationMode::Url {
+            elicitation_id: "e-accept".into(),
+            url: "https://example.com".into(),
+            host_display: "example.com".into(),
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(url_req, utx),
+    )));
+    for code in [
+        KeyCode::Down,
+        KeyCode::Up,
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::Char('y'),
+    ] {
+        handle_modal_key(&mut app, &mut mgr, key(code), &mut logger, env).await;
+    }
+    assert!(matches!(
+        urx.await.unwrap(),
+        ElicitationOutcome::Accept { content: None }
+    ));
+
+    // MemoryEditor Enter on non-content moves focus; Enter on content inserts newline.
+    let ed = MemoryEditorState::new_blank(repo.root.clone(), "demo".into());
+    app.modal = Some(ActiveModal::MemoryEditor(ed));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // Connected ConfigPicker toggle + select apply.
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/set_config_option*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"configOptions\":[]}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo, &mut mgr, script).await;
+    app.session_id = "acp-cfg-1".into();
+    app.config_options = vec![SessionConfigOption {
+        id: "flag".into(),
+        name: "Flag".into(),
+        category: None,
+        description: None,
+        option_type: ConfigOptionType::Boolean,
+        options: Vec::new(),
+        current_value: Some(ConfigOptionValue::Bool(false)),
+    }];
+    app.open_config_picker();
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+}
+
+#[tokio::test]
+async fn modal_elicitation_all_field_nav_and_viewer_copy_keys() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // Exercise h/l/j/k/Backspace on Boolean, SingleSelect, MultiSelect in Elicitation form.
+    let (tx, rx) = oneshot::channel();
+    let req = ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: None,
+        request_id: Some(serde_json::json!(9)),
+        message: "All".into(),
+        mode: ElicitationMode::Form {
+            fields: vec![
+                ElicitationField {
+                    name: "b".into(),
+                    title: "B".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::Boolean {
+                        default: Some(false),
+                    },
+                },
+                ElicitationField {
+                    name: "s".into(),
+                    title: "S".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::SingleSelect {
+                        options: vec![
+                            ElicitationOption {
+                                value: "one".into(),
+                                label: "One".into(),
+                            },
+                            ElicitationOption {
+                                value: "two".into(),
+                                label: "Two".into(),
+                            },
+                        ],
+                        default: None,
+                    },
+                },
+                ElicitationField {
+                    name: "m".into(),
+                    title: "M".into(),
+                    description: None,
+                    required: false,
+                    kind: ElicitationFieldKind::MultiSelect {
+                        options: vec![
+                            ElicitationOption {
+                                value: "x".into(),
+                                label: "X".into(),
+                            },
+                            ElicitationOption {
+                                value: "y".into(),
+                                label: "Y".into(),
+                            },
+                        ],
+                        default: Vec::new(),
+                        min_items: None,
+                        max_items: None,
+                    },
+                },
+            ],
+        },
+    };
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(req, tx),
+    )));
+    for code in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Char('j'), // move to SingleSelect
+        KeyCode::Char('l'),
+        KeyCode::Char('h'),
+        KeyCode::Backspace,
+        KeyCode::Char('j'), // move to MultiSelect
+        KeyCode::Char('l'),
+        KeyCode::Char('h'),
+        KeyCode::Char(' '),
+        KeyCode::Char('k'),
+        KeyCode::Esc,
+    ] {
+        handle_modal_key(&mut app, &mut mgr, key(code), &mut logger, env).await;
+    }
+    assert!(matches!(rx.await.unwrap(), ElicitationOutcome::Cancel));
+
+    // Exercise 'y' copy on ErrorDialog, DetailViewer, PlanViewer, SandboxError (empty body so no clipboard spawn hangs).
+    app.modal = Some(ActiveModal::ErrorDialog {
+        title: "E".into(),
+        summary: String::new(),
+        details: String::new(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('y')),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "D".into(),
+        subtitle: String::new(),
+        body: String::new(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('y')),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.plans = vec![PlanState {
+        plan_id: "p1".into(),
+        content: PlanContent::Markdown {
+            content: String::new(),
+            path: None,
+        },
+        completed: false,
+    }];
+    app.modal = Some(ActiveModal::PlanViewer {
+        selected_plan: 0,
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('y')),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "sb".into(),
+        message: String::new(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('y')),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.modal = None;
+}
+
+#[tokio::test]
+async fn activate_agent_picker_entry_covers_missing_podman_ollama_and_host_dialogs() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // Podman recipe missing + podman NOT installed -> DetailViewer.
+    mgr.probe_snapshot = Some(crate::agents::probe::ProbeSnapshot {
+        podman_installed: false,
+        podman_images: std::collections::HashSet::new(),
+    });
+    let podman_recipe_missing = AgentOption {
+        name: "opencode-podman".into(),
+        runtime: AgentRuntime::Podman,
+        status: AgentAvailability::Missing,
+        configured: false,
+        recipe_id: Some("opencode"),
+        description: None,
+        command_summary: "podman".into(),
+    };
+    activate_agent_picker_entry(
+        &podman_recipe_missing,
+        false,
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    // Podman recipe missing + podman installed -> AgentBuild confirm modal.
+    mgr.probe_snapshot = Some(crate::agents::probe::ProbeSnapshot {
+        podman_installed: true,
+        podman_images: std::collections::HashSet::new(),
+    });
+    activate_agent_picker_entry(
+        &podman_recipe_missing,
+        false,
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::AgentBuild(_))));
+
+    // Podman custom (no recipe) missing -> DetailViewer.
+    let podman_custom = AgentOption {
+        name: "custom-podman".into(),
+        runtime: AgentRuntime::Podman,
+        status: AgentAvailability::Missing,
+        configured: true,
+        recipe_id: None,
+        description: None,
+        command_summary: "localhost/custom:latest".into(),
+    };
+    activate_agent_picker_entry(&podman_custom, false, &mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    // Ollama missing -> DetailViewer.
+    let ollama_missing = AgentOption {
+        name: "ollama".into(),
+        runtime: AgentRuntime::Ollama,
+        status: AgentAvailability::Missing,
+        configured: true,
+        recipe_id: None,
+        description: None,
+        command_summary: "devacp-provider-ollama".into(),
+    };
+    activate_agent_picker_entry(&ollama_missing, false, &mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    // Host recipe missing -> DetailViewer with install hint.
+    let host_recipe_missing = AgentOption {
+        name: "opencode".into(),
+        runtime: AgentRuntime::Host,
+        status: AgentAvailability::Missing,
+        configured: false,
+        recipe_id: Some("opencode"),
+        description: None,
+        command_summary: "opencode".into(),
+    };
+    activate_agent_picker_entry(
+        &host_recipe_missing,
+        false,
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+
+    // Host custom missing -> DetailViewer.
+    let host_custom_missing = AgentOption {
+        name: "my-agent".into(),
+        runtime: AgentRuntime::Host,
+        status: AgentAvailability::Missing,
+        configured: true,
+        recipe_id: None,
+        description: None,
+        command_summary: "my-agent acp".into(),
+    };
+    activate_agent_picker_entry(
+        &host_custom_missing,
+        false,
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+}
+
+#[tokio::test]
+async fn modal_auth_dialog_in_progress_terminal_and_sandbox_retry_keys() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // SandboxError retry while generating warns and keeps modal open / returns None.
+    app.is_generating = true;
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "sb".into(),
+        message: "boom".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.is_generating = false;
+    app.modal = Some(ActiveModal::SandboxError {
+        name: "sb".into(),
+        message: "boom".into(),
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('r')),
+        &mut logger,
+        env,
+    )
+    .await;
+
+    // AuthDialog in_progress scroll and dismiss.
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: vec![AuthMethod {
+            id: "oauth".into(),
+            name: "OAuth".into(),
+            description: None,
+            kind: AuthMethodKind::Agent,
+        }],
+        selected: 0,
+        has_terminal_login: false,
+        empty_message: None,
+        in_progress: Some("oauth".into()),
+        auth_url: None,
+        output_lines: vec!["line".into()],
+        error: None,
+        scroll: 0,
+    });
+    for code in [
+        KeyCode::Char('j'),
+        KeyCode::Char('k'),
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::Esc,
+    ] {
+        handle_modal_key(&mut app, &mut mgr, key(code), &mut logger, env).await;
+    }
+    assert!(app.modal.is_none());
+
+    // AuthDialog terminal login with active preset returns AgentLogin action.
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: Vec::new(),
+        selected: 0,
+        has_terminal_login: true,
+        empty_message: None,
+        in_progress: None,
+        auth_url: None,
+        output_lines: Vec::new(),
+        error: None,
+        scroll: 0,
+    });
+    let login_action =
+        handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(
+        login_action,
+        Some(TerminalExternalAction::AgentLogin { .. })
+    ));
+
+    // AuthDialog digit selection without active preset.
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: vec![AuthMethod {
+            id: "m1".into(),
+            name: "M1".into(),
+            description: None,
+            kind: AuthMethodKind::Terminal,
+        }],
+        selected: 0,
+        has_terminal_login: true,
+        empty_message: None,
+        in_progress: None,
+        auth_url: None,
+        output_lines: Vec::new(),
+        error: None,
+        scroll: 0,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('1')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_some());
+}

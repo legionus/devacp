@@ -140,3 +140,13 @@ fn resolves_pager_precedence_and_fallback() {
     );
     assert!(resolve_pager_command(Some("less\n"), None).is_err());
 }
+
+#[test]
+fn view_git_diff_in_pager_rejects_non_git_and_returns_false_when_clean() {
+    let plain = tempfile::tempdir().unwrap();
+    let plain_repo = RepoContext::discover(Some(plain.path())).unwrap();
+    assert!(view_git_diff_in_pager(&plain_repo).is_err());
+
+    let (_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    assert!(!view_git_diff_in_pager(&repo).unwrap());
+}

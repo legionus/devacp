@@ -220,3 +220,7 @@ pub(crate) async fn execute_command_line(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_keys_minibuffer.rs"]
+mod tests;

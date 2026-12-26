@@ -1429,16 +1429,7 @@ fn spawn_mock_acp_client(
     Arc<crate::acp::client::AcpClient>,
     mpsc::UnboundedReceiver<crate::acp::client::AcpEvent>,
 ) {
-    let script_path = dir.join(name);
-    std::fs::write(&script_path, script_body).unwrap();
-    let spec = crate::acp::launcher::AgentLaunchSpec {
-        program: "/bin/sh".to_string(),
-        args: vec![script_path.to_string_lossy().into_owned()],
-        env: HashMap::new(),
-        cwd: dir.to_path_buf(),
-        podman_container_name: None,
-        preferred_acp_version: None,
-    };
+    let spec = crate::test_support::mock_acp_spec(dir, name, script_body);
     crate::acp::client::AcpClient::spawn_spec(&spec).unwrap()
 }
 
@@ -3868,4 +3859,364 @@ async fn plan_popup_plan_toggle_and_set_plan_banner_mode_execute_live() {
             ..
         }) if methods.is_empty() && msg.contains("not connected")
     ));
+}
+
+#[tokio::test]
+async fn runner_mouse_key_paste_permission_and_expiry_handlers() {
+    use super::{
+        build_mcp_permission_modal, build_mcp_permission_options, cancel_active_turn,
+        dismiss_expired_permission_modal, handle_key_event, handle_mouse_event, handle_paste_event,
+        handle_sandbox_start_error, refresh_agent_picker_catalog,
+    };
+    use crate::acp::types::{PermissionOptionKind, PermissionRequest, PermissionToolCall};
+    use crate::mcp::gate::{
+        McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, McpPermissionPolicy,
+    };
+    use crate::sandbox::{SandboxDriverKind, SandboxExecUser, SandboxStartError};
+    use crate::tui::app::{ActiveModal, AgentBuildModalState, AgentBuildPhase, MemoryEditorState};
+    use crate::tui::picker_filter::PickerFilter;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+    use tokio::sync::{mpsc, oneshot};
+
+    let (_tmp, store, mut app, mut mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = std::collections::BTreeMap::new();
+    let env = super::RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    let scroll = |kind| MouseEvent {
+        kind,
+        column: 5,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    // Mouse scrolling inside modals
+    app.modal = Some(ActiveModal::Help);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown), &store);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp), &store);
+    app.modal = Some(ActiveModal::DetailViewer {
+        title: "t".into(),
+        subtitle: "s".into(),
+        body: "b".into(),
+        scroll: 0,
+    });
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown), &store);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp), &store);
+    app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+        recipe_id: "opencode",
+        preset_name: "oc".into(),
+        image: "img".into(),
+        containerfile_source: "gen".into(),
+        upgrade: false,
+        phase: AgentBuildPhase::Building,
+        log_path: _tmp.path().join("b.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown), &store);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp), &store);
+    app.modal = None;
+
+    // Mouse scrolling in chat & index views
+    app.view = AppView::Chat;
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp), &store);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown), &store);
+    app.view = AppView::Index;
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp), &store);
+    handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown), &store);
+
+    // handle_paste_event in MemoryEditor, minibuffer, and chat input
+    app.modal = Some(ActiveModal::MemoryEditor(MemoryEditorState::new_blank(
+        _tmp.path().to_path_buf(),
+        "demo".into(),
+    )));
+    handle_paste_event(&mut app, "hello\x1b[31m\r\nworld");
+    app.modal = None;
+    app.open_command_minibuffer();
+    handle_paste_event(&mut app, "hel");
+    app.close_minibuffer();
+    app.view = AppView::Chat;
+    handle_paste_event(&mut app, "pasted text");
+    assert!(app.input.contains("pasted text"));
+
+    // handle_key_event: plain text, minibuffer, modal, QuitOrCancel
+    handle_key_event(
+        &mut app,
+        &mut mgr,
+        KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE),
+        &mut logger,
+        env,
+    )
+    .await;
+    app.start_turn();
+    handle_key_event(
+        &mut app,
+        &mut mgr,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(!app.is_generating);
+    cancel_active_turn(&mut app, &mgr, &mut logger, "cancelled".into());
+
+    // handle_sandbox_start_error both without and with open modal
+    app.sandbox_name = Some("fedora".into());
+    app.modal = None;
+    handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "podman missing:\ninstall it".into(),
+        },
+        &mut app,
+    );
+    assert!(matches!(app.modal, Some(ActiveModal::SandboxError { .. })));
+    handle_sandbox_start_error(
+        SandboxStartError {
+            name: "fedora".into(),
+            message: "queued".into(),
+        },
+        &mut app,
+    );
+    assert!(app.pending_sandbox_error.is_some());
+    app.modal = None;
+
+    // dismiss_expired_permission_modal on dropped reply sender
+    let (tx, rx) = oneshot::channel();
+    drop(rx);
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: None,
+            tool_call: PermissionToolCall {
+                tool_call_id: None,
+                title: Some("t".into()),
+                kind: None,
+                status: None,
+                raw_input: None,
+                locations: Vec::new(),
+                text_content: None,
+                diffs: Vec::new(),
+            },
+            options: Vec::new(),
+        },
+        reply: Some(tx),
+        selected: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    assert!(dismiss_expired_permission_modal(&mut app));
+    assert!(app.modal.is_none());
+
+    // build_mcp_permission_options across all targets
+    let (opts_local, rules_local) = build_mcp_permission_options(&McpApprovalTarget::SandboxExec {
+        sandbox_name: "local".into(),
+        driver: SandboxDriverKind::Local,
+        run_as: SandboxExecUser::User,
+        rel_cwd: String::new(),
+        argv: vec!["cargo".into(), "test".into()],
+    });
+    assert!(opts_local.len() >= 4);
+    assert!(!rules_local.is_empty());
+
+    let (opts_root, rules_root) = build_mcp_permission_options(&McpApprovalTarget::SandboxExec {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::Root,
+        rel_cwd: String::new(),
+        argv: vec!["id".into()],
+    });
+    assert_eq!(opts_root.len(), 3);
+    assert!(rules_root.is_empty());
+
+    let (opts_podman, _) = build_mcp_permission_options(&McpApprovalTarget::SandboxExec {
+        sandbox_name: "fedora".into(),
+        driver: SandboxDriverKind::Podman,
+        run_as: SandboxExecUser::User,
+        rel_cwd: String::new(),
+        argv: vec!["make".into(), "-j4".into()],
+    });
+    assert!(
+        opts_podman
+            .iter()
+            .any(|o| o.option_id == "allow_sandbox_all")
+    );
+
+    let (opts_edit, _) = build_mcp_permission_options(&McpApprovalTarget::RepoEdit {
+        rel_paths: vec!["src/main.rs".into()],
+    });
+    assert!(opts_edit.iter().any(|o| o.option_id == "allow_file"));
+    let _ = build_mcp_permission_options(&McpApprovalTarget::Generic);
+
+    // build_mcp_permission_modal resolves allow decision
+    let (mcp_tx, mcp_rx) = oneshot::channel::<McpApprovalDecision>();
+    let (exp_tx, _exp_rx) = mpsc::unbounded_channel();
+    let policy = Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default()));
+    let modal = build_mcp_permission_modal(
+        McpApprovalRequest {
+            tool_name: "repo_edit".into(),
+            title: "Edit file".into(),
+            preview: "diff".into(),
+            target: McpApprovalTarget::RepoEdit {
+                rel_paths: vec!["a.rs".into()],
+            },
+        },
+        mcp_tx,
+        policy,
+        exp_tx,
+    );
+    if let ActiveModal::Permission { reply, .. } = modal {
+        reply
+            .unwrap()
+            .send(crate::acp::types::PermissionOutcome::Selected(
+                "allow".into(),
+            ))
+            .unwrap();
+    }
+    assert!(matches!(
+        mcp_rx.await.unwrap(),
+        McpApprovalDecision::Approved
+    ));
+    let _ = PermissionOptionKind::AllowOnce;
+
+    // refresh_agent_picker_catalog with filter query
+    app.modal = Some(ActiveModal::AgentPicker {
+        filter: PickerFilter::new(0),
+    });
+    refresh_agent_picker_catalog(&mut app, &mgr);
+    if let Some(ActiveModal::AgentPicker { filter }) = &mut app.modal {
+        filter.query = "open".into();
+    }
+    refresh_agent_picker_catalog(&mut app, &mgr);
+}
+
+#[test]
+fn prepare_resumed_app_covers_existing_missing_repo_and_agent_resolution() {
+    use super::{ResumeSpec, TuiUiConfig, prepare_resumed_app};
+    use crate::sessions::{CreateSessionParams, SessionLogger, SessionRecord};
+
+    let (repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("a.rs", "")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(tmp.path().join("sessions.db")).unwrap();
+
+    let mut agents = std::collections::BTreeMap::new();
+    agents.insert(
+        "opencode".into(),
+        AgentPreset::host("opencode", vec!["acp".into()]),
+    );
+    agents.insert("agy".into(), AgentPreset::host("agy", vec!["acp".into()]));
+    let ui_cfg = TuiUiConfig {
+        keymap: crate::config::AppConfig::default().keymap,
+        commands: crate::config::AppConfig::default().commands,
+        theme: Theme::default(),
+        status_bar: StatusBarConfig::default(),
+        show_thoughts: true,
+        plan_banner_mode: crate::config::PlanBannerMode::Compact,
+        default_message_format: MessageFormat::Markdown,
+        edit_preview_lines: 10,
+        search_preview_lines: 10,
+        clipboard_command: None,
+        interactive_shell: None,
+        agents,
+        container_build: crate::agents::build_config::AgentBuildConfig::default(),
+        sourced_globs: Vec::new(),
+        sandboxes: std::collections::BTreeMap::new(),
+        loop_guard: crate::loop_guard::LoopGuardConfig::default(),
+    };
+
+    let sid_ok = "1700000000-prep0001";
+    let mut l1 = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: sid_ok.into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: "demo".into(),
+            git_branch: "master".into(),
+            agent: "agy".into(),
+            model: "m1".into(),
+            mode: "build".into(),
+            sandbox: String::new(),
+            acp_session_id: "acp-1".into(),
+            title: "Saved".into(),
+            ts: 1_700_000_000,
+        },
+    )
+    .unwrap();
+    l1.append(&SessionRecord::UserMessage {
+        ts: 1_700_000_001,
+        text: "hello".into(),
+    })
+    .unwrap();
+
+    let mut agent_label = "opencode".to_string();
+    let mut preset = ui_cfg.agents.get("opencode").cloned();
+    let (app, _loaded, target) = prepare_resumed_app(
+        &store,
+        ResumeSpec {
+            session_id: sid_ok,
+            fallback_repo: Some(&repo),
+            cwd_repo: Some(&repo),
+            explicit_agent_override: false,
+        },
+        &mut agent_label,
+        &mut preset,
+        "http".into(),
+        &ui_cfg,
+    )
+    .unwrap();
+    assert_eq!(agent_label, "agy");
+    assert!(!app.read_only);
+    assert!(target.is_some());
+
+    // Missing repo -> read-only
+    let sid_gone = "1700000000-prep0002";
+    let mut l2 = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: sid_gone.into(),
+            parent_session_id: None,
+            repo_root: "/nonexistent/devacp-prep-missing".into(),
+            repo_name: "gone".into(),
+            git_branch: "main".into(),
+            agent: "deleted".into(),
+            model: "m1".into(),
+            mode: "build".into(),
+            sandbox: String::new(),
+            acp_session_id: "acp-2".into(),
+            title: String::new(),
+            ts: 1_700_000_000,
+        },
+    )
+    .unwrap();
+    l2.append(&SessionRecord::UserMessage {
+        ts: 1_700_000_001,
+        text: "old".into(),
+    })
+    .unwrap();
+    let (app_ro, _, target_ro) = prepare_resumed_app(
+        &store,
+        ResumeSpec {
+            session_id: sid_gone,
+            fallback_repo: None,
+            cwd_repo: None,
+            explicit_agent_override: false,
+        },
+        &mut agent_label,
+        &mut preset,
+        "off".into(),
+        &ui_cfg,
+    )
+    .unwrap();
+    assert!(app_ro.read_only);
+    assert!(target_ro.is_none());
+    let _ = repo_dir;
 }

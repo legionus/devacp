@@ -469,3 +469,7 @@ pub(crate) async fn copy_text_and_notify(
     };
     app.items.push(ChatItem::SystemNotice(msg));
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/tui_runner_keys_chat.rs"]
+mod tests;
