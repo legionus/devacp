@@ -20,19 +20,28 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
         measure_input_box(area.width, area.height, &app.input, "")
     };
 
-    // Unified layout: transcript fills the top, optional pinned plan strip
-    // and queued prompt strip sit directly above the divider, then the
-    // input/minibuffer zone with its own background, then the status bar.
+    // Unified layout: transcript fills the top, optional pinned plan strip,
+    // staged attachments strip, and queued prompt strip sit directly above
+    // the divider, then the input/minibuffer zone, then the status bar.
     let base_reserved = layout.height.saturating_add(5);
     let queued_height = u16::from(!app.queued_prompts.is_empty() && area.height > base_reserved);
-    let available_for_plan = area
-        .height
-        .saturating_sub(base_reserved.saturating_add(queued_height));
+    let attachments_height = u16::from(
+        !app.pending_attachments.is_empty()
+            && area.height > base_reserved.saturating_add(queued_height),
+    );
+    let available_for_plan = area.height.saturating_sub(
+        base_reserved
+            .saturating_add(queued_height)
+            .saturating_add(attachments_height),
+    );
     let plan_height = measure_plan_banner_height(app, available_for_plan);
 
     let mut constraints = vec![Constraint::Min(3)];
     if plan_height > 0 {
         constraints.push(Constraint::Length(plan_height));
+    }
+    if attachments_height > 0 {
+        constraints.push(Constraint::Length(attachments_height));
     }
     if queued_height > 0 {
         constraints.push(Constraint::Length(queued_height));
@@ -50,6 +59,13 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     };
     cursor += 1;
     let plan_rect = if plan_height > 0 {
+        let r = rects.get(cursor).copied();
+        cursor += 1;
+        r
+    } else {
+        None
+    };
+    let attachments_rect = if attachments_height > 0 {
         let r = rects.get(cursor).copied();
         cursor += 1;
         r
@@ -74,6 +90,9 @@ pub(super) fn render_chat(frame: &mut Frame, area: Rect, app: &mut AppState) {
     render_transcript(frame, transcript_rect, app);
     if let Some(rect) = plan_rect {
         render_plan_banner(frame, rect, app);
+    }
+    if let Some(rect) = attachments_rect {
+        render_attachments_strip(frame, rect, app);
     }
     if let Some(rect) = queued_rect {
         render_queued_prompts_strip(frame, rect, app);
@@ -391,6 +410,29 @@ fn render_chat_strip(
     );
 }
 
+fn render_attachments_strip(frame: &mut Frame, area: Rect, app: &AppState) {
+    if app.pending_attachments.is_empty() {
+        return;
+    }
+    let label = format!("Attached ({}): ", app.pending_attachments.len());
+    let preview = app
+        .pending_attachments
+        .iter()
+        .enumerate()
+        .map(|(i, att)| format!("[{}] {}", i + 1, sanitize_single_line(&att.label)))
+        .collect::<Vec<_>>()
+        .join("  ");
+    render_chat_strip(
+        frame,
+        area,
+        &app.theme,
+        app.theme.ui_accent.color(),
+        &label,
+        &preview,
+        ":attach clear",
+    );
+}
+
 fn render_queued_prompts_strip(frame: &mut Frame, area: Rect, app: &AppState) {
     let Some(first) = app.queued_prompts.front() else {
         return;
@@ -464,15 +506,16 @@ fn render_divider(frame: &mut Frame, area: Rect, app: &AppState) {
         )
     } else if app.is_generating {
         let spinner = spinner_frame(app.tick);
+        let phase = app.active_turn_phase();
         let cancel = app
             .keymap
             .display_keys_for(BindContext::Chat, CommandId::Cancel);
         let text = match app.turn_started_at {
             Some(started) => format!(
-                " {spinner} Working… {}  ({cancel}: cancel)",
+                " {spinner} {phase} {}  ({cancel}: cancel)",
                 format_duration_compact(started.elapsed())
             ),
-            None => format!(" {spinner} Working…  ({cancel}: cancel)"),
+            None => format!(" {spinner} {phase}  ({cancel}: cancel)"),
         };
         (text, app.theme.status_running.color())
     } else {

@@ -1477,6 +1477,44 @@ impl AppState {
         self.reset_loop_guard();
     }
 
+    pub(crate) fn active_turn_phase(&self) -> String {
+        if matches!(self.modal, Some(ActiveModal::Permission { .. })) {
+            return "Waiting for permission…".to_string();
+        }
+        if matches!(self.modal, Some(ActiveModal::Elicitation(_))) {
+            return "Waiting for input…".to_string();
+        }
+        let mut last_non_user: Option<&ChatItem> = None;
+        for item in self.items.iter().rev() {
+            match item {
+                ChatItem::UserMessage { .. } => break,
+                ChatItem::ToolCallBlock {
+                    title,
+                    status,
+                    display,
+                    ..
+                } if matches!(status.as_str(), "in_progress" | "pending") => {
+                    let raw_name = display
+                        .as_deref()
+                        .map(|d| d.tool.as_str())
+                        .unwrap_or_else(|| display_tool_title(title));
+                    let short = truncate_chars(&sanitize_single_line(raw_name), 28);
+                    return format!("Running {short}…");
+                }
+                other => {
+                    if last_non_user.is_none() {
+                        last_non_user = Some(other);
+                    }
+                }
+            }
+        }
+        match last_non_user {
+            Some(ChatItem::ThoughtBlock { .. }) => "Thinking…".to_string(),
+            Some(ChatItem::AssistantMessage { .. }) => "Responding…".to_string(),
+            _ => "Working…".to_string(),
+        }
+    }
+
     pub(super) fn reset_loop_guard(&mut self) {
         self.loop_tracker.reset();
         self.counted_loop_ids.clear();
