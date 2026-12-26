@@ -75,7 +75,7 @@ rejected at config load time):
 | `search_preview_lines` | `6` | Maximum inline match lines rendered per file for `repo_search` (`0` = show all) |
 | `clipboard_command` | unset (OSC 52 escape) | External clipboard helper for `%copy`, e.g. `set clipboard_command = "wl-copy"` |
 | `chord_timeout_ms` | `1000` | Chord matching window for space-separated binds (e.g. `"g g"`) |
-| `show_thoughts` | true | Render agent thinking/reasoning blocks in the transcript (toggle via `Ctrl+T`) |
+| `show_thoughts` | true | Render agent thinking/reasoning blocks in the transcript (toggle via `Ctrl+x Ctrl+t`) |
 | `chat_format` / `index_format` | see [Status Bar](status-bar.md) | tmux-style status bar templates |
 | `mcp_*`, `loop_guard_*` | see below | Embedded MCP server and read-only loop guard settings |
 | `container_*`, `containerfiles_dir` | see below | Generated agent `Containerfile` recipe |

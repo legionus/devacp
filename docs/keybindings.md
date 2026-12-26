@@ -15,7 +15,7 @@ layout:
 3. **Input / Minibuffer:** soft-wrapping editor with full cursor navigation
    - In `chat`, this is the agent prompt (plain text, `@path`, and remote ACP
      agent `/slash` commands — never intercepted by local `devacp` commands).
-   - Pressing `Ctrl+P` (globally) or `:` (in `transcript`, `index`, or
+   - Pressing `Ctrl+x Ctrl+p` (globally) or `:` (in `transcript`, `index`, or
      `memories`) switches this band to the `:` command minibuffer with a
      distinct `ui_command_gutter` color and keeps any unsent chat draft intact.
    - Inline prompts (`/` transcript search, `|` pipe, `Limit:`, and `Tags:`)
@@ -79,8 +79,11 @@ command raw "%set message_format = raw" "Switch transcript to raw mode"
 2. `global` fallback
 3. Plain text editing (only in `chat`)
 
-Active minibuffer inputs (`:`, `/`, `|`, `Limit:`, `Tags:`) and autocomplete
-popups consume keys before chords and bindings.
+Active minibuffer inputs (`:`, `/`, `|`, `Limit:`, `Tags:`) and modal text
+fields share the `chat` text-editing bindings and kill buffer (plus
+`HistoryPrev`/`HistoryNext` in the minibuffer and `MemoryEditor`); other
+bindings and chords are consumed by the active minibuffer or autocomplete
+popup.
 
 ## Internal `%`-Commands
 
@@ -99,6 +102,12 @@ popups consume keys before chords and bindings.
   `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`,
   `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`, `%thoughts`,
   `%message-format [markdown|raw]`, `%send <text>`
+- **Prompt / text editing** (also active in minibuffer and modal text inputs):
+  `%move-left`, `%move-right`, `%move-word-left`, `%move-word-right`,
+  `%move-line-start`, `%move-line-end`, `%move-input-start`, `%move-input-end`,
+  `%backspace`, `%delete-char`, `%delete-word-backward`,
+  `%delete-subword-backward`, `%delete-word-forward`, `%kill-line-end`,
+  `%kill-line-start`, `%clear-input`, `%transpose-chars`, `%yank`
 - **Transcript selection mode:**
   `%exit-transcript`, `%select-prev`, `%select-next`, `%select-first`,
   `%select-last`, `%open-item`, `%search-transcript`, `%search-next`,
