@@ -3262,3 +3262,91 @@ fn queued_prompts_enforce_limit_fifo_lifo_and_clear_on_detach() {
     app.detach_agent_runtime("disconnected".into());
     assert!(app.queued_prompts.is_empty());
 }
+
+#[test]
+fn active_turn_phase_reflects_modals_tools_thoughts_and_assistant() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    assert_eq!(app.active_turn_phase(), "Working…");
+
+    app.items.push(ChatItem::user("check files".into()));
+    assert_eq!(app.active_turn_phase(), "Working…");
+
+    app.items.push(ChatItem::thought("planning".into()));
+    assert_eq!(app.active_turn_phase(), "Thinking…");
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: None,
+        id: "tc-1".into(),
+        title: "read_file".into(),
+        kind: Some("read".into()),
+        status: "in_progress".into(),
+        input_preview: None,
+        output_preview: None,
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+    });
+    assert_eq!(app.active_turn_phase(), "Running read_file…");
+
+    // Trailing thought after an active tool call still reports the active tool.
+    app.items.push(ChatItem::thought("waiting".into()));
+    assert_eq!(app.active_turn_phase(), "Running read_file…");
+
+    if let Some(ChatItem::ToolCallBlock { status, .. }) = app.items.get_mut(2) {
+        *status = "completed".into();
+    }
+    assert_eq!(app.active_turn_phase(), "Thinking…");
+
+    app.items.push(ChatItem::assistant("Done.".into()));
+    assert_eq!(app.active_turn_phase(), "Responding…");
+
+    let (tx_p, _rx_p) = oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: crate::acp::types::PermissionToolCall {
+                tool_call_id: Some("tc-1".into()),
+                title: Some("run".into()),
+                kind: None,
+                status: None,
+                raw_input: None,
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                text_content: None,
+            },
+            options: Vec::new(),
+        },
+        reply: Some(tx_p),
+        selected: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    assert_eq!(app.active_turn_phase(), "Waiting for permission…");
+
+    let (tx_e, _rx_e) = oneshot::channel();
+    let elic = ElicitationModalState::from_request(
+        ElicitationRequest {
+            session_id: Some("s1".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "Need token".into(),
+            mode: crate::acp::elicitation::ElicitationMode::Url {
+                elicitation_id: "el-1".into(),
+                url: "https://example.com".into(),
+                host_display: "example.com".into(),
+            },
+        },
+        tx_e,
+    );
+    app.modal = Some(ActiveModal::Elicitation(Box::new(elic)));
+    assert_eq!(app.active_turn_phase(), "Waiting for input…");
+}

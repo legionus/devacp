@@ -4307,3 +4307,56 @@ fn renders_queued_prompts_strip_above_divider() {
     assert!(strip.contains("↑:edit  Esc:clear"), "got: {strip:?}");
     assert!(divider.contains(": cancel)"), "got: {divider:?}");
 }
+
+#[test]
+fn renders_attachments_strip_and_live_turn_phase_in_divider() {
+    let (_tmp, mut app) = make_test_app();
+    app.pending_attachments
+        .push(crate::tui::app::PendingAttachment {
+            label: "screenshot.png".into(),
+            block: crate::acp::types::PromptBlock::Text {
+                text: "img".into(),
+                annotations: None,
+            },
+        });
+    app.pending_attachments
+        .push(crate::tui::app::PendingAttachment {
+            label: "src/main.rs".into(),
+            block: crate::acp::types::PromptBlock::Text {
+                text: "code".into(),
+                annotations: None,
+            },
+        });
+    app.items.clear();
+    app.items.push(ChatItem::user("inspect".into()));
+    app.items.push(ChatItem::thought("analyzing".into()));
+    app.is_generating = true;
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 12)).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let strip = row_text(buf, 8);
+    let divider = row_text(buf, 9);
+    assert!(strip.contains("Attached (2):"), "got: {strip:?}");
+    assert!(strip.contains("[1] screenshot.png"), "got: {strip:?}");
+    assert!(strip.contains("[2] src/main.rs"), "got: {strip:?}");
+    assert!(strip.contains(":attach clear"), "got: {strip:?}");
+    assert!(divider.contains("Thinking…"), "got: {divider:?}");
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: None,
+        id: "tc-1".into(),
+        title: "read_file".into(),
+        kind: Some("read".into()),
+        status: "in_progress".into(),
+        input_preview: None,
+        output_preview: None,
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let divider2 = row_text(terminal.backend().buffer(), 9);
+    assert!(divider2.contains("Running read_file…"), "got: {divider2:?}");
+}
