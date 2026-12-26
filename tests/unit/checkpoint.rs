@@ -3,44 +3,21 @@
 use super::*;
 
 fn init_test_git_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, repo) = crate::test_support::init_git_repo_arc(&[
+        (".gitignore", "target/\n"),
+        ("src/lib.rs", "pub fn v1() -> i32 { 1 }\n"),
+        ("old.txt", "keep me\n"),
+    ]);
     let root = dir.path();
-
-    let run = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-
-    run(&["init"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "user.email", "test@example.com"]);
-
-    std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/lib.rs"), "pub fn v1() -> i32 { 1 }\n").unwrap();
-    std::fs::write(root.join("old.txt"), "keep me\n").unwrap();
-    run(&["add", "-A"]);
-    run(&["commit", "-m", "initial"]);
 
     // Stage an unrelated index change to verify checkpoints never alter the user's index.
     std::fs::write(root.join("staged.txt"), "user staged\n").unwrap();
-    run(&["add", "staged.txt"]);
+    crate::test_support::run_git(root, &["add", "staged.txt"]);
 
     // Ignored build artifact must remain untouched on rollback.
     std::fs::create_dir_all(root.join("target")).unwrap();
     std::fs::write(root.join("target/artifact.bin"), "build-cache").unwrap();
 
-    let repo = Arc::new(RepoContext::discover(Some(root)).unwrap());
     (dir, repo)
 }
 

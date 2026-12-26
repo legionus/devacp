@@ -3988,7 +3988,8 @@ fn renders_empty_pickers_and_empty_auth_dialog() {
             .join("\n")
     };
 
-    let cases: [(&str, &str, fn(&mut AppState)); 6] = [
+    type ModalCase = (&'static str, &'static str, fn(&mut AppState));
+    let cases: [ModalCase; 6] = [
         (
             "Select Mode (Esc/Enter/q=close)",
             "No selectable modes advertised by this agent.",
@@ -4141,16 +4142,28 @@ fn renders_sandbox_picker_with_separate_driver_and_platform_columns() {
     // Platform column aligns independently of driver width.
     let plat_x = row_text(buf, y_host).find("linux/amd64").unwrap();
     assert_eq!(row_text(buf, y_fbsd).find("freebsd/amd64").unwrap(), plat_x);
-    assert_eq!(row_text(buf, y_fbsd_arm).find("freebsd/arm64").unwrap(), plat_x);
+    assert_eq!(
+        row_text(buf, y_fbsd_arm).find("freebsd/arm64").unwrap(),
+        plat_x
+    );
     assert!(plat_x > driver_x + "podman".len());
 
     // Description column starts at the exact same x offset on every row.
     let desc_x = row_text(buf, y_none).find("Disable sandbox").unwrap();
     assert_eq!(row_text(buf, y_host).find("Local build").unwrap(), desc_x);
-    assert_eq!(row_text(buf, y_fedora).find("Clean Fedora").unwrap(), desc_x);
-    assert_eq!(row_text(buf, y_ubuntu).find("Ubuntu (latest)").unwrap(), desc_x);
+    assert_eq!(
+        row_text(buf, y_fedora).find("Clean Fedora").unwrap(),
+        desc_x
+    );
+    assert_eq!(
+        row_text(buf, y_ubuntu).find("Ubuntu (latest)").unwrap(),
+        desc_x
+    );
     assert_eq!(row_text(buf, y_fbsd).find("FreeBSD 15.2").unwrap(), desc_x);
-    assert_eq!(row_text(buf, y_fbsd_arm).find("FreeBSD 15.2").unwrap(), desc_x);
+    assert_eq!(
+        row_text(buf, y_fbsd_arm).find("FreeBSD 15.2").unwrap(),
+        desc_x
+    );
 
     // Unselected row styling: driver uses accent (modal_model), platform uses ui_text.
     let theme = Theme::default();

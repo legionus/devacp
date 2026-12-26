@@ -3,14 +3,10 @@
 use super::*;
 use crate::acp::elicitation::{ElicitationField, ElicitationOption, ElicitationStringFormat};
 use crate::acp::types::{AgentCapabilities, InitializeResult, SessionInitState};
-use crate::repo::RepoContext;
-use crate::theme::Theme;
 use crate::tui::app::{ActiveModal, AppState, MAX_PENDING_ACP_ELICITATIONS};
 use serde_json::json;
 
 fn make_app() -> (tempfile::TempDir, AppState) {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
     let init = InitializeResult {
         protocol_version: 2,
         agent_info: None,
@@ -21,16 +17,7 @@ fn make_app() -> (tempfile::TempDir, AppState) {
         session_id: "s-active".into(),
         ..Default::default()
     };
-    let app = AppState::new(
-        repo,
-        "agent".into(),
-        &init,
-        &sess,
-        "http".into(),
-        crate::config::AppConfig::default().keymap,
-        Theme::default(),
-    );
-    (tmp, app)
+    crate::test_support::make_app_with("agent", &init, &sess)
 }
 
 fn sample_form_req(

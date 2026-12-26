@@ -353,35 +353,12 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
-    use std::process::Command;
     use tokio::sync::{Mutex, mpsc};
 
     let tmp = tempfile::tempdir().unwrap();
     let init_repo = |name: &str, rel_file: &str, body: &str| {
         let root = tmp.path().join(name);
-        std::fs::create_dir_all(&root).unwrap();
-        let run = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        run(&["init"]);
-        run(&["config", "user.name", "Test"]);
-        run(&["config", "user.email", "test@example.com"]);
-        let full = root.join(rel_file);
-        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-        std::fs::write(&full, body).unwrap();
-        run(&["add", "-A"]);
-        run(&["commit", "-m", "init"]);
+        crate::test_support::populate_git_repo(&root, &[(rel_file, body)], "init");
         root
     };
 
@@ -710,28 +687,10 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
     use crate::config::McpAccessMode;
     use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
     use serde_json::{Value, json};
-    use std::process::Command;
     use std::time::Duration;
     use tokio::sync::mpsc;
 
-    let tmp = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(tmp.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-    };
-    run(&["init"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "user.email", "test@example.com"]);
-    std::fs::write(tmp.path().join("README.md"), "init\n").unwrap();
-    run(&["add", "-A"]);
-    run(&["commit", "-m", "init"]);
-
-    let repo = Arc::new(RepoContext::discover(Some(tmp.path())).unwrap());
+    let (tmp, repo) = crate::test_support::init_git_repo_arc(&[("README.md", "init\n")]);
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
     let srv = EmbeddedHttpMcp::start_with_context_and_sse_interval(
         Arc::clone(&repo),

@@ -1,53 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use std::process::Command;
 
 fn init_temp_git_repo() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(
-        Command::new("git")
-            .args(["init"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new("git")
-            .args(["config", "user.name", "Test User"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    std::fs::write(dir.path().join("src/lib.rs"), "pub fn hi() {}\n").unwrap();
-    assert!(
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new("git")
-            .args(["commit", "-m", "initial"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    dir
+    crate::test_support::init_git_repo(&[("src/lib.rs", "pub fn hi() {}\n")])
 }
 
 #[test]

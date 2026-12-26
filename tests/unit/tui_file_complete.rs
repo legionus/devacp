@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
-use std::process::Command;
 
 #[test]
 fn active_at_token_detects_word_prefix_and_ignores_emails_and_slash_commands() {
@@ -27,14 +26,7 @@ fn active_at_token_detects_word_prefix_and_ignores_emails_and_slash_commands() {
 fn collect_repo_files_and_matcher_respect_gitignore_and_skip_dot_git() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    assert!(
-        Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(root)
-            .status()
-            .unwrap()
-            .success()
-    );
+    crate::test_support::run_git(root, &["init", "-q"]);
     std::fs::write(root.join(".gitignore"), "target/\n*.ignored\n").unwrap();
     std::fs::create_dir_all(root.join("src/tui")).unwrap();
     std::fs::create_dir_all(root.join("target/debug")).unwrap();

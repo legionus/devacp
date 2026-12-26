@@ -4,16 +4,7 @@ use super::*;
 
 #[cfg(unix)]
 fn mock_spec(dir: &std::path::Path, name: &str, body: &str) -> AgentLaunchSpec {
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    AgentLaunchSpec {
-        program: "/bin/sh".to_string(),
-        args: vec![path.to_string_lossy().into_owned()],
-        env: HashMap::new(),
-        cwd: dir.to_path_buf(),
-        podman_container_name: None,
-        preferred_acp_version: None,
-    }
+    crate::test_support::mock_acp_spec(dir, name, body)
 }
 
 #[cfg(unix)]

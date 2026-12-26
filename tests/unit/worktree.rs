@@ -3,25 +3,7 @@
 use super::*;
 
 fn init_temp_git_repo() -> (tempfile::TempDir, RepoContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| {
-        let st = Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?} failed");
-    };
-    run(&["init"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test"]);
-    std::fs::write(dir.path().join("file.txt"), "hello\n").unwrap();
-    run(&["add", "."]);
-    run(&["commit", "-m", "initial"]);
-
-    let repo = RepoContext::discover(Some(dir.path())).unwrap();
-    (dir, repo)
+    crate::test_support::init_git_repo_ctx(&[("file.txt", "hello\n")])
 }
 
 #[test]

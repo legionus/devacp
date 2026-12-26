@@ -850,27 +850,7 @@ fn slash_matcher_rebuild_tracks_agent_commands_only() {
 
 #[test]
 fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
-    let init = InitializeResult {
-        protocol_version: 1,
-        agent_info: None,
-        agent_capabilities: AgentCapabilities::default(),
-        auth_methods: vec![],
-    };
-    let sess = SessionInitState {
-        session_id: "s1".into(),
-        ..Default::default()
-    };
-    let mut app = AppState::new(
-        repo,
-        "test".into(),
-        &init,
-        &sess,
-        "http".into(),
-        crate::config::AppConfig::default().keymap,
-        Theme::default(),
-    );
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
 
     use crate::tool_display::{
         DisplayTone, McpToolEvent, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,

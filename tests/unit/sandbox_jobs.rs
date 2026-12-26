@@ -4,22 +4,11 @@ use super::*;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxSession};
-use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 fn init_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["init"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let repo = Arc::new(RepoContext::discover(Some(root)).unwrap());
-    (dir, repo)
+    crate::test_support::init_git_repo_arc(&[])
 }
 
 fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {

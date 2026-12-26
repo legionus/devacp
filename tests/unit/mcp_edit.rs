@@ -2,23 +2,11 @@
 
 use super::*;
 use crate::config::McpAccessMode;
-use crate::mcp::gate::{DenyAllGate, McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
+use crate::mcp::gate::{DenyAllGate, McpApprovalDecision};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
+use crate::test_support::{ApproveAllGate, CapturingDenyGate, FixedDenyGate, init_git_repo_arc};
 use serde_json::json;
-use std::future::Future;
-use std::pin::Pin;
 use std::process::Command;
-
-struct ApproveAllGate;
-
-impl McpPermissionGate for ApproveAllGate {
-    fn request_approval<'a>(
-        &'a self,
-        _req: McpApprovalRequest,
-    ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
-        Box::pin(async { McpApprovalDecision::Approved })
-    }
-}
 
 fn extract_job_id(output: &str) -> String {
     output
@@ -35,36 +23,10 @@ fn extract_job_id(output: &str) -> String {
 }
 
 fn init_git_dir() -> (tempfile::TempDir, Arc<RepoContext>) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let run = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    run(&["init"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "user.email", "test@example.com"]);
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(
-        root.join("src/lib.rs"),
+    init_git_repo_arc(&[(
+        "src/lib.rs",
         "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n",
-    )
-    .unwrap();
-    run(&["add", "-A"]);
-    run(&["commit", "-m", "initial"]);
-
-    let repo = Arc::new(RepoContext::discover(Some(root)).unwrap());
-    (dir, repo)
+    )])
 }
 
 #[tokio::test]
@@ -494,17 +456,6 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
     use crate::refs::RefRepoRegistry;
     use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
 
-    struct RejectingGate;
-    impl McpPermissionGate for RejectingGate {
-        fn request_approval(
-            &self,
-            _req: McpApprovalRequest,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = McpApprovalDecision> + Send + '_>>
-        {
-            Box::pin(async { McpApprovalDecision::Denied("busy".into()) })
-        }
-    }
-
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
         driver: SandboxDriverKind::Local,
@@ -523,7 +474,7 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
         repo,
         McpToolContext {
             access_mode: McpAccessMode::Edit,
-            permission_gate: Arc::new(RejectingGate),
+            permission_gate: Arc::new(FixedDenyGate::new("busy")),
             sandbox: new_shared_sandbox(Some(active)),
             ..Default::default()
         },
@@ -605,30 +556,12 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
 async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     use crate::refs::RefRepoRegistry;
     use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
-    use std::sync::Mutex;
-
-    struct CapturingDenyGate {
-        captured: Mutex<Vec<McpApprovalRequest>>,
-    }
-
-    impl McpPermissionGate for CapturingDenyGate {
-        fn request_approval<'a>(
-            &'a self,
-            req: McpApprovalRequest,
-        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
-            self.captured.lock().unwrap().push(req);
-            Box::pin(async { McpApprovalDecision::Denied("captured".into()) })
-        }
-    }
-
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
         driver: SandboxDriverKind::Local,
         ..Default::default()
     });
-    let gate = Arc::new(CapturingDenyGate {
-        captured: Mutex::new(Vec::new()),
-    });
+    let gate = Arc::new(CapturingDenyGate::new("captured"));
     let permission_gate = Arc::clone(&gate);
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -658,7 +591,7 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
         )
         .await;
 
-    let captured = gate.captured.lock().unwrap();
+    let captured = gate.take_captured();
     assert_eq!(captured.len(), 2);
 
     assert!(
@@ -987,7 +920,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
         "got: {out}"
     );
     assert!(
-        out.contains("Signed-off-by: Test <test@example.com>"),
+        out.contains("Signed-off-by: Test User <test@example.com>"),
         "got: {out}"
     );
     assert!(out.contains("src/lib.rs"), "got: {out}");
@@ -1030,7 +963,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
         "got: {amend_no_edit}"
     );
     assert!(
-        amend_no_edit.contains("Signed-off-by: Test <test@example.com>"),
+        amend_no_edit.contains("Signed-off-by: Test User <test@example.com>"),
         "got: {amend_no_edit}"
     );
 
@@ -1057,7 +990,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
         "got: {amend_with_msg}"
     );
     assert!(
-        amend_with_msg.contains("Signed-off-by: Test <test@example.com>"),
+        amend_with_msg.contains("Signed-off-by: Test User <test@example.com>"),
         "got: {amend_with_msg}"
     );
 
@@ -1618,28 +1551,10 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
 async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
     use crate::refs::RefRepoRegistry;
     use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
-    use std::sync::Mutex;
-
-    struct CapturingDenyGate {
-        captured: Mutex<Vec<McpApprovalRequest>>,
-    }
-
-    impl McpPermissionGate for CapturingDenyGate {
-        fn request_approval<'a>(
-            &'a self,
-            req: McpApprovalRequest,
-        ) -> Pin<Box<dyn Future<Output = McpApprovalDecision> + Send + 'a>> {
-            self.captured.lock().unwrap().push(req);
-            Box::pin(async { McpApprovalDecision::Denied("captured".into()) })
-        }
-    }
-
     let (_dir, repo) = init_git_dir();
     let refs = Arc::new(RefRepoRegistry::default());
 
-    let local_gate = Arc::new(CapturingDenyGate {
-        captured: Mutex::new(Vec::new()),
-    });
+    let local_gate = Arc::new(CapturingDenyGate::new("captured"));
     let permission_gate = Arc::clone(&local_gate);
     let local_reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -1672,11 +1587,9 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
             .to_string()
             .contains("does not support run_as=\"root\"")
     );
-    assert!(local_gate.captured.lock().unwrap().is_empty());
+    assert!(local_gate.take_captured().is_empty());
 
-    let podman_deny_gate = Arc::new(CapturingDenyGate {
-        captured: Mutex::new(Vec::new()),
-    });
+    let podman_deny_gate = Arc::new(CapturingDenyGate::new("captured"));
     let permission_gate = Arc::clone(&podman_deny_gate);
     let podman_no_root = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -1706,11 +1619,9 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
             .to_string()
             .contains("does not allow run_as=\"root\"")
     );
-    assert!(podman_deny_gate.captured.lock().unwrap().is_empty());
+    assert!(podman_deny_gate.take_captured().is_empty());
 
-    let podman_allow_gate = Arc::new(CapturingDenyGate {
-        captured: Mutex::new(Vec::new()),
-    });
+    let podman_allow_gate = Arc::new(CapturingDenyGate::new("captured"));
     let permission_gate = Arc::clone(&podman_allow_gate);
     let podman_root = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
@@ -1740,7 +1651,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
         .call_tool_async("sandbox_exec", json!({ "run_as": "root", "argv": ["id"] }))
         .await
         .unwrap_err();
-    let captured = podman_allow_gate.captured.lock().unwrap();
+    let captured = podman_allow_gate.take_captured();
     assert_eq!(captured.len(), 1);
     assert!(
         captured[0].title.contains("Run as ROOT"),

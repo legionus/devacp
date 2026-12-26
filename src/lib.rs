@@ -34,6 +34,10 @@ pub use crate::rc::lexer as rc_lexer;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz_hooks;
 
+#[cfg(test)]
+#[path = "../tests/unit/test_support.rs"]
+pub(crate) mod test_support;
+
 /// Entry point for the `devacp` CLI binary.
 pub async fn run() -> anyhow::Result<()> {
     cli::run().await
