@@ -1607,3 +1607,67 @@ async fn modals_share_text_edit_bindings_kill_buffer_and_external_editor_chord()
         panic!("expected Elicitation form text field");
     }
 }
+
+#[tokio::test]
+async fn permission_modal_scrolls_with_keys_and_mouse_without_moving_selection() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    let (modal, _rx) = perm_modal(false);
+    app.modal = Some(modal);
+
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageDown), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('d'), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Permission {
+            selected: 0,
+            scroll: 16,
+            ..
+        })
+    ));
+
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::PageUp), &mut logger, env).await;
+    handle_modal_key(&mut app, &mut mgr, ctrl('u'), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Permission {
+            selected: 0,
+            scroll: 0,
+            ..
+        })
+    ));
+
+    let down = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollDown,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    let up = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollUp,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    crate::tui::runner::handle_mouse_event(&mut app, down, &store);
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Permission { scroll: 3, .. })
+    ));
+    crate::tui::runner::handle_mouse_event(&mut app, up, &store);
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::Permission { scroll: 0, .. })
+    ));
+}

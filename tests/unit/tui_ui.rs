@@ -4362,3 +4362,107 @@ fn renders_attachments_strip_and_live_turn_phase_in_divider() {
     let divider2 = row_text(terminal.backend().buffer(), 9);
     assert!(divider2.contains("Running read_file…"), "got: {divider2:?}");
 }
+
+#[test]
+fn permission_modal_scrolls_long_diff_and_shows_queue_counters() {
+    use crate::acp::elicitation::{ElicitationMode, ElicitationRequest};
+    use crate::acp::types::{
+        AcpDiffContent, PermissionOption, PermissionOptionKind, PermissionRequest,
+        PermissionToolCall,
+    };
+    use crate::tui::app::{ElicitationModalState, PendingAcpElicitation, PendingAcpPermission};
+
+    let (_tmp, mut app) = make_test_app();
+    let old_text = (0..40)
+        .map(|i| format!("old line {i:02}\n"))
+        .collect::<String>();
+    let new_text = (0..40)
+        .map(|i| format!("new line {i:02}\n"))
+        .collect::<String>();
+    let make_req = |title: &str| PermissionRequest {
+        session_id: Some("s1".into()),
+        tool_call: PermissionToolCall {
+            title: Some(title.into()),
+            kind: Some("edit".into()),
+            diffs: vec![AcpDiffContent {
+                path: "src/big.rs".into(),
+                old_text: Some(old_text.clone()),
+                new_text: new_text.clone(),
+            }],
+            ..Default::default()
+        },
+        options: vec![PermissionOption {
+            option_id: "allow".into(),
+            name: "Allow once".into(),
+            kind: Some(PermissionOptionKind::AllowOnce),
+        }],
+    };
+    let (tx1, _rx1) = tokio::sync::oneshot::channel();
+    let (tx2, _rx2) = tokio::sync::oneshot::channel();
+    app.pending_acp_permissions.push_back(PendingAcpPermission {
+        req: make_req("queued 1"),
+        reply: tx1,
+    });
+    app.pending_acp_permissions.push_back(PendingAcpPermission {
+        req: make_req("queued 2"),
+        reply: tx2,
+    });
+    app.modal = Some(ActiveModal::Permission {
+        req: make_req("active diff"),
+        reply: None,
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+
+    let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let top = (0..20)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(top.contains("ACP Permission Request (1/3)"), "got:\n{top}");
+    assert!(top.contains("PgUp/PgDn=scroll"), "got:\n{top}");
+    assert!(!top.contains("new line 39"), "got:\n{top}");
+
+    if let Some(ActiveModal::Permission { scroll, .. }) = &mut app.modal {
+        *scroll = usize::MAX;
+    }
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let bot = (0..20)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(bot.contains("new line 39"), "got:\n{bot}");
+    assert!(bot.contains("PgUp/PgDn=scroll"), "got:\n{bot}");
+
+    // Elicitation URL queue counter shows (1/2) when one more is queued.
+    let (etx_active, _erx_active) = tokio::sync::oneshot::channel();
+    let (etx_queued, _erx_queued) = tokio::sync::oneshot::channel();
+    let make_url_req = |id: &str| ElicitationRequest {
+        session_id: Some("s1".into()),
+        tool_call_id: None,
+        request_id: None,
+        message: "Open link".into(),
+        mode: ElicitationMode::Url {
+            elicitation_id: id.into(),
+            url: "https://example.com/auth".into(),
+            host_display: "example.com".into(),
+        },
+    };
+    app.pending_acp_elicitations
+        .push_back(PendingAcpElicitation {
+            req: make_url_req("el-2"),
+            reply: etx_queued,
+        });
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        ElicitationModalState::from_request(make_url_req("el-1"), etx_active),
+    )));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let elic = (0..20)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(elic.contains("Elicitation URL (1/2)"), "got:\n{elic}");
+}
