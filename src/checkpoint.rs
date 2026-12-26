@@ -378,6 +378,16 @@ fn snapshot_working_tree(repo: &RepoContext) -> Result<String> {
         if real_index.is_file() {
             std::fs::copy(&real_index, &tmp_index)
                 .with_context(|| format!("Failed to copy git index '{}'", real_index.display()))?;
+            // Copying `.git/index` gives the temporary index a fresh mtime, which
+            // defeats Git's racy-git protection for same-size edits within the same
+            // timestamp tick. Rewind `tmp_index`'s mtime to 1s past UNIX_EPOCH so Git
+            // treats cached stat entries as potentially racy and hashes changed files.
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp_index)
+                .and_then(|f| {
+                    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+                });
         }
     }
 
