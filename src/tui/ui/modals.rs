@@ -2244,7 +2244,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         .keymap
         .entries_for(active_ctx)
         .iter()
-        .map(|b| (b.chord.to_string(), b.description.clone()))
+        .map(|b| (format!("`{}`", b.chord.to_string()), b.description.clone()))
         .collect();
     if !ctx_rows.is_empty() {
         sections.push((format!("Keybindings ({}):", active_ctx.as_str()), ctx_rows));
@@ -2254,7 +2254,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         .keymap
         .entries_for(BindContext::Global)
         .iter()
-        .map(|b| (b.chord.to_string(), b.description.clone()))
+        .map(|b| (format!("`{}`", b.chord.to_string()), b.description.clone()))
         .collect();
     if !global_rows.is_empty() {
         sections.push(("Global Keybindings:".to_string(), global_rows));
