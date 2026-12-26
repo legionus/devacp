@@ -275,6 +275,40 @@ impl ChatItem {
     }
 }
 
+pub(crate) fn is_collapsible_read_only_tool(item: &ChatItem) -> bool {
+    let ChatItem::ToolCallBlock {
+        title,
+        kind,
+        status,
+        display,
+        ..
+    } = item
+    else {
+        return false;
+    };
+    if status != "completed" {
+        return false;
+    }
+    if matches!(kind.as_deref(), Some("read" | "search")) {
+        return true;
+    }
+    let short_title = display
+        .as_ref()
+        .map(|d| d.tool.as_str())
+        .unwrap_or_else(|| tool_calls::display_tool_title(title));
+    crate::loop_guard::is_tracked_read_only_tool(short_title)
+}
+
+pub(crate) fn is_folded_tool_member(items: &[ChatItem], idx: usize, collapse_tools: bool) -> bool {
+    if !collapse_tools || idx == 0 {
+        return false;
+    }
+    let (Some(prev), Some(curr)) = (items.get(idx - 1), items.get(idx)) else {
+        return false;
+    };
+    is_collapsible_read_only_tool(prev) && is_collapsible_read_only_tool(curr)
+}
+
 pub(crate) const MAX_PENDING_ACP_PERMISSIONS: usize = 32;
 pub(crate) const MAX_PENDING_ACP_ELICITATIONS: usize = 32;
 pub(crate) const MAX_QUEUED_PROMPTS: usize = 8;
@@ -676,6 +710,7 @@ pub(crate) struct AppState {
     pub turn_started_at: Option<std::time::Instant>,
     pub has_unseen_output: bool,
     pub show_thoughts: bool,
+    pub collapse_tools: bool,
     pub notify_mode: crate::config::NotifyMode,
     pub window_title: bool,
     pub terminal_focused: bool,
@@ -1014,6 +1049,7 @@ impl AppState {
             turn_started_at: None,
             has_unseen_output: false,
             show_thoughts: true,
+            collapse_tools: false,
             notify_mode: crate::config::NotifyMode::default(),
             window_title: true,
             terminal_focused: true,
@@ -2502,7 +2538,9 @@ impl AppState {
             return;
         }
         for (idx, item) in self.items.iter().enumerate() {
-            if !item.is_selectable(self.show_thoughts) {
+            if !item.is_selectable(self.show_thoughts)
+                || is_folded_tool_member(&self.items, idx, self.collapse_tools)
+            {
                 continue;
             }
             if let Some(text) = item.copyable_text()
@@ -2715,7 +2753,11 @@ impl AppState {
         self.items
             .iter()
             .enumerate()
-            .filter_map(|(idx, item)| item.is_selectable(self.show_thoughts).then_some(idx))
+            .filter_map(|(idx, item)| {
+                (item.is_selectable(self.show_thoughts)
+                    && !is_folded_tool_member(&self.items, idx, self.collapse_tools))
+                .then_some(idx)
+            })
             .collect()
     }
 

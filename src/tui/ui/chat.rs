@@ -717,6 +717,136 @@ fn get_or_render_block<'a>(
     cache.get(idx)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolGroupSlot {
+    Normal,
+    GroupHeader {
+        count: usize,
+        reads: usize,
+        searches: usize,
+        other: usize,
+    },
+    FoldedMember,
+}
+
+fn classify_tool_group_item(item: &ChatItem, counts: &mut (usize, usize, usize)) {
+    let ChatItem::ToolCallBlock {
+        title,
+        kind,
+        display,
+        ..
+    } = item
+    else {
+        counts.2 += 1;
+        return;
+    };
+    match kind.as_deref() {
+        Some("read") => {
+            counts.0 += 1;
+            return;
+        }
+        Some("search") => {
+            counts.1 += 1;
+            return;
+        }
+        _ => {}
+    }
+    let short_title = display
+        .as_ref()
+        .map(|d| d.tool.as_str())
+        .unwrap_or_else(|| display_tool_title(title));
+    match short_title {
+        "repo_read_context" | "repo_read_batch" | "skill_read" | "repo_memory_get"
+        | "repo_session_read" => counts.0 += 1,
+        "repo_search"
+        | "repo_tree"
+        | "repo_symbols"
+        | "repo_related_files"
+        | "repo_session_search"
+        | "repo_memory_search" => counts.1 += 1,
+        _ => counts.2 += 1,
+    }
+}
+
+fn compute_tool_group_slots(items: &[ChatItem]) -> Vec<ToolGroupSlot> {
+    let mut slots = vec![ToolGroupSlot::Normal; items.len()];
+    let mut i = 0usize;
+    while i < items.len() {
+        let Some(item) = items.get(i) else {
+            break;
+        };
+        if !crate::tui::app::is_collapsible_read_only_tool(item) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut counts = (0usize, 0usize, 0usize);
+        while let Some(curr) = items.get(i)
+            && crate::tui::app::is_collapsible_read_only_tool(curr)
+        {
+            classify_tool_group_item(curr, &mut counts);
+            i += 1;
+        }
+        let run_len = i - start;
+        if run_len >= 2 {
+            if let Some(slot) = slots.get_mut(start) {
+                *slot = ToolGroupSlot::GroupHeader {
+                    count: run_len,
+                    reads: counts.0,
+                    searches: counts.1,
+                    other: counts.2,
+                };
+            }
+            if let Some(rest) = slots.get_mut(start + 1..i) {
+                rest.fill(ToolGroupSlot::FoldedMember);
+            }
+        }
+    }
+    slots
+}
+
+fn render_collapsed_tool_group_line(
+    count: usize,
+    reads: usize,
+    searches: usize,
+    other: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let mut parts: Vec<String> = Vec::new();
+    if reads > 0 {
+        parts.push(if reads == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{reads} files")
+        });
+    }
+    if searches > 0 {
+        parts.push(if searches == 1 {
+            "1 search".to_string()
+        } else {
+            format!("{searches} searches")
+        });
+    }
+    if other > 0 {
+        parts.push(if other == 1 {
+            "1 tool".to_string()
+        } else {
+            format!("{other} tools")
+        });
+    }
+    let summary = parts.join(", ");
+    gutter_line(
+        Some(theme.status_ok.color()),
+        vec![
+            Span::styled(
+                format!("▸ Explored {summary} ({count} calls)"),
+                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" (Ctrl+x Ctrl+o: expand)", fg_style(theme.ui_muted.color())),
+        ],
+    )
+}
+
 fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let width = area.width.saturating_sub(3).max(10) as usize;
     let theme = &app.theme;
@@ -741,23 +871,46 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         search_preview_lines: app.search_preview_lines,
     };
 
+    let group_slots = if app.collapse_tools {
+        compute_tool_group_slots(&app.items)
+    } else {
+        Vec::new()
+    };
+    let slot_at = |idx: usize| {
+        group_slots
+            .get(idx)
+            .copied()
+            .unwrap_or(ToolGroupSlot::Normal)
+    };
+    let last_unfolded_idx = (0..app.items.len())
+        .rev()
+        .find(|&idx| !matches!(slot_at(idx), ToolGroupSlot::FoldedMember));
+
     // Pass A: ensure every item has a known line count (rendering missing
     // blocks), compute total_lines and the selected message's absolute line
-    // range. Hidden ThoughtBlocks render to an empty block. Messages are no
-    // longer separated by `─` rules; the background color does that job.
+    // range. Hidden ThoughtBlocks render to an empty block. Folded tool group
+    // members emit 0 lines and no spacer. Messages are no longer separated by
+    // `─` rules; the background color does that job.
     let mut total_lines = 0usize;
     let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
     for (idx, item) in app.items.iter().enumerate() {
-        if app.transcript_cache.count(idx).is_none() {
-            let block = render_item_block(item, &block_opts);
-            app.transcript_cache.store(idx, block);
-        }
-        let n = app.transcript_cache.count(idx).unwrap_or(0);
         item_offsets.push(total_lines);
-        total_lines += n;
+        match slot_at(idx) {
+            ToolGroupSlot::FoldedMember => continue,
+            ToolGroupSlot::GroupHeader { .. } => {
+                total_lines += 1;
+            }
+            ToolGroupSlot::Normal => {
+                if app.transcript_cache.count(idx).is_none() {
+                    let block = render_item_block(item, &block_opts);
+                    app.transcript_cache.store(idx, block);
+                }
+                total_lines += app.transcript_cache.count(idx).unwrap_or(0);
+            }
+        }
         // Blank spacer line between consecutive messages so they do not run
         // into each other (the transcript background shows through it).
-        if idx + 1 < app.items.len() {
+        if last_unfolded_idx.is_some_and(|last| idx < last) {
             total_lines += 1;
         }
     }
@@ -767,10 +920,21 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if app.chat_focus == ChatFocus::Transcript
         && let Some(sel_idx) = app.selected_message_index()
         && let Some(&abs_start) = item_offsets.get(sel_idx)
-        && let Some(block) =
-            get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
     {
-        selected_line_range = Some((abs_start + block.msg_start, abs_start + block.msg_end));
+        match slot_at(sel_idx) {
+            ToolGroupSlot::FoldedMember => {}
+            ToolGroupSlot::GroupHeader { .. } => {
+                selected_line_range = Some((abs_start, abs_start + 1));
+            }
+            ToolGroupSlot::Normal => {
+                if let Some(block) =
+                    get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
+                {
+                    selected_line_range =
+                        Some((abs_start + block.msg_start, abs_start + block.msg_end));
+                }
+            }
+        }
     }
 
     let visible_height = area.height as usize;
@@ -805,39 +969,73 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     // Pass B: clone only the visible window of lines into a buffer. Blocks are
     // separated by one blank spacer line each, so blocks advance by `n + 1`
-    // in absolute coordinates while the last block has no trailing spacer.
+    // in absolute coordinates while the last unfolded block has no trailing
+    // spacer.
     let mut visible: Vec<Line<'static>> = Vec::new();
     let mut line_cursor = 0usize;
     let window_end = app.scroll_offset + visible_height;
+    let active_spinner = app.is_generating.then(|| spinner_frame(app.tick));
     for idx in 0..app.items.len() {
-        let n = app.transcript_cache.count(idx).unwrap_or(0);
         if line_cursor >= window_end {
             break;
         }
-        if line_cursor + n > app.scroll_offset
-            && let Some(block) =
-                get_or_render_block(&mut app.transcript_cache, &app.items, idx, &block_opts)
-        {
-            let start = app.scroll_offset.saturating_sub(line_cursor);
-            // The window ends at `window_end` in absolute coordinates; clamp to
-            // the block's own length. Using `n - start` here would invert the
-            // range whenever the viewport cuts into the middle of a block.
-            let end = block
-                .lines
-                .len()
-                .min(window_end.saturating_sub(line_cursor));
-            // Clone lines to avoid borrow issues later.
-            visible.extend(
-                block
-                    .lines
-                    .get(start..end)
-                    .unwrap_or_default()
-                    .iter()
-                    .cloned(),
-            );
+        match slot_at(idx) {
+            ToolGroupSlot::FoldedMember => continue,
+            ToolGroupSlot::GroupHeader {
+                count,
+                reads,
+                searches,
+                other,
+            } => {
+                if line_cursor + 1 > app.scroll_offset {
+                    visible.push(render_collapsed_tool_group_line(
+                        count, reads, searches, other, theme,
+                    ));
+                }
+                line_cursor += 1;
+            }
+            ToolGroupSlot::Normal => {
+                let n = app.transcript_cache.count(idx).unwrap_or(0);
+                if line_cursor + n > app.scroll_offset
+                    && let Some(block) =
+                        get_or_render_block(&mut app.transcript_cache, &app.items, idx, &block_opts)
+                {
+                    let start = app.scroll_offset.saturating_sub(line_cursor);
+                    // The window ends at `window_end` in absolute coordinates;
+                    // clamp to the block's own length. Using `n - start` here
+                    // would invert the range whenever the viewport cuts into
+                    // the middle of a block.
+                    let end = block
+                        .lines
+                        .len()
+                        .min(window_end.saturating_sub(line_cursor));
+                    let spin_header = start == 0
+                        && active_spinner.is_some()
+                        && matches!(
+                            app.items.get(idx),
+                            Some(ChatItem::ToolCallBlock { status, .. }) if status == "in_progress"
+                        );
+                    let mut sliced: Vec<Line<'static>> =
+                        block.lines.get(start..end).unwrap_or_default().to_vec();
+                    if spin_header
+                        && let Some(spin) = active_spinner
+                        && let Some(first_line) = sliced.first_mut()
+                        && first_line.spans.len() >= 2
+                    {
+                        first_line.spans.insert(
+                            2,
+                            Span::styled(
+                                format!("{spin} "),
+                                fg_style(theme.status_running.color()),
+                            ),
+                        );
+                    }
+                    visible.extend(sliced);
+                }
+                line_cursor += n;
+            }
         }
-        line_cursor += n;
-        if idx + 1 < app.items.len() {
+        if last_unfolded_idx.is_some_and(|last| idx < last) {
             // The spacer line after this block only belongs to the visible
             // buffer when the block itself is (partially) on screen; blocks
             // scrolled off above must not contribute spacers, or the content
@@ -851,36 +1049,20 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
 
     // Apply selection highlight to the cloned visible slice (cache stays clean).
     if app.chat_focus == ChatFocus::Transcript
-        && let Some(sel_idx) = app.selected_message_index()
+        && let Some((abs_msg_start, abs_msg_end)) = selected_line_range
     {
-        // Compute absolute range of the selected item within the visible buffer,
-        // counting the spacer line after every block except the last one.
-        let mut abs_start = 0usize;
-        for i in 0..sel_idx {
-            abs_start += app.transcript_cache.count(i).unwrap_or(0);
-            if i + 1 < app.items.len() {
-                abs_start += 1;
-            }
-        }
-        if let Some(block) =
-            get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
-        {
-            // Absolute position of the message in the full transcript.
-            let abs_msg_start = abs_start + block.msg_start;
-            let abs_msg_end = abs_start + block.msg_end;
-            // Relative position within the visible buffer.
-            let rel_start = abs_msg_start.saturating_sub(app.scroll_offset);
-            let rel_end = abs_msg_end.saturating_sub(app.scroll_offset);
-            let visible_len = visible.len();
-            if rel_start < visible_len {
-                highlight_selected_message(
-                    &mut visible,
-                    rel_start,
-                    rel_end.min(visible_len),
-                    theme,
-                    width,
-                );
-            }
+        // Relative position within the visible buffer.
+        let rel_start = abs_msg_start.saturating_sub(app.scroll_offset);
+        let rel_end = abs_msg_end.saturating_sub(app.scroll_offset);
+        let visible_len = visible.len();
+        if rel_start < visible_len {
+            highlight_selected_message(
+                &mut visible,
+                rel_start,
+                rel_end.min(visible_len),
+                theme,
+                width,
+            );
         }
     }
 

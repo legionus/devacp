@@ -120,6 +120,9 @@ pub(crate) fn set_option(
         "show_thoughts" => {
             cfg.show_thoughts = parse_bool("show_thoughts", value)?;
         }
+        "collapse_tools" => {
+            cfg.collapse_tools = parse_bool("collapse_tools", value)?;
+        }
         "notify_mode" => {
             cfg.notify_mode = NotifyMode::parse(value)?;
         }
@@ -292,6 +295,7 @@ pub(crate) fn set_option(
 pub(crate) fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> {
     match name.trim() {
         "show_thoughts" => cfg.show_thoughts = true,
+        "collapse_tools" => cfg.collapse_tools = true,
         "window_title" => cfg.window_title = true,
         "mcp_enabled" => cfg.mcp.enabled = true,
         "sessions_enabled" => cfg.sessions.enabled = true,
@@ -313,6 +317,7 @@ pub(crate) fn set_bool_shorthand(cfg: &mut AppConfig, name: &str) -> Result<()> 
 pub(crate) fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
     match name.trim() {
         "show_thoughts" => cfg.show_thoughts = false,
+        "collapse_tools" => cfg.collapse_tools = false,
         "window_title" => cfg.window_title = false,
         "mcp_enabled" => cfg.mcp.enabled = false,
         "sessions_enabled" => cfg.sessions.enabled = false,
@@ -354,6 +359,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "clipboard_command" => cfg.clipboard_command = def.clipboard_command,
         "chord_timeout_ms" => cfg.keymap.chord_timeout_ms = def.keymap.chord_timeout_ms,
         "show_thoughts" => cfg.show_thoughts = def.show_thoughts,
+        "collapse_tools" => cfg.collapse_tools = def.collapse_tools,
         "notify_mode" => cfg.notify_mode = def.notify_mode,
         "window_title" => cfg.window_title = def.window_title,
         "chat_format" => {
@@ -430,6 +436,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
 pub(crate) fn toggle_option(cfg: &mut AppConfig, name: &str) -> Result<bool> {
     let slot = match name.trim() {
         "show_thoughts" => &mut cfg.show_thoughts,
+        "collapse_tools" => &mut cfg.collapse_tools,
         "window_title" => &mut cfg.window_title,
         "mcp_enabled" => &mut cfg.mcp.enabled,
         "sessions_enabled" => &mut cfg.sessions.enabled,

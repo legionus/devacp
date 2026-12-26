@@ -138,6 +138,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
 | `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
 | `Ctrl+x Ctrl+e` | `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
@@ -172,6 +173,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
 | `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
 | `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
 | `Ctrl+x Ctrl+z` | `%rewind-popup` | Open interactive checkpoint rewind picker |

@@ -85,6 +85,7 @@ pub(crate) struct TuiUiConfig {
     pub theme: Theme,
     pub status_bar: StatusBarConfig,
     pub show_thoughts: bool,
+    pub collapse_tools: bool,
     pub notify_mode: crate::config::NotifyMode,
     pub window_title: bool,
     pub plan_banner_mode: PlanBannerMode,
@@ -390,6 +391,7 @@ pub(crate) async fn run_tui(
 
     initial_app.set_commands(ui_cfg.commands);
     initial_app.show_thoughts = ui_cfg.show_thoughts;
+    initial_app.collapse_tools = ui_cfg.collapse_tools;
     initial_app.notify_mode = ui_cfg.notify_mode;
     initial_app.window_title = ui_cfg.window_title;
     initial_app.plan_banner_mode = ui_cfg.plan_banner_mode;

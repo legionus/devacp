@@ -76,6 +76,7 @@ rejected at config load time):
 | `clipboard_command` | unset (OSC 52 escape) | External clipboard helper for `%copy`, e.g. `set clipboard_command = "wl-copy"` |
 | `chord_timeout_ms` | `1000` | Chord matching window for space-separated binds (e.g. `"g g"`) |
 | `show_thoughts` | true | Render agent thinking/reasoning blocks in the transcript (toggle via `Ctrl+x Ctrl+t`) |
+| `collapse_tools` | false | Collapse consecutive completed read-only tool calls into a summary line (toggle via `Ctrl+x Ctrl+o`) |
 | `notify_mode` | `"off"` | Out-of-focus terminal notifications (`"off"`, `"bel"`, `"osc9"`, or `"osc777"`) for permission/input prompts and long turns |
 | `window_title` | true | Update the terminal window title (OSC 2) with repository and live agent status |
 | `chat_format` / `index_format` | see [Status Bar](status-bar.md) | tmux-style status bar templates |

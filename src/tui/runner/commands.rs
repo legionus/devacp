@@ -1389,6 +1389,7 @@ fn snapshot_runtime_config(
         edit_preview_lines: app.edit_preview_lines,
         search_preview_lines: app.search_preview_lines,
         show_thoughts: app.show_thoughts,
+        collapse_tools: app.collapse_tools,
         notify_mode: app.notify_mode,
         window_title: app.window_title,
         keymap: app.keymap.clone(),
@@ -1417,10 +1418,12 @@ fn apply_runtime_config(
     app.edit_preview_lines = cfg.edit_preview_lines;
     app.search_preview_lines = cfg.search_preview_lines;
     let thoughts_changed = app.show_thoughts != cfg.show_thoughts;
+    let collapse_changed = app.collapse_tools != cfg.collapse_tools;
     app.show_thoughts = cfg.show_thoughts;
+    app.collapse_tools = cfg.collapse_tools;
     app.notify_mode = cfg.notify_mode;
     app.window_title = cfg.window_title;
-    if thoughts_changed && app.chat_focus == ChatFocus::Transcript {
+    if (thoughts_changed || collapse_changed) && app.chat_focus == ChatFocus::Transcript {
         app.sync_selection_after_visibility_change();
     }
     app.keymap = cfg.keymap;
