@@ -4498,3 +4498,61 @@ fn renders_history_search_minibuffer_counter_and_popup() {
     assert!(screen.contains("cargo clippy"), "got:\n{screen}");
     assert!(screen.contains("fix bug"), "got:\n{screen}");
 }
+
+#[test]
+fn renders_empty_and_populated_rewind_picker_modal() {
+    use crate::tui::app::{RewindAction, RewindModalState, RewindOption};
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(96, 22)).unwrap();
+
+    app.modal = Some(ActiveModal::RewindPicker(RewindModalState {
+        options: Vec::new(),
+        selected: 0,
+        action: RewindAction::FilesOnly,
+        force: false,
+        error: None,
+    }));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let empty_text = (0..22)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        empty_text.contains("No agent checkpoints recorded"),
+        "got:\n{empty_text}"
+    );
+
+    app.modal = Some(ActiveModal::RewindPicker(RewindModalState {
+        options: vec![RewindOption {
+            checkpoint_id: 3,
+            created_ts: 1_700_000_000,
+            label: "before-refactor".into(),
+            modified_files: vec!["src/main.rs".into()],
+            added_files: vec!["src/new.rs".into()],
+        }],
+        selected: 0,
+        action: RewindAction::FilesAndTruncateChat,
+        force: true,
+        error: Some("External edits detected".into()),
+    }));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let full = (0..22)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("Checkpoint Rewind"), "got:\n{full}");
+    assert!(full.contains("before-refactor"), "got:\n{full}");
+    assert!(full.contains("~ src/main.rs"), "got:\n{full}");
+    assert!(full.contains("- src/new.rs"), "got:\n{full}");
+    assert!(
+        full.contains("[*] 2: Restore files + exclude later turns"),
+        "got:\n{full}"
+    );
+    assert!(
+        full.contains("force overwrite external edits: on")
+            || full.contains("Force overwrite external edits: on"),
+        "got:\n{full}"
+    );
+    assert!(full.contains("External edits detected"), "got:\n{full}");
+}

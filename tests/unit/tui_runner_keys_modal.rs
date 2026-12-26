@@ -1671,3 +1671,163 @@ async fn permission_modal_scrolls_with_keys_and_mouse_without_moving_selection()
         Some(ActiveModal::Permission { scroll: 0, .. })
     ));
 }
+
+#[tokio::test]
+async fn rewind_picker_handles_nav_toggles_cancel_and_truncate_rollback() {
+    use crate::tui::app::{ChatItem, RewindAction, RewindModalState, RewindOption};
+    use std::process::Command;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let repo_dir = _tmp.path().join("repo-rw");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "v1\n").unwrap();
+    for args in [
+        vec!["init"],
+        vec!["config", "user.email", "t@example.com"],
+        vec!["config", "user.name", "Test"],
+        vec!["add", "."],
+        vec!["commit", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let repo = crate::repo::RepoContext::discover(Some(&repo_dir)).unwrap();
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s-rw\"}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
+
+    let cp = if let crate::tui::runner::runtime::RuntimeState::Ready(ref rt) = mgr.state {
+        let cp = rt
+            .checkpoints
+            .lock()
+            .await
+            .ensure_turn_checkpoint("cp-1")
+            .unwrap();
+        std::fs::write(repo_dir.join("src/lib.rs"), "v2\n").unwrap();
+        rt.checkpoints.lock().await.finish_turn();
+        cp
+    } else {
+        panic!("expected Ready runtime");
+    };
+
+    app.items = vec![
+        ChatItem::user_with_ts("before".into(), cp.created_ts),
+        ChatItem::user_with_ts("after".into(), cp.created_ts.saturating_add(5)),
+        ChatItem::AssistantMessage {
+            seq: None,
+            excluded: false,
+            message_id: None,
+            text: "reply".into(),
+        },
+    ];
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    let opts = vec![
+        RewindOption {
+            checkpoint_id: cp.id,
+            created_ts: cp.created_ts,
+            label: cp.label.clone(),
+            modified_files: vec!["src/lib.rs".into()],
+            added_files: Vec::new(),
+        },
+        RewindOption {
+            checkpoint_id: 999,
+            created_ts: cp.created_ts,
+            label: "other".into(),
+            modified_files: Vec::new(),
+            added_files: Vec::new(),
+        },
+    ];
+    app.modal = Some(ActiveModal::RewindPicker(RewindModalState {
+        options: opts.clone(),
+        selected: 0,
+        action: RewindAction::FilesOnly,
+        force: false,
+        error: None,
+    }));
+
+    // Nav, mode toggles, force toggle, and Esc close.
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::RewindPicker(ref s)) if s.selected == 1
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Tab), &mut logger, env).await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::RewindPicker(ref s)) if s.action == RewindAction::FilesAndTruncateChat
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('1')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::RewindPicker(ref s)) if s.action == RewindAction::FilesOnly
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('f')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::RewindPicker(ref s)) if s.force
+    ));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+
+    // Enter with FilesAndTruncateChat rolls back files and excludes later messages.
+    app.modal = Some(ActiveModal::RewindPicker(RewindModalState {
+        options: opts,
+        selected: 0,
+        action: RewindAction::FilesAndTruncateChat,
+        force: false,
+        error: None,
+    }));
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    if let Some(ActiveModal::RewindPicker(ref s)) = app.modal {
+        panic!("rewind modal remained open with error: {:?}", s.error);
+    }
+    assert!(app.modal.is_none());
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("src/lib.rs")).unwrap(),
+        "v1\n"
+    );
+    assert!(!app.items[0].is_excluded());
+    assert!(app.items[1].is_excluded());
+    assert!(app.items[2].is_excluded());
+    assert!(app.needs_acp_rebuild);
+}

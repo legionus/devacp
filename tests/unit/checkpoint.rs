@@ -116,3 +116,37 @@ fn enforces_max_checkpoints_and_rejects_non_git_repo() {
     assert_eq!(mgr.list().len(), MAX_CHECKPOINTS);
     assert_eq!(mgr.list().front().unwrap().label, "t5");
 }
+
+#[test]
+fn inspect_checkpoints_and_rollback_to_earlier_checkpoint() {
+    let (_dir, repo) = init_test_git_repo();
+    let mut mgr = CheckpointManager::new(Arc::clone(&repo));
+
+    let cp1 = mgr.ensure_turn_checkpoint("first").unwrap();
+    std::fs::write(repo.root.join("src/lib.rs"), "pub fn v2() {}\n").unwrap();
+    mgr.finish_turn();
+
+    let cp2 = mgr.ensure_turn_checkpoint("second").unwrap();
+    std::fs::write(repo.root.join("added.rs"), "pub fn extra() {}\n").unwrap();
+    mgr.finish_turn();
+
+    let summaries = mgr.inspect_checkpoints();
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0].id, cp2.id);
+    assert_eq!(summaries[0].added_files, vec!["added.rs".to_string()]);
+    assert!(summaries[0].modified_files.is_empty());
+    assert_eq!(summaries[1].id, cp1.id);
+    assert_eq!(summaries[1].added_files, vec!["added.rs".to_string()]);
+    assert_eq!(summaries[1].modified_files, vec!["src/lib.rs".to_string()]);
+
+    let report = mgr.rollback_to(cp1.id, false).unwrap();
+    assert_eq!(report.checkpoint_id, cp1.id);
+    assert_eq!(report.removed_files, vec!["added.rs".to_string()]);
+    assert_eq!(report.restored_files, vec!["src/lib.rs".to_string()]);
+    assert!(mgr.list().is_empty());
+    assert!(!repo.root.join("added.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),
+        "pub fn v1() -> i32 { 1 }\n"
+    );
+}
