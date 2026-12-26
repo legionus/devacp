@@ -262,6 +262,22 @@ pub(crate) async fn forward_prompt_to_agent(
     let runtime_kind = rt.runtime_kind;
     let prompt_caps = rt.init.agent_capabilities.prompt.clone();
 
+    let sandbox_driver = runtime_mgr.sandbox_cfg.as_ref().map(|(_, c)| c.driver);
+    let expanded_skill_prompt = match runtime_mgr
+        .skills
+        .expand_slash_prompt(&prompt_text, sandbox_driver)
+    {
+        Some(Ok(expanded)) => Some(expanded),
+        Some(Err(err)) => {
+            app.items.push(ChatItem::SystemNotice(format!(
+                "Failed to load skill: {}",
+                crate::sanitize::sanitize_single_line(&err.to_string())
+            )));
+            return;
+        }
+        None => None,
+    };
+
     let was_persisted = logger.as_ref().is_some_and(|l| l.is_persisted());
     app.items.push(ChatItem::user_with_ts(
         prompt_text.clone(),
@@ -278,7 +294,7 @@ pub(crate) async fn forward_prompt_to_agent(
     let wire_prompt = compose_wire_prompt(
         prefix,
         app.pending_replay_context.take(),
-        prompt_text.clone(),
+        expanded_skill_prompt.unwrap_or_else(|| prompt_text.clone()),
     );
     let (prompt_blocks, dropped) =
         build_prompt_blocks_for_submit(app, &prompt_text, wire_prompt, runtime_kind, &prompt_caps);

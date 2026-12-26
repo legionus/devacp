@@ -430,6 +430,7 @@ pub(crate) async fn run_tui(
         pipe_tx,
         sandbox_err_tx,
     });
+    initial_app.set_skills(Arc::clone(&sess_opts.skills));
     runtime_mgr.sync_cockpit_status(&mut initial_app).await;
     let mut logger: Option<SessionLogger> = None;
 

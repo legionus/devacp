@@ -78,20 +78,20 @@ fn command_popup_active_and_extract_query_work_for_colon_commands() {
 
 #[test]
 fn agent_commands_do_not_escape_with_double_slash() {
-    let cmds = all_commands(&sample_agent_commands());
+    let cmds = all_commands(&sample_agent_commands(), &SkillRegistry::default());
     let help = cmds.iter().find(|c| c.name == "/help").unwrap();
-    assert!(help.is_agent);
+    assert_eq!(help.source, SlashCommandSource::Agent);
     assert_eq!(help.description, "Agent help");
     assert!(!cmds.iter().any(|c| c.name.starts_with("//")));
 
     let review = cmds.iter().find(|c| c.name == "/review").unwrap();
-    assert!(review.is_agent);
+    assert_eq!(review.source, SlashCommandSource::Agent);
     assert_eq!(review.args_hint, "<target>");
 }
 
 #[test]
 fn matcher_lists_agent_commands_alphabetically() {
-    let cmds = all_commands(&sample_agent_commands());
+    let cmds = all_commands(&sample_agent_commands(), &SkillRegistry::default());
     let mut matcher = SlashMatcher::new(cmds);
 
     let names: Vec<String> = matcher

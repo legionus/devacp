@@ -290,6 +290,53 @@ impl SkillRegistry {
         let (content, truncated) = read_bounded_utf8_with_flag(&canon, MAX_SKILL_FILE_BYTES)?;
         Ok((clean_rel, content, truncated))
     }
+
+    /// If `raw_prompt` starts with `/<skill-name>`, load that skill's `SKILL.md`
+    /// and expand it into a `<skill>` XML block for the outgoing wire prompt.
+    /// Returns `None` when the leading token is not a registered `devacp` skill.
+    pub(crate) fn expand_slash_prompt(
+        &self,
+        raw_prompt: &str,
+        sandbox_driver: Option<SandboxDriverKind>,
+    ) -> Option<Result<String>> {
+        let trimmed = raw_prompt.trim_start();
+        let after_slash = trimmed.strip_prefix('/')?;
+        let (name, rest) = match after_slash.find(char::is_whitespace) {
+            Some(idx) => (
+                after_slash.get(..idx).unwrap_or(after_slash),
+                after_slash.get(idx..).unwrap_or("").trim(),
+            ),
+            None => (after_slash, ""),
+        };
+        if name.is_empty() || self.get(name).is_none() {
+            return None;
+        }
+        let result = self
+            .read_skill_file(name, None)
+            .map(|(_, content, truncated)| {
+                let sandbox_attr = self
+                    .sandbox_path_for(name, sandbox_driver)
+                    .map(|p| format!(" sandbox_path=\"{p}\""))
+                    .unwrap_or_default();
+                let mut out = format!("<skill name=\"{name}\"{sandbox_attr}>\n{content}");
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                if truncated {
+                    out.push_str(&format!(
+                        "\n... [truncated at {MAX_SKILL_FILE_BYTES} bytes]\n"
+                    ));
+                }
+                out.push_str("</skill>\n\n");
+                if rest.is_empty() {
+                    out.push_str("Follow the instructions in the <skill> block above.");
+                } else {
+                    out.push_str(rest);
+                }
+                out
+            });
+        Some(result)
+    }
 }
 
 fn format_posix_rel(rel: &Path) -> String {

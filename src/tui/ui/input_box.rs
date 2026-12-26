@@ -287,14 +287,22 @@ pub(super) fn render_command_popup(
             } else {
                 fg_style(theme.ui_muted.color())
             };
-            let desc_text = if cmd.is_agent {
-                if cmd.description.is_empty() {
-                    "[agent]".to_string()
-                } else {
-                    format!("{} [agent]", cmd.description)
+            let desc_text = match cmd.source {
+                crate::tui::slash_complete::SlashCommandSource::Skill => {
+                    if cmd.description.is_empty() {
+                        "[skill]".to_string()
+                    } else {
+                        format!("{} [skill]", cmd.description)
+                    }
                 }
-            } else {
-                cmd.description.clone()
+                crate::tui::slash_complete::SlashCommandSource::Agent => {
+                    if cmd.description.is_empty() {
+                        "[agent]".to_string()
+                    } else {
+                        format!("{} [agent]", cmd.description)
+                    }
+                }
+                crate::tui::slash_complete::SlashCommandSource::Local => cmd.description.clone(),
             };
             Row::new(vec![
                 Cell::from(format!(" {}", label_of(cmd))).style(name_style),

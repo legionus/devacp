@@ -38,6 +38,7 @@ use crate::sandbox::{
 };
 use crate::sanitize::{TerminalSanitizer, sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{MemoryEntry, ReplayRole, ReplayTurn};
+use crate::skills::SkillRegistry;
 use crate::status_bar::StatusBarConfig;
 use crate::theme::Theme;
 use crate::tool_display::{
@@ -575,6 +576,7 @@ pub(crate) struct AppState {
     pub available_models: Vec<ModelInfo>,
     pub config_options: Vec<SessionConfigOption>,
     pub available_commands: Vec<AvailableCommand>,
+    pub skills: Arc<SkillRegistry>,
     pub pending_attachments: Vec<PendingAttachment>,
     pub usage_used: u64,
     pub usage_size: u64,
@@ -848,7 +850,8 @@ impl AppState {
     ) -> Self {
         let commands = AppConfig::default().commands;
         let command_matcher = SlashMatcher::new(slash_complete::command_line_entries(&commands));
-        let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&[]));
+        let skills = Arc::new(SkillRegistry::default());
+        let slash_matcher = SlashMatcher::new(slash_complete::all_commands(&[], &skills));
         let initial_filter = initial_repo.as_ref().map(|r| r.root.clone());
         let agent_status = if initial_repo.is_some() {
             "connecting...".to_string()
@@ -901,6 +904,7 @@ impl AppState {
             available_models: Vec::new(),
             config_options: Vec::new(),
             available_commands: Vec::new(),
+            skills,
             pending_attachments: Vec::new(),
             usage_used: 0,
             usage_size: 0,
@@ -1489,9 +1493,15 @@ impl AppState {
         }
     }
 
-    /// Rebuild the slash-command matcher after agent-advertised commands change.
+    /// Update the active `devacp` skill registry and rebuild `/` autocomplete.
+    pub(crate) fn set_skills(&mut self, skills: Arc<SkillRegistry>) {
+        self.skills = skills;
+        self.rebuild_slash_matcher();
+    }
+
+    /// Rebuild the slash-command matcher after skills or agent commands change.
     pub(crate) fn rebuild_slash_matcher(&mut self) {
-        let cmds = slash_complete::all_commands(&self.available_commands);
+        let cmds = slash_complete::all_commands(&self.available_commands, &self.skills);
         self.slash_matcher = SlashMatcher::new(cmds);
         // Re-filter the open popup against the new command set, if any.
         if self.slash_popup.is_some() {

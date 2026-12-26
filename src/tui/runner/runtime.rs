@@ -603,6 +603,7 @@ impl RuntimeManager {
                     }
                 }
             }
+            app.set_skills(Arc::clone(&self.skills));
             self.sandbox_allow_commands = resolve_sandbox_allow_commands_for_repo(
                 &self.project_defaults.base_sandbox_allow_commands,
                 &self.project_defaults.projects,

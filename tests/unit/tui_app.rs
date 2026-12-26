@@ -2680,7 +2680,11 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
     assert!(
         hits.iter()
             .filter_map(|&i| app.slash_matcher.command(i))
-            .any(|c| c.name == "/help" && c.is_agent && c.args_hint == "<topic>")
+            .any(|c| {
+                c.name == "/help"
+                    && c.source == crate::tui::slash_complete::SlashCommandSource::Agent
+                    && c.args_hint == "<topic>"
+            })
     );
 
     // 3. SessionInfoUpdate distinguishes absent vs explicit null vs string title.

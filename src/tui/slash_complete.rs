@@ -9,7 +9,17 @@
 use crate::acp::types::AvailableCommand;
 use crate::rc::commands::{CommandId, CommandTable};
 use crate::sanitize::sanitize_single_line;
+use crate::skills::SkillRegistry;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use std::collections::HashSet;
+
+/// Origin of a command entry shown in the `/` or `:` autocomplete popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlashCommandSource {
+    Local,
+    Agent,
+    Skill,
+}
 
 /// A single slash command offered by the autocomplete popup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,17 +30,31 @@ pub(crate) struct SlashCommand {
     pub description: String,
     /// Optional argument hint, e.g. `<title>` or `markdown|raw`.
     pub args_hint: String,
-    /// Whether this entry originates from the remote ACP agent (`available_commands_update`).
-    pub is_agent: bool,
+    /// Origin of this command entry (`Local`, `Agent`, or `Skill`).
+    pub source: SlashCommandSource,
 }
 
-/// Build the agent-advertised `/slash` command list for Chat input.
-pub(crate) fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashCommand> {
-    let mut cmds = Vec::with_capacity(agent_commands.len());
+/// Build the Chat `/` command list merging `devacp` skills (taking precedence)
+/// with agent-advertised commands (`available_commands_update`).
+pub(crate) fn all_commands(
+    agent_commands: &[AvailableCommand],
+    skills: &SkillRegistry,
+) -> Vec<SlashCommand> {
+    let mut cmds = Vec::with_capacity(skills.len() + agent_commands.len());
+    let mut skill_names: HashSet<&str> = HashSet::new();
+    for (name, entry) in skills.iter() {
+        skill_names.insert(name);
+        cmds.push(SlashCommand {
+            name: format!("/{name}"),
+            description: entry.description.clone(),
+            args_hint: String::new(),
+            source: SlashCommandSource::Skill,
+        });
+    }
     for acmd in agent_commands {
         let clean_name = sanitize_single_line(&acmd.name);
         let bare = clean_name.trim().trim_start_matches('/');
-        if bare.is_empty() {
+        if bare.is_empty() || skill_names.contains(bare) {
             continue;
         }
         let description = sanitize_single_line(&acmd.description);
@@ -43,7 +67,7 @@ pub(crate) fn all_commands(agent_commands: &[AvailableCommand]) -> Vec<SlashComm
             name: format!("/{bare}"),
             description,
             args_hint,
-            is_agent: true,
+            source: SlashCommandSource::Agent,
         });
     }
     cmds
@@ -58,7 +82,7 @@ pub(crate) fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand>
             name: entry.name.clone(),
             description: entry.description.clone(),
             args_hint: String::new(),
-            is_agent: false,
+            source: SlashCommandSource::Local,
         })
         .collect();
 
@@ -76,7 +100,7 @@ pub(crate) fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand>
                 name: name.to_string(),
                 description: desc.to_string(),
                 args_hint: String::new(),
-                is_agent: false,
+                source: SlashCommandSource::Local,
             });
         }
     }
@@ -86,7 +110,7 @@ pub(crate) fn command_line_entries(commands: &CommandTable) -> Vec<SlashCommand>
             name: name.to_string(),
             description: desc.to_string(),
             args_hint: String::new(),
-            is_agent: false,
+            source: SlashCommandSource::Local,
         });
     }
     cmds
