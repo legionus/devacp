@@ -168,3 +168,43 @@ fn visible_count_capped() {
     };
     assert_eq!(state.visible_count(), MAX_POPUP_ROWS);
 }
+
+#[test]
+fn devacp_skills_appear_as_skill_source_and_override_colliding_agent_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let review_dir = tmp.path().join("review");
+    let lint_dir = tmp.path().join("lint");
+    std::fs::create_dir_all(&review_dir).unwrap();
+    std::fs::create_dir_all(&lint_dir).unwrap();
+    std::fs::write(
+        review_dir.join("SKILL.md"),
+        "---\ndescription: Local skill review\n---\nBody\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lint_dir.join("SKILL.md"),
+        "---\ndescription: Run repo lint\n---\nBody\n",
+    )
+    .unwrap();
+    let skills = SkillRegistry::discover(Some(tmp.path())).unwrap();
+
+    let cmds = all_commands(&sample_agent_commands(), &skills);
+    let review_matches: Vec<&SlashCommand> = cmds.iter().filter(|c| c.name == "/review").collect();
+    assert_eq!(review_matches.len(), 1);
+    assert_eq!(review_matches[0].source, SlashCommandSource::Skill);
+    assert_eq!(review_matches[0].description, "Local skill review");
+
+    let lint = cmds.iter().find(|c| c.name == "/lint").unwrap();
+    assert_eq!(lint.source, SlashCommandSource::Skill);
+
+    let help = cmds.iter().find(|c| c.name == "/help").unwrap();
+    assert_eq!(help.source, SlashCommandSource::Agent);
+
+    let mut matcher = SlashMatcher::new(cmds);
+    let hits: Vec<&str> = matcher
+        .match_indices("li")
+        .into_iter()
+        .map(|i| matcher.command(i).unwrap().name.as_str())
+        .collect();
+    assert_eq!(hits, vec!["/lint"]);
+}
