@@ -36,7 +36,7 @@ source "theme.rc" # relative paths resolve against the current rc file's directo
 ```
 
 See [`config/theme.rc`](../config/theme.rc) for a complete annotated example
-with all 64 color keys:
+with all 65 color keys:
 
 ```text
 # theme.rc (quote hex values so '#' does not start a comment)
@@ -73,6 +73,7 @@ or `/source "theme.rc"`.
 | `ui_selected_bg` | `"#45475a"` | Background color of the selected message in chat and selected rows in index lists |
 | `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when `Tab` transcript mode is focused |
 | `ui_command_gutter` | `"#f5c2e7"` | Left gutter and prefix for the command and inline minibuffer inputs |
+| `ui_search_match` | `"#f9e2af"` | Highlight background for matching substrings during transcript `/` search |
 
 ### Semantic UI Statuses (`status_*`)
 

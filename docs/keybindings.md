@@ -167,6 +167,7 @@ via `python3 contrib/gen-keybindings-doc.py`.
 | `PgUp` | `%scroll-up` | Scroll transcript up |
 | `PgDn` | `%scroll-down` | Scroll transcript down |
 | `y` | `%copy-selected` | Copy selected message to clipboard |
+| `c` | `%copy-code-selected` | Copy code block from selected message |
 | `\|` | `%pipe-selected` | Pipe selected message to shell command |
 | `x`, `Space` | `%toggle-exclude-selected` | Toggle excluding message from context |
 | `d` | `%delete-selected` | Delete selected message |
@@ -289,7 +290,8 @@ via `python3 contrib/gen-keybindings-doc.py`.
 - **Transcript selection mode:**
   `%exit-transcript`, `%select-prev`, `%select-next`, `%select-first`,
   `%select-last`, `%open-item`, `%search-transcript`, `%search-next`,
-  `%search-prev`, `%copy-selected`, `%pipe-selected`, `%fork-selected`,
+  `%search-prev`, `%copy-selected`, `%copy-code-selected`, `%pipe-selected`,
+  `%fork-selected`,
   `%toggle-exclude-selected`, `%delete-selected`
 - **Sessions & Memories Index:**
   `%index-up`, `%index-down`, `%index-page-up [N]`, `%index-page-down [N]`,

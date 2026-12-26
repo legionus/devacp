@@ -1066,6 +1066,17 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         }
     }
 
+    let search_needle = app.transcript_search_query.trim();
+    if !search_needle.is_empty()
+        && (app.chat_focus == ChatFocus::Transcript
+            || app
+                .minibuffer
+                .as_ref()
+                .is_some_and(|m| m.kind == MinibufferKind::TranscriptSearch))
+    {
+        highlight_search_matches_in_lines(&mut visible, search_needle, theme);
+    }
+
     let has_scrollbar = total_lines > visible_height;
     let text_area = if has_scrollbar {
         Rect {
@@ -2130,6 +2141,108 @@ fn highlight_selected_message(
         }
         line.spans
             .push(Span::styled(" ".repeat(width), Style::default().bg(bg)));
+    }
+}
+
+pub(crate) fn highlight_search_matches_in_lines(
+    lines: &mut [Line<'static>],
+    needle: &str,
+    theme: &Theme,
+) {
+    let needle_folded: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let nlen = needle_folded.len();
+    if nlen == 0 {
+        return;
+    }
+    let match_style = Style::default()
+        .fg(theme.ui_selected_fg.color())
+        .bg(theme.ui_search_match.color())
+        .add_modifier(Modifier::BOLD);
+
+    for line in lines {
+        let mut first_cell_kept = false;
+        let old_spans = std::mem::take(&mut line.spans);
+        let mut new_spans: Vec<Span<'static>> = Vec::with_capacity(old_spans.len());
+
+        for span in old_spans {
+            if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0
+            {
+                // Keep the gutter cell's own color untouched.
+                first_cell_kept = true;
+                new_spans.push(span);
+                continue;
+            }
+            let text = span.content.as_ref();
+            let orig_chars: Vec<char> = text.chars().collect();
+            let mut folded: Vec<(usize, char)> = Vec::with_capacity(orig_chars.len());
+            for (idx, &ch) in orig_chars.iter().enumerate() {
+                for lc in ch.to_lowercase() {
+                    folded.push((idx, lc));
+                }
+            }
+            if folded.len() < nlen {
+                new_spans.push(span);
+                continue;
+            }
+
+            let mut ranges: Vec<(usize, usize)> = Vec::new();
+            let mut pos = 0usize;
+            let mut min_orig = 0usize;
+            while pos + nlen <= folded.len() {
+                let Some(start_orig) = folded.get(pos).map(|(i, _)| *i) else {
+                    break;
+                };
+                if start_orig < min_orig {
+                    pos += 1;
+                    continue;
+                }
+                let matched = folded.get(pos..pos + nlen).is_some_and(|slice| {
+                    slice
+                        .iter()
+                        .zip(needle_folded.iter())
+                        .all(|((_, a), b)| a == b)
+                });
+                if matched {
+                    let end_orig = folded
+                        .get(pos + nlen - 1)
+                        .map(|(i, _)| i.saturating_add(1))
+                        .unwrap_or(orig_chars.len());
+                    ranges.push((start_orig, end_orig));
+                    min_orig = end_orig;
+                    pos += nlen;
+                } else {
+                    pos += 1;
+                }
+            }
+
+            if ranges.is_empty() {
+                new_spans.push(span);
+                continue;
+            }
+
+            let base_style = span.style;
+            let mut cursor = 0usize;
+            for (start, end) in ranges {
+                if start > cursor
+                    && let Some(slice) = orig_chars.get(cursor..start)
+                {
+                    let seg: String = slice.iter().collect();
+                    new_spans.push(Span::styled(seg, base_style));
+                }
+                if let Some(slice) = orig_chars.get(start..end) {
+                    let seg: String = slice.iter().collect();
+                    new_spans.push(Span::styled(seg, match_style));
+                }
+                cursor = end;
+            }
+            if cursor < orig_chars.len()
+                && let Some(slice) = orig_chars.get(cursor..)
+            {
+                let seg: String = slice.iter().collect();
+                new_spans.push(Span::styled(seg, base_style));
+            }
+        }
+        line.spans = new_spans;
     }
 }
 

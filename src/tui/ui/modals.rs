@@ -1425,7 +1425,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 TextViewerSpec {
                     size_pct: (82, 78),
                     title,
-                    controls: DEFAULT_TEXT_VIEWER_CONTROLS,
+                    controls: "y=copy, c=copy code, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close",
                     accent: theme.modal_model.color(),
                     header: subtitle,
                     header_style: fg_style(theme.ui_muted.color()),

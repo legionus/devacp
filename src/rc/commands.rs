@@ -108,6 +108,7 @@ pub(crate) enum CommandId {
     SearchNext,
     SearchPrev,
     CopySelected,
+    CopyCodeSelected,
     PipeSelected,
     ForkSelected,
     ToggleExcludeSelected,
@@ -229,6 +230,7 @@ impl CommandId {
             "search-next" => Some(Self::SearchNext),
             "search-prev" => Some(Self::SearchPrev),
             "copy-selected" => Some(Self::CopySelected),
+            "copy-code-selected" => Some(Self::CopyCodeSelected),
             "pipe-selected" => Some(Self::PipeSelected),
             "fork-selected" => Some(Self::ForkSelected),
             "toggle-exclude-selected" => Some(Self::ToggleExcludeSelected),
@@ -562,6 +564,11 @@ impl CommandId {
                 Self::CopySelected,
                 "%copy-selected",
                 "Copy selected message to clipboard",
+            ),
+            (
+                Self::CopyCodeSelected,
+                "%copy-code-selected",
+                "Copy code block from selected message",
             ),
             (
                 Self::PipeSelected,

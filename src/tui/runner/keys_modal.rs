@@ -1110,6 +1110,26 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
+            if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::NONE {
+                match crate::tui::markdown::extract_last_code_block(body) {
+                    Some(code) => {
+                        crate::tui::runner::keys_chat::copy_text_and_notify(
+                            app,
+                            code,
+                            "code block",
+                            runtime_mgr.clipboard_command.clone(),
+                        )
+                        .await;
+                    }
+                    None => {
+                        app.items.push(ChatItem::SystemNotice(
+                            "No code block found in details.".to_string(),
+                        ));
+                    }
+                }
+                app.modal = Some(modal);
+                return None;
+            }
             apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }

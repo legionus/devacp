@@ -58,6 +58,7 @@ fn is_transcript_command(id: CommandId) -> bool {
             | CommandId::SearchNext
             | CommandId::SearchPrev
             | CommandId::CopySelected
+            | CommandId::CopyCodeSelected
             | CommandId::PipeSelected
             | CommandId::ForkSelected
             | CommandId::ToggleExcludeSelected
@@ -512,6 +513,34 @@ async fn execute_command_call(
                     runtime_mgr.clipboard_command.clone(),
                 )
                 .await;
+            } else {
+                app.items.push(ChatItem::SystemNotice(
+                    "Nothing selected to copy.".to_string(),
+                ));
+            }
+        }
+        CommandId::CopyCodeSelected => {
+            if let Some(text) = app
+                .selected_message_index()
+                .and_then(|i| app.items.get(i))
+                .and_then(ChatItem::copyable_text)
+            {
+                match extract_last_code_block(&text) {
+                    Some(code) => {
+                        copy_text_and_notify(
+                            app,
+                            code,
+                            "selected code block",
+                            runtime_mgr.clipboard_command.clone(),
+                        )
+                        .await;
+                    }
+                    None => {
+                        app.items.push(ChatItem::SystemNotice(
+                            "No code block found in the selected message.".to_string(),
+                        ));
+                    }
+                }
             } else {
                 app.items.push(ChatItem::SystemNotice(
                     "Nothing selected to copy.".to_string(),
