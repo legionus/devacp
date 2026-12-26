@@ -211,3 +211,20 @@ fn notify_mode_and_window_title_options() {
     reset_option(&mut cfg, "window_title").unwrap();
     assert!(cfg.window_title);
 }
+
+#[test]
+fn collapse_tools_option_defaults_and_mutations() {
+    let mut cfg = AppConfig::default();
+    assert!(!cfg.collapse_tools);
+
+    set_bool_shorthand(&mut cfg, "collapse_tools").unwrap();
+    assert!(cfg.collapse_tools);
+    assert!(!toggle_option(&mut cfg, "collapse_tools").unwrap());
+    assert!(toggle_option(&mut cfg, "collapse_tools").unwrap());
+    unset_option(&mut cfg, "collapse_tools").unwrap();
+    assert!(!cfg.collapse_tools);
+    set_option(&mut cfg, "collapse_tools", "true", None).unwrap();
+    assert!(cfg.collapse_tools);
+    reset_option(&mut cfg, "collapse_tools").unwrap();
+    assert!(!cfg.collapse_tools);
+}

@@ -4556,3 +4556,77 @@ fn renders_empty_and_populated_rewind_picker_modal() {
     );
     assert!(full.contains("External edits detected"), "got:\n{full}");
 }
+
+#[test]
+fn collapses_consecutive_read_only_tools_and_animates_active_tool() {
+    let (_tmp, mut app) = make_test_app();
+    let make_tool = |id: &str, title: &str, kind: &str, status: &str| ChatItem::ToolCallBlock {
+        seq: None,
+        id: id.into(),
+        title: title.into(),
+        kind: Some(kind.into()),
+        status: status.into(),
+        input_preview: None,
+        output_preview: None,
+        display: None,
+        location: None,
+        mime_type: None,
+        job_id: None,
+    };
+
+    app.items = vec![
+        make_tool("t1", "read src/a.rs", "read", "completed"),
+        make_tool("t2", "read src/b.rs", "read", "completed"),
+        make_tool("t3", "search foo", "search", "completed"),
+        make_tool("t4", "edit src/c.rs", "edit", "completed"),
+        make_tool("t5", "read src/d.rs", "read", "in_progress"),
+    ];
+    app.collapse_tools = true;
+    app.is_generating = true;
+    app.tick = 1;
+
+    let mut term = Terminal::new(TestBackend::new(96, 20)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let collapsed = (0..17)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        collapsed.contains("▸ Explored 2 files, 1 search (3 calls)"),
+        "got:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("Ctrl+x Ctrl+o: expand"),
+        "got:\n{collapsed}"
+    );
+    assert!(!collapsed.contains("read src/a.rs"), "got:\n{collapsed}");
+    assert!(!collapsed.contains("read src/b.rs"), "got:\n{collapsed}");
+    assert!(!collapsed.contains("search foo"), "got:\n{collapsed}");
+    assert!(collapsed.contains("edit src/c.rs"), "got:\n{collapsed}");
+    let spin = spinner_frame(app.tick);
+    assert!(
+        collapsed.contains(&format!("{spin} read src/d.rs")),
+        "expected spinner {spin:?} before active tool header:\n{collapsed}"
+    );
+
+    // Expanding shows every tool call individually, and stopping generation
+    // removes the live spinner prefix.
+    app.collapse_tools = false;
+    app.is_generating = false;
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let expanded = (0..17)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !expanded.contains("▸ Explored"),
+        "unexpected collapsed header:\n{expanded}"
+    );
+    assert!(expanded.contains("read src/a.rs"), "got:\n{expanded}");
+    assert!(expanded.contains("read src/b.rs"), "got:\n{expanded}");
+    assert!(expanded.contains("search foo"), "got:\n{expanded}");
+    assert!(
+        !expanded.contains(&format!("{spin} read src/d.rs")),
+        "spinner should not render when idle:\n{expanded}"
+    );
+}

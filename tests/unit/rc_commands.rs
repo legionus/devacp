@@ -327,3 +327,17 @@ fn cycle_mode_and_stash_prompt_commands_and_default_bindings() {
         assert_eq!(seq.single_id(), Some(expected), "chord {chord} in {ctx:?}");
     }
 }
+
+#[test]
+fn collapse_tools_default_binding_in_chat_and_transcript() {
+    use crate::keybindings::{BindContext, KeyChord};
+
+    let cfg = crate::config::AppConfig::default();
+    let parsed = KeyChord::parse("Ctrl+x Ctrl+o").unwrap();
+    for ctx in [BindContext::Chat, BindContext::Transcript] {
+        let seq = cfg.keymap.resolve_chord(ctx, &parsed.0).unwrap();
+        let cmd = seq.0.first().expect("binding command");
+        assert_eq!(cmd.id, CommandId::Toggle);
+        assert_eq!(cmd.args, vec!["collapse_tools".to_string()]);
+    }
+}
