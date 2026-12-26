@@ -303,6 +303,7 @@ fn cycle_mode_and_stash_prompt_commands_and_default_bindings() {
     for (name, expected) in [
         ("%cycle-mode", CommandId::CycleMode),
         ("%stash-prompt", CommandId::StashPrompt),
+        ("%history-search", CommandId::HistorySearch),
     ] {
         assert_eq!(CommandId::parse(name), Some(expected), "{name}");
         assert!(
@@ -317,6 +318,7 @@ fn cycle_mode_and_stash_prompt_commands_and_default_bindings() {
         (BindContext::Chat, "Shift+Tab", CommandId::CycleMode),
         (BindContext::Transcript, "Shift+Tab", CommandId::CycleMode),
         (BindContext::Chat, "Ctrl+s", CommandId::StashPrompt),
+        (BindContext::Chat, "Ctrl+r", CommandId::HistorySearch),
     ] {
         let parsed = KeyChord::parse(chord).unwrap();
         let seq = km.resolve_chord(ctx, &parsed.0).expect(chord);

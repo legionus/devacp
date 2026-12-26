@@ -1804,3 +1804,98 @@ fn search_sessions_supports_tag_only_and_unfiltered_listing() {
     let all = store.search_sessions_for_repo(repo, "", None, 10).unwrap();
     assert_eq!(all.len(), 2);
 }
+
+#[test]
+fn recent_repo_prompts_deduplicates_filters_repo_and_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(dir.path().join("sessions.db")).unwrap();
+    let repo_a = Path::new("/tmp/repo-a");
+    let repo_b = Path::new("/tmp/repo-b");
+
+    for (id, repo, ts) in [
+        ("s1", repo_a, 100),
+        ("s2", repo_a, 200),
+        ("s3", repo_b, 300),
+    ] {
+        store
+            .create_session(&CreateSessionParams {
+                id: id.into(),
+                parent_session_id: None,
+                repo_root: repo.to_string_lossy().into_owned(),
+                repo_name: "r".into(),
+                git_branch: "main".into(),
+                agent: "mock".into(),
+                model: "m1".into(),
+                mode: String::new(),
+                sandbox: String::new(),
+                acp_session_id: String::new(),
+                title: id.into(),
+                ts,
+            })
+            .unwrap();
+    }
+
+    store
+        .append_event(
+            "s1",
+            &SessionRecord::UserMessage {
+                ts: 101,
+                text: "first prompt".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "s1",
+            &SessionRecord::AssistantMessage {
+                ts: 102,
+                text: "reply ignored".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "s2",
+            &SessionRecord::UserMessage {
+                ts: 201,
+                text: "second prompt".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "s2",
+            &SessionRecord::UserMessage {
+                ts: 202,
+                text: "first prompt".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "s2",
+            &SessionRecord::UserMessage {
+                ts: 203,
+                text: "   ".into(),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            "s3",
+            &SessionRecord::UserMessage {
+                ts: 301,
+                text: "other repo prompt".into(),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.recent_repo_prompts(repo_a, 0).unwrap(),
+        Vec::<String>::new()
+    );
+    let got = store.recent_repo_prompts(repo_a, 10).unwrap();
+    assert_eq!(got, vec!["first prompt", "second prompt"]);
+    let limited = store.recent_repo_prompts(repo_a, 1).unwrap();
+    assert_eq!(limited, vec!["first prompt"]);
+}

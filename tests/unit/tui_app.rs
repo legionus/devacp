@@ -3424,3 +3424,38 @@ fn mode_cycling_and_prompt_stash_state_transitions() {
     assert_eq!(app.input, "quick q");
     assert!(app.stashed_prompt.is_none());
 }
+
+#[test]
+fn history_search_deduplicates_filters_cycles_and_clears_on_close() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.input_history = vec!["cargo check".into(), "fix auth bug".into()];
+    app.open_history_search(vec![
+        "fix auth bug".into(),
+        "Fix Auth Tests".into(),
+        "refactor parser".into(),
+    ]);
+
+    assert_eq!(app.history_search_selected(), Some("fix auth bug"));
+    app.update_history_search("FIX auth");
+    assert_eq!(app.history_search_selected(), Some("fix auth bug"));
+    app.history_search_next();
+    assert_eq!(app.history_search_selected(), Some("Fix Auth Tests"));
+    app.history_search_next();
+    assert_eq!(app.history_search_selected(), Some("fix auth bug"));
+    app.history_search_prev();
+    assert_eq!(app.history_search_selected(), Some("Fix Auth Tests"));
+
+    app.update_history_search("no-such-term");
+    assert_eq!(app.history_search_selected(), None);
+
+    app.close_minibuffer();
+    assert!(app.history_search.is_none());
+}

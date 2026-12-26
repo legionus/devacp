@@ -155,3 +155,54 @@ async fn minibuffer_shares_keymap_text_editing_kill_buffer_and_history() {
     handle_minibuffer_key(&mut app, &mut mgr, ctrl('l'), &mut logger, env).await;
     assert_eq!(app.minibuffer.as_ref().unwrap().buf.text, "");
 }
+
+#[tokio::test]
+async fn history_search_minibuffer_filters_cycles_inserts_and_cancels() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    app.input = "original".into();
+    app.input_history = vec!["cargo build".into(), "cargo test".into()];
+    app.open_history_search(vec!["git status".into()]);
+
+    for ch in "cargo".chars() {
+        handle_minibuffer_key(&mut app, &mut mgr, key(KeyCode::Char(ch)), &mut logger, env).await;
+    }
+    assert_eq!(app.history_search_selected(), Some("cargo test"));
+    // Repeating Ctrl+r cycles to older match.
+    handle_minibuffer_key(
+        &mut app,
+        &mut mgr,
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(app.history_search_selected(), Some("cargo build"));
+    // Up steps back to newer match.
+    handle_minibuffer_key(&mut app, &mut mgr, key(KeyCode::Up), &mut logger, env).await;
+    assert_eq!(app.history_search_selected(), Some("cargo test"));
+    // Esc cancels without replacing existing input.
+    handle_minibuffer_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.minibuffer.is_none());
+    assert_eq!(app.input, "original");
+
+    // Reopen, cycle via Down, and insert with Enter.
+    app.open_history_search(vec!["git status".into()]);
+    handle_minibuffer_key(&mut app, &mut mgr, key(KeyCode::Down), &mut logger, env).await;
+    assert_eq!(app.history_search_selected(), Some("cargo build"));
+    handle_minibuffer_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(app.minibuffer.is_none());
+    assert_eq!(app.input, "cargo build");
+    assert_eq!(app.cursor_chars, "cargo build".chars().count());
+}

@@ -4477,3 +4477,24 @@ fn divider_renders_stashed_badge_when_prompt_is_stashed() {
     let divider = row_text(term.backend().buffer(), 9);
     assert!(divider.contains("[stashed]"), "got: {divider:?}");
 }
+
+#[test]
+fn renders_history_search_minibuffer_counter_and_popup() {
+    let (_tmp, mut app) = make_test_app();
+    app.input_history = vec!["cargo clippy".into(), "cargo test".into()];
+    app.open_history_search(vec!["fix bug".into()]);
+
+    let mut term = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = (0..14)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("History:"), "got:\n{screen}");
+    assert!(screen.contains("History Search"), "got:\n{screen}");
+    assert!(screen.contains("1/3"), "got:\n{screen}");
+    assert!(screen.contains("cargo test"), "got:\n{screen}");
+    assert!(screen.contains("cargo clippy"), "got:\n{screen}");
+    assert!(screen.contains("fix bug"), "got:\n{screen}");
+}
