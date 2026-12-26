@@ -124,14 +124,6 @@ impl TextBuffer {
         }
     }
 
-    pub(crate) fn move_home(&mut self) {
-        self.cursor_chars = 0;
-    }
-
-    pub(crate) fn move_end(&mut self) {
-        self.cursor_chars = self.text.chars().count();
-    }
-
     fn line_bounds(&self) -> Vec<(usize, usize)> {
         let mut lines = Vec::new();
         let mut line_start = 0usize;
@@ -189,6 +181,15 @@ impl TextBuffer {
         };
         let col = self.cursor_chars.saturating_sub(cur_start);
         self.cursor_chars = (next_start + col).min(next_end);
+    }
+
+    pub(crate) fn apply_edit(
+        &mut self,
+        kill_buf: &mut KillBuffer,
+        id: CommandId,
+        opts: TextEditOptions,
+    ) -> TextEditOutcome {
+        apply_text_edit_command(&mut self.text, &mut self.cursor_chars, kill_buf, id, opts)
     }
 }
 

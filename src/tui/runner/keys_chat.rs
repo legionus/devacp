@@ -2,11 +2,13 @@
 
 use crate::checkpoint::RollbackError;
 use crate::config::ClipboardCommand;
-use crate::keybindings::BindContext;
+use crate::keybindings::{BindContext, KeyMap};
 use crate::mcp::gate::{McpPermissionPolicy, format_argv_inline};
 use crate::rc::commands::CommandId;
 use crate::sessions::{SessionLogger, SessionStore, combine_prompt_prefixes, compose_wire_prompt};
-use crate::tui::app::{AppState, ChatItem, PermissionsCommand, TextBuffer};
+use crate::tui::app::{
+    AppState, ChatItem, KillBuffer, PermissionsCommand, TextBuffer, TextEditOptions,
+};
 use crate::tui::clipboard;
 use crate::tui::index::IndexMode;
 use crate::tui::runner::RunnerEnv;
@@ -397,43 +399,89 @@ fn handle_file_popup_key(app: &mut AppState, key: KeyEvent) -> bool {
     }
 }
 
-/// Apply cursor navigation / single-line text edits to a `TextBuffer`.
-/// Returns `true` when the text content itself changed.
-pub(crate) fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
+/// Apply cursor navigation and plain text edits to a `TextBuffer` (unmodified keys only).
+/// Returns `(handled, changed)`.
+fn handle_text_buffer_plain_key(
+    buf: &mut TextBuffer,
+    key: KeyEvent,
+    max_bytes: Option<usize>,
+) -> (bool, bool) {
+    let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    if !plain {
+        return (false, false);
+    }
     match key.code {
         KeyCode::Left => {
             buf.move_left();
-            false
+            (true, false)
         }
         KeyCode::Right => {
             buf.move_right();
-            false
+            (true, false)
         }
         KeyCode::Home => {
-            buf.move_home();
-            false
+            buf.move_line_home();
+            (true, false)
         }
         KeyCode::End => {
-            buf.move_end();
-            false
+            buf.move_line_end();
+            (true, false)
         }
         KeyCode::Backspace => {
+            let changed = buf.cursor_chars > 0;
             buf.backspace();
-            true
+            (true, changed)
         }
         KeyCode::Delete => {
+            let changed = buf.cursor_chars < buf.text.chars().count();
             buf.delete_char();
-            true
+            (true, changed)
         }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
+        KeyCode::Char(c) => {
+            if max_bytes.is_some_and(|max| buf.text.len() + c.len_utf8() > max) {
+                return (true, false);
+            }
             buf.insert_char(c);
-            true
+            (true, true)
         }
-        _ => false,
+        _ => (false, false),
     }
+}
+
+/// Apply cursor navigation / single-line text edits to a `TextBuffer`.
+/// Returns `true` when the text content itself changed.
+#[cfg(test)]
+pub(crate) fn handle_text_buffer_edit_key(buf: &mut TextBuffer, key: KeyEvent) -> bool {
+    handle_text_buffer_plain_key(buf, key, None).1
+}
+
+/// Apply `Chat` keymap text-editing bindings or plain text edits to a `TextBuffer`.
+/// Returns `true` when the text content itself changed.
+pub(crate) fn handle_text_buffer_key_with_keymap(
+    buf: &mut TextBuffer,
+    key: KeyEvent,
+    keymap: &KeyMap,
+    kill_buf: &mut KillBuffer,
+    opts: TextEditOptions,
+) -> bool {
+    if let Some(seq) = keymap.resolve_solo(BindContext::Chat, key)
+        && !seq.0.is_empty()
+        && seq.0.iter().all(|c| c.id.is_text_edit())
+    {
+        let mut changed = false;
+        for call in &seq.0 {
+            if buf.apply_edit(kill_buf, call.id, opts).changed {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    let (handled, changed) = handle_text_buffer_plain_key(buf, key, opts.max_bytes);
+    if handled {
+        kill_buf.break_chain();
+    }
+    changed
 }
 
 /// Switch back to the Sessions Index view.

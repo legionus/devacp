@@ -3,13 +3,15 @@
 //! Unified key handling and command dispatch for the bottom minibuffer
 //! (`:`, `/`, `Pipe to:`, `Limit:`, and `Tags:`).
 
-use crate::rc::commands::{CommandLineAction, parse_command_line};
+use crate::keybindings::BindContext;
+use crate::rc::commands::{CommandId, CommandLineAction, parse_command_line};
 use crate::sanitize::sanitize_single_line;
-use crate::tui::app::{AppState, ChatItem, MinibufferKind};
+use crate::tui::app::{AppState, ChatItem, MinibufferKind, TextEditOptions};
+use crate::tui::editor::MAX_CHAT_EDITOR_BYTES;
 use crate::tui::pipe;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::commands::{eval_runtime_rc_line, execute_command_seq};
-use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
+use crate::tui::runner::keys_chat::handle_text_buffer_key_with_keymap;
 use crate::tui::runner::runtime::{PipeDoneMsg, RuntimeManager};
 use crate::tui::runner::terminal::TerminalExternalAction;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -25,13 +27,42 @@ pub(crate) async fn handle_minibuffer_key(
     let kind = app.minibuffer.as_ref().map(|m| m.kind)?;
     let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT);
+    let is_prev = (plain && key.code == KeyCode::Up)
+        || app
+            .keymap
+            .matches_command(BindContext::Chat, key, CommandId::HistoryPrev);
+    let is_next = (plain && key.code == KeyCode::Down)
+        || app
+            .keymap
+            .matches_command(BindContext::Chat, key, CommandId::HistoryNext);
+
+    if is_prev {
+        app.kill_buffer.break_chain();
+        if kind == MinibufferKind::Command && app.command_popup.is_some() {
+            app.command_popup_prev();
+        } else if !app.minibuffer_move_up() {
+            app.minibuffer_history_up();
+        }
+        return None;
+    }
+    if is_next {
+        app.kill_buffer.break_chain();
+        if kind == MinibufferKind::Command && app.command_popup.is_some() {
+            app.command_popup_next();
+        } else if !app.minibuffer_move_down() {
+            app.minibuffer_history_down();
+        }
+        return None;
+    }
 
     match key.code {
         KeyCode::Esc => {
+            app.kill_buffer.break_chain();
             app.close_minibuffer();
             return None;
         }
         KeyCode::Tab if plain && kind == MinibufferKind::Command => {
+            app.kill_buffer.break_chain();
             if app.command_popup.is_some() {
                 app.command_popup_substitute();
             } else {
@@ -39,23 +70,8 @@ pub(crate) async fn handle_minibuffer_key(
             }
             return None;
         }
-        KeyCode::Up if plain => {
-            if kind == MinibufferKind::Command && app.command_popup.is_some() {
-                app.command_popup_prev();
-            } else if !app.minibuffer_move_up() {
-                app.minibuffer_history_up();
-            }
-            return None;
-        }
-        KeyCode::Down if plain => {
-            if kind == MinibufferKind::Command && app.command_popup.is_some() {
-                app.command_popup_next();
-            } else if !app.minibuffer_move_down() {
-                app.minibuffer_history_down();
-            }
-            return None;
-        }
         KeyCode::Enter if plain => {
+            app.kill_buffer.break_chain();
             if kind == MinibufferKind::Command && app.command_popup.is_some() {
                 let current = app
                     .minibuffer
@@ -82,7 +98,16 @@ pub(crate) async fn handle_minibuffer_key(
         }
         _ => {
             let changed = if let Some(mb) = app.minibuffer.as_mut() {
-                let c = handle_text_buffer_edit_key(&mut mb.buf, key);
+                let c = handle_text_buffer_key_with_keymap(
+                    &mut mb.buf,
+                    key,
+                    &app.keymap,
+                    &mut app.kill_buffer,
+                    TextEditOptions {
+                        multiline: false,
+                        max_bytes: Some(MAX_CHAT_EDITOR_BYTES),
+                    },
+                );
                 mb.viewport.follow_cursor = true;
                 c
             } else {

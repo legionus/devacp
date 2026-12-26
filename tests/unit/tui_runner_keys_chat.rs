@@ -94,7 +94,7 @@ fn chat_text_buffer_and_popup_key_handlers() {
     assert!(!handle_text_buffer_edit_key(&mut buf, key(KeyCode::Right)));
     assert!(!handle_text_buffer_edit_key(&mut buf, key(KeyCode::Home)));
     assert!(!handle_text_buffer_edit_key(&mut buf, key(KeyCode::End)));
-    assert!(handle_text_buffer_edit_key(&mut buf, key(KeyCode::Delete)));
+    assert!(!handle_text_buffer_edit_key(&mut buf, key(KeyCode::Delete)));
     assert!(handle_text_buffer_edit_key(
         &mut buf,
         key(KeyCode::Backspace)

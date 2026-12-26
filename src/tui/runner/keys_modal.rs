@@ -18,8 +18,9 @@ use crate::sessions::{
 use crate::tui::app::{
     ActiveModal, AgentBuildModalState, AgentBuildPhase, AppState, ChatItem, ElicitationAction,
     ElicitationModalKind, ElicitationModalState, FormFieldInput, FormFocus, MemoryEditorField,
-    MemoryEditorState, TextBuffer,
+    MemoryEditorState, TextBuffer, TextEditOptions,
 };
+use crate::tui::editor::MAX_CHAT_EDITOR_BYTES;
 use crate::tui::index::IndexMode;
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::runner::RunnerEnv;
@@ -27,7 +28,7 @@ use crate::tui::runner::actions::{
     apply_generic_config_option, apply_model_selection, switch_mode,
 };
 use crate::tui::runner::events::switch_folder_and_runtime;
-use crate::tui::runner::keys_chat::handle_text_buffer_edit_key;
+use crate::tui::runner::keys_chat::handle_text_buffer_key_with_keymap;
 use crate::tui::runner::runtime::RuntimeManager;
 use crate::tui::runner::terminal::TerminalExternalAction;
 use anyhow::Result;
@@ -79,11 +80,13 @@ async fn handle_modal_key_inner(
                 .unwrap_or_else(|| "tool".to_string());
             if let Some(buf) = reason_input {
                 if is_cancel {
+                    app.kill_buffer.break_chain();
                     *reason_input = None;
                     app.modal = Some(modal);
                     return None;
                 }
                 if key.code == KeyCode::Enter {
+                    app.kill_buffer.break_chain();
                     let clean = crate::sanitize::sanitize_single_line(&buf.text);
                     let opt_id = if clean.is_empty() {
                         "deny".to_string()
@@ -98,7 +101,16 @@ async fn handle_modal_key_inner(
                     );
                     return None;
                 }
-                let _ = handle_text_buffer_edit_key(buf, key);
+                let _ = handle_text_buffer_key_with_keymap(
+                    buf,
+                    key,
+                    &app.keymap,
+                    &mut app.kill_buffer,
+                    TextEditOptions {
+                        multiline: false,
+                        max_bytes: Some(MAX_CHAT_EDITOR_BYTES),
+                    },
+                );
                 app.modal = Some(modal);
                 return None;
             }
@@ -643,10 +655,12 @@ async fn handle_modal_key_inner(
         ActiveModal::MemoryEditor(ed) => {
             if is_cancel {
                 app.chord_matcher.reset();
+                app.kill_buffer.break_chain();
                 return None;
             }
             if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 app.chord_matcher.reset();
+                app.kill_buffer.break_chain();
                 match save_memory_from_editor(ed, env.store, env.mem_cfg) {
                     Ok(saved) => {
                         let _ = app.index.refresh(env.store);
@@ -670,16 +684,36 @@ async fn handle_modal_key_inner(
                     }
                 }
             }
+            let edit_opts = TextEditOptions {
+                multiline: ed.focus == MemoryEditorField::Content,
+                max_bytes: Some(MAX_CHAT_EDITOR_BYTES),
+            };
             match app.chord_matcher.feed(key, BindContext::Chat, &app.keymap) {
                 ChordFeedResult::Consumed => {
                     app.modal = Some(modal);
                     return None;
                 }
                 ChordFeedResult::Fired(seq) => {
-                    app.modal = Some(modal);
                     if seq.single_id() == Some(CommandId::ExternalEditor) {
+                        app.modal = Some(modal);
                         return Some(TerminalExternalAction::EditMemoryEditorContent);
                     }
+                    if !seq.0.is_empty() && seq.0.iter().all(|c| c.id.is_text_edit()) {
+                        let mut changed = false;
+                        for call in &seq.0 {
+                            if ed
+                                .active_buffer_mut()
+                                .apply_edit(&mut app.kill_buffer, call.id, edit_opts)
+                                .changed
+                            {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            ed.error = None;
+                        }
+                    }
+                    app.modal = Some(modal);
                     return None;
                 }
                 ChordFeedResult::Passthrough => {
@@ -692,14 +726,43 @@ async fn handle_modal_key_inner(
                     }
                 }
             }
+            if app
+                .keymap
+                .matches_command(BindContext::Chat, key, CommandId::HistoryPrev)
+            {
+                app.kill_buffer.break_chain();
+                if ed.focus == MemoryEditorField::Content {
+                    ed.content.move_up_line();
+                } else if ed.focus != MemoryEditorField::Key {
+                    ed.focus = ed.focus.prev();
+                }
+                app.modal = Some(modal);
+                return None;
+            }
+            if app
+                .keymap
+                .matches_command(BindContext::Chat, key, CommandId::HistoryNext)
+            {
+                app.kill_buffer.break_chain();
+                if ed.focus == MemoryEditorField::Content {
+                    ed.content.move_down_line();
+                } else {
+                    ed.focus = ed.focus.next();
+                }
+                app.modal = Some(modal);
+                return None;
+            }
             match key.code {
                 KeyCode::Tab => {
+                    app.kill_buffer.break_chain();
                     ed.focus = ed.focus.next();
                 }
                 KeyCode::BackTab => {
+                    app.kill_buffer.break_chain();
                     ed.focus = ed.focus.prev();
                 }
                 KeyCode::Enter => {
+                    app.kill_buffer.break_chain();
                     if ed.focus == MemoryEditorField::Content {
                         ed.content.insert_char('\n');
                         ed.error = None;
@@ -708,6 +771,7 @@ async fn handle_modal_key_inner(
                     }
                 }
                 KeyCode::Up => {
+                    app.kill_buffer.break_chain();
                     if ed.focus == MemoryEditorField::Content {
                         ed.content.move_up_line();
                     } else if ed.focus != MemoryEditorField::Key {
@@ -715,28 +779,21 @@ async fn handle_modal_key_inner(
                     }
                 }
                 KeyCode::Down => {
+                    app.kill_buffer.break_chain();
                     if ed.focus == MemoryEditorField::Content {
                         ed.content.move_down_line();
                     } else {
                         ed.focus = ed.focus.next();
                     }
                 }
-                KeyCode::Home => {
-                    if ed.focus == MemoryEditorField::Content {
-                        ed.content.move_line_home();
-                    } else {
-                        ed.active_buffer_mut().move_home();
-                    }
-                }
-                KeyCode::End => {
-                    if ed.focus == MemoryEditorField::Content {
-                        ed.content.move_line_end();
-                    } else {
-                        ed.active_buffer_mut().move_end();
-                    }
-                }
                 _ => {
-                    if handle_text_buffer_edit_key(ed.active_buffer_mut(), key) {
+                    if handle_text_buffer_key_with_keymap(
+                        ed.active_buffer_mut(),
+                        key,
+                        &app.keymap,
+                        &mut app.kill_buffer,
+                        edit_opts,
+                    ) {
                         ed.error = None;
                     }
                 }
@@ -1256,19 +1313,25 @@ async fn handle_elicitation_modal_key(
             {
                 match input {
                     FormFieldInput::Text(buf) => match key.code {
-                        KeyCode::Up => move_dir = -1,
-                        KeyCode::Down | KeyCode::Enter => move_dir = 1,
-                        KeyCode::Char(c)
-                            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                                && !key.modifiers.contains(KeyModifiers::ALT) =>
-                        {
-                            if buf.text.len() + c.len_utf8() <= MAX_ELICITATION_STRING_VALUE_BYTES {
-                                buf.insert_char(c);
-                                cleared_error = true;
-                            }
+                        KeyCode::Up => {
+                            app.kill_buffer.break_chain();
+                            move_dir = -1;
+                        }
+                        KeyCode::Down | KeyCode::Enter => {
+                            app.kill_buffer.break_chain();
+                            move_dir = 1;
                         }
                         _ => {
-                            if handle_text_buffer_edit_key(buf, key) {
+                            if handle_text_buffer_key_with_keymap(
+                                buf,
+                                key,
+                                &app.keymap,
+                                &mut app.kill_buffer,
+                                TextEditOptions {
+                                    multiline: false,
+                                    max_bytes: Some(MAX_ELICITATION_STRING_VALUE_BYTES),
+                                },
+                            ) {
                                 cleared_error = true;
                             }
                         }
