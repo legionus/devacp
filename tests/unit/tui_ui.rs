@@ -2053,13 +2053,31 @@ fn refs_picker_renders_rows_and_empty_registry_notices() {
     use crate::tui::app::RefOption;
 
     let (_tmp, mut app) = make_test_app();
-    // Empty registry: the picker must not open and must push a notice instead.
+    // Empty registry: the picker still opens with an empty-state message and no notice.
     app.open_refs_picker();
-    assert!(app.modal.is_none());
     assert!(matches!(
-        app.items.last(),
-        Some(ChatItem::SystemNotice(msg)) if msg.contains("No reference repositories")
+        app.modal,
+        Some(ActiveModal::RefsPicker { ref filter })
+            if filter.selected == 0 && filter.matches.is_empty()
     ));
+    assert!(!app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("No reference repositories")
+    )));
+    let mut empty_term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+    empty_term.draw(|f| render(f, &mut app)).unwrap();
+    let empty_rendered: String = (0..20)
+        .map(|y| row_text(empty_term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        empty_rendered.contains("Reference Repositories (Esc/Enter/q=close)"),
+        "got:\n{empty_rendered}"
+    );
+    assert!(
+        empty_rendered.contains("No reference repositories attached."),
+        "got:\n{empty_rendered}"
+    );
 
     app.ref_options = vec![
         RefOption {

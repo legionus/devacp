@@ -92,6 +92,7 @@ struct AuthDialogView<'a> {
     auth_url: Option<&'a str>,
     output_lines: &'a [String],
     error: Option<&'a str>,
+    empty_message: Option<&'a str>,
     scroll: usize,
 }
 
@@ -99,19 +100,47 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     let theme = &app.theme;
     let popup = popup_rect(app, (80, 68), area);
     let accent = theme.modal_permission.color();
-    let inner = render_panel(frame, popup, theme, " ACP Authentication ", accent);
+    let is_empty =
+        view.in_progress.is_none() && view.methods.is_empty() && !view.has_terminal_login;
+    let title = if is_empty {
+        " ACP Authentication (Esc/Enter/q=close) "
+    } else {
+        " ACP Authentication "
+    };
+    let inner = render_panel(frame, popup, theme, title, accent);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
     let wrap_w = inner.width as usize;
+    let agent_display = if app.agent_name.is_empty() {
+        "(none)"
+    } else {
+        app.agent_name.as_str()
+    };
     let mut header_lines: Vec<Line<'static>> = vec![Line::from(vec![
         Span::styled("Agent: ", fg_style(theme.ui_muted.color())),
         Span::styled(
-            app.agent_name.clone(),
+            agent_display.to_string(),
             fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
         ),
     ])];
+
+    if is_empty {
+        let msg = view
+            .empty_message
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or("Active ACP agent does not advertise any authentication methods.");
+        header_lines.push(Line::default());
+        for line in wrap_plain_lines(msg, wrap_w) {
+            header_lines.push(Line::from(Span::styled(
+                line,
+                fg_style(theme.ui_muted.color()),
+            )));
+        }
+        frame.render_widget(Paragraph::new(header_lines), inner);
+        return;
+    }
 
     if let Some(method_id) = view.in_progress {
         let spinner = spinner_frame(app.tick);
@@ -647,9 +676,15 @@ fn render_config_picker_modal(
     let accent = theme.modal_mode.color();
     let popup = popup_rect(app, (68, 62), area);
     if app.config_options.is_empty() {
-        let inner = render_panel(frame, popup, theme, " Session Config (Esc=close) ", accent);
+        let inner = render_panel(
+            frame,
+            popup,
+            theme,
+            " Session Config (Esc/Enter/q=close) ",
+            accent,
+        );
         frame.render_widget(
-            Paragraph::new("No session config options advertised.")
+            Paragraph::new("No session config options advertised by this agent.")
                 .style(fg_style(theme.ui_muted.color())),
             inner,
         );
@@ -910,15 +945,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     detail: m.description.as_deref().unwrap_or(""),
                 })
                 .collect();
+            let title = if items.is_empty() {
+                " Select Mode (Esc/Enter/q=close) "
+            } else {
+                " Select Mode (/=filter, Enter=apply, Esc=close) "
+            };
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: popup_rect(app, (55, 45), area),
-                    title: " Select Mode (/=filter, Enter=apply, Esc=close) ",
+                    title,
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No selectable modes advertised by this agent.",
                 },
                 filter,
                 &items,
@@ -940,15 +981,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     format!("{mark} {} ({})", m.name, m.model_id)
                 })
                 .collect();
+            let title = if app.available_models.is_empty() {
+                " Select Model (Esc/Enter/q=close) "
+            } else {
+                " Select Model (/=filter, Enter=apply, Esc=close) "
+            };
             render_picker_modal(
                 frame,
                 PickerSpec {
                     popup_rect: popup_rect(app, (60, 60), area),
-                    title: " Select Model (/=filter, Enter=apply, Esc=close) ",
+                    title,
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No selectable models advertised by this agent.",
                 },
                 rows,
                 theme,
@@ -983,15 +1030,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     }
                 })
                 .collect();
+            let title = if items.is_empty() {
+                " Select Agent (Esc/Enter/q=close) "
+            } else {
+                " Select Agent (/=filter, Enter=select, u=upgrade, Esc=close) "
+            };
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: popup_rect(app, (76, 60), area),
-                    title: " Select Agent (/=filter, Enter=select, u=upgrade, Esc=close) ",
+                    title,
                     accent: theme.modal_mode.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No agent presets or recipes available.",
                 },
                 filter,
                 &items,
@@ -1023,15 +1076,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     detail: s.description.as_deref().unwrap_or(""),
                 })
                 .collect();
+            let title = if items.is_empty() {
+                " Select Sandbox (Esc/Enter/q=close) "
+            } else {
+                " Select Sandbox (/=filter, Enter=switch, Esc=close) "
+            };
             render_tagged_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: popup_rect(app, (60, 50), area),
-                    title: " Select Sandbox (/=filter, Enter=switch, Esc=close) ",
+                    title,
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No sandbox presets configured.",
                 },
                 filter,
                 &items,
@@ -1092,15 +1151,21 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     ])
                 })
                 .collect();
+            let title = if app.ref_options.is_empty() {
+                " Reference Repositories (Esc/Enter/q=close) "
+            } else {
+                " Reference Repositories (/=filter, read-only, Esc=close) "
+            };
             render_picker_table(
                 frame,
                 PickerSpec {
                     popup_rect: popup,
-                    title: " Reference Repositories (/=filter, read-only, Esc=close) ",
+                    title,
                     accent: theme.modal_model.color(),
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No reference repositories attached.",
                 },
                 rows,
                 &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
@@ -1163,6 +1228,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     selected: filter.selected,
                     filter_active: filter.active,
                     filter_query: &filter.query,
+                    empty_message: "No repositories found.",
                 },
                 rows,
                 theme,
@@ -1301,6 +1367,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             auth_url,
             output_lines,
             error,
+            empty_message,
             scroll,
         } => {
             render_auth_dialog(
@@ -1315,6 +1382,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     auth_url: auth_url.as_deref(),
                     output_lines,
                     error: error.as_deref(),
+                    empty_message: empty_message.as_deref(),
                     scroll: *scroll,
                 },
             );
@@ -2679,6 +2747,23 @@ struct PickerSpec<'a> {
     /// the bottom-right corner shows the live query.
     filter_active: bool,
     filter_query: &'a str,
+    /// Muted message rendered when the picker has no rows to display.
+    empty_message: &'a str,
+}
+
+fn render_picker_empty(frame: &mut Frame, inner: Rect, spec: &PickerSpec<'_>, theme: &Theme) {
+    let msg = if spec.filter_active && !spec.filter_query.is_empty() {
+        "No matching items."
+    } else {
+        spec.empty_message
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            msg,
+            fg_style(theme.ui_muted.color()),
+        ))),
+        inner,
+    );
 }
 
 /// Render the picker's filter overlay: a small one-line window anchored to the
@@ -2734,6 +2819,11 @@ fn render_picker_list(
     let popup = spec.popup_rect;
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    if list_items.is_empty() {
+        render_picker_empty(frame, inner, &spec, theme);
+        render_filter_overlay(frame, popup, spec, theme);
         return;
     }
 
@@ -3011,6 +3101,11 @@ fn render_picker_table(
     let popup = spec.popup_rect;
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    if rows.is_empty() {
+        render_picker_empty(frame, inner, &spec, theme);
+        render_filter_overlay(frame, popup, spec, theme);
         return;
     }
 

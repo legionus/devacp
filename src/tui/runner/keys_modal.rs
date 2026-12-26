@@ -223,6 +223,12 @@ async fn handle_modal_key_inner(
             }
         }
         ActiveModal::ModePicker { filter } => {
+            if app.available_modes.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
             if is_cancel {
                 return None;
             }
@@ -249,6 +255,12 @@ async fn handle_modal_key_inner(
             }
         }
         ActiveModal::ModelPicker { filter } => {
+            if app.available_models.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
             if is_cancel {
                 return None;
             }
@@ -276,6 +288,9 @@ async fn handle_modal_key_inner(
         }
         ActiveModal::ConfigPicker(state) => {
             if app.config_options.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
                 return None;
             }
             state.selected_option = state.selected_option.min(app.config_options.len() - 1);
@@ -378,6 +393,12 @@ async fn handle_modal_key_inner(
             app.modal = Some(modal);
         }
         ActiveModal::AgentPicker { filter } => {
+            if app.available_agents.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
             if is_cancel {
                 return None;
             }
@@ -484,6 +505,12 @@ async fn handle_modal_key_inner(
             }
         },
         ActiveModal::SandboxPicker { filter } => {
+            if app.available_sandboxes.is_empty() {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
             if is_cancel {
                 return None;
             }
@@ -537,13 +564,15 @@ async fn handle_modal_key_inner(
         ActiveModal::RefsPicker { filter } => {
             // Informational popup: navigation is allowed, but there is no
             // selection action — Esc/Enter/q close it.
-            if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
+            if is_empty_modal_close_key(is_cancel, key.code) {
                 return None;
             }
-            let count = app.ref_options.len();
-            handle_picker_filter_key(app, key, filter, count, |app, idx| {
-                app.ref_options.get(idx).map(|r| r.name.clone())
-            });
+            if !app.ref_options.is_empty() {
+                let count = app.ref_options.len();
+                handle_picker_filter_key(app, key, filter, count, |app, idx| {
+                    app.ref_options.get(idx).map(|r| r.name.clone())
+                });
+            }
             app.modal = Some(modal);
         }
         ActiveModal::FolderPicker { filter } => {
@@ -866,12 +895,20 @@ async fn handle_modal_key_inner(
             output_lines,
             error,
             scroll,
+            ..
         } => {
             let plain_char = |ch: char| {
                 key.code == KeyCode::Char(ch)
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT)
             };
+
+            if in_progress.is_none() && methods.is_empty() && !*has_terminal_login {
+                if !is_empty_modal_close_key(is_cancel, key.code) {
+                    app.modal = Some(modal);
+                }
+                return None;
+            }
 
             if in_progress.is_some() {
                 if is_cancel {
@@ -1395,6 +1432,11 @@ fn activate_permission_option(
         crate::acp::types::PermissionOutcome::Selected(option_id),
     );
     true
+}
+
+/// Keys that dismiss an empty informational/picker modal.
+fn is_empty_modal_close_key(is_cancel: bool, code: KeyCode) -> bool {
+    is_cancel || matches!(code, KeyCode::Enter | KeyCode::Char('q'))
 }
 
 /// Navigate a list selection with arrow keys or j/k.

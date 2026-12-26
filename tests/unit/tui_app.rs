@@ -270,12 +270,13 @@ fn agent_picker_handles_empty_and_populated_catalog() {
     );
 
     app.open_agent_picker();
-    assert!(app.modal.is_none());
     assert!(app.agent_probe_requested);
-    assert_eq!(
-        app.index.status_flash.as_deref(),
-        Some("No agent presets or recipes available.")
-    );
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::AgentPicker { ref filter })
+            if filter.selected == 0 && filter.matches.is_empty()
+    ));
+    assert!(app.index.status_flash.is_none());
 
     app.available_agents = vec![
         AgentOption {
@@ -2526,10 +2527,10 @@ fn config_slash_command_opens_picker_and_applies_boolean_and_select_updates() {
         Theme::default(),
     );
 
-    // When no config_options exist, opening config picker pushes an informative notice.
+    // When no config_options exist, opening config picker opens an empty modal without notices.
     app.open_config_picker();
-    assert!(app.modal.is_none());
-    assert!(app.items.iter().any(|i| matches!(
+    assert!(matches!(app.modal, Some(ActiveModal::ConfigPicker(_))));
+    assert!(!app.items.iter().any(|i| matches!(
         i,
         ChatItem::SystemNotice(msg) if msg.contains("No session config options")
     )));

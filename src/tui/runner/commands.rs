@@ -509,14 +509,12 @@ fn open_auth_dialog(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
             }
             app.open_auth_dialog(&methods, has_terminal_login, None);
         } else {
-            app.items.push(ChatItem::SystemNotice(
-                "Active ACP agent does not advertise any authentication methods.".to_string(),
-            ));
+            app.open_empty_auth_dialog(
+                "Active ACP agent does not advertise any authentication methods.",
+            );
         }
     } else {
-        app.items.push(ChatItem::SystemNotice(
-            "ACP agent is not connected.".to_string(),
-        ));
+        app.open_empty_auth_dialog("ACP agent is not connected.");
     }
 }
 

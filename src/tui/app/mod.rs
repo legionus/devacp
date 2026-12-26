@@ -357,6 +357,7 @@ pub(crate) enum ActiveModal {
         auth_url: Option<String>,
         output_lines: Vec<String>,
         error: Option<String>,
+        empty_message: Option<String>,
         scroll: usize,
     },
     Help,
@@ -2381,89 +2382,74 @@ impl AppState {
     }
 
     pub(crate) fn open_mode_picker(&mut self) {
-        if self.available_modes.is_empty() {
-            self.items.push(ChatItem::SystemNotice(
-                "No selectable modes advertised by this agent.".to_string(),
-            ));
-            return;
-        }
         let selected = self
             .available_modes
             .iter()
             .position(|m| m.id == self.current_mode)
             .unwrap_or(0);
         let mut filter = PickerFilter::new(self.available_modes.len());
-        filter.selected = selected;
+        filter.selected = selected.min(self.available_modes.len().saturating_sub(1));
         self.modal = Some(ActiveModal::ModePicker { filter });
     }
 
     pub(crate) fn open_model_picker(&mut self) {
-        if self.available_models.is_empty() {
-            self.items.push(ChatItem::SystemNotice(
-                "No selectable models advertised by this agent.".to_string(),
-            ));
-            return;
-        }
         let selected = self
             .available_models
             .iter()
             .position(|m| m.model_id == self.current_model)
             .unwrap_or(0);
         let mut filter = PickerFilter::new(self.available_models.len());
-        filter.selected = selected;
+        filter.selected = selected.min(self.available_models.len().saturating_sub(1));
         self.modal = Some(ActiveModal::ModelPicker { filter });
     }
 
     pub(crate) fn open_config_picker(&mut self) {
-        if self.config_options.is_empty() {
-            self.items.push(ChatItem::SystemNotice(
-                "No session config options advertised by this agent.".to_string(),
-            ));
-            return;
-        }
         self.modal = Some(ActiveModal::ConfigPicker(ConfigPickerState::default()));
     }
 
     pub(crate) fn open_agent_picker(&mut self) {
         self.agent_probe_requested = true;
-        if self.available_agents.is_empty() {
-            self.push_notice("No agent presets or recipes available.".to_string());
-            return;
-        }
         let selected = self
             .available_agents
             .iter()
             .position(|a| !self.agent_label.is_empty() && a.name == self.agent_label)
             .unwrap_or(0);
         let mut filter = PickerFilter::new(self.available_agents.len());
-        filter.selected = selected;
+        filter.selected = selected.min(self.available_agents.len().saturating_sub(1));
         self.modal = Some(ActiveModal::AgentPicker { filter });
     }
 
     pub(crate) fn open_sandbox_picker(&mut self) {
-        if self.available_sandboxes.is_empty() {
-            self.push_notice("No sandbox presets configured.".to_string());
-            return;
-        }
         let selected = self
             .available_sandboxes
             .iter()
             .position(|s| s.name.as_deref() == self.sandbox_name.as_deref())
             .unwrap_or(0);
         let mut filter = PickerFilter::new(self.available_sandboxes.len());
-        filter.selected = selected;
+        filter.selected = selected.min(self.available_sandboxes.len().saturating_sub(1));
         self.modal = Some(ActiveModal::SandboxPicker { filter });
     }
 
     /// Open the read-only reference-repositories popup. The caller snapshots
     /// the registry into `ref_options` first (see `RuntimeManager::sync_refs_snapshot`).
     pub(crate) fn open_refs_picker(&mut self) {
-        if self.ref_options.is_empty() {
-            self.push_notice("No reference repositories attached.".to_string());
-            return;
-        }
         self.modal = Some(ActiveModal::RefsPicker {
             filter: PickerFilter::new(self.ref_options.len()),
+        });
+    }
+
+    /// Open the ACP authentication modal with an informational empty-state message.
+    pub(crate) fn open_empty_auth_dialog(&mut self, message: impl Into<String>) {
+        self.modal = Some(ActiveModal::AuthDialog {
+            methods: Vec::new(),
+            selected: 0,
+            has_terminal_login: false,
+            in_progress: None,
+            auth_url: None,
+            output_lines: Vec::new(),
+            error: None,
+            empty_message: Some(sanitize_single_line(&message.into())),
+            scroll: 0,
         });
     }
 
@@ -2497,6 +2483,7 @@ impl AppState {
             auth_url: None,
             output_lines: Vec::new(),
             error: initial_error.map(|e| sanitize_single_line(&e)),
+            empty_message: None,
             scroll: 0,
         });
     }
