@@ -369,3 +369,35 @@ fn context_popup_command_default_binding_and_alias() {
         .expect(":context alias should exist");
     assert_eq!(alias.commands.single_id(), Some(CommandId::ContextPopup));
 }
+
+#[test]
+fn permissions_popup_command_default_binding_and_alias() {
+    use crate::keybindings::{BindContext, KeyChord};
+
+    assert_eq!(
+        CommandId::parse("%permissions-popup"),
+        Some(CommandId::PermissionsPopup)
+    );
+    assert!(
+        CommandId::all_metadata().iter().any(
+            |(id, name, _)| *id == CommandId::PermissionsPopup && *name == "%permissions-popup"
+        )
+    );
+
+    let cfg = crate::config::AppConfig::default();
+    let parsed = KeyChord::parse("Ctrl+o p").unwrap();
+    let seq = cfg
+        .keymap
+        .resolve_chord(BindContext::Global, &parsed.0)
+        .unwrap();
+    assert_eq!(seq.single_id(), Some(CommandId::PermissionsPopup));
+
+    let alias = cfg
+        .commands
+        .get("permissions-popup")
+        .expect(":permissions-popup alias should exist");
+    assert_eq!(
+        alias.commands.single_id(),
+        Some(CommandId::PermissionsPopup)
+    );
+}

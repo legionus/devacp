@@ -1890,3 +1890,150 @@ async fn context_viewer_modal_scrolls_and_closes() {
         assert!(app.modal.is_none(), "expected {close_key:?} to close modal");
     }
 }
+
+#[tokio::test]
+async fn permissions_picker_navigates_revokes_resets_and_closes() {
+    use crate::mcp::gate::SessionPermissionRule;
+    use crate::tui::app::PermissionRuleEntry;
+    use crate::tui::runner::keys_chat::snapshot_permission_rules;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let repo_dir = _tmp.path().join("repo-perm");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let repo = crate::repo::RepoContext::discover(Some(&repo_dir)).unwrap();
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s-perm\"}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo, &mut mgr, script).await;
+
+    let policy = mgr.active_mcp_policy().expect("active mcp policy");
+    {
+        let mut g = policy.write().unwrap();
+        g.set_configured_prefixes(vec![vec!["cargo".into(), "check".into()]]);
+        g.add_session_rule(SessionPermissionRule::RepoEditPath {
+            rel_path: "src/main.rs".into(),
+        });
+        g.add_session_rule(SessionPermissionRule::RepoEditAll);
+    }
+    mgr.sandbox_allow_commands = vec![vec!["cargo".into(), "check".into()]];
+
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    let initial = snapshot_permission_rules(&mgr.sandbox_allow_commands, Some(&policy));
+    assert_eq!(initial.len(), 3);
+    app.modal = Some(ActiveModal::PermissionsPicker {
+        rules: initial,
+        selected: 0,
+        notice: None,
+    });
+
+    // Attempting to revoke a configured rule keeps it and reports read-only notice.
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('d')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PermissionsPicker {
+            ref rules,
+            selected: 0,
+            notice: Some(ref msg),
+        }) if rules.len() == 3 && msg.contains("read-only")
+    ));
+
+    // Move to first session rule and revoke it.
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('j')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PermissionsPicker {
+            selected: 1,
+            notice: None,
+            ..
+        })
+    ));
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('d')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert_eq!(policy.read().unwrap().session_rules().len(), 1);
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PermissionsPicker {
+            ref rules,
+            selected: 1,
+            notice: Some(ref msg),
+        }) if rules.len() == 2 && msg.contains("Revoked:")
+    ));
+
+    // Reset clears remaining session rules while keeping configured rule.
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('R')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(policy.read().unwrap().session_rules().is_empty());
+    assert!(matches!(
+        app.modal,
+        Some(ActiveModal::PermissionsPicker {
+            ref rules,
+            selected: 0,
+            notice: Some(ref msg),
+        }) if rules.len() == 1
+            && matches!(rules.first(), Some(PermissionRuleEntry::Configured { .. }))
+            && msg.contains("Cleared 1")
+    ));
+
+    // Close on Esc and q.
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Esc), &mut logger, env).await;
+    assert!(app.modal.is_none());
+    app.modal = Some(ActiveModal::PermissionsPicker {
+        rules: Vec::new(),
+        selected: 0,
+        notice: None,
+    });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(app.modal.is_none());
+}

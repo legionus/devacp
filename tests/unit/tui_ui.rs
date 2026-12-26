@@ -4812,3 +4812,62 @@ fn renders_context_viewer_modal_above_divider_with_breakdown() {
         "got:\n{bottom_screen}"
     );
 }
+
+#[test]
+fn renders_permissions_picker_above_divider_empty_and_populated() {
+    use crate::tui::app::PermissionRuleEntry;
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(96, 24)).unwrap();
+    let accent = app.theme.modal_permission.color();
+
+    app.modal = Some(ActiveModal::PermissionsPicker {
+        rules: Vec::new(),
+        selected: 0,
+        notice: None,
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let empty_buf = term.backend().buffer();
+    assert_eq!(empty_buf[(0, 20)].bg, accent);
+    assert_eq!(empty_buf[(0, 21)].bg, app.theme.ui_divider.color());
+    let empty_text = (0..21)
+        .map(|y| row_text(empty_buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        empty_text.contains("No active MCP permission rules"),
+        "got:\n{empty_text}"
+    );
+
+    app.modal = Some(ActiveModal::PermissionsPicker {
+        rules: vec![
+            PermissionRuleEntry::Configured {
+                label: "cargo check *".into(),
+            },
+            PermissionRuleEntry::Session {
+                one_based_index: 1,
+                label: "repo_edit src/main.rs".into(),
+            },
+        ],
+        selected: 1,
+        notice: Some("Revoked: repo_edit old.rs".into()),
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    assert_eq!(buf[(0, 20)].bg, accent);
+    assert_eq!(buf[(0, 21)].bg, app.theme.ui_divider.color());
+    let screen = (0..21)
+        .map(|y| row_text(buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("MCP Permissions"), "got:\n{screen}");
+    assert!(screen.contains("[cfg] cargo check *"), "got:\n{screen}");
+    assert!(
+        screen.contains("[1] repo_edit src/main.rs"),
+        "got:\n{screen}"
+    );
+    assert!(
+        screen.contains("Revoked: repo_edit old.rs"),
+        "got:\n{screen}"
+    );
+}
