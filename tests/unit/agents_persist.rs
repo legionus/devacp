@@ -9,6 +9,7 @@ fn format_agent_rc_roundtrips_through_parser() {
     let opencode = AgentRecipe::find("opencode").unwrap();
     let preset = opencode.to_preset(AgentRuntime::Podman, &build_cfg);
     let rc = format_agent_rc("opencode-podman", &preset);
+    assert!(rc.contains("skill-dirs"));
     let parsed = AppConfig::from_rc_str(&rc, None).unwrap();
     assert_eq!(parsed.agents.get("opencode-podman"), Some(&preset));
 }

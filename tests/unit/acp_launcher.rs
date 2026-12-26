@@ -366,3 +366,74 @@ fn ensure_agent_dirs_creates_missing_dirs_for_host_and_podman_only() {
     ensure_agent_dirs_exist_in(&ssh_preset, Some(home)).unwrap();
     assert!(!home.join(".should-not-create").exists());
 }
+
+#[test]
+fn podman_launcher_masks_skill_dirs_with_ro_tmpfs_and_skips_missing_under_ro_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    std::fs::create_dir_all(home.join(".config/opencode/skills")).unwrap();
+
+    let preset = AgentPreset {
+        description: None,
+        runtime: AgentRuntime::Podman,
+        image: Some("localhost/opencode:latest".into()),
+        host: None,
+        command: "opencode".into(),
+        args: vec!["acp".into()],
+        login_args: vec!["auth".into(), "login".into()],
+        env: HashMap::new(),
+        dirs: vec![
+            AgentDirMount {
+                path: PathBuf::from(".local/share/opencode"),
+                read_only: false,
+            },
+            AgentDirMount {
+                path: PathBuf::from(".config/opencode"),
+                read_only: true,
+            },
+        ],
+        skill_dirs: vec![
+            PathBuf::from(".config/opencode/skills"),
+            PathBuf::from(".config/opencode/commands"),
+            PathBuf::from(".local/share/opencode/skills"),
+            PathBuf::from(".agents/skills"),
+        ],
+        network: None,
+        message_format: None,
+        acp_version: None,
+        ollama: crate::config::OllamaAgentConfig::default(),
+    };
+
+    let spec = build_podman_launch_spec(
+        "opencode-podman",
+        &preset,
+        Path::new("/srv/repo"),
+        Some(home),
+    )
+    .unwrap();
+    let has_tmpfs = |rel: &str| {
+        let expected = format!(
+            "{}:ro,noexec,nosuid,size=1m,mode=0555",
+            home.join(rel).display()
+        );
+        spec.args
+            .windows(2)
+            .any(|w| w[0] == "--tmpfs" && w[1] == expected)
+    };
+    assert!(has_tmpfs(".config/opencode/skills"));
+    assert!(!has_tmpfs(".config/opencode/commands"));
+    assert!(has_tmpfs(".local/share/opencode/skills"));
+    assert!(has_tmpfs(".agents/skills"));
+
+    // Login spec must not mask skill_dirs.
+    let login_spec = build_podman_login_spec("opencode-podman", &preset, Some(home)).unwrap();
+    assert!(!login_spec.args.iter().any(|a| a == "--tmpfs"));
+
+    // Host launch ignores skill_dirs.
+    let mut host_preset = AgentPreset::host("opencode", vec!["acp".into()]);
+    host_preset.skill_dirs = preset.skill_dirs;
+    let host_spec =
+        build_agent_launch_spec("opencode", &host_preset, Path::new("/srv/repo"), None).unwrap();
+    assert_eq!(host_spec.program, "opencode");
+    assert_eq!(host_spec.args, vec!["acp"]);
+}

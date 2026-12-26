@@ -443,3 +443,48 @@ sandbox full {
         assert!(eval(bad, None).is_err(), "expected error for: {bad}");
     }
 }
+
+#[test]
+fn parses_validates_dedups_and_unsets_agent_skill_dirs() {
+    let cfg = eval(
+        r#"
+agent a1 {
+    set runtime = "podman"
+    set image = "localhost/test:latest"
+    skill-dirs ".claude/skills" ".claude/commands"
+    skill_dirs ".claude/skills" ".agents/skills"
+}
+agent a2 {
+    set runtime = "podman"
+    set image = "localhost/test:latest"
+    skill-dirs ".codex/skills"
+    unset skill_dirs
+}
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.agents["a1"].skill_dirs,
+        vec![
+            std::path::PathBuf::from(".claude/skills"),
+            std::path::PathBuf::from(".claude/commands"),
+            std::path::PathBuf::from(".agents/skills"),
+        ]
+    );
+    assert!(cfg.agents["a2"].skill_dirs.is_empty());
+
+    for bad in [
+        r#"agent a { set command = "x"; skill-dirs "../escape" }"#,
+        r#"agent a { set command = "x"; skill-dirs "/etc/passwd" }"#,
+        r#"agent a { set command = "x"; skill-dirs ".ssh/skills" }"#,
+        r#"agent a { set command = "x"; skill-dirs "foo/.git/hooks" }"#,
+        r#"agent a { set command = "x"; skill-dirs ".config/containers/skills" }"#,
+        r#"agent a { set command = "x"; skill-dirs "a:b" }"#,
+        r#"agent a { set command = "x"; skill-dirs "a,b" }"#,
+        r#"agent a { set command = "x"; skill-dirs "." }"#,
+        r#"agent a { set command = "x"; skill-dirs }"#,
+    ] {
+        assert!(eval(bad, None).is_err(), "expected error for: {bad}");
+    }
+}
