@@ -28,11 +28,13 @@ Rules enforced (all checks are filesystem-based, no git required):
   7. Relative markdown links in README.md, AGENTS.md, and docs/*.md resolve.
   8. Clean stdout in src/mcp/: no print!/println!/dbg! macros.
   9. No shell spawning outside src/tui/pipe.rs (Command::new("sh"|"bash"|...)).
+  10. docs/keybindings.md default keybindings tables match src/rc/default.rc.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -182,6 +184,17 @@ for f in md_files:
                 continue
             if not (f.parent / target).resolve().exists():
                 err(f"{f.relative_to(ROOT)}:{lineno}", f"broken relative markdown link: {target}")
+
+# 10. Default keybindings tables in docs/keybindings.md stay in sync with src/rc/default.rc.
+gen_res = subprocess.run(
+    [sys.executable, "-B", str(ROOT / "contrib" / "gen-keybindings-doc.py"), "--check"],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if gen_res.returncode != 0:
+    detail = (gen_res.stderr or gen_res.stdout).strip() or "out of date"
+    err("docs/keybindings.md", detail.removeprefix("ERROR: ").strip())
 
 if errors:
     for message in errors:

@@ -85,6 +85,167 @@ fields share the `chat` text-editing bindings and kill buffer (plus
 bindings and chords are consumed by the active minibuffer or autocomplete
 popup.
 
+## Default Keybindings & Command Aliases
+
+The tables below are generated from [src/rc/default.rc](../src/rc/default.rc)
+via `python3 contrib/gen-keybindings-doc.py`.
+
+<!-- BEGIN GENERATED KEYBINDINGS (contrib/gen-keybindings-doc.py) -->
+
+### Global bindings (fallback when active context has no match)
+
+| Key | Command | Description |
+| --- | --- | --- |
+| `Ctrl+c` | `%quit-or-cancel` | Cancel active generation, or quit when idle |
+| `F1` | `%help` | Toggle keybindings & help overlay |
+| `F2` | `%sessions` | Toggle Sessions Index |
+| `F3` | `%memories` | Toggle Memories Index |
+| `Ctrl+x Ctrl+p` | `%command-line` | Open command input |
+| `Ctrl+o a` | `%agent-popup` | Open ACP agent selector |
+| `Ctrl+o s` | `%sandbox-popup` | Open sandbox preset selector |
+
+### Chat input bindings
+
+| Key | Command | Description |
+| --- | --- | --- |
+| `Esc` | `%cancel` | Cancel active generation |
+| `Enter` | `%submit` | Send prompt |
+| `Shift+Enter`, `Alt+Enter`, `Ctrl+J` | `%newline` | Insert newline in prompt |
+| `PgUp` | `%scroll-up` | Scroll transcript up |
+| `PgDn` | `%scroll-down` | Scroll transcript down |
+| `Up`, `Ctrl+p` | `%history-prev` | Navigate to previous input or history entry |
+| `Down`, `Ctrl+n` | `%history-next` | Navigate to next input or history entry |
+| `Ctrl+b` | `%move-left` | Move cursor one character left |
+| `Ctrl+f` | `%move-right` | Move cursor one character right |
+| `Ctrl+Left` | `%move-word-left` | Move cursor one word left |
+| `Ctrl+Right` | `%move-word-right` | Move cursor one word right |
+| `Ctrl+a` | `%move-line-start` | Move cursor to start of line |
+| `Ctrl+e` | `%move-line-end` | Move cursor to end of line |
+| `Ctrl+Home` | `%move-input-start` | Move cursor to start of input |
+| `Ctrl+End` | `%move-input-end` | Move cursor to end of input |
+| `Ctrl+h` | `%backspace` | Delete character before cursor |
+| `Ctrl+d` | `%delete-char` | Delete character at cursor |
+| `Ctrl+w` | `%delete-word-backward` | Kill word before cursor (whitespace) |
+| `Ctrl+Backspace` | `%delete-subword-backward` | Kill word segment before cursor |
+| `Ctrl+Delete` | `%delete-word-forward` | Kill word after cursor |
+| `Ctrl+k` | `%kill-line-end` | Kill from cursor to end of line |
+| `Ctrl+u` | `%kill-line-start` | Kill from start of line to cursor |
+| `Ctrl+t` | `%transpose-chars` | Transpose characters around cursor |
+| `Ctrl+y` | `%yank` | Paste text from kill buffer |
+| `Ctrl+o m` | `%mode-popup` | Open ACP mode selector |
+| `Ctrl+o o` | `%model-popup` | Open ACP model selector |
+| `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
+| `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `F4` | `%plan-popup` | Open session plans viewer |
+| `Ctrl+x Ctrl+e` | `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
+| `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
+| `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
+| `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+| `Tab` | `%focus-transcript` | Focus transcript for message selection |
+
+### Transcript selection bindings
+
+| Key | Command | Description |
+| --- | --- | --- |
+| `Esc`, `Tab`, `i` | `%exit-transcript` | Return focus to chat input |
+| `:` | `%command-line` | Open command input |
+| `Enter` | `%open-item` | View selected message details |
+| `/` | `%search-transcript` | Search transcript messages |
+| `n` | `%search-next` | Jump to next search match |
+| `N` | `%search-prev` | Jump to previous search match |
+| `Up`, `k` | `%select-prev` | Select previous message |
+| `Down`, `j` | `%select-next` | Select next message |
+| `Home`, `g` | `%select-first` | Select first message |
+| `End`, `G` | `%select-last` | Select last message |
+| `PgUp` | `%scroll-up` | Scroll transcript up |
+| `PgDn` | `%scroll-down` | Scroll transcript down |
+| `y` | `%copy-selected` | Copy selected message to clipboard |
+| `\|` | `%pipe-selected` | Pipe selected message to shell command |
+| `x`, `Space` | `%toggle-exclude-selected` | Toggle excluding message from context |
+| `d` | `%delete-selected` | Delete selected message |
+| `f` | `%fork-selected` | Fork session up to selected message |
+| `Ctrl+o m` | `%mode-popup` | Open ACP mode selector |
+| `Ctrl+o o` | `%model-popup` | Open ACP model selector |
+| `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
+| `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `F4` | `%plan-popup` | Open session plans viewer |
+| `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in $PAGER |
+| `Ctrl+x Ctrl+z` | `%rollback` | Roll back last agent checkpoint |
+| `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+
+### Sessions & Memories Index bindings
+
+| Key | Command | Description |
+| --- | --- | --- |
+| `?`, `F1` | `%help` | Toggle keybindings & help overlay |
+| `:` | `%command-line` | Open command input |
+| `Esc` | `%return-to-chat` | Return to active chat session |
+| `Up`, `k` | `%index-up` | Move cursor up |
+| `Down`, `j` | `%index-down` | Move cursor down |
+| `PgUp` | `%index-page-up` | Move cursor one page up |
+| `PgDn` | `%index-page-down` | Move cursor one page down |
+| `Home`, `g` | `%index-top` | Jump to first row |
+| `End`, `G` | `%index-bottom` | Jump to last row |
+| `c` | `%folder-popup` | Open repository folder picker |
+| `a` | `%agent-popup` | Open ACP agent selector |
+| `T` | `%index-tag` | Edit tags on selected item |
+| `l`, `/` | `%index-limit` | Filter rows (~a ~r ~m ~t ~k ~s ~b) |
+| `o` | `%index-sort` | Cycle sort order |
+| `d` | `%mark-delete` | Mark selected item for deletion |
+| `u` | `%unmark-delete` | Unmark selected item |
+| `$` | `%expunge` | Expunge marked items from SQLite |
+| `m`, `n` | `%index-new` | New session or memory note |
+| `e` | `%index-edit` | Edit selected memory note |
+| `f` | `%index-fork` | Fork selected session |
+| `Enter` | `%index-open` | Open selected session or memory |
+
+### Default command aliases (invoked via ':' command line)
+
+| Alias | Command | Description |
+| --- | --- | --- |
+| `:quit`, `:q`, `:exit` | `%quit` | Exit devacp |
+| `:help` | `%help` | Show help overlay |
+| `:clear` | `%clear` | Clear the transcript |
+| `:copy` | `%copy` | Copy last message to clipboard [code] |
+| `:sessions` | `%sessions` | Open sessions index |
+| `:memories` | `%memories` | Open memories index |
+| `:fork` | `%fork` | Fork the current session |
+| `:title` | `%title` | Get or set session title &lt;title&gt; |
+| `:tag`, `:tags` | `%tag` | List or modify session tags [+tag -tag] |
+| `:thoughts` | `%thoughts` | Toggle reasoning visibility |
+| `:plan-popup` | `%plan-popup` | Open session plans viewer |
+| `:plan-toggle` | `%plan-toggle` | Cycle plan banner mode |
+| `:message_format` | `%message-format` | Get or set message format markdown\|raw |
+| `:repo` | `%repo` | Show repository info |
+| `:refs-popup` | `%refs-popup` | Show reference repositories popup |
+| `:diff` | `%diff` | View current git diff in $PAGER |
+| `:shell` | `%shell` | Open interactive shell in active sandbox |
+| `:rollback` | `%rollback` | Roll back last agent checkpoint [force] |
+| `:permissions`, `:perms` | `%permissions` | List or revoke MCP permission rules [reset\|remove &lt;N&gt;] |
+| `:attach` | `%attach` | Attach a repository file/image to next prompt &lt;path\|clear&gt; |
+| `:brief` | `%brief` | Edit task-brief note in $EDITOR |
+| `:new-chat` | `%new-chat` | Open a new empty chat session |
+| `:mode-popup` | `%mode-popup` | Open ACP mode selector |
+| `:model-popup` | `%model-popup` | Open ACP model selector |
+| `:config-popup` | `%config-popup` | Inspect or change session config options |
+| `:agent-popup` | `%agent-popup` | Open ACP agent selector |
+| `:sandbox-popup` | `%sandbox-popup` | Open sandbox preset selector |
+| `:folder-popup` | `%folder-popup` | Open repository folder picker |
+| `:login`, `:auth` | `%login` | Authenticate with the active ACP agent |
+| `:logout` | `%logout` | Log out from the active ACP v2 agent |
+| `:set` | `%set` | Set a configuration option &lt;option&gt; = &lt;value&gt; |
+| `:unset` | `%unset` | Unset a boolean or optional configuration option |
+| `:reset` | `%reset` | Reset a configuration option to its default |
+| `:toggle` | `%toggle` | Toggle a boolean configuration option |
+| `:bind` | `%bind` | Bind a key or chord &lt;ctx&gt; &lt;key&gt; &lt;cmds&gt; [desc] |
+| `:unbind` | `%unbind` | Unbind a key, chord, or '*' &lt;ctx&gt; &lt;key\|*&gt; |
+| `:command` | `%command` | Register a command alias &lt;name&gt; &lt;cmds&gt; [desc] |
+| `:uncommand` | `%uncommand` | Remove a registered command alias &lt;name&gt; |
+| `:color` | `%color` | Set a theme color &lt;key&gt; &lt;color&gt; |
+| `:source` | `%source` | Source a devacprc configuration file &lt;path&gt; |
+
+<!-- END GENERATED KEYBINDINGS -->
+
 ## Internal `%`-Commands
 
 - **Global, pickers & runtime configuration:**
