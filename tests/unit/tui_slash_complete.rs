@@ -148,7 +148,7 @@ fn command_line_entries_match_bare_aliases_directives_and_percent_commands() {
         .map(|i| matcher.command(i).unwrap().name.as_str())
         .collect();
     assert!(ref_names.contains(&"ref"), "got: {ref_names:?}");
-    assert!(ref_names.contains(&"refs"), "got: {ref_names:?}");
+    assert!(ref_names.contains(&"refs-popup"), "got: {ref_names:?}");
 
     // Fuzzy fallback works.
     let fuzzy: Vec<&str> = matcher
@@ -156,7 +156,7 @@ fn command_line_entries_match_bare_aliases_directives_and_percent_commands() {
         .into_iter()
         .map(|i| matcher.command(i).unwrap().name.as_str())
         .collect();
-    assert!(fuzzy.contains(&"model"), "got: {fuzzy:?}");
+    assert!(fuzzy.contains(&"model-popup"), "got: {fuzzy:?}");
 }
 
 #[test]

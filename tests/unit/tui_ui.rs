@@ -518,7 +518,7 @@ fn renders_custom_keybindings_in_status_bar_notice_and_help_modal() {
         r#"
 bind global "F2" "%help" "Help"
 bind chat "Ctrl+G" "%cancel" "Cancel"
-bind chat "Ctrl+P" "%mode" "Mode"
+bind chat "Ctrl+P" "%mode-popup" "Mode"
 "#,
         None,
     )

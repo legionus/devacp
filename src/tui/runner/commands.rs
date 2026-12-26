@@ -156,13 +156,13 @@ async fn execute_command_call(
         CommandId::ReturnToChat => {
             return_to_chat_if_available(app);
         }
-        CommandId::Agent => app.open_agent_picker(),
-        CommandId::Model => app.open_model_picker(),
-        CommandId::Mode => app.open_mode_picker(),
-        CommandId::Sandbox => app.open_sandbox_picker(),
-        CommandId::Refs => app.open_refs_picker(),
-        CommandId::Config => app.open_config_picker(),
-        CommandId::Folder => app.open_folder_picker(),
+        CommandId::AgentPopup => app.open_agent_picker(),
+        CommandId::ModelPopup => app.open_model_picker(),
+        CommandId::ModePopup => app.open_mode_picker(),
+        CommandId::SandboxPopup => app.open_sandbox_picker(),
+        CommandId::RefsPopup => app.open_refs_picker(),
+        CommandId::ConfigPopup => app.open_config_picker(),
+        CommandId::FolderPopup => app.open_folder_picker(),
         CommandId::Login => open_auth_dialog(app, runtime_mgr),
         CommandId::Logout => handle_logout(app, runtime_mgr).await,
         CommandId::Set
@@ -296,38 +296,7 @@ async fn execute_command_call(
                 )));
             }
         }
-        CommandId::Plan => match call.args.as_slice() {
-            [] => app.open_plan_viewer(),
-            [arg] if arg.eq_ignore_ascii_case("toggle") => {
-                app.plan_banner_mode = app.plan_banner_mode.cycle();
-                if app.active_plan_count() == 0 {
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Plan banner mode: {} (no active plan)",
-                        app.plan_banner_mode.as_str()
-                    )));
-                }
-            }
-            [arg] => {
-                if let Some(mode) = crate::tui::app::PlanBannerMode::parse(arg) {
-                    app.plan_banner_mode = mode;
-                    if app.active_plan_count() == 0 {
-                        app.items.push(ChatItem::SystemNotice(format!(
-                            "Plan banner mode: {} (no active plan)",
-                            mode.as_str()
-                        )));
-                    }
-                } else {
-                    app.items.push(ChatItem::SystemNotice(
-                        "Usage: /plan [toggle|compact|expanded|hidden]".to_string(),
-                    ));
-                }
-            }
-            _ => {
-                app.items.push(ChatItem::SystemNotice(
-                    "Usage: /plan [toggle|compact|expanded|hidden]".to_string(),
-                ));
-            }
-        },
+        CommandId::PlanPopup => app.open_plan_viewer(),
         CommandId::PlanToggle => {
             app.plan_banner_mode = app.plan_banner_mode.cycle();
             if app.active_plan_count() == 0 {
@@ -791,7 +760,8 @@ fn handle_shell_command(app: &mut AppState, args: &[String]) -> Option<TerminalE
     match app.sandbox_name.as_deref() {
         None => {
             app.items.push(ChatItem::SystemNotice(
-                "No sandbox is configured for this session (select one via /sandbox).".to_string(),
+                "No sandbox is configured for this session (select one via :sandbox-popup)."
+                    .to_string(),
             ));
             None
         }

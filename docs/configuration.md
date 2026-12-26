@@ -65,7 +65,7 @@ rejected at config load time):
 
 | Option | Default | Purpose |
 |---|---|---|
-| `default_agent` | unset | Agent preset launched automatically; unset/missing opens the Agent Picker (`Ctrl+G` / `/agent`) |
+| `default_agent` | unset | Agent preset launched automatically; unset/missing opens the Agent Picker (`Ctrl+G` / `:agent-popup`) |
 | `default_sandbox` | unset | Sandbox preset selected on repo attach (overridden by `--sandbox`) |
 | `interactive_shell` | guest `$SHELL`, then `/bin/sh` | Shell for the TUI `/shell` command and `devacp sandbox shell`; may include arguments, validated at load time |
 | `message_format` | `"markdown"` | `"markdown"` or `"raw"` transcript rendering (toggle via `%message-format`) |
@@ -193,7 +193,7 @@ Security guards on agent presets:
 - `default_agent` is optional (unset by default). When no agent preset is
   configured — or a configured `default_agent` / last-session agent is missing —
   the TUI opens directly in `Idle` state with the `AgentPicker` (`Ctrl+G` /
-  `/agent`) showing configured presets alongside built-in ACP recipes and an
+  `:agent-popup`) showing configured presets alongside built-in ACP recipes and an
   availability column (`available`, `remote`, `checking`, `missing`).
   - Selecting a `missing` `podman` recipe (or pressing `u` to upgrade) builds
     a container image from the recipe (with live logs and cancel/retry),
@@ -202,7 +202,7 @@ Security guards on agent presets:
     launches the agent automatically.
   - Selecting a `missing` `host` agent displays the manual installation command
     without executing remote scripts on the host.
-- Switching agents at runtime via `Ctrl+G` or `/agent` on the same
+- Switching agents at runtime via `Ctrl+G` or `:agent-popup` on the same
   repository restarts **only** the agent process/container, preserving any
   running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server,
   and sends a bounded structured handoff brief (`<agent_handoff_context>`).

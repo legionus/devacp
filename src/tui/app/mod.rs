@@ -521,7 +521,7 @@ pub(crate) struct SandboxOption {
     pub description: Option<String>,
 }
 
-/// One row of the read-only reference-repositories popup (`/refs`, Ctrl+R).
+/// One row of the read-only reference-repositories popup (`:refs-popup`, Ctrl+R).
 /// Snapshotted from the `RefRepoRegistry` when the picker opens so rendering
 /// never touches the registry lock and all strings are pre-sanitized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -592,7 +592,7 @@ pub(crate) struct AppState {
     pub pending_agent_build_start: Option<(&'static str, bool)>,
     pub cancel_agent_build: bool,
     pub available_sandboxes: Vec<SandboxOption>,
-    /// Snapshot of the reference-repository registry for the `/refs` popup.
+    /// Snapshot of the reference-repository registry for the `:refs-popup` popup.
     pub ref_options: Vec<RefOption>,
     pub session_id: String,
     pub devacp_session_id: Option<String>,

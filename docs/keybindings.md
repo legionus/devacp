@@ -25,7 +25,7 @@ layout:
 
 Inside the `:` command minibuffer you can run:
 
-- Registered command aliases (`:memories`, `:agent`, `:q`, `:title Fix a; b`)
+- Registered command aliases (`:memories`, `:agent-popup`, `:q`, `:title Fix a; b`)
 - Internal `%`-commands and `;`-separated chains (`:%mark-delete; %expunge`)
 - Direct `devacprc` directives (`:set show_thoughts = false`, `:color ui_accent cyan`, `:source "theme.rc"`)
 
@@ -86,8 +86,10 @@ popups consume keys before chords and bindings.
 
 - **Global, pickers & runtime configuration:**
   `%quit`, `%quit-or-cancel`, `%cancel`, `%help`, `%command-line`, `%sessions`,
-  `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent`, `%model`,
-  `%mode`, `%sandbox`, `%refs`, `%config`, `%folder`, `%login`, `%set`,
+  `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent-popup`,
+  `%model-popup`, `%mode-popup`, `%sandbox-popup`, `%refs-popup`,
+  `%config-popup`, `%folder-popup`, `%plan-popup`, `%plan-toggle`, `%login`,
+  `%set`,
   `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
   `%color`, `%source`, `%logout`
 - **Chat & session:**

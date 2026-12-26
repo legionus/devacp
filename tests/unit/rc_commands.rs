@@ -50,15 +50,15 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
     let mut table = CommandTable::default();
     table
         .register(
-            "agent",
-            parse_command_seq("%agent", "t", 1).unwrap(),
+            "agent-popup",
+            parse_command_seq("%agent-popup", "t", 1).unwrap(),
             "Open agent picker".into(),
         )
         .unwrap();
     table
         .register(
-            "sandbox",
-            parse_command_seq("%sandbox", "t", 1).unwrap(),
+            "sandbox-popup",
+            parse_command_seq("%sandbox-popup", "t", 1).unwrap(),
             "Open sandbox picker".into(),
         )
         .unwrap();
@@ -121,16 +121,18 @@ fn parse_command_line_handles_rc_directives_percent_chains_aliases_and_pickers()
         CommandLineAction::EvalRc("agent remove old".to_string())
     );
 
-    // Bare :agent and :sandbox open pickers instead of routing to EvalRc
-    match parse_command_line("agent", &table).unwrap() {
-        CommandLineAction::RunCommands(seq) => assert_eq!(seq.single_id(), Some(CommandId::Agent)),
-        other => panic!("expected Agent picker, got {other:?}"),
-    }
-    match parse_command_line("sandbox", &table).unwrap() {
+    // :agent-popup and :sandbox-popup open pickers while :agent remove stays EvalRc
+    match parse_command_line("agent-popup", &table).unwrap() {
         CommandLineAction::RunCommands(seq) => {
-            assert_eq!(seq.single_id(), Some(CommandId::Sandbox));
+            assert_eq!(seq.single_id(), Some(CommandId::AgentPopup));
         }
-        other => panic!("expected Sandbox picker, got {other:?}"),
+        other => panic!("expected AgentPopup, got {other:?}"),
+    }
+    match parse_command_line("sandbox-popup", &table).unwrap() {
+        CommandLineAction::RunCommands(seq) => {
+            assert_eq!(seq.single_id(), Some(CommandId::SandboxPopup));
+        }
+        other => panic!("expected SandboxPopup, got {other:?}"),
     }
 
     // Alias with raw rest arg (keeps semicolon)

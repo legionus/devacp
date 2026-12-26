@@ -128,12 +128,12 @@ fn plan_banner_hint(app: &AppState) -> String {
         .primary_key_for(BindContext::Chat, CommandId::PlanToggle);
     let open = app
         .keymap
-        .primary_key_for(BindContext::Chat, CommandId::Plan);
+        .primary_key_for(BindContext::Chat, CommandId::PlanPopup);
     match (toggle, open) {
         (Some(t), Some(o)) => format!("{t}:view  {o}:full"),
-        (Some(t), None) => format!("{t}:view  :plan"),
-        (None, Some(o)) => format!("{o}:plan"),
-        (None, None) => ":plan".to_string(),
+        (Some(t), None) => format!("{t}:view  :plan-popup"),
+        (None, Some(o)) => format!("{o}:plan-popup"),
+        (None, None) => ":plan-popup".to_string(),
     }
 }
 
@@ -309,7 +309,7 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
                     out.push(gutter_line(
                         Some(plan_gutter),
                         vec![Span::styled(
-                            format!("… (+{remaining} more lines, :plan to view)"),
+                            format!("… (+{remaining} more lines, :plan-popup to view)"),
                             fg_style(theme.ui_muted.color()),
                         )],
                     ));
