@@ -457,3 +457,73 @@ async fn cli_check_export_and_sandbox_error_paths() {
     // init_logging with explicit log file works (ignore global subscriber already set).
     let _ = init_logging(Some(&log_file), true);
 }
+
+#[test]
+fn parses_system_df_and_prune_cli_flags() {
+    use clap::Parser;
+    use std::collections::BTreeSet;
+    use system::SystemCategory;
+
+    let df = Cli::try_parse_from(["devacp", "system", "df", "--format", "{type}\t{size}"]).unwrap();
+    assert!(matches!(
+        df.command,
+        Some(Commands::System {
+            action: SystemCommands::Df {
+                format: Some(_),
+                ..
+            }
+        })
+    ));
+
+    let prune_default = Cli::try_parse_from(["devacp", "system", "prune", "--dry-run"]).unwrap();
+    let Some(Commands::System {
+        action: SystemCommands::Prune(args),
+    }) = prune_default.command
+    else {
+        panic!("expected system prune");
+    };
+    assert!(args.dry_run);
+    assert_eq!(
+        resolve_prune_categories(&args),
+        BTreeSet::from([
+            SystemCategory::JobLogs,
+            SystemCategory::Logs,
+            SystemCategory::Containers,
+            SystemCategory::VmRuns,
+        ])
+    );
+
+    let prune_only = Cli::try_parse_from([
+        "devacp",
+        "system",
+        "prune",
+        "--only",
+        "vm-images",
+        "--agent-images",
+        "--older-than",
+        "7d",
+        "-f",
+    ])
+    .unwrap();
+    let Some(Commands::System {
+        action: SystemCommands::Prune(args),
+    }) = prune_only.command
+    else {
+        panic!("expected system prune");
+    };
+    assert!(args.force);
+    assert_eq!(args.older_than.as_deref(), Some("7d"));
+    assert_eq!(
+        resolve_prune_categories(&args),
+        BTreeSet::from([SystemCategory::VmImages, SystemCategory::AgentImages])
+    );
+
+    let prune_all = Cli::try_parse_from(["devacp", "system", "prune", "--all"]).unwrap();
+    let Some(Commands::System {
+        action: SystemCommands::Prune(args),
+    }) = prune_all.command
+    else {
+        panic!("expected system prune");
+    };
+    assert_eq!(resolve_prune_categories(&args).len(), 8);
+}

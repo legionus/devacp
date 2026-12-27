@@ -1012,6 +1012,23 @@ fn cleanup_empty_parents(dirs: &[PathBuf]) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn execute_prune_plan_sync(
+    plan: &PrunePlan,
+    mut remove_podman: impl FnMut(&PruneTarget) -> Result<()>,
+) -> PruneReport {
+    let mut report = PruneReport::default();
+    for item in &plan.items {
+        let res = match &item.target {
+            PruneTarget::Path(p) => remove_path_target(p),
+            podman_target => remove_podman(podman_target),
+        };
+        record_prune_outcome(&mut report, item, res);
+    }
+    cleanup_empty_parents(&plan.empty_parents_to_clean);
+    report
+}
+
 pub(crate) async fn execute_prune_plan(plan: &PrunePlan) -> PruneReport {
     let mut report = PruneReport::default();
     for item in &plan.items {
@@ -1024,3 +1041,7 @@ pub(crate) async fn execute_prune_plan(plan: &PrunePlan) -> PruneReport {
     cleanup_empty_parents(&plan.empty_parents_to_clean);
     report
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/system.rs"]
+mod tests;
