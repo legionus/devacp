@@ -68,9 +68,9 @@ fn mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc() {
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "repo_refs_list", "arguments": {}}}),
-        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "repo_read_context", "arguments": {"repo": "kref", "path": "include/linux/ver.h", "start_line": 1, "end_line": 5}}}),
-        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "repo_read_context", "arguments": {"repo": "kref", "path": ".git/config"}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "repo_inspect", "arguments": {"op": "overview"}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "repo_read", "arguments": {"items": [{"repo": "kref", "path": "include/linux/ver.h", "start_line": 1, "end_line": 5}]}}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "repo_read", "arguments": {"items": [{"repo": "kref", "path": ".git/config"}]}}}),
     ];
 
     for req in &requests {
@@ -102,7 +102,7 @@ fn mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(tools.contains(&"repo_refs_list"));
+    assert!(tools.contains(&"repo_inspect"));
     assert!(!tools.contains(&"repo_edit"));
     assert!(!tools.contains(&"sandbox_exec"));
 
@@ -459,7 +459,7 @@ fn mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals() {
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "repo_read_context", "arguments": {"path": ".git/config"}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "repo_read", "arguments": {"items": [{"path": ".git/config"}]}}}),
     ];
 
     for req in &requests {
@@ -492,13 +492,18 @@ fn mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals() {
         .collect();
     assert!(tools.contains(&"repo_edit"), "missing repo_edit: {tools:?}");
     assert!(
-        tools.contains(&"repo_apply_patch"),
-        "missing repo_apply_patch: {tools:?}"
+        tools.contains(&"git_commit"),
+        "missing git_commit: {tools:?}"
     );
     assert!(
-        tools.contains(&"repo_git_commit"),
-        "missing repo_git_commit: {tools:?}"
+        tools.contains(&"sandbox_exec"),
+        "missing sandbox_exec: {tools:?}"
     );
+    assert!(
+        tools.contains(&"sandbox_job"),
+        "missing sandbox_job: {tools:?}"
+    );
+    assert!(!tools.contains(&"repo_apply_patch"));
     assert_eq!(responses[2]["result"]["isError"], true);
 }
 

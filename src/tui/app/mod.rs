@@ -290,10 +290,16 @@ impl ChatItem {
 }
 
 pub(crate) fn is_collapsible_read_only_tool(item: &ChatItem) -> bool {
+    use crate::mcp::tools::{
+        McpCallEffect, TuiToolClass, canonical_mcp_tool_name, classify_mcp_call,
+        classify_tui_tool_label,
+    };
+
     let ChatItem::ToolCallBlock {
         title,
         kind,
         status,
+        input_preview,
         display,
         ..
     } = item
@@ -306,11 +312,20 @@ pub(crate) fn is_collapsible_read_only_tool(item: &ChatItem) -> bool {
     if matches!(kind.as_deref(), Some("read" | "search")) {
         return true;
     }
-    let short_title = display
-        .as_ref()
-        .map(|d| d.tool.as_str())
-        .unwrap_or_else(|| tool_calls::display_tool_title(title));
-    crate::loop_guard::is_tracked_read_only_tool(short_title)
+    if let Some(disp) = display.as_deref() {
+        return matches!(
+            classify_tui_tool_label(&disp.tool),
+            TuiToolClass::Read | TuiToolClass::Search | TuiToolClass::OtherReadOnly
+        );
+    }
+    if let Some(canonical) = canonical_mcp_tool_name(title) {
+        let args = input_preview
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        return classify_mcp_call(canonical, &args) == McpCallEffect::ReadOnly;
+    }
+    false
 }
 
 pub(crate) fn is_folded_tool_member(items: &[ChatItem], idx: usize, collapse_tools: bool) -> bool {

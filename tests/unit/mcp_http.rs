@@ -171,7 +171,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     .await;
     assert_eq!(status, 200);
     let list_json: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
-    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 5);
     assert_eq!(srv.call_count(), 0);
 
     // 8. tools/call -> 200 OK
@@ -180,7 +180,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
         "POST",
         "/mcp",
         &[("Host", &host), ("Authorization", &auth)],
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"repo_overview","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"repo_inspect","arguments":{"op":"overview"}}}"#,
     )
     .await;
     assert_eq!(status, 200);
@@ -476,13 +476,12 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         .filter_map(|t| t["name"].as_str())
         .collect();
     for expected in [
-        "repo_refs_list",
+        "repo_inspect",
+        "repo_read",
         "repo_edit",
-        "repo_apply_patch",
-        "repo_git_commit",
+        "git_commit",
         "sandbox_exec",
-        "sandbox_job_status",
-        "sandbox_job_cancel",
+        "sandbox_job",
     ] {
         assert!(tool_names.contains(&expected), "missing {expected}");
     }
@@ -493,7 +492,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         &auth,
         3,
         "tools/call",
-        json!({"name": "repo_refs_list", "arguments": {}}),
+        json!({"name": "repo_inspect", "arguments": {"op": "overview"}}),
     )
     .await;
     assert_eq!(r3["result"]["isError"], false);
@@ -512,8 +511,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         4,
         "tools/call",
         json!({
-            "name": "repo_read_context",
-            "arguments": {"repo": "linux", "path": "include/uapi.h", "start_line": 1, "end_line": 5}
+            "name": "repo_read",
+            "arguments": {"items": [{"repo": "linux", "path": "include/uapi.h", "start_line": 1, "end_line": 5}]}
         }),
     )
     .await;
@@ -533,8 +532,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         5,
         "tools/call",
         json!({
-            "name": "repo_read_context",
-            "arguments": {"repo": "linux", "path": ".git/config"}
+            "name": "repo_read",
+            "arguments": {"items": [{"repo": "linux", "path": ".git/config"}]}
         }),
     )
     .await;
@@ -547,8 +546,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         6,
         "tools/call",
         json!({
-            "name": "repo_read_context",
-            "arguments": {"repo": "linux", "path": "escape_link/secret.txt"}
+            "name": "repo_read",
+            "arguments": {"items": [{"repo": "linux", "path": "escape_link/secret.txt"}]}
         }),
     )
     .await;
@@ -637,8 +636,8 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
             10,
             "tools/call",
             json!({
-                "name": "sandbox_job_status",
-                "arguments": {"job_id": job_id}
+                "name": "sandbox_job",
+                "arguments": {"op": "status", "id": job_id}
             }),
         )
         .await;
@@ -715,8 +714,8 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         "id": 1,
         "method": "tools/call",
         "params": {
-            "name": "repo_overview",
-            "arguments": {},
+            "name": "repo_inspect",
+            "arguments": {"op": "overview"},
             "_meta": { "progressToken": "fast-1" }
         }
     }))
@@ -748,8 +747,8 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         "id": 2,
         "method": "tools/call",
         "params": {
-            "name": "repo_write_file",
-            "arguments": { "path": "notes.txt", "content": "hello sse\n" },
+            "name": "repo_edit",
+            "arguments": { "op": "write", "path": "notes.txt", "content": "hello sse\n" },
             "_meta": { "progressToken": "tok-1" }
         }
     }))
@@ -820,8 +819,8 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         "id": 3,
         "method": "tools/call",
         "params": {
-            "name": "repo_write_file",
-            "arguments": { "path": "dropped.txt", "content": "never\n" },
+            "name": "repo_edit",
+            "arguments": { "op": "write", "path": "dropped.txt", "content": "never\n" },
             "_meta": { "progressToken": "tok-drop" }
         }
     }))

@@ -858,10 +858,10 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     };
 
     let exec_input = serde_json::json!({"argv": ["make", "-j4"]});
-    let launch_out = "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s\nPoll sandbox_job_status or cancel with sandbox_job_cancel using job_id='job-1-aaaa'.\n";
+    let launch_out = "job_id=job-1-aaaa | status=running | sandbox=ubuntu-vm (qemu) | timeout=120s\nPoll with sandbox_job(op=\"status\", id=\"job-1-aaaa\") or cancel with sandbox_job(op=\"cancel\", id=\"job-1-aaaa\").\n";
     let make_cmd_display =
         |elapsed: Option<&str>, status_label: Option<&str>, stdout: Vec<&str>| ToolDisplay {
-            tool: "sandbox_exec".into(),
+            tool: "sandbox[user]".into(),
             summary: None,
             stats: None,
             badge: None,
@@ -926,18 +926,18 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
         } => {
             assert_eq!(status, "in_progress");
             assert_eq!(job_id.as_deref(), Some("job-1-aaaa"));
-            assert_eq!(disp.tool, "sandbox_exec");
+            assert_eq!(disp.tool, "sandbox[user]");
         }
         other => panic!("expected ToolCallBlock with display, got {other:?}"),
     }
 
-    // 2. Poll 1 arrives as pending WITHOUT raw_input: must not push any item (no flicker).
+    // 2. Poll 1 arrives as pending WITH op=status raw_input: must not push any item (no flicker).
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "poll-1".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
+        title: "devacp-repo_sandbox_job".into(),
         kind: Some("other".into()),
         status: Some("pending".into()),
-        raw_input: None,
+        raw_input: Some(serde_json::json!({"op": "status", "id": "job-1-aaaa"})),
         raw_output: None,
         text_content: None,
         locations: vec![],
@@ -947,7 +947,7 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     assert_eq!(app.items.len(), 1);
 
     // Poll 1 finishes with McpToolEvent (even with an arbitrary ACP title): updates exec-1 in place.
-    let poll1_args = serde_json::json!({"job_id": "job-1-aaaa"});
+    let poll1_args = serde_json::json!({"op": "status", "id": "job-1-aaaa"});
     let poll1_out = "job_id=job-1-aaaa | status=running\nelapsed=45ms";
     app.record_mcp_tool_event(McpToolEvent {
         status_override: Some("in_progress".into()),
@@ -1039,10 +1039,10 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
     app.items.push(ChatItem::user("next turn".into()));
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "poll-5".into(),
-        title: "devacp-repo_sandbox_job_status".into(),
+        title: "devacp-repo_sandbox_job".into(),
         kind: Some("other".into()),
         status: Some("pending".into()),
-        raw_input: Some(serde_json::json!({"job_id": "job-1-aaaa"})),
+        raw_input: Some(serde_json::json!({"op": "status", "id": "job-1-aaaa"})),
         raw_output: None,
         text_content: None,
         locations: vec![],
@@ -1071,15 +1071,9 @@ fn sandbox_job_status_polls_update_sandbox_exec_in_place_without_flicker() {
 fn formats_tool_titles_and_mcp_argument_summaries() {
     use crate::tool_display::{format_generic_json_summary, format_mcp_arg_summary};
 
-    assert_eq!(
-        display_tool_title("devacp-repo_sandbox_exec"),
-        "sandbox_exec"
-    );
-    assert_eq!(
-        display_tool_title("mcp__devacp-repo__repo_read_context"),
-        "repo_read_context"
-    );
-    assert_eq!(display_tool_title("repo_search"), "repo_search");
+    assert_eq!(display_tool_title("devacp-repo_sandbox_exec"), "sandbox");
+    assert_eq!(display_tool_title("mcp__devacp-repo__repo_read"), "read");
+    assert_eq!(display_tool_title("repo_search"), "search");
 
     assert_eq!(
         format_mcp_arg_summary(
@@ -1091,8 +1085,8 @@ fn formats_tool_titles_and_mcp_argument_summaries() {
     );
     assert_eq!(
         format_mcp_arg_summary(
-            "repo_read_context",
-            &serde_json::json!({"repo":"linux","path":"kernel/sched/core.c","start_line":10,"end_line":40})
+            "repo_read",
+            &serde_json::json!({"items":[{"repo":"linux","path":"kernel/sched/core.c","start_line":10,"end_line":40}]})
         )
         .as_deref(),
         Some("linux:kernel/sched/core.c:10-40")
@@ -1107,11 +1101,11 @@ fn formats_tool_titles_and_mcp_argument_summaries() {
     );
     assert_eq!(
         format_mcp_arg_summary(
-            "repo_git_commit",
-            &serde_json::json!({"message":"mcp: add repo_git_commit\n\nBody","signoff":true,"amend":true,"paths":["src/a.rs","src/b.rs"]})
+            "git_commit",
+            &serde_json::json!({"message":"mcp: add git_commit\n\nBody","signoff":true,"amend":true,"paths":["src/a.rs","src/b.rs"]})
         )
         .as_deref(),
-        Some("--amend --signoff \"mcp: add repo_git_commit\" (2 path(s))")
+        Some("--amend --signoff \"mcp: add git_commit\" (2 path(s))")
     );
     let custom = serde_json::json!({"url":"https://example.com","depth":2});
     assert_eq!(
@@ -1389,10 +1383,10 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     // Streaming chunks for the same tool_call_id must only count once on completion.
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "c1".into(),
-        title: "devacp-repo_repo_read_context".into(),
+        title: "devacp-repo_repo_read".into(),
         kind: Some("read".into()),
         status: Some("in_progress".into()),
-        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_input: Some(serde_json::json!({"items": [{"path": "src/main.rs"}]})),
         raw_output: None,
         text_content: None,
         locations: vec![],
@@ -1430,10 +1424,10 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     // 2nd repeat: MCP soft warning banner still increments TUI observation (count=2).
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "c2".into(),
-        title: "repo_read_context".into(),
+        title: "repo_read".into(),
         kind: Some("read".into()),
         status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_input: Some(serde_json::json!({"items": [{"path": "src/main.rs"}]})),
         raw_output: Some(Value::String(format!(
             "{LOOP_WARN_PREFIX} identical call #2\n\nraw content"
         ))),
@@ -1444,14 +1438,14 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     });
     assert!(app.loop_warning.is_none());
 
-    // Polling sandbox_job_status repeatedly must not count or reset.
+    // Polling sandbox_job(op="status") repeatedly must not count or reset.
     for i in 0..6 {
         app.apply_session_update(SessionUpdate::ToolCall {
             tool_call_id: format!("poll-{i}"),
-            title: "devacp-repo_sandbox_job_status".into(),
+            title: "devacp-repo_sandbox_job".into(),
             kind: Some("other".into()),
             status: Some("completed".into()),
-            raw_input: Some(serde_json::json!({"job_id": "job-1"})),
+            raw_input: Some(serde_json::json!({"op": "status", "id": "job-1"})),
             raw_output: Some(Value::String("job_id=job-1 | status=running".into())),
             text_content: None,
             locations: vec![],
@@ -1465,10 +1459,10 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     for (idx, tc_id) in [(3, "c3"), (4, "c4"), (5, "c5")] {
         app.apply_session_update(SessionUpdate::ToolCall {
             tool_call_id: tc_id.into(),
-            title: "repo_read_context".into(),
+            title: "repo_read".into(),
             kind: Some("read".into()),
             status: Some("failed".into()),
-            raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+            raw_input: Some(serde_json::json!({"items": [{"path": "src/main.rs"}]})),
             raw_output: Some(Value::String(format!(
                 "{LOOP_ERROR_PREFIX} called {idx} times"
             ))),
@@ -1479,7 +1473,7 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
         });
     }
     let warn = app.loop_warning.as_deref().expect("loop warning expected");
-    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
+    assert!(warn.contains("Loop: read x5"), "got: {warn}");
 
     // Mutating tool resets tracker and clears loop_warning.
     app.apply_session_update(SessionUpdate::ToolCall {
@@ -1499,10 +1493,10 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     // After mutation, a fresh identical call starts back at 1 (no warning).
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "c6".into(),
-        title: "repo_read_context".into(),
+        title: "repo_read".into(),
         kind: Some("read".into()),
         status: Some("completed".into()),
-        raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+        raw_input: Some(serde_json::json!({"items": [{"path": "src/main.rs"}]})),
         raw_output: Some(Value::String("raw content".into())),
         text_content: None,
         locations: vec![],
@@ -1515,10 +1509,10 @@ fn tui_loop_guard_deduplicates_updates_resets_on_mutations_and_triggers_warning(
     for (idx, tc_id) in [(2, "r2"), (3, "r3"), (4, "r4"), (5, "r5")] {
         app.apply_session_update(SessionUpdate::ToolCall {
             tool_call_id: tc_id.into(),
-            title: "repo_read_context".into(),
+            title: "repo_read".into(),
             kind: Some("read".into()),
             status: Some(if idx >= 3 { "failed" } else { "completed" }.to_string()),
-            raw_input: Some(serde_json::json!({"path": "src/main.rs"})),
+            raw_input: Some(serde_json::json!({"items": [{"path": "src/main.rs"}]})),
             raw_output: Some(Value::String(if idx == 2 {
                 format!("{LOOP_WARN_PREFIX} identical call #2\n\nraw content")
             } else {
@@ -1793,34 +1787,22 @@ fn normalizes_mcp_tool_wrapper_and_server_prefixes_uniformly() {
     use crate::acp::types::SessionUpdate;
 
     // Positive normalization across client wrappers and server prefixes.
-    assert_eq!(display_tool_title("MCP Tool repo_edit"), "repo_edit");
-    assert_eq!(display_tool_title("MCP Tool sandbox_exec"), "sandbox_exec");
-    assert_eq!(display_tool_title("MCP Tool repo_search"), "repo_search");
+    assert_eq!(display_tool_title("MCP Tool repo_edit"), "edit");
+    assert_eq!(display_tool_title("MCP Tool sandbox_exec"), "sandbox");
+    assert_eq!(display_tool_title("MCP Tool repo_search"), "search");
+    assert_eq!(display_tool_title("MCP Tool repo_read"), "read");
+    assert_eq!(display_tool_title("MCP Tool sandbox_job"), "sandbox job");
+    assert_eq!(display_tool_title("MCP Tool: git_commit"), "git commit");
     assert_eq!(
-        display_tool_title("MCP Tool repo_read_context"),
-        "repo_read_context"
+        display_tool_title("MCP Tool - devacp-repo_repo_inspect"),
+        "inspect"
     );
     assert_eq!(
-        display_tool_title("MCP Tool sandbox_job_status"),
-        "sandbox_job_status"
+        display_tool_title("MCP Tool mcp__devacp-repo__repo_git"),
+        "git"
     );
-    assert_eq!(
-        display_tool_title("MCP Tool: repo_git_commit"),
-        "repo_git_commit"
-    );
-    assert_eq!(
-        display_tool_title("MCP Tool - devacp-repo_repo_tree"),
-        "repo_tree"
-    );
-    assert_eq!(
-        display_tool_title("MCP Tool mcp__devacp-repo__repo_overview"),
-        "repo_overview"
-    );
-    assert_eq!(display_tool_title("mcp tool repo_edit"), "repo_edit");
-    assert_eq!(
-        display_tool_title("custom_srv:repo_symbols"),
-        "repo_symbols"
-    );
+    assert_eq!(display_tool_title("mcp tool repo_edit"), "edit");
+    assert_eq!(display_tool_title("custom_srv:repo_symbols"), "symbols");
 
     // Negative / non-false-positive cases must stay untouched.
     assert_eq!(display_tool_title("rg repo_search"), "rg repo_search");
@@ -1916,7 +1898,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         output_hash: Some(fingerprint_output_prefix(out_a)),
         job_id: None,
         is_job_status_poll: false,
-        display: make_display("repo_read_context", "src/a.rs"),
+        display: make_display("read", "src/a.rs"),
     });
     app.apply_session_update(SessionUpdate::ToolCall {
         tool_call_id: "tc-a".into(),
@@ -1936,7 +1918,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
             id,
             display: Some(d),
             ..
-        } if id == "tc-a" && d.tool == "repo_read_context" && d.summary.as_deref() == Some("src/a.rs")
+        } if id == "tc-a" && d.tool == "read" && d.summary.as_deref() == Some("src/a.rs")
     ));
 
     // Order B: ACP `ToolCall` arrives BEFORE `McpToolEvent` (arbitrary title too).
@@ -1964,7 +1946,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         output_hash: Some(fingerprint_output_prefix(out_b)),
         job_id: None,
         is_job_status_poll: false,
-        display: make_display("repo_search", "\"needle\""),
+        display: make_display("search", "\"needle\""),
     });
     assert!(matches!(
         &app.items[1],
@@ -1972,11 +1954,11 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
             id,
             display: Some(d),
             ..
-        } if id == "tc-b" && d.tool == "repo_search" && d.summary.as_deref() == Some("\"needle\"")
+        } if id == "tc-b" && d.tool == "search" && d.summary.as_deref() == Some("\"needle\"")
     ));
 
-    // Loop guard sees `display.tool` ("repo_read_context") even with arbitrary ACP titles.
-    let loop_args = serde_json::json!({ "path": "src/loop.rs" });
+    // Loop guard sees `display.tool` ("read") even with arbitrary ACP titles.
+    let loop_args = serde_json::json!({ "items": [{ "path": "src/loop.rs" }] });
     let loop_out = "same body";
     for i in 1..=5 {
         app.record_mcp_tool_event(McpToolEvent {
@@ -1985,7 +1967,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
             output_hash: Some(fingerprint_output_prefix(loop_out)),
             job_id: None,
             is_job_status_poll: false,
-            display: make_display("repo_read_context", "src/loop.rs"),
+            display: make_display("read", "src/loop.rs"),
         });
         app.apply_session_update(SessionUpdate::ToolCall {
             tool_call_id: format!("arb-{i}"),
@@ -2001,7 +1983,7 @@ fn correlates_mcp_tool_events_without_title_and_extracts_acp_fields() {
         });
     }
     let warn = app.loop_warning.as_deref().expect("loop warning expected");
-    assert!(warn.contains("Loop: repo_read_context x5"), "got: {warn}");
+    assert!(warn.contains("Loop: read x5"), "got: {warn}");
 
     // Standard ACP `content[type=diff]`, `locations`, and `mime_types` populate ToolCallBlock.
     app.apply_session_update(SessionUpdate::ToolCall {
@@ -3108,8 +3090,8 @@ fn formats_root_sandbox_exec_summary_with_root_prefix() {
     );
     assert_eq!(
         format_mcp_arg_summary(
-            "sandbox_job_output",
-            &serde_json::json!({"output_id":"550e8400","stream":"stderr","query":"error"})
+            "sandbox_job",
+            &serde_json::json!({"op":"output","id":"550e8400","stream":"stderr","query":"error"})
         )
         .as_deref(),
         Some("550e8400 stderr q=error")

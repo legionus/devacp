@@ -3,11 +3,7 @@
 //! Approval-gated repository edit tools and asynchronous sandbox execution jobs.
 
 use super::*;
-use crate::mcp::edit::{
-    PreparedFileOp, RepoApplyPatchArgs, RepoDeleteFileArgs, RepoEditArgs, RepoMoveFileArgs,
-    RepoWriteFileArgs, apply_prepared_write, prepare_apply_patch, prepare_delete_file,
-    prepare_edit, prepare_move_file, prepare_write_file,
-};
+use crate::mcp::edit::{PreparedFileOp, RepoEditArgs, apply_prepared_write, prepare_repo_edit};
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };
@@ -34,7 +30,7 @@ const INLINE_MAX_LINE_BYTES: usize = 400;
 const MAX_JOB_OUTPUT_QUERY_CHARS: usize = 256;
 /// Safety-net upper bound for `sandbox_exec timeout_sec`. The default stays 120s;
 /// long compilations are expected to run as background jobs polled via
-/// `sandbox_job_status`, so this cap only guards against runaway processes.
+/// `sandbox_job(op="status")`, so this cap only guards against runaway processes.
 const MAX_SANDBOX_EXEC_TIMEOUT_SEC: u64 = 3600;
 /// Bounded initial wait inside `sandbox_exec` for user approval before
 /// returning `status=pending_approval` well below typical 60s MCP client timeouts.
@@ -106,22 +102,19 @@ fn format_sandbox_exec_preview(argv: &[String]) -> (String, Option<String>, Stri
     (formatted.clone(), None, formatted)
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct SandboxInfoArgs {}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct SandboxExecArgs {
-    /// Execution identity inside the sandbox: "user" (unprivileged) or "root" (requires allow_root = true on podman/qemu).
+    /// Execution identity: "user" or "root" (root requires allow_root=true).
     pub run_as: SandboxExecUser,
-    /// Command and arguments to execute inside the configured build/test environment (never via a host shell).
+    /// Command and arguments (prefer direct argv over sh -c).
     pub argv: Vec<String>,
-    /// Optional working directory relative to the repository root.
+    /// Optional repo-relative working directory.
     #[serde(default)]
     pub cwd: Option<String>,
-    /// Execution timeout in seconds (default: 120, max: 3600). Safety net only; poll sandbox_job_status for progress.
+    /// Timeout in seconds (max 3600).
     #[serde(default = "default_sandbox_exec_timeout")]
     pub timeout_sec: u64,
-    /// Optional seconds to wait for quick completion after approval before returning a running job_id (default: 5, max: 20, 0 to return immediately once started).
+    /// Seconds to wait after approval before returning job_id (max 20, 0=immediate).
     #[serde(default)]
     pub wait_sec: Option<u64>,
 }
@@ -130,44 +123,44 @@ fn default_sandbox_exec_timeout() -> u64 {
     120
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct SandboxJobIdArgs {
-    /// Job id returned by sandbox_exec.
-    pub job_id: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SandboxJobOp {
+    Info,
+    Status,
+    Output,
+    Cancel,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct SandboxJobStatusArgs {
-    /// Job id returned by sandbox_exec.
-    pub job_id: String,
-    /// Optional server-side long-poll wait in seconds while pending_approval or running (default: 25, max: 25, 0 for immediate snapshot).
+pub(crate) struct SandboxJobArgs {
+    /// Operation: info, status (long-poll), output, or cancel.
+    pub op: SandboxJobOp,
+    /// job_id (status/cancel) or output_id/job_id (output).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Long-poll wait seconds for status (default 25, max 25, 0=snapshot).
     #[serde(default)]
     pub wait_sec: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct SandboxJobOutputArgs {
-    /// Stored output UUID (`output_id=...`) or recent finished `job_id`.
-    pub output_id: String,
-    /// Stream to read: "stdout" (default) or "stderr".
+    /// Output stream: stdout or stderr (output).
     #[serde(default)]
     pub stream: JobOutputStream,
-    /// Optional 1-based starting line number (also acts as floor when `query` is set).
+    /// 1-based start line (output).
     #[serde(default)]
     pub start_line: Option<usize>,
-    /// Optional maximum number of lines to return (default: 200, max: 500).
+    /// Max lines (output; default 200, max 500).
     #[serde(default)]
     pub max_lines: Option<usize>,
-    /// Optional number of trailing lines to return (ignored when `query` is set).
+    /// Trailing lines (output; ignored with query).
     #[serde(default)]
     pub tail_lines: Option<usize>,
-    /// Optional case-insensitive substring filter (or regex when `is_regex=true`) returning matching `L<n>: ...` lines.
+    /// Case-insensitive substring/regex filter (output).
     #[serde(default)]
     pub query: Option<String>,
-    /// Treat `query` as a case-insensitive regular expression (default: false).
+    /// Regex mode for query (output).
     #[serde(default)]
     pub is_regex: bool,
-    /// Optional symmetric lines of context around each `query` match (`0..=20`, formatted as `L<n>- ...` with `--` between disjoint groups).
+    /// Context lines around query matches, 0..20 (output).
     #[serde(default)]
     pub context_lines: Option<usize>,
 }
@@ -200,7 +193,7 @@ fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> Str
         }
         let _ = write!(
             out,
-            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job_output)"
+            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\")"
         );
         return out;
     }
@@ -219,12 +212,12 @@ fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> Str
     if omitted > 0 {
         let _ = write!(
             out,
-            "\n... ({omitted} lines omitted; full {stream_name} stored as output_id={output_id} — use sandbox_job_output) ..."
+            "\n... ({omitted} lines omitted; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\") ..."
         );
     } else if long_single_lines {
         let _ = write!(
             out,
-            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job_output) ..."
+            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\") ..."
         );
     }
     for line in lines.iter().skip(tail_start) {
@@ -352,7 +345,7 @@ fn format_sandbox_job_snapshot(
                     }
                     let _ = writeln!(
                         resp,
-                        "\nFull output stored (stdout: {} lines / {}, stderr: {} lines / {}). Call sandbox_job_output(output_id=\"{}\", ...) to read ranges or search.",
+                        "\nFull output stored (stdout: {} lines / {}, stderr: {} lines / {}). Call sandbox_job(op=\"output\", id=\"{}\", ...) to read ranges or search.",
                         meta.stdout_lines,
                         format_bytes(meta.stdout_bytes as u64),
                         meta.stderr_lines,
@@ -390,7 +383,7 @@ fn format_sandbox_job_snapshot(
     }
 
     let run_as = snap.run_as;
-    let tool_label = format!("sandbox_exec[{}]", run_as.as_str());
+    let tool_label = format!("sandbox[{}]", run_as.as_str());
     let badge = if run_as.is_root() {
         Some(ToolBadge::new("ROOT", DisplayTone::Error))
     } else {
@@ -428,34 +421,20 @@ fn format_sandbox_job_snapshot(
     }
 }
 
-fn validate_sandbox_job_id(raw: &str, tool_name: &str) -> Result<String, ToolError> {
+fn validate_sandbox_job_id(raw: &str, op_name: &str) -> Result<String, ToolError> {
     let job_id = raw.trim();
     if job_id.is_empty() {
-        return Err(ToolError::InvalidArgs("job_id cannot be empty".into()));
+        return Err(ToolError::InvalidArgs("id cannot be empty".into()));
     }
-    validate_no_control_chars(job_id, &format!("{tool_name} job_id"))
+    validate_no_control_chars(job_id, &format!("sandbox_job {op_name} id"))
         .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
     Ok(job_id.to_string())
 }
 
-fn parse_sandbox_job_id(args: Value, tool_name: &str) -> Result<String, ToolError> {
-    let normalized = if args.is_null() { json!({}) } else { args };
-    let parsed: SandboxJobIdArgs = parse_args(normalized)?;
-    validate_sandbox_job_id(&parsed.job_id, tool_name)
-}
-
-fn parse_sandbox_job_status_args(
-    args: Value,
-    default_wait: Duration,
-) -> Result<(String, Duration), ToolError> {
-    let normalized = if args.is_null() { json!({}) } else { args };
-    let parsed: SandboxJobStatusArgs = parse_args(normalized)?;
-    let job_id = validate_sandbox_job_id(&parsed.job_id, "sandbox_job_status")?;
-    let wait = parsed
-        .wait_sec
-        .map(|s| Duration::from_secs(s.min(MAX_SANDBOX_JOB_STATUS_WAIT_SEC)))
-        .unwrap_or(default_wait);
-    Ok((job_id, wait))
+fn require_job_arg_id(id: Option<&str>, op_name: &str) -> Result<String, ToolError> {
+    let raw =
+        id.ok_or_else(|| ToolError::InvalidArgs(format!("`id` is required for op=\"{op_name}\"")))?;
+    validate_sandbox_job_id(raw, op_name)
 }
 
 fn bounded_stream_tail(clean: &str) -> Vec<String> {
@@ -474,14 +453,32 @@ fn bounded_stream_tail(clean: &str) -> Vec<String> {
 }
 
 impl ToolRegistry {
-    pub(super) async fn call_sandbox_info(&self, args: Value) -> Result<ToolExecOutput, ToolError> {
+    pub(super) async fn call_sandbox_job(&self, args: Value) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool("sandbox_info".to_string()));
+            return Err(ToolError::UnknownTool("sandbox_job".to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let normalized = if args.is_null() { json!({}) } else { args };
-        let _parsed: SandboxInfoArgs = parse_args(normalized)?;
+        let parsed: SandboxJobArgs = parse_args(normalized)?;
+        match parsed.op {
+            SandboxJobOp::Info => self.call_sandbox_info().await,
+            SandboxJobOp::Status => {
+                let job_id = require_job_arg_id(parsed.id.as_deref(), "status")?;
+                let wait = parsed
+                    .wait_sec
+                    .map(|s| Duration::from_secs(s.min(MAX_SANDBOX_JOB_STATUS_WAIT_SEC)))
+                    .unwrap_or(self.sandbox_job_status_wait);
+                self.call_sandbox_job_status(job_id, wait).await
+            }
+            SandboxJobOp::Output => self.call_sandbox_job_output(parsed).await,
+            SandboxJobOp::Cancel => {
+                let job_id = require_job_arg_id(parsed.id.as_deref(), "cancel")?;
+                self.call_sandbox_job_cancel(job_id).await
+            }
+        }
+    }
 
+    async fn call_sandbox_info(&self) -> Result<ToolExecOutput, ToolError> {
         let (info_opt, mounted_refs) = {
             let guard = self.sandbox.read().await;
             let mounted: Vec<String> = self
@@ -512,7 +509,7 @@ impl ToolRegistry {
                     .to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("none", DisplayTone::Muted)),
-                    ..ToolDisplay::minimal("sandbox_info")
+                    ..ToolDisplay::minimal("sandbox info")
                 },
             ));
         };
@@ -587,7 +584,7 @@ impl ToolRegistry {
             ToolDisplay {
                 summary: Some(format!("{name} ({})", driver.as_str())),
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("sandbox_info")
+                ..ToolDisplay::minimal("sandbox info")
             },
         ))
     }
@@ -680,7 +677,7 @@ impl ToolRegistry {
         } else {
             format!("Run in sandbox '{sandbox_name}' ({driver_desc}): {clean_summary}")
         };
-        let tool_label = format!("sandbox_exec[{run_as_str}]");
+        let tool_label = format!("sandbox[{run_as_str}]");
         let approval_req = McpApprovalRequest {
             tool_name: "sandbox_exec".to_string(),
             title,
@@ -785,7 +782,7 @@ impl ToolRegistry {
                 );
                 let _ = writeln!(
                     resp,
-                    "Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                    "Poll with sandbox_job(op=\"status\", id=\"{job_id}\") or cancel with sandbox_job(op=\"cancel\", id=\"{job_id}\")."
                 );
                 Ok(ToolExecOutput {
                     text: resp,
@@ -809,7 +806,7 @@ impl ToolRegistry {
                 );
                 let _ = writeln!(
                     resp,
-                    "Waiting for interactive user approval in the TUI. Poll sandbox_job_status or cancel with sandbox_job_cancel using job_id='{job_id}'."
+                    "Waiting for interactive user approval in the TUI. Poll with sandbox_job(op=\"status\", id=\"{job_id}\") or cancel with sandbox_job(op=\"cancel\", id=\"{job_id}\")."
                 );
                 Ok(ToolExecOutput {
                     text: resp,
@@ -822,16 +819,11 @@ impl ToolRegistry {
         }
     }
 
-    pub(super) async fn call_sandbox_job_status(
+    async fn call_sandbox_job_status(
         &self,
-        args: Value,
+        job_id: String,
+        wait_dur: Duration,
     ) -> Result<ToolExecOutput, ToolError> {
-        if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool("sandbox_job_status".to_string()));
-        }
-        self.call_count.fetch_add(1, Ordering::Relaxed);
-        let (job_id, wait_dur) = parse_sandbox_job_status_args(args, self.sandbox_job_status_wait)?;
-
         let sandbox_jobs = self.read_active_sandbox().await?.jobs;
         let Some(snap) = sandbox_jobs.wait_status(&job_id, wait_dur).await else {
             return Err(ToolError::Execution(format!(
@@ -842,22 +834,11 @@ impl ToolRegistry {
         Ok(format_sandbox_job_snapshot(&job_id, snap, true))
     }
 
-    pub(super) async fn call_sandbox_job_output(
+    async fn call_sandbox_job_output(
         &self,
-        args: Value,
+        parsed: SandboxJobArgs,
     ) -> Result<ToolExecOutput, ToolError> {
-        if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool("sandbox_job_output".to_string()));
-        }
-        self.call_count.fetch_add(1, Ordering::Relaxed);
-        let normalized = if args.is_null() { json!({}) } else { args };
-        let parsed: SandboxJobOutputArgs = parse_args(normalized)?;
-        let raw_id = parsed.output_id.trim();
-        if raw_id.is_empty() {
-            return Err(ToolError::InvalidArgs("output_id cannot be empty".into()));
-        }
-        validate_no_control_chars(raw_id, "sandbox_job_output output_id")
-            .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        let raw_id = require_job_arg_id(parsed.id.as_deref(), "output")?;
         let query = match parsed
             .query
             .as_deref()
@@ -865,7 +846,7 @@ impl ToolRegistry {
             .filter(|q| !q.is_empty())
         {
             Some(q) => {
-                validate_no_control_chars(q, "sandbox_job_output query")
+                validate_no_control_chars(q, "sandbox_job output query")
                     .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
                 if q.chars().count() > MAX_JOB_OUTPUT_QUERY_CHARS {
                     return Err(ToolError::InvalidArgs(format!(
@@ -887,7 +868,7 @@ impl ToolRegistry {
             guard.as_ref().map(|a| Arc::clone(&a.jobs))
         };
 
-        let (resolved_uuid, job_label) = if let Ok(uuid_str) = validate_output_id(raw_id) {
+        let (resolved_uuid, job_label) = if let Ok(uuid_str) = validate_output_id(&raw_id) {
             let from_store = if let Some(store_ctx) = &self.store_ctx {
                 store_ctx
                     .store
@@ -930,7 +911,7 @@ impl ToolRegistry {
                 )));
             }
         } else if let Some(jobs) = active_jobs
-            && let Some(saved) = jobs.find_saved_output(raw_id).await
+            && let Some(saved) = jobs.find_saved_output(&raw_id).await
         {
             let meta = format!(
                 " | job_id={raw_id} | stdout={}/{}L | stderr={}/{}L",
@@ -1000,21 +981,12 @@ impl ToolRegistry {
             ToolDisplay {
                 summary: Some(format!("{} {resolved_uuid}", slice.stream.as_str())),
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("sandbox_job_output")
+                ..ToolDisplay::minimal("job output")
             },
         ))
     }
 
-    pub(super) async fn call_sandbox_job_cancel(
-        &self,
-        args: Value,
-    ) -> Result<ToolExecOutput, ToolError> {
-        if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool("sandbox_job_cancel".to_string()));
-        }
-        self.call_count.fetch_add(1, Ordering::Relaxed);
-        let job_id = parse_sandbox_job_id(args, "sandbox_job_cancel")?;
-
+    async fn call_sandbox_job_cancel(&self, job_id: String) -> Result<ToolExecOutput, ToolError> {
         let active_sb = self.read_active_sandbox().await?;
         let sandbox_session = active_sb.session;
         let sandbox_jobs = active_sb.jobs;
@@ -1028,7 +1000,7 @@ impl ToolRegistry {
                     text,
                     ToolDisplay {
                         badge: Some(ToolBadge::new("cancelled", DisplayTone::Warning)),
-                        ..ToolDisplay::minimal("sandbox_job_cancel")
+                        ..ToolDisplay::minimal("job cancel")
                     },
                 ))
             }
@@ -1040,7 +1012,7 @@ impl ToolRegistry {
                     text,
                     ToolDisplay {
                         badge: Some(ToolBadge::new(st, DisplayTone::Muted)),
-                        ..ToolDisplay::minimal("sandbox_job_cancel")
+                        ..ToolDisplay::minimal("job cancel")
                     },
                 ))
             }
@@ -1050,40 +1022,19 @@ impl ToolRegistry {
         }
     }
 
-    pub(super) async fn call_gated_repo_write(
+    pub(super) async fn call_gated_repo_edit(
         self: &Arc<Self>,
-        name: &str,
         args: Value,
     ) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool(name.to_string()));
+            return Err(ToolError::UnknownTool("repo_edit".to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let normalized = if args.is_null() { json!({}) } else { args };
         let reg = Arc::clone(self);
-        let tool_name = name.to_string();
-        let prepared = tokio::task::spawn_blocking(move || match tool_name.as_str() {
-            "repo_write_file" => {
-                let parsed: RepoWriteFileArgs = parse_args(normalized)?;
-                prepare_write_file(&reg.repo, parsed)
-            }
-            "repo_edit" => {
-                let parsed: RepoEditArgs = parse_args(normalized)?;
-                prepare_edit(&reg.repo, parsed)
-            }
-            "repo_apply_patch" => {
-                let parsed: RepoApplyPatchArgs = parse_args(normalized)?;
-                prepare_apply_patch(&reg.repo, parsed)
-            }
-            "repo_delete_file" => {
-                let parsed: RepoDeleteFileArgs = parse_args(normalized)?;
-                prepare_delete_file(&reg.repo, parsed)
-            }
-            "repo_move_file" => {
-                let parsed: RepoMoveFileArgs = parse_args(normalized)?;
-                prepare_move_file(&reg.repo, parsed)
-            }
-            _ => Err(ToolError::UnknownTool(tool_name)),
+        let prepared = tokio::task::spawn_blocking(move || {
+            let parsed: RepoEditArgs = parse_args(normalized)?;
+            prepare_repo_edit(&reg.repo, parsed)
         })
         .await
         .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
@@ -1109,7 +1060,7 @@ impl ToolRegistry {
         let decision = self
             .permission_gate
             .request_approval(McpApprovalRequest {
-                tool_name: name.to_string(),
+                tool_name: "repo_edit".to_string(),
                 title: prepared.approval_title.clone(),
                 preview: prepared.diff_preview.clone(),
                 target: McpApprovalTarget::RepoEdit { rel_paths },
@@ -1123,7 +1074,7 @@ impl ToolRegistry {
                 Ok(ToolExecOutput::simple(text, display))
             }
             McpApprovalDecision::Denied(reason) => Err(ToolError::Execution(format!(
-                "User denied {name}: {reason}"
+                "User denied repo_edit: {reason}"
             ))),
         }
     }

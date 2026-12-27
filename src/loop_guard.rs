@@ -220,19 +220,6 @@ pub(crate) fn canonicalize_json(val: &Value) -> Value {
     }
 }
 
-/// Returns `true` for read-only repository/session/memory tools tracked by the
-/// loop guard. Excludes `sandbox_job_status` because agents legitimately poll it
-/// with identical `job_id` arguments.
-pub(crate) fn is_tracked_read_only_tool(name: &str) -> bool {
-    crate::mcp::tools::READ_ONLY_MCP_TOOLS.contains(&name)
-}
-
-/// Returns `true` for state-mutating tools whose execution invalidates the
-/// read-only loop window. Excludes `sandbox_job_status`.
-pub(crate) fn is_mutating_tool(name: &str) -> bool {
-    crate::mcp::tools::MUTATING_MCP_TOOLS.contains(&name)
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/loop_guard.rs"]
 mod tests;

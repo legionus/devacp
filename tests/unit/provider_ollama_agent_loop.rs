@@ -15,7 +15,7 @@ fn prune_context_preserves_system_and_recent_messages() {
     let mut msgs = vec![OllamaMessage::system("SYS".to_string())];
     for i in 0..8 {
         msgs.push(OllamaMessage::tool(
-            "repo_read_context".to_string(),
+            "repo_read".to_string(),
             Some(format!("c{i}")),
             "x".repeat(4_000),
         ));
@@ -54,7 +54,7 @@ async fn spawn_loop_servers() -> (String, String) {
                 async move {
                     let body = if step == 0 {
                         concat!(
-                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"tc1\",\"function\":{\"name\":\"repo_overview\",\"arguments\":{\"depth\":1}}}]},\"done\":false}\n",
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"tc1\",\"function\":{\"name\":\"repo_inspect\",\"arguments\":{\"op\":\"overview\"}}}]},\"done\":false}\n",
                             "{\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":50,\"eval_count\":10}\n"
                         )
                     } else {
@@ -197,7 +197,7 @@ fn system_prompt_tool_kinds_and_prompt_blocks_cover_all_variants() {
     assert!(text.contains("[resource_link: spec.md]"));
     assert!(text.contains("audio support is not enabled"));
 
-    assert_eq!(infer_tool_kind("repo_overview"), "read");
+    assert_eq!(infer_tool_kind("repo_inspect"), "read");
     assert_eq!(infer_tool_kind("repo_search"), "search");
     assert_eq!(infer_tool_kind("repo_edit"), "edit");
     assert_eq!(infer_tool_kind("sandbox_exec"), "execute");
@@ -227,12 +227,12 @@ async fn agent_loop_handles_no_tool_support_bad_args_no_mcp_cancel_and_max_steps
                 async move {
                     let body = if step == 0 {
                         concat!(
-                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"repo_edit\",\"arguments\":\"not-an-obj\"}},{\"function\":{\"name\":\"repo_overview\",\"arguments\":{}}}]},\"done\":false}\n",
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"repo_edit\",\"arguments\":\"not-an-obj\"}},{\"function\":{\"name\":\"repo_inspect\",\"arguments\":{\"op\":\"overview\"}}}]},\"done\":false}\n",
                             "{\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":10,\"eval_count\":5}\n"
                         )
                     } else {
                         concat!(
-                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"repo_overview\",\"arguments\":{}}}]},\"done\":false}\n",
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"repo_inspect\",\"arguments\":{\"op\":\"overview\"}}}]},\"done\":false}\n",
                             "{\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":10,\"eval_count\":5}\n"
                         )
                     };

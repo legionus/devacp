@@ -3,8 +3,11 @@
 //! Title-independent MCP tool-event correlation, sandbox job folding, and preview helpers.
 
 use super::{AppState, ChatItem};
-use crate::loop_guard::{LoopGuardMode, is_mutating_tool, is_tracked_read_only_tool};
-use crate::mcp::tools::{canonical_mcp_tool_name, normalize_mcp_tool_title};
+use crate::loop_guard::LoopGuardMode;
+use crate::mcp::tools::{
+    McpCallEffect, TuiToolClass, canonical_mcp_tool_name, classify_mcp_call,
+    classify_tui_tool_label, short_mcp_display_label,
+};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::tool_display::{McpToolEvent, ToolDisplay};
 use crate::util::truncate_chars;
@@ -290,10 +293,7 @@ impl AppState {
             self.take_matching_pending_event(merged_args.as_deref(), merged_out.as_deref());
 
         let is_poll = matched_ev.as_ref().is_some_and(|e| e.is_job_status_poll)
-            || inc
-                .title
-                .as_deref()
-                .is_some_and(is_sandbox_job_status_title)
+            || is_sandbox_job_status_call(inc.title.as_deref(), inc.input_preview.as_deref())
             || self.hidden_job_status_calls.contains_key(&inc.id);
 
         if is_poll {
@@ -346,9 +346,7 @@ impl AppState {
                     self.items.push(ChatItem::ToolCallBlock {
                         seq: None,
                         id: inc.id,
-                        title: inc
-                            .title
-                            .unwrap_or_else(|| "sandbox_job_status".to_string()),
+                        title: inc.title.unwrap_or_else(|| "sandbox job".to_string()),
                         kind: inc.kind,
                         status: inc.status.unwrap_or_else(|| "completed".to_string()),
                         input_preview: inc.input_preview,
@@ -428,15 +426,34 @@ impl AppState {
         if !matches!(status.as_str(), "completed" | "failed" | "error") {
             return;
         }
-        let short_title = display
-            .as_ref()
-            .map(|d| d.tool.as_str())
-            .unwrap_or_else(|| display_tool_title(title));
-        if short_title == "sandbox_job_status" {
+        let args_val = match input_preview.as_deref() {
+            Some(raw) => serde_json::from_str::<Value>(raw)
+                .unwrap_or_else(|_| Value::String(raw.to_string())),
+            None => json!({}),
+        };
+        let (short_title, effect) = if let Some(disp) = display.as_deref() {
+            let eff = match classify_tui_tool_label(&disp.tool) {
+                TuiToolClass::Read | TuiToolClass::Search | TuiToolClass::OtherReadOnly => {
+                    McpCallEffect::ReadOnly
+                }
+                TuiToolClass::Mutating => McpCallEffect::Mutating,
+                TuiToolClass::Poll => McpCallEffect::Poll,
+                TuiToolClass::Unknown => McpCallEffect::Unknown,
+            };
+            (disp.tool.as_str(), eff)
+        } else if let Some(canonical) = canonical_mcp_tool_name(title) {
+            (
+                short_mcp_display_label(title),
+                classify_mcp_call(canonical, &args_val),
+            )
+        } else {
+            (display_tool_title(title), McpCallEffect::Unknown)
+        };
+        if effect == McpCallEffect::Poll {
             return;
         }
-        let is_mut =
-            is_mutating_tool(short_title) || matches!(kind.as_deref(), Some("edit" | "execute"));
+        let is_mut = effect == McpCallEffect::Mutating
+            || matches!(kind.as_deref(), Some("edit" | "execute"));
         if is_mut {
             if !id.is_empty() && !self.counted_loop_ids.insert(id.clone()) {
                 return;
@@ -445,8 +462,8 @@ impl AppState {
             self.loop_warning = None;
             return;
         }
-        let is_ro = is_tracked_read_only_tool(short_title)
-            || matches!(kind.as_deref(), Some("read" | "search"));
+        let is_ro =
+            effect == McpCallEffect::ReadOnly || matches!(kind.as_deref(), Some("read" | "search"));
         if !is_ro {
             return;
         }
@@ -463,11 +480,6 @@ impl AppState {
         }
         let short_owned = short_title.to_string();
         let out_owned = out_preview.to_string();
-        let args_val = match input_preview.as_deref() {
-            Some(raw) => serde_json::from_str::<Value>(raw)
-                .unwrap_or_else(|_| Value::String(raw.to_string())),
-            None => json!({}),
-        };
         let count = self
             .loop_tracker
             .record_tui_observation(&short_owned, &args_val, &out_owned);
@@ -477,14 +489,23 @@ impl AppState {
     }
 }
 
-pub(crate) fn is_sandbox_job_status_title(title: &str) -> bool {
-    display_tool_title(title) == "sandbox_job_status"
+pub(crate) fn is_sandbox_job_status_call(title: Option<&str>, input_preview: Option<&str>) -> bool {
+    let Some(raw_title) = title else {
+        return false;
+    };
+    if canonical_mcp_tool_name(raw_title) != Some("sandbox_job") {
+        return false;
+    }
+    input_preview
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.get("op").and_then(Value::as_str).map(str::to_owned))
+        .as_deref()
+        == Some("status")
 }
 
-/// Normalize an ACP tool-call `title` to its canonical `devacp-repo` MCP tool
-/// name when possible.
+/// Return a short TUI display label for an ACP tool-call `title`.
 pub(crate) fn display_tool_title(title: &str) -> &str {
-    normalize_mcp_tool_title(title)
+    short_mcp_display_label(title)
 }
 
 pub(crate) fn compact_json_preview_bounded(

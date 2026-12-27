@@ -792,8 +792,8 @@ pub(crate) struct AppConfig {
     pub default_agent: Option<String>,
     pub message_format: MessageFormat,
     pub plan_banner_mode: PlanBannerMode,
-    /// Maximum inline diff/content lines rendered for `repo_edit`,
-    /// `repo_write_file`, and `repo_apply_patch` (`0` = show all lines).
+    /// Maximum inline diff/content lines rendered for `repo_edit`
+    /// (`edit`/`write`; `0` = show all lines).
     pub edit_preview_lines: usize,
     /// Maximum inline match lines rendered for `repo_search` (`0` = show all matches).
     pub search_preview_lines: usize,

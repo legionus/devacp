@@ -6,78 +6,131 @@ use crate::checkpoint::CheckpointManager;
 use crate::mcp::tools::{ToolError, resolve_public_repo_path};
 use crate::repo::RepoContext;
 use crate::tool_display::{
-    ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_unified_diff, build_write_file_diff,
+    ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const MAX_WRITE_FILE_BYTES: usize = 1024 * 1024;
-const MAX_PATCH_BYTES: usize = 512 * 1024;
 const MAX_PREVIEW_LINES: usize = 80;
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoWriteFileArgs {
-    /// Target file path relative to the primary repository root.
-    pub path: String,
-    /// Full UTF-8 file contents to write (max 1 MiB, no NUL bytes).
-    pub content: String,
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RepoEditKind {
+    #[default]
+    Edit,
+    Write,
+    Delete,
+    Move,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct RepoEditOp {
-    /// Exact existing text snippet to replace.
+    /// Exact existing text to replace.
     pub old_text: String,
-    /// Replacement text snippet.
+    /// Replacement text.
     pub new_text: String,
-    /// Replace all occurrences instead of requiring a unique match (default: false).
+    /// Replace all occurrences.
     #[serde(default)]
     pub replace_all: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct RepoEditArgs {
-    /// Target file path relative to the primary repository root.
+    /// Operation: edit (default), write, delete, or move.
+    #[serde(default)]
+    pub op: RepoEditKind,
+    /// Target file path (source path for move).
     pub path: String,
-    /// Exact existing text snippet to replace (for single edit; omit when passing `edits`).
+    /// Exact snippet to replace (edit).
     #[serde(default)]
     pub old_text: Option<String>,
-    /// Replacement text snippet (for single edit; omit when passing `edits`).
+    /// Replacement text (edit).
     #[serde(default)]
     pub new_text: Option<String>,
-    /// Replace all occurrences instead of requiring a unique match (default: false; single edit).
+    /// Replace all occurrences (edit).
     #[serde(default)]
     pub replace_all: bool,
-    /// Optional list of sequential edits to apply atomically in one approval and checkpoint (max 50; omit `old_text`/`new_text`).
+    /// Sequential edits batch, max 50 (edit; omit old_text/new_text).
     #[serde(default)]
     pub edits: Vec<RepoEditOp>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoApplyPatchArgs {
-    /// Standard unified diff targeting primary repository files (max 512 KiB).
-    pub patch: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoDeleteFileArgs {
-    /// Regular file path relative to the primary repository root to delete.
-    pub path: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMoveFileArgs {
-    /// Source file path relative to the primary repository root.
-    pub from: String,
-    /// Destination file path relative to the primary repository root.
-    pub to: String,
-    /// Allow overwriting an existing destination regular file (default: false).
+    /// Full UTF-8 file contents, max 1 MiB (write).
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Destination path (move).
+    #[serde(default)]
+    pub to: Option<String>,
+    /// Allow overwriting destination (move).
     #[serde(default)]
     pub overwrite: bool,
+}
+
+struct WriteFileInput {
+    path: String,
+    content: String,
+}
+
+struct EditFileInput {
+    path: String,
+    old_text: Option<String>,
+    new_text: Option<String>,
+    replace_all: bool,
+    edits: Vec<RepoEditOp>,
+}
+
+struct MoveFileInput {
+    from: String,
+    to: String,
+    overwrite: bool,
+}
+
+pub(crate) fn prepare_repo_edit(
+    repo: &RepoContext,
+    args: RepoEditArgs,
+) -> Result<PreparedWrite, ToolError> {
+    match args.op {
+        RepoEditKind::Edit => prepare_edit(
+            repo,
+            EditFileInput {
+                path: args.path,
+                old_text: args.old_text,
+                new_text: args.new_text,
+                replace_all: args.replace_all,
+                edits: args.edits,
+            },
+        ),
+        RepoEditKind::Write => {
+            let content = args.content.ok_or_else(|| {
+                ToolError::InvalidArgs("`content` is required for op=\"write\"".into())
+            })?;
+            prepare_write_file(
+                repo,
+                WriteFileInput {
+                    path: args.path,
+                    content,
+                },
+            )
+        }
+        RepoEditKind::Delete => prepare_delete_file(repo, &args.path),
+        RepoEditKind::Move => {
+            let to = args
+                .to
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| ToolError::InvalidArgs("`to` is required for op=\"move\"".into()))?;
+            prepare_move_file(
+                repo,
+                MoveFileInput {
+                    from: args.path,
+                    to,
+                    overwrite: args.overwrite,
+                },
+            )
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -134,9 +187,9 @@ fn clamp_preview(raw: &str) -> String {
     out
 }
 
-pub(crate) fn prepare_write_file(
+fn prepare_write_file(
     repo: &RepoContext,
-    args: RepoWriteFileArgs,
+    args: WriteFileInput,
 ) -> Result<PreparedWrite, ToolError> {
     validate_write_text(&args.content, MAX_WRITE_FILE_BYTES, "content")?;
     let abs_path = resolve_public_repo_path(repo, &args.path)?;
@@ -163,7 +216,7 @@ pub(crate) fn prepare_write_file(
 
     let (stats, diff_lines) = build_write_file_diff(&args.content);
     let display = ToolDisplay {
-        tool: "repo_write_file".to_string(),
+        tool: "write".to_string(),
         summary: Some(rel_path.clone()),
         stats: Some(stats),
         badge: None,
@@ -259,10 +312,7 @@ fn compute_edit_line_summary(original: &str, updated: &str) -> String {
     format!("L{start_1}-L{end_1}, +{added}/-{removed}, total {total} lines")
 }
 
-pub(crate) fn prepare_edit(
-    repo: &RepoContext,
-    args: RepoEditArgs,
-) -> Result<PreparedWrite, ToolError> {
+fn prepare_edit(repo: &RepoContext, args: EditFileInput) -> Result<PreparedWrite, ToolError> {
     const MAX_BATCH_EDITS: usize = 50;
     let has_single = args.old_text.is_some() || args.new_text.is_some();
     let ops_to_apply: Vec<RepoEditOp> = if !args.edits.is_empty() {
@@ -383,7 +433,7 @@ pub(crate) fn prepare_edit(
     };
     let summary_note = compute_edit_line_summary(&original, &updated);
     let display = ToolDisplay {
-        tool: "repo_edit".to_string(),
+        tool: "edit".to_string(),
         summary: Some(rel_path.clone()),
         stats: Some(stats),
         badge: None,
@@ -412,130 +462,8 @@ pub(crate) fn prepare_edit(
     })
 }
 
-pub(crate) fn prepare_apply_patch(
-    repo: &RepoContext,
-    args: RepoApplyPatchArgs,
-) -> Result<PreparedWrite, ToolError> {
-    validate_write_text(&args.patch, MAX_PATCH_BYTES, "patch")?;
-    let file_patches = parse_unified_diff(&args.patch)?;
-    if file_patches.is_empty() {
-        return Err(ToolError::InvalidArgs(
-            "Patch contains no file hunks".to_string(),
-        ));
-    }
-
-    let mut ops = Vec::with_capacity(file_patches.len());
-    let mut seen_paths = HashSet::new();
-    let mut touched = Vec::with_capacity(file_patches.len());
-
-    for fp in file_patches {
-        let target_raw = match (&fp.old_path, &fp.new_path) {
-            (Some(old_p), Some(new_p)) => {
-                if old_p != new_p {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "Renames in patch are not supported ('{old_p}' -> '{new_p}')"
-                    )));
-                }
-                new_p.as_str()
-            }
-            (None, Some(new_p)) => new_p.as_str(),
-            (Some(old_p), None) => old_p.as_str(),
-            (None, None) => {
-                return Err(ToolError::InvalidArgs(
-                    "Patch header missing valid target file path".to_string(),
-                ));
-            }
-        };
-
-        let abs_path = resolve_public_repo_path(repo, target_raw)?;
-        let rel_path = repo.relative_display(&abs_path);
-        if !seen_paths.insert(rel_path.clone()) {
-            return Err(ToolError::InvalidArgs(format!(
-                "Duplicate patch target '{rel_path}'"
-            )));
-        }
-
-        let is_create = fp.old_path.is_none();
-        let is_delete = fp.new_path.is_none();
-
-        let original = if is_create {
-            if abs_path.exists() {
-                return Err(ToolError::Execution(format!(
-                    "Cannot create '{rel_path}': file already exists"
-                )));
-            }
-            String::new()
-        } else {
-            if !abs_path.is_file() {
-                return Err(ToolError::Execution(format!(
-                    "Cannot patch '{rel_path}': file does not exist"
-                )));
-            }
-            let meta = std::fs::metadata(&abs_path)
-                .map_err(|e| ToolError::Execution(format!("Failed to stat '{rel_path}': {e}")))?;
-            if meta.len() as usize > MAX_WRITE_FILE_BYTES {
-                return Err(ToolError::Execution(format!(
-                    "File '{rel_path}' exceeds patch size limit ({MAX_WRITE_FILE_BYTES} bytes)"
-                )));
-            }
-            std::fs::read_to_string(&abs_path)
-                .map_err(|e| ToolError::Execution(format!("Failed to read '{rel_path}': {e}")))?
-        };
-
-        let patched = apply_hunks_in_memory(&rel_path, &original, &fp.hunks)?;
-        if is_delete {
-            if !patched.is_empty() {
-                return Err(ToolError::InvalidArgs(format!(
-                    "Delete patch for '{rel_path}' did not remove all content"
-                )));
-            }
-            touched.push(format!("{rel_path} (delete)"));
-            ops.push(PreparedFileOp::Delete { abs_path, rel_path });
-        } else {
-            validate_write_text(&patched, MAX_WRITE_FILE_BYTES, "patched file")?;
-            touched.push(rel_path.clone());
-            let note = compute_edit_line_summary(&original, &patched);
-            ops.push(PreparedFileOp::Write {
-                abs_path,
-                rel_path,
-                content: patched,
-                summary_note: Some(note),
-            });
-        }
-    }
-
-    let approval_title = format!("Apply patch to {}", touched.join(", "));
-    let target_label = if touched.is_empty() {
-        "patch".to_string()
-    } else {
-        touched.join(", ")
-    };
-    let (_fc, added, removed, diff_lines) = build_unified_diff(&args.patch);
-    let display = ToolDisplay {
-        tool: "repo_apply_patch".to_string(),
-        summary: Some(target_label),
-        stats: Some(format!("(+{added}/-{removed})")),
-        badge: None,
-        body: ToolDisplayBody::Diff {
-            header_row: None,
-            lines: diff_lines,
-            footer: None,
-        },
-    };
-
-    Ok(PreparedWrite {
-        ops,
-        approval_title,
-        diff_preview: clamp_preview(&args.patch),
-        display,
-    })
-}
-
-pub(crate) fn prepare_delete_file(
-    repo: &RepoContext,
-    args: RepoDeleteFileArgs,
-) -> Result<PreparedWrite, ToolError> {
-    let abs_path = resolve_public_repo_path(repo, &args.path)?;
+fn prepare_delete_file(repo: &RepoContext, path: &str) -> Result<PreparedWrite, ToolError> {
+    let abs_path = resolve_public_repo_path(repo, path)?;
     let rel_path = repo.relative_display(&abs_path);
     if !abs_path.is_file() {
         return Err(ToolError::Execution(format!(
@@ -554,7 +482,7 @@ pub(crate) fn prepare_delete_file(
         None => format!("Delete {rel_path} ({} bytes)", meta.len()),
     };
     let display = ToolDisplay {
-        tool: "repo_delete_file".to_string(),
+        tool: "delete".to_string(),
         summary: Some(rel_path.clone()),
         stats,
         badge: None,
@@ -571,10 +499,7 @@ pub(crate) fn prepare_delete_file(
     })
 }
 
-pub(crate) fn prepare_move_file(
-    repo: &RepoContext,
-    args: RepoMoveFileArgs,
-) -> Result<PreparedWrite, ToolError> {
+fn prepare_move_file(repo: &RepoContext, args: MoveFileInput) -> Result<PreparedWrite, ToolError> {
     let from_abs = resolve_public_repo_path(repo, &args.from)?;
     let to_abs = resolve_public_repo_path(repo, &args.to)?;
     let from_rel = repo.relative_display(&from_abs);
@@ -607,7 +532,7 @@ pub(crate) fn prepare_move_file(
         format!("Move {summary}")
     };
     let display = ToolDisplay {
-        tool: "repo_move_file".to_string(),
+        tool: "move".to_string(),
         summary: Some(summary.clone()),
         stats: None,
         badge: None,
@@ -743,284 +668,6 @@ pub(crate) async fn apply_prepared_write(
         *footer = Some(format!("checkpoint #{id}"));
     }
     Ok((text, display))
-}
-
-struct FilePatch {
-    old_path: Option<String>,
-    new_path: Option<String>,
-    hunks: Vec<PatchHunk>,
-}
-
-struct PatchHunk {
-    old_start: usize,
-    old_count: usize,
-    new_count: usize,
-    lines: Vec<HunkLine>,
-}
-
-enum HunkLine {
-    Context(String),
-    Remove(String),
-    Add(String),
-}
-
-fn strip_diff_prefix(raw: &str) -> Option<String> {
-    let path = raw.split('\t').next().unwrap_or(raw).trim();
-    if path == "/dev/null" {
-        return None;
-    }
-    let stripped = path
-        .strip_prefix("a/")
-        .or_else(|| path.strip_prefix("b/"))
-        .unwrap_or(path);
-    Some(stripped.to_string())
-}
-
-fn parse_hunk_header(line: &str) -> Result<(usize, usize, usize), ToolError> {
-    let rest = line
-        .strip_prefix("@@ ")
-        .and_then(|s| s.split(" @@").next())
-        .ok_or_else(|| ToolError::InvalidArgs(format!("Malformed hunk header: {line}")))?;
-    let mut parts = rest.split_whitespace();
-    let old_part = parts
-        .next()
-        .and_then(|s| s.strip_prefix('-'))
-        .ok_or_else(|| ToolError::InvalidArgs(format!("Malformed hunk old range: {line}")))?;
-    let new_part = parts
-        .next()
-        .and_then(|s| s.strip_prefix('+'))
-        .ok_or_else(|| ToolError::InvalidArgs(format!("Malformed hunk new range: {line}")))?;
-
-    let (old_start, old_count) = parse_range(old_part, line)?;
-    let (_, new_count) = parse_range(new_part, line)?;
-    Ok((old_start, old_count, new_count))
-}
-
-fn parse_range(spec: &str, full_line: &str) -> Result<(usize, usize), ToolError> {
-    if let Some((a, b)) = spec.split_once(',') {
-        let start = a
-            .parse::<usize>()
-            .map_err(|_| ToolError::InvalidArgs(format!("Invalid hunk number: {full_line}")))?;
-        let count = b
-            .parse::<usize>()
-            .map_err(|_| ToolError::InvalidArgs(format!("Invalid hunk count: {full_line}")))?;
-        Ok((start, count))
-    } else {
-        let start = spec
-            .parse::<usize>()
-            .map_err(|_| ToolError::InvalidArgs(format!("Invalid hunk number: {full_line}")))?;
-        Ok((start, 1))
-    }
-}
-
-fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, ToolError> {
-    let lines: Vec<&str> = patch.lines().collect();
-    let mut idx = 0usize;
-    let mut files = Vec::new();
-
-    while let Some(&line) = lines.get(idx) {
-        if let Some(old_raw) = line.strip_prefix("--- ") {
-            let old_path = strip_diff_prefix(old_raw);
-            idx += 1;
-            let Some(new_raw) = lines.get(idx).and_then(|l| l.strip_prefix("+++ ")) else {
-                return Err(ToolError::InvalidArgs(
-                    "Expected '+++' header after '---'".to_string(),
-                ));
-            };
-            let new_path = strip_diff_prefix(new_raw);
-            idx += 1;
-
-            let mut hunks = Vec::new();
-            while let Some(&hdr) = lines.get(idx)
-                && hdr.starts_with("@@ ")
-            {
-                let (old_start, old_count, new_count) = parse_hunk_header(hdr)?;
-                idx += 1;
-
-                let mut hunk_lines = Vec::new();
-                let mut seen_old = 0usize;
-                let mut seen_new = 0usize;
-
-                while (seen_old < old_count || seen_new < new_count)
-                    && let Some(&hl) = lines.get(idx)
-                {
-                    if hl.starts_with("\\ No newline at end of file") {
-                        idx += 1;
-                        continue;
-                    }
-                    if let Some(rest) = hl.strip_prefix(' ') {
-                        hunk_lines.push(HunkLine::Context(rest.to_string()));
-                        seen_old += 1;
-                        seen_new += 1;
-                    } else if let Some(rest) = hl.strip_prefix('-') {
-                        hunk_lines.push(HunkLine::Remove(rest.to_string()));
-                        seen_old += 1;
-                    } else if let Some(rest) = hl.strip_prefix('+') {
-                        hunk_lines.push(HunkLine::Add(rest.to_string()));
-                        seen_new += 1;
-                    } else {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "Unexpected line in hunk: {hl}"
-                        )));
-                    }
-                    idx += 1;
-                }
-                if lines
-                    .get(idx)
-                    .is_some_and(|l| l.starts_with("\\ No newline at end of file"))
-                {
-                    idx += 1;
-                }
-                if seen_old != old_count || seen_new != new_count {
-                    return Err(ToolError::InvalidArgs(
-                        "Hunk line count does not match header".to_string(),
-                    ));
-                }
-                hunks.push(PatchHunk {
-                    old_start,
-                    old_count,
-                    new_count,
-                    lines: hunk_lines,
-                });
-            }
-
-            if hunks.is_empty() {
-                return Err(ToolError::InvalidArgs(
-                    "File patch header contains no hunks".to_string(),
-                ));
-            }
-            files.push(FilePatch {
-                old_path,
-                new_path,
-                hunks,
-            });
-        } else {
-            idx += 1;
-        }
-    }
-
-    Ok(files)
-}
-
-fn apply_hunks_in_memory(
-    rel_path: &str,
-    original: &str,
-    hunks: &[PatchHunk],
-) -> Result<String, ToolError> {
-    let had_trailing_nl = original.ends_with('\n');
-    let orig_lines: Vec<&str> = original.lines().collect();
-    let mut cursor = 0usize;
-    let mut out_lines: Vec<String> = Vec::new();
-    let mut last_hunk_added = false;
-
-    for hunk in hunks {
-        let target_idx = hunk.old_start.saturating_sub(1);
-        if target_idx < cursor || target_idx > orig_lines.len() {
-            return Err(ToolError::Execution(format!(
-                "Hunk at line {} out of bounds for '{rel_path}'",
-                hunk.old_start
-            )));
-        }
-        while cursor < target_idx
-            && let Some(&line) = orig_lines.get(cursor)
-        {
-            out_lines.push(line.to_string());
-            cursor += 1;
-        }
-        for hl in &hunk.lines {
-            match hl {
-                HunkLine::Context(expected) => {
-                    let actual = orig_lines.get(cursor).ok_or_else(|| {
-                        ToolError::Execution(format!(
-                            "Patch context past EOF in '{rel_path}' near line {}",
-                            cursor + 1
-                        ))
-                    })?;
-                    if actual != expected {
-                        return Err(ToolError::Execution(format!(
-                            "Patch context mismatch in '{rel_path}' at line {}: expected '{expected}', found '{actual}'",
-                            cursor + 1
-                        )));
-                    }
-                    out_lines.push((*actual).to_string());
-                    cursor += 1;
-                    last_hunk_added = false;
-                }
-                HunkLine::Remove(expected) => {
-                    let actual = orig_lines.get(cursor).ok_or_else(|| {
-                        ToolError::Execution(format!(
-                            "Patch removal past EOF in '{rel_path}' near line {}",
-                            cursor + 1
-                        ))
-                    })?;
-                    if actual != expected {
-                        return Err(ToolError::Execution(format!(
-                            "Patch removal mismatch in '{rel_path}' at line {}: expected '{expected}', found '{actual}'",
-                            cursor + 1
-                        )));
-                    }
-                    cursor += 1;
-                    last_hunk_added = false;
-                }
-                HunkLine::Add(added) => {
-                    out_lines.push(added.clone());
-                    last_hunk_added = true;
-                }
-            }
-        }
-        let _ = (hunk.old_count, hunk.new_count);
-    }
-
-    while let Some(&line) = orig_lines.get(cursor) {
-        out_lines.push(line.to_string());
-        cursor += 1;
-        last_hunk_added = false;
-    }
-
-    if out_lines.is_empty() {
-        return Ok(String::new());
-    }
-    let mut joined = out_lines.join("\n");
-    if had_trailing_nl || (original.is_empty() && last_hunk_added) {
-        joined.push('\n');
-    }
-    Ok(joined)
-}
-
-/// Per-file parse and apply outcome returned to the out-of-tree fuzz crate.
-#[cfg(feature = "fuzzing")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffFileFuzzResult {
-    pub old_path: Option<String>,
-    pub new_path: Option<String>,
-    pub hunk_count: usize,
-    pub applied: Result<String, String>,
-}
-
-#[cfg(feature = "fuzzing")]
-pub(crate) fn fuzz_parse_and_apply_unified_diff(
-    original: &str,
-    patch: &str,
-) -> Result<Vec<DiffFileFuzzResult>, String> {
-    let files = parse_unified_diff(patch).map_err(|e| e.to_string())?;
-    Ok(files
-        .iter()
-        .map(|fp| {
-            let rel = fp
-                .new_path
-                .as_deref()
-                .or(fp.old_path.as_deref())
-                .unwrap_or("fuzz.txt");
-            let applied =
-                apply_hunks_in_memory(rel, original, &fp.hunks).map_err(|e| e.to_string());
-            DiffFileFuzzResult {
-                old_path: fp.old_path.clone(),
-                new_path: fp.new_path.clone(),
-                hunk_count: fp.hunks.len(),
-                applied,
-            }
-        })
-        .collect())
 }
 
 #[cfg(test)]

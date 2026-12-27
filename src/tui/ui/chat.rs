@@ -759,15 +759,9 @@ fn classify_tool_group_item(item: &ChatItem, counts: &mut (usize, usize, usize))
         .as_ref()
         .map(|d| d.tool.as_str())
         .unwrap_or_else(|| display_tool_title(title));
-    match short_title {
-        "repo_read_context" | "repo_read_batch" | "skill_read" | "repo_memory_get"
-        | "repo_session_read" => counts.0 += 1,
-        "repo_search"
-        | "repo_tree"
-        | "repo_symbols"
-        | "repo_related_files"
-        | "repo_session_search"
-        | "repo_memory_search" => counts.1 += 1,
+    match crate::mcp::tools::classify_tui_tool_label(short_title) {
+        crate::mcp::tools::TuiToolClass::Read => counts.0 += 1,
+        crate::mcp::tools::TuiToolClass::Search => counts.1 += 1,
         _ => counts.2 += 1,
     }
 }

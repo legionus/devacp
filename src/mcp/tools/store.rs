@@ -6,107 +6,164 @@ use super::*;
 use crate::sessions::{MemorySaveParams, MemorySource, ReplayRole};
 use crate::util::format_unix_datetime;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SessionOp {
+    Search,
+    Read,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoSessionSearchArgs {
-    /// Full-text search query across past session titles and messages for this repository.
+pub(crate) struct SessionArgs {
+    /// Operation: search or read.
+    pub op: SessionOp,
+    /// FTS5 search query (search).
     #[serde(default)]
     pub query: Option<String>,
-    /// Optional tag filter (e.g. "bug" or "auth").
+    /// Tag filter (search).
     #[serde(default)]
     pub tag: Option<String>,
-    /// Maximum number of matching sessions to return (default: 10, max: 50).
-    #[serde(default = "default_session_search_limit")]
-    pub limit: usize,
-}
-
-fn default_session_search_limit() -> usize {
-    10
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoSessionReadArgs {
-    /// Target devacp session ID (from repo_session_search).
-    pub session_id: String,
-    /// Zero-based conversation turn offset to start reading from (default: 0).
+    /// Session ID (read).
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Turn offset (read).
     #[serde(default)]
     pub offset: usize,
-    /// Maximum number of conversation turns to return (default: 20, max: 50).
-    #[serde(default = "default_session_read_limit")]
-    pub limit: usize,
-}
-
-fn default_session_read_limit() -> usize {
-    20
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMemoryListArgs {
-    /// Optional tag filter (e.g. "build" or "architecture").
+    /// Max sessions (search: 10) or turns (read: 20).
     #[serde(default)]
-    pub tag: Option<String>,
-    /// Maximum number of memory keys to list (default: 50, max: 200).
-    #[serde(default = "default_memory_list_limit")]
-    pub limit: usize,
+    pub limit: Option<usize>,
 }
 
-fn default_memory_list_limit() -> usize {
-    50
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MemoryOp {
+    List,
+    Search,
+    Get,
+    Save,
+    Delete,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMemorySearchArgs {
-    /// Full-text search query (FTS5) across memory keys, titles, and contents for this repository.
+pub(crate) struct MemoryArgs {
+    /// Operation: list, search, get, save, or delete.
+    pub op: MemoryOp,
+    /// Note key [a-z0-9._/-] (get/save/delete).
+    #[serde(default)]
+    pub key: Option<String>,
+    /// FTS5 search query (search).
     #[serde(default)]
     pub query: Option<String>,
-    /// Optional tag filter.
+    /// Tag filter (list/search).
     #[serde(default)]
     pub tag: Option<String>,
-    /// Maximum number of matching memory entries to return (default: 10, max: 50).
-    #[serde(default = "default_memory_search_limit")]
-    pub limit: usize,
-}
-
-fn default_memory_search_limit() -> usize {
-    10
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMemoryGetArgs {
-    /// Exact memory key to retrieve for this repository (from repo_memory_list).
-    pub key: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMemorySaveArgs {
-    /// Stable lowercase identifier key (ASCII [a-z0-9._/-], e.g. "build-quirks" or "arch/mcp").
-    pub key: String,
-    /// Optional short human-readable title.
+    /// Max results (list: 50, search: 10).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Short title (save).
     #[serde(default)]
     pub title: Option<String>,
-    /// Markdown or plain text body of the note.
-    pub content: String,
-    /// Optional categorization tags.
+    /// Markdown/text body (save).
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Categorization tags (save).
     #[serde(default)]
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoMemoryDeleteArgs {
-    /// Memory key to delete for this repository.
-    pub key: String,
+pub(super) fn memory_input_schema(writable: bool) -> Value {
+    let mut schema = compact_schema_json::<MemoryArgs>(false);
+    if !writable && let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(op_obj) = props.get_mut("op").and_then(Value::as_object_mut) {
+            op_obj.insert("enum".to_string(), json!(["list", "search", "get"]));
+            op_obj.insert(
+                "description".to_string(),
+                json!("Operation: list, search, or get."),
+            );
+        }
+        props.remove("title");
+        props.remove("content");
+        props.remove("tags");
+    }
+    schema
+}
+
+fn require_non_empty<'a>(
+    val: Option<&'a str>,
+    field: &str,
+    op: &str,
+) -> Result<&'a str, ToolError> {
+    val.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::InvalidArgs(format!("`{field}` is required for op=\"{op}\"")))
 }
 
 impl ToolRegistry {
-    pub(super) fn repo_session_search(
+    pub(super) fn session(&self, args: SessionArgs) -> Result<ToolExecOutput, ToolError> {
+        match args.op {
+            SessionOp::Search => {
+                let text = self.session_search(
+                    args.query.as_deref(),
+                    args.tag.as_deref(),
+                    args.limit.unwrap_or(10),
+                )?;
+                Ok(ToolExecOutput::text_only("session search", text))
+            }
+            SessionOp::Read => {
+                let sid = require_non_empty(args.session_id.as_deref(), "session_id", "read")?;
+                let text = self.session_read(sid, args.offset, args.limit.unwrap_or(20))?;
+                Ok(ToolExecOutput::text_only("session", text))
+            }
+        }
+    }
+
+    pub(super) fn memory(&self, args: MemoryArgs) -> Result<ToolExecOutput, ToolError> {
+        match args.op {
+            MemoryOp::List => {
+                let text = self.memory_list(args.tag.as_deref(), args.limit.unwrap_or(50))?;
+                Ok(ToolExecOutput::text_only("memory list", text))
+            }
+            MemoryOp::Search => {
+                let text = self.memory_search(
+                    args.query.as_deref(),
+                    args.tag.as_deref(),
+                    args.limit.unwrap_or(10),
+                )?;
+                Ok(ToolExecOutput::text_only("memory search", text))
+            }
+            MemoryOp::Get => {
+                let key = require_non_empty(args.key.as_deref(), "key", "get")?;
+                let text = self.memory_get(key)?;
+                Ok(ToolExecOutput::text_only("memory", text))
+            }
+            MemoryOp::Save => {
+                let key = require_non_empty(args.key.as_deref(), "key", "save")?.to_string();
+                let content = args.content.ok_or_else(|| {
+                    ToolError::InvalidArgs("`content` is required for op=\"save\"".into())
+                })?;
+                let text = self.memory_save(key, args.title, content, args.tags)?;
+                Ok(ToolExecOutput::text_only("memory save", text))
+            }
+            MemoryOp::Delete => {
+                let key = require_non_empty(args.key.as_deref(), "key", "delete")?;
+                let text = self.memory_delete(key)?;
+                Ok(ToolExecOutput::text_only("memory delete", text))
+            }
+        }
+    }
+
+    fn session_search(
         &self,
-        args: RepoSessionSearchArgs,
+        query: Option<&str>,
+        tag: Option<&str>,
+        limit: usize,
     ) -> Result<String, ToolError> {
         let store = self
             .session_store_enabled()
-            .ok_or_else(|| ToolError::UnknownTool("repo_session_search".to_string()))?;
-        let query = args.query.as_deref().unwrap_or("");
+            .ok_or_else(|| ToolError::UnknownTool("session".to_string()))?;
+        let query = query.unwrap_or("");
         let hits = store
-            .search_sessions_for_repo(&self.repo.root, query, args.tag.as_deref(), args.limit)
+            .search_sessions_for_repo(&self.repo.root, query, tag, limit)
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
 
         if hits.is_empty() {
@@ -152,17 +209,22 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn repo_session_read(&self, args: RepoSessionReadArgs) -> Result<String, ToolError> {
+    fn session_read(
+        &self,
+        session_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<String, ToolError> {
         let store = self
             .session_store_enabled()
-            .ok_or_else(|| ToolError::UnknownTool("repo_session_read".to_string()))?;
+            .ok_or_else(|| ToolError::UnknownTool("session".to_string()))?;
         const MAX_SESSION_READ_BYTES: usize = 24 * 1024;
         let slice = store
             .read_session_turns_for_repo(
                 &self.repo.root,
-                &args.session_id,
-                args.offset,
-                args.limit,
+                session_id,
+                offset,
+                limit,
                 MAX_SESSION_READ_BYTES,
             )
             .map_err(|e| ToolError::Execution(e.to_string()))?;
@@ -187,7 +249,7 @@ impl ToolRegistry {
             format_unix_datetime(summary.updated_ts),
             total_turns,
             turns.len(),
-            args.offset,
+            offset,
             tags_str,
             summary.display_subject()
         );
@@ -202,12 +264,12 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn repo_memory_list(&self, args: RepoMemoryListArgs) -> Result<String, ToolError> {
+    fn memory_list(&self, tag: Option<&str>, limit: usize) -> Result<String, ToolError> {
         let ctx = self
             .memory_ctx_enabled()
-            .ok_or_else(|| ToolError::UnknownTool("repo_memory_list".to_string()))?;
-        let cap = args.limit.clamp(1, 200);
-        let filter = match &args.tag {
+            .ok_or_else(|| ToolError::UnknownTool("memory".to_string()))?;
+        let cap = limit.clamp(1, 200);
+        let filter = match tag {
             Some(t) if !t.trim().is_empty() => format!("~t {}", t.trim()),
             _ => String::new(),
         };
@@ -249,17 +311,19 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn repo_memory_search(
+    fn memory_search(
         &self,
-        args: RepoMemorySearchArgs,
+        query: Option<&str>,
+        tag: Option<&str>,
+        limit: usize,
     ) -> Result<String, ToolError> {
         let ctx = self
             .memory_ctx_enabled()
-            .ok_or_else(|| ToolError::UnknownTool("repo_memory_search".to_string()))?;
-        let query = args.query.as_deref().unwrap_or("");
+            .ok_or_else(|| ToolError::UnknownTool("memory".to_string()))?;
+        let query = query.unwrap_or("");
         let hits = ctx
             .store
-            .search_memories_for_repo(&self.repo.root, query, args.tag.as_deref(), args.limit)
+            .search_memories_for_repo(&self.repo.root, query, tag, limit)
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if hits.is_empty() {
             return Ok(format!(
@@ -296,7 +360,7 @@ impl ToolRegistry {
                 let remaining = total_hits - emitted;
                 let _ = writeln!(
                     out,
-                    "\n... ({remaining} more memory note(s) omitted due to output byte limit; narrow query or use repo_memory_get)"
+                    "\n... ({remaining} more memory note(s) omitted due to output byte limit; narrow query or use memory(op=\"get\"))"
                 );
                 break;
             }
@@ -306,18 +370,18 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn repo_memory_get(&self, args: RepoMemoryGetArgs) -> Result<String, ToolError> {
+    fn memory_get(&self, key: &str) -> Result<String, ToolError> {
         let ctx = self
             .memory_ctx_enabled()
-            .ok_or_else(|| ToolError::UnknownTool("repo_memory_get".to_string()))?;
+            .ok_or_else(|| ToolError::UnknownTool("memory".to_string()))?;
         let Some(entry) = ctx
             .store
-            .get_memory(&self.repo.root, &args.key)
+            .get_memory(&self.repo.root, key)
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?
         else {
             return Ok(format!(
                 "Memory note '{}' not found for repository {}.",
-                args.key.trim(),
+                key.trim(),
                 self.repo.root.display()
             ));
         };
@@ -338,21 +402,27 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_memory_save(&self, args: RepoMemorySaveArgs) -> Result<String, ToolError> {
-        let ctx = self
-            .memory_ctx_writable()
-            .ok_or_else(|| ToolError::UnknownTool("repo_memory_save".to_string()))?;
+    fn memory_save(
+        &self,
+        key: String,
+        title: Option<String>,
+        content: String,
+        tags: Vec<String>,
+    ) -> Result<String, ToolError> {
+        let ctx = self.memory_ctx_writable().ok_or_else(|| {
+            ToolError::Execution("Memory writes are disabled by configuration".to_string())
+        })?;
         let saved = ctx
             .store
             .save_memory(&MemorySaveParams {
                 repo_root: self.repo.root.to_string_lossy().into_owned(),
                 repo_name: self.repo.repo_name(),
-                key: args.key,
-                title: args.title.unwrap_or_default(),
-                content: args.content,
+                key,
+                title: title.unwrap_or_default(),
+                content,
                 source: MemorySource::Agent,
                 agent: ctx.current_agent_label(),
-                tags: args.tags,
+                tags,
                 max_memories_per_repo: ctx.memory.max_memories_per_repo,
                 max_memory_bytes: ctx.memory.max_memory_bytes,
             })
@@ -365,26 +435,23 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_memory_delete(
-        &self,
-        args: RepoMemoryDeleteArgs,
-    ) -> Result<String, ToolError> {
-        let ctx = self
-            .memory_ctx_writable()
-            .ok_or_else(|| ToolError::UnknownTool("repo_memory_delete".to_string()))?;
+    fn memory_delete(&self, key: &str) -> Result<String, ToolError> {
+        let ctx = self.memory_ctx_writable().ok_or_else(|| {
+            ToolError::Execution("Memory writes are disabled by configuration".to_string())
+        })?;
         let deleted = ctx
             .store
-            .delete_memory(&self.repo.root, &args.key)
+            .delete_memory(&self.repo.root, key)
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if deleted {
             Ok(format!(
                 "Deleted memory note '{}'.",
-                args.key.trim().to_ascii_lowercase()
+                key.trim().to_ascii_lowercase()
             ))
         } else {
             Ok(format!(
                 "Memory note '{}' not found for this repository.",
-                args.key.trim()
+                key.trim()
             ))
         }
     }

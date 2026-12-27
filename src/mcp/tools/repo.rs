@@ -18,33 +18,33 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct RepoRefsListArgs {}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct RepoOverviewArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RepoInspectOp {
+    Overview,
+    Tree,
+    Related,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoTreeArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+pub(crate) struct RepoInspectArgs {
+    /// Operation: overview (incl. refs), tree, or related.
+    pub op: RepoInspectOp,
+    /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
-    /// Subdirectory relative to repository root (defaults to repository root).
+    /// Relative dir (tree) or required file (related).
     #[serde(default)]
     pub path: Option<String>,
-    /// Maximum directory traversal depth (default: 3).
-    #[serde(default = "default_tree_depth")]
-    pub max_depth: usize,
-    /// Optional glob filter (e.g. "*.rs", "src/**").
+    /// Tree max depth (default 3).
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    /// Tree glob filter.
     #[serde(default)]
     pub glob: Option<String>,
-    /// Maximum number of entries to return (default: 200).
-    #[serde(default = "default_tree_entries")]
-    pub max_entries: usize,
+    /// Max entries (tree: 200, related: 15).
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 fn default_tree_depth() -> usize {
@@ -56,42 +56,42 @@ fn default_tree_entries() -> usize {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct RepoSearchArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+    /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
-    /// Search pattern (literal text by default, or regex when is_regex=true).
+    /// Search pattern (literal or regex when is_regex=true).
     pub query: String,
-    /// Treat query as a regular expression (default: false).
+    /// Treat query as regex.
     #[serde(default)]
     pub is_regex: bool,
-    /// Case-sensitive matching (default: false).
+    /// Case-sensitive matching.
     #[serde(default)]
     pub case_sensitive: bool,
-    /// Match whole words only (default: false).
+    /// Match whole words only.
     #[serde(default)]
     pub whole_word: bool,
-    /// Subdirectory or file relative to repository root.
+    /// Subdirectory or file filter.
     #[serde(default)]
     pub path: Option<String>,
-    /// Optional glob filter (e.g. "*.rs", "src/**").
+    /// Include glob (e.g. "*.rs").
     #[serde(default)]
     pub glob: Option<String>,
-    /// Optional glob pattern to exclude (e.g. "*.lock", "tests/**").
+    /// Exclude glob (e.g. "*.lock").
     #[serde(default)]
     pub exclude_glob: Option<String>,
-    /// Number of context lines around each match (default: 2).
+    /// Context lines around matches.
     #[serde(default = "default_context_lines")]
     pub context_lines: usize,
-    /// Maximum number of matching lines to return (or files when files_only=true; default: 50).
+    /// Max matches (or files when files_only=true).
     #[serde(default = "default_max_matches")]
     pub max_matches: usize,
-    /// Optional limit on matching lines collected per file in content mode (1..=500).
+    /// Per-file match cap (1..500).
     #[serde(default)]
     pub max_per_file: Option<usize>,
-    /// Number of matching lines (or files when files_only=true) to skip for pagination (default: 0).
+    /// Matches/files to skip for pagination.
     #[serde(default)]
     pub offset: usize,
-    /// Only return matching file paths instead of matching lines (default: false).
+    /// Return only matching file paths.
     #[serde(default)]
     pub files_only: bool,
 }
@@ -105,24 +105,24 @@ fn default_max_matches() -> usize {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct RepoSymbolsArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+    /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
-    /// File or directory path relative to repository root.
+    /// Relative file or directory path.
     pub path: String,
-    /// Optional case-insensitive filter for symbol names.
+    /// Case-insensitive symbol name filter.
     #[serde(default)]
     pub query: Option<String>,
-    /// Optional glob filter when `path` is a directory (e.g. "*.rs", "*.h").
+    /// Directory glob filter.
     #[serde(default)]
     pub glob: Option<String>,
-    /// Optional case-insensitive symbol kind filter (e.g. "fn", "struct", "union", "typedef", "decl", "macro").
+    /// Symbol kind filter (e.g. fn, struct, macro).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Maximum symbol nesting depth to print (default: 2).
+    /// Max symbol nesting depth.
     #[serde(default = "default_symbol_depth")]
     pub max_depth: usize,
-    /// Maximum number of files to scan when `path` is a directory (default: 25, max: 100).
+    /// Max files to scan for directory path.
     #[serde(default = "default_symbol_max_files")]
     pub max_files: usize,
 }
@@ -136,87 +136,44 @@ fn default_symbol_max_files() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoReadContextArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+pub(crate) struct RepoReadItem {
+    /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
-    /// File path relative to repository root.
+    /// Relative file path.
     pub path: String,
-    /// Optional git revision to read the file at (e.g. "HEAD", "HEAD~1", branch or commit hash; default: working tree).
+    /// Git revision (default working tree).
     #[serde(default)]
     pub rev: Option<String>,
-    /// 1-based start line (optional; ignored if symbol is specified).
+    /// 1-based start line.
     #[serde(default)]
     pub start_line: Option<usize>,
-    /// 1-based inclusive end line (optional).
+    /// 1-based inclusive end line.
     #[serde(default)]
     pub end_line: Option<usize>,
-    /// Symbol name (or Parent::child) to locate and read with context.
+    /// Symbol name (or Parent::child).
     #[serde(default)]
     pub symbol: Option<String>,
-    /// Extra context lines before/after symbol or range (default: 5).
+    /// Extra context lines.
     #[serde(default = "default_read_context")]
     pub context_lines: usize,
-    /// Maximum lines to return (default: 250).
-    #[serde(default = "default_max_read_lines")]
-    pub max_lines: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct RepoReadArgs {
+    /// Targets to read (1..20).
+    pub items: Vec<RepoReadItem>,
+    /// Shared line cap across items (max 800).
+    #[serde(default = "default_batch_total_lines")]
+    pub max_total_lines: usize,
 }
 
 fn default_read_context() -> usize {
     5
 }
-fn default_max_read_lines() -> usize {
-    250
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoReadBatchItem {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// File path relative to repository root.
-    pub path: String,
-    /// Optional git revision to read the file at (e.g. "HEAD", "HEAD~1", branch or commit hash; default: working tree).
-    #[serde(default)]
-    pub rev: Option<String>,
-    /// 1-based start line (optional; ignored if symbol is specified).
-    #[serde(default)]
-    pub start_line: Option<usize>,
-    /// 1-based inclusive end line (optional).
-    #[serde(default)]
-    pub end_line: Option<usize>,
-    /// Symbol name (or Parent::child) to locate and read with context.
-    #[serde(default)]
-    pub symbol: Option<String>,
-    /// Extra context lines before/after symbol or range (default: 5).
-    #[serde(default = "default_read_context")]
-    pub context_lines: usize,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoReadBatchArgs {
-    /// List of targeted file ranges or symbols to read in a single call (1..=20 items).
-    pub items: Vec<RepoReadBatchItem>,
-    /// Maximum total lines returned across all items combined (default: 400, max: 800).
-    #[serde(default = "default_batch_total_lines")]
-    pub max_total_lines: usize,
-}
 
 fn default_batch_total_lines() -> usize {
     400
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-
-pub(crate) struct RepoRelatedFilesArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// File path relative to repository root.
-    pub path: String,
-    /// Maximum related files to return (default: 15).
-    #[serde(default = "default_related_limit")]
-    pub max_results: usize,
 }
 
 fn default_related_limit() -> usize {
@@ -224,53 +181,47 @@ fn default_related_limit() -> usize {
 }
 
 impl ToolRegistry {
-    pub(super) fn repo_refs_list(&self, _args: RepoRefsListArgs) -> Result<String, ToolError> {
-        if self.refs.is_empty() {
-            return Ok("(no reference repositories attached)".to_string());
+    pub(super) fn repo_inspect(&self, args: RepoInspectArgs) -> Result<ToolExecOutput, ToolError> {
+        match args.op {
+            RepoInspectOp::Overview => {
+                let text = self.inspect_overview(args.repo.as_deref())?;
+                Ok(ToolExecOutput::text_only("overview", text))
+            }
+            RepoInspectOp::Tree => {
+                let text = self.inspect_tree(
+                    args.repo.as_deref(),
+                    args.path.as_deref(),
+                    args.max_depth.unwrap_or_else(default_tree_depth),
+                    args.glob.as_deref(),
+                    args.limit.unwrap_or_else(default_tree_entries),
+                )?;
+                Ok(ToolExecOutput::text_only("tree", text))
+            }
+            RepoInspectOp::Related => {
+                let path = args
+                    .path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArgs("`path` is required for op=\"related\"".into())
+                    })?;
+                let text = self.inspect_related(
+                    args.repo.as_deref(),
+                    path,
+                    args.limit.unwrap_or_else(default_related_limit),
+                )?;
+                Ok(ToolExecOutput::text_only("related", text))
+            }
         }
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "Reference repositories ({}; read-only — pass `repo: \"<name>\"` to repo_* tools):",
-            self.refs.len()
-        );
-        for (_, entry) in self.refs.iter() {
-            let ctx = entry.context();
-            let git_summary = if ctx.is_git {
-                format!(
-                    "git branch={} HEAD={}",
-                    ctx.branch.as_deref().unwrap_or("-"),
-                    ctx.head_short.as_deref().unwrap_or("-")
-                )
-            } else {
-                "non-git".to_string()
-            };
-            let desc = entry
-                .description
-                .as_deref()
-                .map(sanitize_single_line)
-                .filter(|s| !s.is_empty())
-                .map(|s| format!(" | {s}"))
-                .unwrap_or_default();
-            let _ = writeln!(
-                out,
-                "  - {} [ro={} | {} | env_mount={}]{}",
-                entry.name,
-                entry.is_read_only(),
-                git_summary,
-                if entry.mount_in_sandbox {
-                    format!("/refs/{}", entry.name)
-                } else {
-                    "no".to_string()
-                },
-                desc
-            );
-        }
-        Ok(out)
     }
 
-    pub(super) fn repo_overview(&self, args: RepoOverviewArgs) -> Result<String, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
+    fn inspect_overview(&self, repo_sel: Option<&str>) -> Result<String, ToolError> {
+        let is_primary = repo_sel
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none_or(|s| s.eq_ignore_ascii_case("primary"));
+        let repo = self.resolve_read_repo(repo_sel)?;
         let mut out = String::new();
         let _ = writeln!(out, "Repository: {}", repo.root.display());
         let _ = writeln!(out, "Git repo: {}", repo.is_git);
@@ -357,15 +308,58 @@ impl ToolRegistry {
             let _ = writeln!(out, "Key files: {}", manifests.join(", "));
         }
 
+        if is_primary && !self.refs.is_empty() {
+            let _ = writeln!(out, "\nReference repositories (pass repo=\"<name>\"):");
+            for (_, entry) in self.refs.iter() {
+                let ctx = entry.context();
+                let git_summary = if ctx.is_git {
+                    format!(
+                        "git branch={} HEAD={}",
+                        ctx.branch.as_deref().unwrap_or("-"),
+                        ctx.head_short.as_deref().unwrap_or("-")
+                    )
+                } else {
+                    "non-git".to_string()
+                };
+                let desc = entry
+                    .description
+                    .as_deref()
+                    .map(sanitize_single_line)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" | {s}"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "  - {} [ro={} | {} | env_mount={}]{}",
+                    entry.name,
+                    entry.is_read_only(),
+                    git_summary,
+                    if entry.mount_in_sandbox {
+                        format!("/refs/{}", entry.name)
+                    } else {
+                        "no".to_string()
+                    },
+                    desc
+                );
+            }
+        }
+
         let _ = writeln!(out, "\nTop-level structure (depth <= 2):");
         let tree = build_tree(repo, &repo.root, 2, None, 80)?;
         out.push_str(&tree);
         Ok(out)
     }
 
-    pub(super) fn repo_tree(&self, args: RepoTreeArgs) -> Result<String, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let base = match args.path.as_deref() {
+    fn inspect_tree(
+        &self,
+        repo_sel: Option<&str>,
+        path: Option<&str>,
+        max_depth: usize,
+        glob: Option<&str>,
+        max_entries: usize,
+    ) -> Result<String, ToolError> {
+        let repo = self.resolve_read_repo(repo_sel)?;
+        let base = match path {
             Some(p) => resolve_public_repo_path(repo, p)?,
             None => repo.root.clone(),
         };
@@ -375,9 +369,9 @@ impl ToolRegistry {
                 repo.relative_display(&base)
             )));
         }
-        let max_depth = args.max_depth.clamp(1, 16);
-        let max_entries = args.max_entries.clamp(1, 1000);
-        build_tree(repo, &base, max_depth, args.glob.as_deref(), max_entries)
+        let max_depth = max_depth.clamp(1, 16);
+        let max_entries = max_entries.clamp(1, 1000);
+        build_tree(repo, &base, max_depth, glob, max_entries)
     }
 
     pub(super) fn repo_search(&self, args: RepoSearchArgs) -> Result<ToolExecOutput, ToolError> {
@@ -549,7 +543,7 @@ impl ToolRegistry {
                 format!("No matches for '{}'.", args.query),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no hits", DisplayTone::Warning)),
-                    ..ToolDisplay::minimal("repo_search")
+                    ..ToolDisplay::minimal("search")
                 },
             ));
         }
@@ -634,7 +628,7 @@ impl ToolRegistry {
         Ok(ToolExecOutput::simple(
             out,
             ToolDisplay {
-                tool: "repo_search".to_string(),
+                tool: "search".to_string(),
                 summary: None,
                 stats: None,
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
@@ -643,7 +637,7 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<String, ToolError> {
+    pub(super) fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
         if !target.exists() {
@@ -676,11 +670,9 @@ impl ToolRegistry {
             let content = read_bounded_file(repo, &target)?;
             let syms = extract_file_symbols(&target, &content);
             let rel = repo.relative_display(&target);
-            return Ok(format_symbols_output(
-                &[(rel, syms)],
-                filter,
-                max_depth,
-                None,
+            return Ok(ToolExecOutput::text_only(
+                "symbols",
+                format_symbols_output(&[(rel, syms)], filter, max_depth, None),
             ));
         }
 
@@ -731,75 +723,13 @@ impl ToolRegistry {
             results.push((repo.relative_display(entry.path()), syms));
         }
 
-        Ok(format_symbols_output(
-            &results,
-            filter,
-            max_depth,
-            truncated.then_some(max_files),
+        Ok(ToolExecOutput::text_only(
+            "symbols",
+            format_symbols_output(&results, filter, max_depth, truncated.then_some(max_files)),
         ))
     }
 
-    pub(super) fn repo_read_context(
-        &self,
-        args: RepoReadContextArgs,
-    ) -> Result<ToolExecOutput, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let target = resolve_public_repo_path(repo, &args.path)?;
-        let rel = repo.relative_display(&target);
-        let rev_opt = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let label = match rev_opt {
-            Some(rev) => format!("{rel}@{rev}"),
-            None => rel.clone(),
-        };
-        if rev_opt.is_none() && !target.is_file() {
-            return Err(ToolError::Execution(format!("File does not exist: {rel}")));
-        }
-        let max_lines = args.max_lines.clamp(1, 500);
-        let section = read_context_section(
-            repo,
-            &target,
-            &rel,
-            &label,
-            &ReadSectionParams {
-                rev: rev_opt,
-                start_line: args.start_line,
-                end_line: args.end_line,
-                symbol: args.symbol.as_deref(),
-                context_lines: args.context_lines.min(50),
-                max_lines,
-                max_bytes: MAX_TOOL_OUTPUT_BYTES,
-                explicit_continuation_hint: true,
-            },
-        )?;
-        let badge_text = if section.empty_file {
-            "empty".to_string()
-        } else if args.start_line == Some(section.start_line)
-            && args.end_line == Some(section.end_line)
-        {
-            format!(
-                "{} lines / {}",
-                section.end_line.saturating_sub(section.start_line) + 1,
-                section.total_lines
-            )
-        } else {
-            format!(
-                "L{}-{} / {}",
-                section.start_line, section.last_emitted, section.total_lines
-            )
-        };
-        Ok(ToolExecOutput::simple(
-            section.text,
-            ToolDisplay {
-                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("repo_read_context")
-            },
-        ))
-    }
-
-    pub(super) fn repo_read_batch(
-        &self,
-        args: RepoReadBatchArgs,
-    ) -> Result<ToolExecOutput, ToolError> {
+    pub(super) fn repo_read(&self, args: RepoReadArgs) -> Result<ToolExecOutput, ToolError> {
         const MAX_BATCH_ITEMS: usize = 20;
         if args.items.is_empty() {
             return Err(ToolError::InvalidArgs("items cannot be empty".into()));
@@ -811,12 +741,14 @@ impl ToolRegistry {
             )));
         }
 
+        let single = args.items.len() == 1;
         let max_total_lines = args.max_total_lines.clamp(1, 800);
         let mut remaining_lines = max_total_lines;
         let mut remaining_bytes = MAX_TOOL_OUTPUT_BYTES;
         let mut blocks: Vec<String> = Vec::new();
         let mut lines_emitted = 0usize;
         let mut truncated = false;
+        let mut single_badge: Option<String> = None;
 
         for item in &args.items {
             // Security checks (invalid ref repo, path traversal, .git/) always abort the call.
@@ -843,6 +775,9 @@ impl ToolRegistry {
                 break;
             }
             if rev_opt.is_none() && !target.is_file() {
+                if single {
+                    return Err(ToolError::Execution(format!("File does not exist: {rel}")));
+                }
                 let err_block = format!("=== {label} [ERROR: File does not exist] ===");
                 remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
                 blocks.push(err_block);
@@ -862,23 +797,44 @@ impl ToolRegistry {
                     context_lines: item.context_lines.min(50),
                     max_lines: remaining_lines,
                     max_bytes: remaining_bytes,
-                    explicit_continuation_hint: false,
+                    explicit_continuation_hint: single,
                 },
             );
             match res {
                 Ok(section) => {
-                    let count = section.lines_emitted();
-                    lines_emitted += count;
-                    remaining_lines = remaining_lines.saturating_sub(count);
-                    if section.byte_capped {
-                        remaining_bytes = 0;
-                        truncated = true;
+                    if single {
+                        single_badge = Some(if section.empty_file {
+                            "empty".to_string()
+                        } else if item.start_line == Some(section.start_line)
+                            && item.end_line == Some(section.end_line)
+                        {
+                            format!(
+                                "{} lines / {}",
+                                section.end_line.saturating_sub(section.start_line) + 1,
+                                section.total_lines
+                            )
+                        } else {
+                            format!(
+                                "L{}-{} / {}",
+                                section.start_line, section.last_emitted, section.total_lines
+                            )
+                        });
+                        blocks.push(section.text);
                     } else {
-                        remaining_bytes = remaining_bytes.saturating_sub(section.text.len() + 2);
+                        let count = section.lines_emitted();
+                        lines_emitted += count;
+                        remaining_lines = remaining_lines.saturating_sub(count);
+                        if section.byte_capped {
+                            remaining_bytes = 0;
+                            truncated = true;
+                        } else {
+                            remaining_bytes =
+                                remaining_bytes.saturating_sub(section.text.len() + 2);
+                        }
+                        blocks.push(format!("=== {} ===", section.text.trim_end()));
                     }
-                    blocks.push(format!("=== {} ===", section.text.trim_end()));
                 }
-                Err(ToolError::Execution(msg)) => {
+                Err(ToolError::Execution(msg)) if !single => {
                     let err_block = format!("=== {label} [ERROR: {msg}] ===");
                     remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
                     blocks.push(err_block);
@@ -888,32 +844,41 @@ impl ToolRegistry {
         }
 
         let sections = blocks.len();
-        let mut out = blocks.join("\n\n");
-        out.push('\n');
-        if truncated && sections < args.items.len() {
+        let mut out = if single {
+            blocks.into_iter().next().unwrap_or_default()
+        } else {
+            let mut joined = blocks.join("\n\n");
+            joined.push('\n');
+            joined
+        };
+        if !single && truncated && sections < args.items.len() {
             let _ = writeln!(
                 out,
                 "\n... batch truncated after {sections} of {} items (budget: {max_total_lines} lines / {MAX_TOOL_OUTPUT_BYTES} B)",
                 args.items.len()
             );
         }
-        let sec_word = if sections == 1 { "section" } else { "sections" };
-        let badge_text = format!("{sections} {sec_word} · {lines_emitted} lines");
+        let badge_text = single_badge.unwrap_or_else(|| {
+            let sec_word = if sections == 1 { "section" } else { "sections" };
+            format!("{sections} {sec_word} · {lines_emitted} lines")
+        });
         Ok(ToolExecOutput::simple(
             out,
             ToolDisplay {
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("repo_read_batch")
+                ..ToolDisplay::minimal("read")
             },
         ))
     }
 
-    pub(super) fn repo_related_files(
+    fn inspect_related(
         &self,
-        args: RepoRelatedFilesArgs,
+        repo_sel: Option<&str>,
+        path: &str,
+        max_results: usize,
     ) -> Result<String, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let target = resolve_public_repo_path(repo, &args.path)?;
+        let repo = self.resolve_read_repo(repo_sel)?;
+        let target = resolve_public_repo_path(repo, path)?;
         if !target.is_file() {
             return Err(ToolError::Execution(format!(
                 "File does not exist: {}",
@@ -921,7 +886,7 @@ impl ToolRegistry {
             )));
         }
         let rel = repo.relative_display(&target);
-        let max_results = args.max_results.clamp(1, 50);
+        let max_results = max_results.clamp(1, 50);
 
         let content = read_bounded_file(repo, &target).unwrap_or_default();
         let outbound = find_outbound_references(repo, &target, &content);

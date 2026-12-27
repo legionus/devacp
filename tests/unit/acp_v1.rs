@@ -421,10 +421,10 @@ fn resolves_mcp_tool_title_from_name_meta_or_wrapped_title() {
     let wrapped_title = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": "tc-4",
-        "title": "MCP Tool repo_read_context"
+        "title": "MCP Tool repo_read"
     });
     match parse_session_update(&wrapped_title) {
-        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "repo_read_context"),
+        SessionUpdate::ToolCall { title, .. } => assert_eq!(title, "repo_read"),
         other => panic!("Unexpected update: {other:?}"),
     }
 

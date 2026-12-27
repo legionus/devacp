@@ -33,7 +33,7 @@ async fn mcp_stdio_initialize_list_and_call() {
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "devacp-repo");
     assert_eq!(lines[1]["id"], 2);
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 5);
     assert_eq!(lines[2]["id"], 3);
     assert_eq!(lines[2]["result"]["isError"], false);
     let text = lines[2]["result"]["content"][0]["text"].as_str().unwrap();
@@ -95,7 +95,7 @@ async fn mcp_stdio_returns_is_error_on_third_identical_read_only_call() {
         lines[0]["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("Do not repeat identical read-only tool calls")
+            .contains("Do not repeat identical read-only calls")
     );
     assert_eq!(lines[1]["result"]["isError"], false);
     assert_eq!(lines[2]["result"]["isError"], false);
@@ -142,10 +142,10 @@ async fn mcp_exposes_annotations_and_dynamic_instructions() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     let instr_ro = lines_ro[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instr_ro.contains("repo_overview"));
-    assert!(!instr_ro.contains("repo_refs_list"));
-    assert!(!instr_ro.contains("repo_memory_search"));
-    assert!(!instr_ro.contains("repo_session_search"));
+    assert!(instr_ro.contains("repo_inspect"));
+    assert!(!instr_ro.contains("Refs are listed"));
+    assert!(!instr_ro.contains("memory("));
+    assert!(!instr_ro.contains("session("));
     assert!(!instr_ro.contains("repo_edit"));
     assert!(!instr_ro.contains("sandbox_exec"));
 
@@ -202,40 +202,32 @@ async fn mcp_exposes_annotations_and_dynamic_instructions() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     let instr_full = lines_full[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instr_full.contains("repo_refs_list"));
-    assert!(instr_full.contains("repo_memory_search"));
-    assert!(instr_full.contains("repo_memory_save"));
-    assert!(instr_full.contains("repo_session_search"));
+    assert!(instr_full.contains("Refs are listed"));
+    assert!(instr_full.contains("memory(list/search/get)"));
+    assert!(instr_full.contains("memory(save/delete)"));
+    assert!(instr_full.contains("session(search/read)"));
     assert!(instr_full.contains("repo_edit"));
     assert!(instr_full.contains("sandbox_exec"));
 
     let tools_full = lines_full[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools_full.len(), 11);
     let find_tool = |n: &str| tools_full.iter().find(|t| t["name"] == n).unwrap();
     assert_eq!(
         find_tool("repo_search")["annotations"]["readOnlyHint"],
         true
     );
     assert_eq!(
-        find_tool("sandbox_job_status")["annotations"]["readOnlyHint"],
-        true
+        find_tool("sandbox_job")["annotations"]["readOnlyHint"],
+        false
     );
     assert_eq!(find_tool("repo_edit")["annotations"]["readOnlyHint"], false);
     assert_eq!(
         find_tool("repo_edit")["annotations"]["destructiveHint"],
         true
     );
-    assert_eq!(
-        find_tool("repo_memory_save")["annotations"]["readOnlyHint"],
-        false
-    );
-    assert_eq!(
-        find_tool("repo_memory_save")["annotations"]["idempotentHint"],
-        true
-    );
-    assert_eq!(
-        find_tool("repo_memory_save")["annotations"]["destructiveHint"],
-        false
-    );
+    assert_eq!(find_tool("memory")["annotations"]["readOnlyHint"], false);
+    assert_eq!(find_tool("memory")["annotations"]["idempotentHint"], true);
+    assert_eq!(find_tool("memory")["annotations"]["destructiveHint"], false);
     assert_eq!(
         find_tool("sandbox_exec")["annotations"]["openWorldHint"],
         true

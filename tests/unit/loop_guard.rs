@@ -221,53 +221,58 @@ fn off_mode_disables_tracking_and_update_config_trims_window() {
 
 #[test]
 fn classifies_read_only_mutating_and_excluded_polling_tools() {
+    use crate::mcp::tools::{McpCallEffect, classify_mcp_call};
+
     let read_only = [
-        "repo_overview",
-        "repo_tree",
-        "repo_search",
-        "repo_symbols",
-        "repo_read_context",
-        "repo_git_status",
-        "repo_git_diff",
-        "repo_git_show",
-        "repo_git_log",
-        "repo_related_files",
-        "repo_refs_list",
-        "repo_session_search",
-        "repo_session_read",
-        "repo_memory_list",
-        "repo_memory_search",
-        "sandbox_job_output",
+        ("repo_inspect", json!({"op": "overview"})),
+        ("repo_inspect", json!({"op": "tree"})),
+        ("repo_inspect", json!({"op": "related", "path": "a.rs"})),
+        ("repo_search", json!({"query": "x"})),
+        ("repo_symbols", json!({"path": "a.rs"})),
+        ("repo_read", json!({"items": [{"path": "a.rs"}]})),
+        ("repo_git", json!({"op": "status"})),
+        ("repo_git", json!({"op": "diff"})),
+        ("repo_git", json!({"op": "show"})),
+        ("repo_git", json!({"op": "log"})),
+        ("session", json!({"op": "search"})),
+        ("session", json!({"op": "read", "session_id": "s1"})),
+        ("memory", json!({"op": "list"})),
+        ("memory", json!({"op": "search"})),
+        ("memory", json!({"op": "get", "key": "k"})),
+        ("skill", json!({})),
+        ("sandbox_job", json!({"op": "info"})),
+        ("sandbox_job", json!({"op": "output", "id": "j1"})),
     ];
     let mutating = [
-        "repo_write_file",
-        "repo_edit",
-        "repo_apply_patch",
-        "repo_git_commit",
-        "sandbox_exec",
-        "sandbox_job_cancel",
-        "repo_memory_save",
-        "repo_memory_delete",
+        ("repo_edit", json!({"op": "edit", "path": "a.rs"})),
+        ("repo_edit", json!({"op": "write", "path": "a.rs"})),
+        ("git_commit", json!({"message": "msg"})),
+        ("sandbox_exec", json!({"run_as": "user", "argv": ["true"]})),
+        ("sandbox_job", json!({"op": "cancel", "id": "j1"})),
+        ("memory", json!({"op": "save", "key": "k", "content": "c"})),
+        ("memory", json!({"op": "delete", "key": "k"})),
     ];
 
-    for name in read_only {
-        assert!(
-            is_tracked_read_only_tool(name),
-            "{name} should be read-only"
+    for (name, args) in read_only {
+        assert_eq!(
+            classify_mcp_call(name, &args),
+            McpCallEffect::ReadOnly,
+            "{name} {args} should be read-only"
         );
-        assert!(!is_mutating_tool(name), "{name} must not be mutating");
     }
-    for name in mutating {
-        assert!(is_mutating_tool(name), "{name} should be mutating");
-        assert!(
-            !is_tracked_read_only_tool(name),
-            "{name} must not be read-only"
+    for (name, args) in mutating {
+        assert_eq!(
+            classify_mcp_call(name, &args),
+            McpCallEffect::Mutating,
+            "{name} {args} should be mutating"
         );
     }
 
-    // Long-poll job status tool must neither be tracked nor reset the window.
-    assert!(!is_tracked_read_only_tool("sandbox_job_status"));
-    assert!(!is_mutating_tool("sandbox_job_status"));
+    // Long-poll job status call must neither be tracked nor reset the window.
+    assert_eq!(
+        classify_mcp_call("sandbox_job", &json!({"op": "status", "id": "j1"})),
+        McpCallEffect::Poll
+    );
 }
 
 #[test]

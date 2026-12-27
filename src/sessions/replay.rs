@@ -81,24 +81,24 @@ pub(crate) fn build_isolated_workspace_hint(
     let mut extras = Vec::new();
     if has_refs {
         extras.push(
-            "Use repo_refs_list and pass repo=\"<name>\" to inspect attached reference trees."
+            "Reference repos are listed in repo_inspect(op=\"overview\"); pass repo=\"<name>\" to inspect them."
                 .to_string(),
         );
     }
     if has_skills {
         extras.push(
-            "Use skill_list and skill_read to inspect configured devacp skills; skill scripts are mounted read-only at /skills/<name> inside podman/qemu sandboxes (not in host $HOME)."
+            "Use skill() to list or skill(name=\"...\") to read configured devacp skills (mounted read-only at /skills/<name> inside podman/qemu sandboxes)."
                 .to_string(),
         );
     }
     if access == McpAccessMode::Edit {
         let mut write_tools = String::from(
-            "Use repo_edit, repo_apply_patch, repo_write_file, repo_delete_file, and repo_move_file for repository edits, \
-             repo_git_commit for git commits",
+            "Use repo_edit(op=\"edit\"|\"write\"|\"delete\"|\"move\") for repository edits and git_commit for git commits",
         );
         if has_env {
-            write_tools
-                .push_str(", and sandbox_exec for build/test commands in the configured sandbox");
+            write_tools.push_str(
+                ", and sandbox_exec/sandbox_job for build/test commands in the configured sandbox",
+            );
         }
         write_tools.push('.');
         extras.push(write_tools);
@@ -114,8 +114,7 @@ pub(crate) fn build_isolated_workspace_hint(
 You are running inside {runtime_desc} where the repository source tree and git history are NOT present on local disk.\n\
 Do NOT use local shell/filesystem tools (bash, ls, git, find, cat) to browse or query the repository.\n\
 Inspect code and git history via the attached `devacp-repo` MCP server tools: \
-repo_overview, repo_tree, repo_search, repo_symbols, repo_read_context, \
-repo_git_status, repo_git_log, repo_git_show, repo_git_diff.{extra_line}\n\
+repo_inspect, repo_search, repo_symbols, repo_read, repo_git.{extra_line}\n\
 </workspace_environment>"
     ))
 }

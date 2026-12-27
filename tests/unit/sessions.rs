@@ -1205,21 +1205,19 @@ fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
     assert!(podman_ro.contains("<workspace_environment>"));
     assert!(podman_ro.contains("isolated container"));
     assert!(podman_ro.contains("devacp-repo"));
-    assert!(podman_ro.contains("repo_git_log"));
-    assert!(!podman_ro.contains("repo_refs_list"));
+    assert!(podman_ro.contains("repo_git"));
+    assert!(!podman_ro.contains("Reference repos are listed"));
     assert!(!podman_ro.contains("repo_edit"));
-    assert!(!podman_ro.contains("repo_git_commit"));
+    assert!(!podman_ro.contains("git_commit"));
     assert!(!podman_ro.contains("sandbox_exec"));
 
     let ssh_refs_edit_env =
         build_isolated_workspace_hint(AgentRuntime::Ssh, McpAccessMode::Edit, true, false, true)
             .unwrap();
     assert!(ssh_refs_edit_env.contains("remote SSH host"));
-    assert!(ssh_refs_edit_env.contains("repo_refs_list"));
+    assert!(ssh_refs_edit_env.contains("Reference repos are listed"));
     assert!(ssh_refs_edit_env.contains("repo_edit"));
-    assert!(ssh_refs_edit_env.contains("repo_apply_patch"));
-    assert!(ssh_refs_edit_env.contains("repo_write_file"));
-    assert!(ssh_refs_edit_env.contains("repo_git_commit"));
+    assert!(ssh_refs_edit_env.contains("git_commit"));
     assert!(ssh_refs_edit_env.contains("sandbox_exec"));
 
     let podman_edit_no_env = build_isolated_workspace_hint(

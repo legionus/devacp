@@ -1236,9 +1236,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     let tool_rows: Vec<u16> = (0..11)
         .filter(|&y| {
             let line = row_text(buf4, y);
-            line.contains("repo_search")
-                || line.contains("in: q=alpha")
-                || line.contains("out: 1 hit")
+            line.contains("search") || line.contains("in: q=alpha") || line.contains("out: 1 hit")
         })
         .collect();
     assert_eq!(tool_rows.len(), 3);
@@ -2384,7 +2382,7 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         output_preview: Some("line 10: fn main()\nline 11: let x = 1;".into()),
         display: Some(Box::new(ToolDisplay {
             badge: Some(ToolBadge::new("31 lines / 100", DisplayTone::Muted)),
-            ..ToolDisplay::with_summary("repo_read_context", Some("src/main.rs:10-40".into()))
+            ..ToolDisplay::with_summary("read", Some("src/main.rs:10-40".into()))
         })),
         job_id: None,
         location: None,
@@ -2398,10 +2396,7 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        full.contains("repo_read_context src/main.rs:10-40"),
-        "got:\n{full}"
-    );
+    assert!(full.contains("read src/main.rs:10-40"), "got:\n{full}");
     assert!(full.contains("31 lines / 100"), "got:\n{full}");
     assert!(!full.contains("Custom agent title"), "got:\n{full}");
     assert!(!full.contains("in: "), "got:\n{full}");
@@ -2417,10 +2412,7 @@ fn renders_compact_readonly_mcp_tool_call_and_detail_viewer() {
         .map(|y| row_text(terminal.backend().buffer(), y))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        modal_text.contains("repo_read_context"),
-        "got:\n{modal_text}"
-    );
+    assert!(modal_text.contains("read"), "got:\n{modal_text}");
     assert!(
         modal_text.contains("status: completed"),
         "got:\n{modal_text}"
@@ -3024,7 +3016,7 @@ fn renders_sandbox_exec_root_header_with_error_tone() {
         kind: Some("other"),
         status: "completed",
         display: Some(ToolDisplay {
-            tool: "sandbox_exec[root]".into(),
+            tool: "sandbox[root]".into(),
             summary: None,
             stats: None,
             badge: Some(ToolBadge::new("ROOT", DisplayTone::Error)),
@@ -3046,7 +3038,7 @@ fn renders_sandbox_exec_root_header_with_error_tone() {
         kind: Some("other"),
         status: "completed",
         display: Some(ToolDisplay {
-            tool: "sandbox_exec[user]".into(),
+            tool: "sandbox[user]".into(),
             summary: None,
             stats: None,
             badge: None,
@@ -3133,7 +3125,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         status: "failed",
         output: Some("File does not exist: src/missing.rs"),
         display: Some(ToolDisplay::with_summary(
-            "repo_read_context",
+            "read",
             Some("src/missing.rs".into()),
         )),
         ..Default::default()
@@ -3163,7 +3155,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         "{capped}"
     );
     assert!(
-        capped.contains("✗ repo_read_context src/missing.rs")
+        capped.contains("✗ read src/missing.rs")
             && !capped.contains("(failed)")
             && capped.contains("File does not exist: src/missing.rs"),
         "{capped}"
@@ -3197,7 +3189,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         title: "Checking git",
         status: "completed",
         display: Some(ToolDisplay {
-            tool: "repo_git_status".into(),
+            tool: "git status".into(),
             summary: Some("repo=linux · v6.12".into()),
             stats: None,
             badge: Some(ToolBadge::new(
@@ -3234,7 +3226,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         title: "Git diff",
         status: "completed",
         display: Some(ToolDisplay {
-            tool: "repo_git_diff".into(),
+            tool: "git diff".into(),
             summary: Some("--staged src/lib.rs".into()),
             stats: Some(format!("(+{added}/-{removed})")),
             badge: Some(ToolBadge::new("1 file", DisplayTone::Muted)),
@@ -3253,7 +3245,7 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         title: "Git commit",
         status: "completed",
         display: Some(ToolDisplay {
-            tool: "repo_git_commit".into(),
+            tool: "git commit".into(),
             summary: Some("--signoff \"tui: format\"".into()),
             stats: Some("(+7/-3)".into()),
             badge: Some(ToolBadge::new("182819a · 1 file", DisplayTone::Muted)),
@@ -3274,19 +3266,19 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        git_text.contains("repo_git_status repo=linux · v6.12"),
+        git_text.contains("git status repo=linux · v6.12"),
         "{git_text}"
     );
     assert!(git_text.contains("1 staged · 1 unstaged"), "{git_text}");
     assert!(git_text.contains("staged    A mm/slab.c"), "{git_text}");
     assert!(
-        git_text.contains("repo_git_diff --staged src/lib.rs (+1/-1)"),
+        git_text.contains("git diff --staged src/lib.rs (+1/-1)"),
         "{git_text}"
     );
     assert!(git_text.contains("- old_line();"), "{git_text}");
     assert!(git_text.contains("+ new_line();"), "{git_text}");
     assert!(
-        git_text.contains("repo_git_commit --signoff \"tui: format\" (+7/-3)"),
+        git_text.contains("git commit --signoff \"tui: format\" (+7/-3)"),
         "{git_text}"
     );
     assert!(
@@ -3400,7 +3392,7 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
     app.items.push(make_tool_block(TestToolSpec {
         seq: 3,
         id: "stdio-mcp",
-        title: "MCP Tool repo_git_status",
+        title: "MCP Tool repo_git",
         kind: Some("other"),
         status: "completed",
         input: Some("{}"),
@@ -3427,7 +3419,7 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
     assert!(full.contains("Read diagram docs/arch.png"), "{full}");
     assert!(full.contains("image/png"), "{full}");
 
-    assert!(full.contains("repo_git_status"), "{full}");
+    assert!(full.contains("git"), "{full}");
     assert!(!full.contains("(completed)"), "{full}");
     assert!(full.contains("text/plain"), "{full}");
     assert!(!full.contains("in: {}"), "{full}");
@@ -5340,7 +5332,7 @@ fn renders_tool_status_prefixes_and_custom_suffix_across_header_paths() {
             status,
             display: Some(ToolDisplay {
                 badge: Some(ToolBadge::new("text/plain", DisplayTone::Muted)),
-                ..ToolDisplay::with_summary("repo_read_context", Some("src/main.rs".into()))
+                ..ToolDisplay::with_summary("read", Some("src/main.rs".into()))
             }),
             mime_type: Some("text/plain"),
             ..Default::default()
@@ -5377,7 +5369,7 @@ fn renders_tool_status_prefixes_and_custom_suffix_across_header_paths() {
         );
 
         let is_failure = matches!(status, "failed" | "error");
-        for expected in ["repo_read_context src/main.rs", "custom_tool", "Web search"] {
+        for expected in ["read src/main.rs", "custom_tool", "Web search"] {
             let y = rows
                 .iter()
                 .position(|r| r.contains(expected))
@@ -5416,10 +5408,7 @@ fn renders_tool_status_prefixes_and_custom_suffix_across_header_paths() {
         title: "Read",
         kind: Some("read"),
         status: "cancelled",
-        display: Some(ToolDisplay::with_summary(
-            "repo_read_context",
-            Some("src/a.rs".into()),
-        )),
+        display: Some(ToolDisplay::with_summary("read", Some("src/a.rs".into()))),
         ..Default::default()
     }));
     app.items.push(make_tool_block(TestToolSpec {
@@ -5447,7 +5436,7 @@ fn renders_tool_status_prefixes_and_custom_suffix_across_header_paths() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        cancelled.contains("repo_read_context src/a.rs (cancelled)"),
+        cancelled.contains("read src/a.rs (cancelled)"),
         "{cancelled}"
     );
     assert!(cancelled.contains("custom_tool (cancelled)"), "{cancelled}");

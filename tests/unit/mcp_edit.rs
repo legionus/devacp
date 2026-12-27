@@ -37,15 +37,11 @@ async fn readonly_mode_hides_and_rejects_write_tools_and_deny_gate_blocks_edit()
         Arc::clone(&repo),
         McpToolContext::default(),
     ));
-    assert!(
-        !ro.descriptors()
-            .iter()
-            .any(|d| matches!(d.name, "repo_write_file" | "repo_edit" | "repo_apply_patch"))
-    );
+    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_edit"));
     assert!(matches!(
         ro.call_tool_async(
-            "repo_write_file",
-            json!({ "path": "src/new.rs", "content": "x" })
+            "repo_edit",
+            json!({ "op": "write", "path": "src/new.rs", "content": "x" })
         )
         .await,
         Err(ToolError::UnknownTool(_))
@@ -62,8 +58,8 @@ async fn readonly_mode_hides_and_rejects_write_tools_and_deny_gate_blocks_edit()
     assert!(deny.descriptors().iter().any(|d| d.name == "repo_edit"));
     let err = deny
         .call_tool_async(
-            "repo_write_file",
-            json!({ "path": "src/blocked.rs", "content": "nope\n" }),
+            "repo_edit",
+            json!({ "op": "write", "path": "src/blocked.rs", "content": "nope\n" }),
         )
         .await
         .unwrap_err();
@@ -72,7 +68,7 @@ async fn readonly_mode_hides_and_rejects_write_tools_and_deny_gate_blocks_edit()
 }
 
 #[tokio::test]
-async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escapes() {
+async fn approved_write_edit_and_checkpoint_rollback_work_and_block_escapes() {
     let (_dir, repo) = init_git_dir();
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo))));
     let reg = Arc::new(ToolRegistry::with_tool_context(
@@ -85,11 +81,11 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
         },
     ));
 
-    // 1. repo_write_file creates file in nested dir and captures checkpoint #1
+    // 1. repo_edit(op="write") creates file in nested dir and captures checkpoint #1
     let write_res = reg
         .call_tool_async(
-            "repo_write_file",
-            json!({ "path": "sub/created.rs", "content": "pub fn c() {}\n" }),
+            "repo_edit",
+            json!({ "op": "write", "path": "sub/created.rs", "content": "pub fn c() {}\n" }),
         )
         .await
         .unwrap();
@@ -123,64 +119,19 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
         "pub fn a() -> u32 { 1 }\npub fn b() -> u32 { 2 }\n"
     );
 
-    // 3. repo_apply_patch applies unified diff atomically (multi-file: edit + create)
-    let patch = "\
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,2 +1,2 @@
- pub fn a() -> u32 { 1 }
--pub fn b() -> u32 { 2 }
-+pub fn b() -> u32 { 42 }
---- /dev/null
-+++ b/added.txt
-@@ -0,0 +1,2 @@
-+line one
-+line two
-";
-    let patched = reg
-        .call_tool_async("repo_apply_patch", json!({ "patch": patch }))
-        .await
-        .unwrap();
-    assert!(patched.contains("src/lib.rs"));
-    assert!(patched.contains("added.txt"));
-    assert_eq!(
-        std::fs::read_to_string(repo.root.join("added.txt")).unwrap(),
-        "line one\nline two\n"
-    );
-
-    // Bad context leaves existing files untouched
-    let bad_patch = "\
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,2 +1,2 @@
--pub fn WRONG() -> u32 { 1 }
-+pub fn a() -> u32 { 100 }
- pub fn b() -> u32 { 42 }
-";
-    assert!(
-        reg.call_tool_async("repo_apply_patch", json!({ "patch": bad_patch }))
-            .await
-            .is_err()
-    );
-    assert!(
-        std::fs::read_to_string(repo.root.join("src/lib.rs"))
-            .unwrap()
-            .contains("pub fn a() -> u32 { 1 }")
-    );
-
-    // 4. Security containment checks (.git, traversal, symlink escape, NUL, size)
+    // 3. Security containment checks (.git, traversal, symlink escape, NUL, size)
     assert!(
         reg.call_tool_async(
-            "repo_write_file",
-            json!({ "path": ".git/config", "content": "evil" })
+            "repo_edit",
+            json!({ "op": "write", "path": ".git/config", "content": "evil" })
         )
         .await
         .is_err()
     );
     assert!(
         reg.call_tool_async(
-            "repo_write_file",
-            json!({ "path": "../escape.txt", "content": "evil" })
+            "repo_edit",
+            json!({ "op": "write", "path": "../escape.txt", "content": "evil" })
         )
         .await
         .is_err()
@@ -191,8 +142,8 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
         std::os::unix::fs::symlink(outside.path(), repo.root.join("out_link")).unwrap();
         assert!(
             reg.call_tool_async(
-                "repo_write_file",
-                json!({ "path": "out_link/pwn.txt", "content": "evil" })
+                "repo_edit",
+                json!({ "op": "write", "path": "out_link/pwn.txt", "content": "evil" })
             )
             .await
             .is_err()
@@ -200,22 +151,22 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
     }
     assert!(
         reg.call_tool_async(
-            "repo_write_file",
-            json!({ "path": "src/nul.txt", "content": "a\0b" })
+            "repo_edit",
+            json!({ "op": "write", "path": "src/nul.txt", "content": "a\0b" })
         )
         .await
         .is_err()
     );
     assert!(
         reg.call_tool_async(
-            "repo_write_file",
-            json!({ "path": "src/big.txt", "content": "x".repeat(MAX_WRITE_FILE_BYTES + 1) })
+            "repo_edit",
+            json!({ "op": "write", "path": "src/big.txt", "content": "x".repeat(MAX_WRITE_FILE_BYTES + 1) })
         )
         .await
         .is_err()
     );
 
-    // 5. Checkpoint rollback restores src/lib.rs and removes sub/created.rs & added.txt
+    // 4. Checkpoint rollback restores src/lib.rs and removes sub/created.rs
     let report = checkpoints.lock().await.rollback_latest(false).unwrap();
     assert_eq!(report.checkpoint_id, 1);
     assert_eq!(
@@ -223,7 +174,6 @@ async fn approved_write_edit_patch_and_checkpoint_rollback_work_and_block_escape
         "pub fn a() -> i32 { 1 }\npub fn b() -> i32 { 2 }\n"
     );
     assert!(!repo.root.join("sub/created.rs").exists());
-    assert!(!repo.root.join("added.txt").exists());
 }
 
 #[tokio::test]
@@ -266,13 +216,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         !ro_with_env
             .descriptors()
             .iter()
-            .any(|d| d.name == "sandbox_job_status")
-    );
-    assert!(
-        !ro_with_env
-            .descriptors()
-            .iter()
-            .any(|d| d.name == "sandbox_job_cancel")
+            .any(|d| d.name == "sandbox_job")
     );
 
     let edit_no_env = Arc::new(ToolRegistry::with_tool_context(
@@ -293,13 +237,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         edit_no_env
             .descriptors()
             .iter()
-            .any(|d| d.name == "sandbox_job_status")
-    );
-    assert!(
-        edit_no_env
-            .descriptors()
-            .iter()
-            .any(|d| d.name == "sandbox_job_cancel")
+            .any(|d| d.name == "sandbox_job")
     );
     let missing_err = edit_no_env
         .call_tool_async(
@@ -338,7 +276,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         deny_reg
             .descriptors()
             .iter()
-            .any(|d| d.name == "sandbox_job_status")
+            .any(|d| d.name == "sandbox_job")
     );
     let denied = deny_reg
         .call_tool_async(
@@ -388,7 +326,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     let mut status = String::new();
     for _ in 0..200 {
         status = reg
-            .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+            .call_tool_async("sandbox_job", json!({ "op": "status", "id": job_id }))
             .await
             .unwrap();
         if status.contains("status=finished") {
@@ -403,17 +341,23 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
 
     // Unknown job ids are rejected by both status and cancel.
     assert!(
-        reg.call_tool_async("sandbox_job_status", json!({ "job_id": "job-99999-dead" }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "sandbox_job",
+            json!({ "op": "status", "id": "job-99999-dead" })
+        )
+        .await
+        .is_err()
     );
     assert!(
-        reg.call_tool_async("sandbox_job_cancel", json!({ "job_id": "job-99999-dead" }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "sandbox_job",
+            json!({ "op": "cancel", "id": "job-99999-dead" })
+        )
+        .await
+        .is_err()
     );
     assert!(
-        reg.call_tool_async("sandbox_job_cancel", json!({ "job_id": "" }))
+        reg.call_tool_async("sandbox_job", json!({ "op": "cancel", "id": "" }))
             .await
             .is_err()
     );
@@ -536,19 +480,19 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
 
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     let cancel_out = reg
-        .call_tool_async("sandbox_job_cancel", json!({ "job_id": job_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "cancel", "id": job_id }))
         .await
         .unwrap();
     assert!(cancel_out.contains("status=cancelled"), "got: {cancel_out}");
 
     let status_out = reg
-        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "status", "id": job_id }))
         .await
         .unwrap();
     assert!(status_out.contains("status=cancelled"), "got: {status_out}");
 
     let repeat_cancel = reg
-        .call_tool_async("sandbox_job_cancel", json!({ "job_id": job_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "cancel", "id": job_id }))
         .await
         .unwrap();
     assert!(
@@ -686,7 +630,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         reply1.send(McpApprovalDecision::Approved).unwrap();
     });
     let status_out = reg
-        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "status", "id": job_id }))
         .await
         .unwrap();
     approver.await.unwrap();
@@ -707,7 +651,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         .send(McpApprovalDecision::Denied("Rejected by user".into()))
         .unwrap();
     let deny_status = reg
-        .call_tool_async("sandbox_job_status", json!({ "job_id": deny_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "status", "id": deny_id }))
         .await
         .unwrap();
     assert!(deny_status.contains("status=denied"), "got: {deny_status}");
@@ -728,7 +672,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
     let (_req3, reply3) = approval_rx.recv().await.unwrap();
     assert!(!reply3.is_closed());
     let cancel_out = reg
-        .call_tool_async("sandbox_job_cancel", json!({ "job_id": cancel_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "cancel", "id": cancel_id }))
         .await
         .unwrap();
     assert!(cancel_out.contains("status=cancelled"), "got: {cancel_out}");
@@ -763,14 +707,14 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
     ));
 
     // 1. Warn on 2nd read, then edit via repo_edit -> next read resets cleanly.
-    let read_args = json!({ "path": "src/lib.rs" });
+    let read_args = json!({ "items": [{ "path": "src/lib.rs" }] });
     let r1 = reg
-        .call_tool_async("repo_read_context", read_args.clone())
+        .call_tool_async("repo_read", read_args.clone())
         .await
         .unwrap();
     assert!(!r1.starts_with(LOOP_WARN_PREFIX));
     let r2 = reg
-        .call_tool_async("repo_read_context", read_args.clone())
+        .call_tool_async("repo_read", read_args.clone())
         .await
         .unwrap();
     assert!(r2.starts_with(LOOP_WARN_PREFIX));
@@ -786,10 +730,7 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
     .await
     .unwrap();
 
-    let r_after_edit = reg
-        .call_tool_async("repo_read_context", read_args)
-        .await
-        .unwrap();
+    let r_after_edit = reg.call_tool_async("repo_read", read_args).await.unwrap();
     assert!(
         !r_after_edit.starts_with(LOOP_WARN_PREFIX),
         "got: {r_after_edit}"
@@ -808,8 +749,8 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
     for _ in 0..5 {
         let status = reg
             .call_tool_async(
-                "sandbox_job_status",
-                json!({ "job_id": job_id, "wait_sec": 1 }),
+                "sandbox_job",
+                json!({ "op": "status", "id": job_id, "wait_sec": 1 }),
             )
             .await
             .unwrap();
@@ -822,19 +763,19 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
 async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
     let (_dir, repo) = init_git_dir();
 
-    // ReadOnly hides and rejects repo_git_commit.
+    // ReadOnly hides and rejects git_commit.
     let ro = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext::default(),
     ));
-    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_git_commit"));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "git_commit"));
     assert!(matches!(
-        ro.call_tool_async("repo_git_commit", json!({ "message": "test" }))
+        ro.call_tool_async("git_commit", json!({ "message": "test" }))
             .await,
         Err(ToolError::UnknownTool(_))
     ));
 
-    // Edit mode advertises repo_git_commit, and DenyAllGate rejects without mutating index or HEAD.
+    // Edit mode advertises git_commit, and DenyAllGate rejects without mutating index or HEAD.
     std::fs::write(repo.root.join("src/new.rs"), "pub fn n() {}\n").unwrap();
     let head_before = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
 
@@ -848,17 +789,13 @@ async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
             ..Default::default()
         },
     ));
-    assert!(
-        reg.descriptors()
-            .iter()
-            .any(|d| d.name == "repo_git_commit")
-    );
+    assert!(reg.descriptors().iter().any(|d| d.name == "git_commit"));
 
     let call_reg = Arc::clone(&reg);
     let handle = tokio::spawn(async move {
         call_reg
             .call_tool_async(
-                "repo_git_commit",
+                "git_commit",
                 json!({
                     "message": "feat: add new helper",
                     "paths": ["src/new.rs"],
@@ -869,7 +806,7 @@ async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
     });
 
     let (req, reply) = rx.recv().await.unwrap();
-    assert_eq!(req.tool_name, "repo_git_commit");
+    assert_eq!(req.tool_name, "git_commit");
     assert_eq!(req.target, crate::mcp::gate::McpApprovalTarget::Generic);
     assert!(req.title.contains("--signoff"));
     assert!(req.title.contains("feat: add new helper"));
@@ -880,7 +817,7 @@ async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
         .unwrap();
 
     let err = handle.await.unwrap().unwrap_err();
-    assert!(err.to_string().contains("User denied repo_git_commit"));
+    assert!(err.to_string().contains("User denied git_commit"));
     assert_eq!(repo.run_git(&["rev-parse", "HEAD"]).unwrap(), head_before);
     // Index must remain untouched (src/new.rs still untracked, not staged).
     let status = repo.run_git(&["status", "--porcelain=v1"]).unwrap();
@@ -914,7 +851,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
 
     let out = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({
                 "message": "core: update lib and add helper\n\nDetailed body explaining motivation.",
                 "paths": ["src/lib.rs", "src/added.rs"],
@@ -950,7 +887,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     // Default mode (no paths, all=false) commits the currently staged index (src/prestaged.rs).
     let staged_out = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({ "message": "core: commit prestaged file" }),
         )
         .await
@@ -961,7 +898,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     // Amend HEAD without message (`amend=true`, omitted message -> --no-edit) and add --signoff.
     let head_before_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
     let amend_no_edit = reg
-        .call_tool_async("repo_git_commit", json!({ "amend": true, "signoff": true }))
+        .call_tool_async("git_commit", json!({ "amend": true, "signoff": true }))
         .await
         .unwrap();
     let head_after_amend = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
@@ -983,7 +920,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     .unwrap();
     let amend_with_msg = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({
                 "message": "core: refine prestaged helper",
                 "paths": ["src/prestaged.rs"],
@@ -1011,7 +948,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     .unwrap();
     let all_out = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({
                 "message": "core: update lib and drop added helper",
                 "all": true
@@ -1026,7 +963,7 @@ async fn repo_git_commit_paths_signoff_amend_all_and_empty_workflows() {
     // `allow_empty=true` allows a commit with no tree changes.
     let empty_out = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({
                 "message": "chore: empty marker commit",
                 "allow_empty": true
@@ -1054,21 +991,21 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
 
     // Missing message without amend
     let err = reg
-        .call_tool_async("repo_git_commit", json!({}))
+        .call_tool_async("git_commit", json!({}))
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
 
     // Blank message
     let err = reg
-        .call_tool_async("repo_git_commit", json!({ "message": "   \n  " }))
+        .call_tool_async("git_commit", json!({ "message": "   \n  " }))
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
 
     // Control character (ANSI escape) in message
     let err = reg
-        .call_tool_async("repo_git_commit", json!({ "message": "bad \x1b[31mmsg" }))
+        .call_tool_async("git_commit", json!({ "message": "bad \x1b[31mmsg" }))
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
@@ -1076,7 +1013,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
     // Conflicting all + paths
     let err = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({ "message": "m", "all": true, "paths": ["src/lib.rs"] }),
         )
         .await
@@ -1085,7 +1022,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
 
     // no_edit without amend
     let err = reg
-        .call_tool_async("repo_git_commit", json!({ "no_edit": true }))
+        .call_tool_async("git_commit", json!({ "no_edit": true }))
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err}");
@@ -1093,7 +1030,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
     // no_edit combined with message
     let err = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({ "amend": true, "no_edit": true, "message": "m" }),
         )
         .await
@@ -1103,7 +1040,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
     // Path traversal and .git internals rejected
     let err = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({ "message": "m", "paths": ["../escape.txt"] }),
         )
         .await
@@ -1112,7 +1049,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
 
     let err = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({ "message": "m", "paths": [".git/config"] }),
         )
         .await
@@ -1121,7 +1058,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
 
     // Nothing staged fails before approval
     let err = reg
-        .call_tool_async("repo_git_commit", json!({ "message": "m" }))
+        .call_tool_async("git_commit", json!({ "message": "m" }))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("No staged changes"), "got: {err}");
@@ -1138,10 +1075,7 @@ async fn repo_git_commit_validates_inputs_paths_and_edge_cases() {
         },
     ));
     let err = non_git_reg
-        .call_tool_async(
-            "repo_git_commit",
-            json!({ "message": "m", "allow_empty": true }),
-        )
+        .call_tool_async("git_commit", json!({ "message": "m", "allow_empty": true }))
         .await
         .unwrap_err();
     assert!(
@@ -1180,10 +1114,7 @@ async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend(
 
     // Amending on unborn branch fails cleanly before approval.
     let err = reg
-        .call_tool_async(
-            "repo_git_commit",
-            json!({ "amend": true, "message": "nope" }),
-        )
+        .call_tool_async("git_commit", json!({ "amend": true, "message": "nope" }))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("no commits yet"), "got: {err}");
@@ -1191,7 +1122,7 @@ async fn repo_git_commit_handles_unborn_branch_initial_commit_and_rejects_amend(
     // Initial commit with explicit paths and --signoff succeeds.
     let out = reg
         .call_tool_async(
-            "repo_git_commit",
+            "git_commit",
             json!({
                 "message": "init: add readme",
                 "paths": ["README.md"],
@@ -1336,19 +1267,14 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
     let (_dir, repo) = init_git_dir();
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo))));
 
-    // Read-only hides and rejects delete/move.
+    // Read-only hides and rejects repo_edit.
     let ro = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext::default(),
     ));
-    assert!(
-        !ro.descriptors()
-            .iter()
-            .any(|d| d.name == "repo_delete_file")
-    );
-    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_move_file"));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "repo_edit"));
     assert!(matches!(
-        ro.call_tool_async("repo_delete_file", json!({ "path": "src/lib.rs" }))
+        ro.call_tool_async("repo_edit", json!({ "op": "delete", "path": "src/lib.rs" }))
             .await,
         Err(ToolError::UnknownTool(_))
     ));
@@ -1363,7 +1289,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         },
     ));
     assert!(
-        deny.call_tool_async("repo_delete_file", json!({ "path": "src/lib.rs" }))
+        deny.call_tool_async("repo_edit", json!({ "op": "delete", "path": "src/lib.rs" }))
             .await
             .unwrap_err()
             .to_string()
@@ -1383,19 +1309,22 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
 
     // Safety rejections: .git/, traversal, directories.
     assert!(
-        reg.call_tool_async("repo_delete_file", json!({ "path": ".git/config" }))
-            .await
-            .is_err()
+        reg.call_tool_async(
+            "repo_edit",
+            json!({ "op": "delete", "path": ".git/config" })
+        )
+        .await
+        .is_err()
     );
     assert!(
-        reg.call_tool_async("repo_delete_file", json!({ "path": "src" }))
+        reg.call_tool_async("repo_edit", json!({ "op": "delete", "path": "src" }))
             .await
             .is_err()
     );
     assert!(
         reg.call_tool_async(
-            "repo_move_file",
-            json!({ "from": "src/lib.rs", "to": "../escape.rs" })
+            "repo_edit",
+            json!({ "op": "move", "path": "src/lib.rs", "to": "../escape.rs" })
         )
         .await
         .is_err()
@@ -1404,8 +1333,8 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
     // Move into a new nested directory.
     let moved = reg
         .call_tool_async(
-            "repo_move_file",
-            json!({ "from": "src/lib.rs", "to": "pkg/inner/mod.rs" }),
+            "repo_edit",
+            json!({ "op": "move", "path": "src/lib.rs", "to": "pkg/inner/mod.rs" }),
         )
         .await
         .unwrap();
@@ -1420,17 +1349,18 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
     std::fs::write(repo.root.join("pkg/existing.rs"), "old\n").unwrap();
     assert!(
         reg.call_tool_async(
-            "repo_move_file",
-            json!({ "from": "pkg/inner/mod.rs", "to": "pkg/existing.rs" })
+            "repo_edit",
+            json!({ "op": "move", "path": "pkg/inner/mod.rs", "to": "pkg/existing.rs" })
         )
         .await
         .is_err()
     );
     let overwrote = reg
         .call_tool_async(
-            "repo_move_file",
+            "repo_edit",
             json!({
-                "from": "pkg/inner/mod.rs",
+                "op": "move",
+                "path": "pkg/inner/mod.rs",
                 "to": "pkg/existing.rs",
                 "overwrite": true
             }),
@@ -1447,7 +1377,10 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
 
     // Delete file.
     let deleted = reg
-        .call_tool_async("repo_delete_file", json!({ "path": "pkg/existing.rs" }))
+        .call_tool_async(
+            "repo_edit",
+            json!({ "op": "delete", "path": "pkg/existing.rs" }),
+        )
         .await
         .unwrap();
     assert!(
@@ -1483,14 +1416,15 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
     );
     let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
 
-    // Read-only hides and rejects sandbox_info.
+    // Read-only hides and rejects sandbox_job.
     let ro = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext::default(),
     ));
-    assert!(!ro.descriptors().iter().any(|d| d.name == "sandbox_info"));
+    assert!(!ro.descriptors().iter().any(|d| d.name == "sandbox_job"));
     assert!(matches!(
-        ro.call_tool_async("sandbox_info", json!({})).await,
+        ro.call_tool_async("sandbox_job", json!({ "op": "info" }))
+            .await,
         Err(ToolError::UnknownTool(_))
     ));
 
@@ -1504,7 +1438,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
         },
     ));
     let none_info = no_sb
-        .call_tool_async("sandbox_info", json!({}))
+        .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
     assert!(
@@ -1546,7 +1480,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
     assert!(fast.contains("quick-done"), "got: {fast}");
 
     let info = reg
-        .call_tool_async("sandbox_info", json!({}))
+        .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
     assert!(info.contains("Sandbox: local-sb"), "got:\n{info}");
@@ -1584,7 +1518,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
         },
     ));
     let local_info = local_reg
-        .call_tool_async("sandbox_info", json!({}))
+        .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
     assert!(local_info.contains("allow_root=false"), "{local_info}");
@@ -1655,7 +1589,7 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
         },
     ));
     let allow_info = podman_root
-        .call_tool_async("sandbox_info", json!({}))
+        .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
     assert!(allow_info.contains("allow_root=true"), "{allow_info}");
@@ -1783,19 +1717,19 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
     assert!(outputs_dir.join(&output_id).join("stdout").is_file());
     assert!(outputs_dir.join(&output_id).join("stderr").is_file());
 
-    // 3. Repeated sandbox_job_status calls reuse the same output_id without duplicating dirs.
+    // 3. Repeated sandbox_job(op="status") calls reuse the same output_id without duplicating dirs.
     let polled = reg
-        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .call_tool_async("sandbox_job", json!({ "op": "status", "id": job_id }))
         .await
         .unwrap();
     assert_eq!(extract_output_id(&polled), output_id);
     assert_eq!(std::fs::read_dir(&outputs_dir).unwrap().count(), 1);
 
-    // 4. sandbox_job_output supports line ranges, tail_lines, query, stderr, and job_id lookup.
+    // 4. sandbox_job(op="output") supports line ranges, tail_lines, query, stderr, and job_id lookup.
     let mid = reg
         .call_tool_async(
-            "sandbox_job_output",
-            json!({ "output_id": output_id, "start_line": 98, "max_lines": 5 }),
+            "sandbox_job",
+            json!({ "op": "output", "id": output_id, "start_line": 98, "max_lines": 5 }),
         )
         .await
         .unwrap();
@@ -1803,8 +1737,8 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
 
     let tail = reg
         .call_tool_async(
-            "sandbox_job_output",
-            json!({ "output_id": job_id, "tail_lines": 2 }),
+            "sandbox_job",
+            json!({ "op": "output", "id": job_id, "tail_lines": 2 }),
         )
         .await
         .unwrap();
@@ -1812,8 +1746,8 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
 
     let q_err = reg
         .call_tool_async(
-            "sandbox_job_output",
-            json!({ "output_id": output_id, "stream": "stderr", "query": "NEEDLE-ERR" }),
+            "sandbox_job",
+            json!({ "op": "output", "id": output_id, "stream": "stderr", "query": "NEEDLE-ERR" }),
         )
         .await
         .unwrap();
@@ -1831,8 +1765,8 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
     ));
     let after_restart = restarted
         .call_tool_async(
-            "sandbox_job_output",
-            json!({ "output_id": output_id, "start_line": 120, "max_lines": 1 }),
+            "sandbox_job",
+            json!({ "op": "output", "id": output_id, "start_line": 120, "max_lines": 1 }),
         )
         .await
         .unwrap();
@@ -1859,13 +1793,13 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
     ));
     assert!(
         other_reg
-            .call_tool_async("sandbox_job_output", json!({ "output_id": output_id }))
+            .call_tool_async("sandbox_job", json!({ "op": "output", "id": output_id }))
             .await
             .is_err()
     );
     assert!(
         restarted
-            .call_tool_async("sandbox_job_output", json!({ "output_id": "../secret" }))
+            .call_tool_async("sandbox_job", json!({ "op": "output", "id": "../secret" }))
             .await
             .is_err()
     );
@@ -1941,9 +1875,10 @@ async fn sandbox_job_output_supports_regex_context_lines_and_rejects_bad_regex()
 
     let res = reg
         .call_tool_async(
-            "sandbox_job_output",
+            "sandbox_job",
             json!({
-                "output_id": out_id,
+                "op": "output",
+                "id": out_id,
                 "query": "failed|error\\[E",
                 "is_regex": true,
                 "context_lines": 1
@@ -1959,9 +1894,10 @@ async fn sandbox_job_output_supports_regex_context_lines_and_rejects_bad_regex()
 
     let err = reg
         .call_tool_async(
-            "sandbox_job_output",
+            "sandbox_job",
             json!({
-                "output_id": out_id,
+                "op": "output",
+                "id": out_id,
                 "query": "(unclosed",
                 "is_regex": true
             }),

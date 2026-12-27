@@ -267,17 +267,6 @@ pub fn exercise_acp_wire(
     audit
 }
 
-pub use crate::mcp::edit::DiffFileFuzzResult;
-
-/// Parse a unified diff patch and attempt to apply each file's hunks in memory
-/// against `original`.
-pub fn parse_and_apply_unified_diff(
-    original: &str,
-    patch: &str,
-) -> Result<Vec<DiffFileFuzzResult>, String> {
-    crate::mcp::edit::fuzz_parse_and_apply_unified_diff(original, patch)
-}
-
 /// Validate `sandbox_allow_commands` prefixes.
 pub fn validate_sandbox_allow_commands(prefixes: &[Vec<String>]) -> Result<(), String> {
     crate::mcp::gate::validate_sandbox_allow_commands(prefixes, "fuzz").map_err(|e| e.to_string())

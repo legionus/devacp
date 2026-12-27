@@ -315,42 +315,66 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
                 cmd_with_cwd
             }
         }
-        "repo_read_context" => {
-            let path = str_field(map, "path")?;
-            let mut out = match str_field(map, "repo") {
-                Some(repo) => format!("{repo}:{path}"),
-                None => path.to_string(),
-            };
-            if let Some(rev) = str_field(map, "rev") {
-                out.push_str(&format!("@{rev}"));
-            }
-            let start = map.get("start_line").and_then(Value::as_u64);
-            let end = map.get("end_line").and_then(Value::as_u64);
-            match (start, end) {
-                (Some(s), Some(e)) => out.push_str(&format!(":{s}-{e}")),
-                (Some(s), None) => out.push_str(&format!(":{s}")),
-                _ => {
-                    if let Some(sym) = str_field(map, "symbol") {
-                        out.push_str(&format!("::{sym}"));
+        "repo_read" => {
+            let items = map.get("items").and_then(Value::as_array)?;
+            if items.len() == 1
+                && let Some(item) = items.first().and_then(Value::as_object)
+            {
+                let path = str_field(item, "path")?;
+                let mut out = match str_field(item, "repo") {
+                    Some(repo) => format!("{repo}:{path}"),
+                    None => path.to_string(),
+                };
+                if let Some(rev) = str_field(item, "rev") {
+                    out.push_str(&format!("@{rev}"));
+                }
+                let start = item.get("start_line").and_then(Value::as_u64);
+                let end = item.get("end_line").and_then(Value::as_u64);
+                match (start, end) {
+                    (Some(s), Some(e)) => out.push_str(&format!(":{s}-{e}")),
+                    (Some(s), None) => out.push_str(&format!(":{s}")),
+                    _ => {
+                        if let Some(sym) = str_field(item, "symbol") {
+                            out.push_str(&format!("::{sym}"));
+                        }
                     }
                 }
+                out
+            } else {
+                let count = items.len();
+                let word = if count == 1 { "item" } else { "items" };
+                format!("{count} {word}")
             }
-            out
         }
-        "repo_read_batch" => {
-            let items = map.get("items").and_then(Value::as_array)?;
-            let count = items.len();
-            let word = if count == 1 { "item" } else { "items" };
-            format!("{count} {word}")
-        }
-        "skill_list" => "skills".to_string(),
-        "skill_read" => {
-            let name = str_field(map, "name")?;
-            match str_field(map, "path") {
+        "repo_inspect" => match str_field(map, "op") {
+            Some("overview") => format!("repo={}", str_field(map, "repo")?),
+            Some("tree") => {
+                let path = str_field(map, "path").unwrap_or(".");
+                let mut out = match str_field(map, "repo") {
+                    Some(repo) => format!("{repo}:{path}"),
+                    None => path.to_string(),
+                };
+                if let Some(depth) = map.get("max_depth").and_then(Value::as_u64) {
+                    out.push_str(&format!(" depth={depth}"));
+                }
+                out
+            }
+            Some("related") => {
+                let path = str_field(map, "path")?;
+                match str_field(map, "repo") {
+                    Some(repo) => format!("{repo}:{path}"),
+                    None => path.to_string(),
+                }
+            }
+            _ => format_generic_json_summary(map)?,
+        },
+        "skill" => match str_field(map, "name") {
+            Some(name) => match str_field(map, "path") {
                 Some(path) => format!("{name}:{path}"),
                 None => name.to_string(),
-            }
-        }
+            },
+            None => "skills".to_string(),
+        },
         "repo_search" => {
             let query = str_field(map, "query")?;
             let is_regex = map.get("is_regex").and_then(Value::as_bool) == Some(true);
@@ -389,119 +413,110 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
                 format!("{rendered_q} ({})", filters.join(" "))
             }
         }
-        "repo_tree" => {
-            let path = str_field(map, "path").unwrap_or(".");
-            let mut out = match str_field(map, "repo") {
-                Some(repo) => format!("{repo}:{path}"),
-                None => path.to_string(),
-            };
-            if let Some(depth) = map.get("max_depth").and_then(Value::as_u64) {
-                out.push_str(&format!(" depth={depth}"));
-            }
-            out
-        }
-        "repo_symbols" | "repo_related_files" | "repo_write_file" | "repo_delete_file" => {
+        "repo_symbols" => {
             let path = str_field(map, "path")?;
             match str_field(map, "repo") {
                 Some(repo) => format!("{repo}:{path}"),
                 None => path.to_string(),
             }
         }
-        "repo_move_file" => {
-            let from = str_field(map, "from")?;
-            let to = str_field(map, "to")?;
-            format!("{from} -> {to}")
-        }
         "repo_edit" => {
             let path = str_field(map, "path")?;
-            match map.get("edits").and_then(Value::as_array) {
-                Some(edits) if edits.len() > 1 => format!("{path} ({} edits)", edits.len()),
-                _ => path.to_string(),
-            }
-        }
-        "repo_git_diff" => {
-            let mut parts = Vec::new();
-            if map.get("staged").and_then(Value::as_bool) == Some(true) {
-                parts.push("--staged".to_string());
-            }
-            if map.get("stat_only").and_then(Value::as_bool) == Some(true) {
-                parts.push("--stat".to_string());
-            }
-            if map.get("ignore_whitespace").and_then(Value::as_bool) == Some(true) {
-                parts.push("-w".to_string());
-            }
-            if let Some(repo) = str_field(map, "repo") {
-                parts.push(format!("repo:{repo}"));
-            }
-            if let Some(base) = str_field(map, "base") {
-                parts.push(base.to_string());
-            }
-            if let Some(path) = str_field(map, "path") {
-                parts.push(path.to_string());
-            }
-            if parts.is_empty() {
-                return None;
-            }
-            parts.join(" ")
-        }
-        "repo_git_show" => {
-            let mut parts = Vec::new();
-            if let Some(repo) = str_field(map, "repo") {
-                parts.push(format!("repo:{repo}"));
-            }
-            parts.push(str_field(map, "rev").unwrap_or("HEAD").to_string());
-            if let Some(path) = str_field(map, "path") {
-                parts.push(path.to_string());
-            }
-            if map.get("patch").and_then(Value::as_bool) == Some(false) {
-                parts.push("--no-patch".to_string());
-            }
-            parts.join(" ")
-        }
-        "repo_git_log" => {
-            let mut parts = Vec::new();
-            if let Some(repo) = str_field(map, "repo") {
-                parts.push(format!("repo:{repo}"));
-            }
-            if let Some(path) = str_field(map, "path") {
-                parts.push(path.to_string());
-            }
-            if let Some(grep) = str_field(map, "grep") {
-                parts.push(format!("grep=\"{grep}\""));
-            }
-            if let Some(limit) = map.get("limit").and_then(Value::as_u64) {
-                parts.push(format!("-n{limit}"));
-            }
-            if map.get("stat").and_then(Value::as_bool) == Some(true) {
-                parts.push("--stat".to_string());
-            }
-            if parts.is_empty() {
-                return None;
-            }
-            parts.join(" ")
-        }
-        "repo_git_blame" => {
-            let path = str_field(map, "path")?;
-            let mut out = match str_field(map, "repo") {
-                Some(repo) => format!("{repo}:{path}"),
-                None => path.to_string(),
-            };
-            if let Some(rev) = str_field(map, "rev") {
-                out.push_str(&format!("@{rev}"));
-            }
-            if let Some(s) = map.get("start_line").and_then(Value::as_u64) {
-                match map.get("end_line").and_then(Value::as_u64) {
-                    Some(e) => out.push_str(&format!(":{s}-{e}")),
-                    None => out.push_str(&format!(":{s}")),
+            match str_field(map, "op").unwrap_or("edit") {
+                "move" => {
+                    let to = str_field(map, "to")?;
+                    format!("{path} -> {to}")
                 }
+                "write" | "delete" => path.to_string(),
+                _ => match map.get("edits").and_then(Value::as_array) {
+                    Some(edits) if edits.len() > 1 => format!("{path} ({} edits)", edits.len()),
+                    _ => path.to_string(),
+                },
             }
-            out
         }
-        "repo_overview" | "repo_git_status" | "repo_git_refs" => {
-            let repo = str_field(map, "repo")?;
-            format!("repo={repo}")
-        }
-        "repo_git_commit" => {
+        "repo_git" => match str_field(map, "op") {
+            Some("status") | Some("refs") => format!("repo={}", str_field(map, "repo")?),
+            Some("diff") => {
+                let mut parts = Vec::new();
+                if map.get("staged").and_then(Value::as_bool) == Some(true) {
+                    parts.push("--staged".to_string());
+                }
+                if map.get("stat_only").and_then(Value::as_bool) == Some(true) {
+                    parts.push("--stat".to_string());
+                }
+                if map.get("ignore_whitespace").and_then(Value::as_bool) == Some(true) {
+                    parts.push("-w".to_string());
+                }
+                if let Some(repo) = str_field(map, "repo") {
+                    parts.push(format!("repo:{repo}"));
+                }
+                if let Some(rev) = str_field(map, "rev") {
+                    parts.push(rev.to_string());
+                }
+                if let Some(path) = str_field(map, "path") {
+                    parts.push(path.to_string());
+                }
+                if parts.is_empty() {
+                    return None;
+                }
+                parts.join(" ")
+            }
+            Some("show") => {
+                let mut parts = Vec::new();
+                if let Some(repo) = str_field(map, "repo") {
+                    parts.push(format!("repo:{repo}"));
+                }
+                parts.push(str_field(map, "rev").unwrap_or("HEAD").to_string());
+                if let Some(path) = str_field(map, "path") {
+                    parts.push(path.to_string());
+                }
+                if map.get("stat_only").and_then(Value::as_bool) == Some(true) {
+                    parts.push("--stat".to_string());
+                }
+                parts.join(" ")
+            }
+            Some("log") => {
+                let mut parts = Vec::new();
+                if let Some(repo) = str_field(map, "repo") {
+                    parts.push(format!("repo:{repo}"));
+                }
+                if let Some(path) = str_field(map, "path") {
+                    parts.push(path.to_string());
+                }
+                if let Some(grep) = str_field(map, "grep") {
+                    parts.push(format!("grep=\"{grep}\""));
+                }
+                if let Some(limit) = map.get("limit").and_then(Value::as_u64) {
+                    parts.push(format!("-n{limit}"));
+                }
+                if map.get("stat").and_then(Value::as_bool) == Some(true) {
+                    parts.push("--stat".to_string());
+                }
+                if parts.is_empty() {
+                    return None;
+                }
+                parts.join(" ")
+            }
+            Some("blame") => {
+                let path = str_field(map, "path")?;
+                let mut out = match str_field(map, "repo") {
+                    Some(repo) => format!("{repo}:{path}"),
+                    None => path.to_string(),
+                };
+                if let Some(rev) = str_field(map, "rev") {
+                    out.push_str(&format!("@{rev}"));
+                }
+                if let Some(s) = map.get("start_line").and_then(Value::as_u64) {
+                    match map.get("end_line").and_then(Value::as_u64) {
+                        Some(e) => out.push_str(&format!(":{s}-{e}")),
+                        None => out.push_str(&format!(":{s}")),
+                    }
+                }
+                out
+            }
+            _ => format_generic_json_summary(map)?,
+        },
+        "git_commit" => {
             let mut parts = Vec::new();
             for (key, flag) in [
                 ("amend", "--amend"),
@@ -529,35 +544,56 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
             }
             parts.join(" ")
         }
-        "repo_session_search" | "repo_memory_search" => {
-            let mut parts = Vec::new();
-            if let Some(q) = str_field(map, "query") {
-                parts.push(format!("\"{q}\""));
+        "session" => match str_field(map, "op") {
+            Some("read") => str_field(map, "session_id")?.to_string(),
+            Some("search") => {
+                let mut parts = Vec::new();
+                if let Some(q) = str_field(map, "query") {
+                    parts.push(format!("\"{q}\""));
+                }
+                if let Some(t) = str_field(map, "tag") {
+                    parts.push(format!("tag={t}"));
+                }
+                if parts.is_empty() {
+                    return None;
+                }
+                parts.join(" ")
             }
-            if let Some(t) = str_field(map, "tag") {
-                parts.push(format!("tag={t}"));
+            _ => format_generic_json_summary(map)?,
+        },
+        "memory" => match str_field(map, "op") {
+            Some("list") => format!("tag={}", str_field(map, "tag")?),
+            Some("search") => {
+                let mut parts = Vec::new();
+                if let Some(q) = str_field(map, "query") {
+                    parts.push(format!("\"{q}\""));
+                }
+                if let Some(t) = str_field(map, "tag") {
+                    parts.push(format!("tag={t}"));
+                }
+                if parts.is_empty() {
+                    return None;
+                }
+                parts.join(" ")
             }
-            if parts.is_empty() {
-                return None;
+            Some("get" | "save" | "delete") => str_field(map, "key")?.to_string(),
+            _ => format_generic_json_summary(map)?,
+        },
+        "sandbox_job" => match str_field(map, "op") {
+            Some("info") => return None,
+            Some("cancel" | "status") => str_field(map, "id")?.to_string(),
+            Some("output") => {
+                let mut parts = vec![str_field(map, "id")?.to_string()];
+                if let Some(stream) = str_field(map, "stream") {
+                    parts.push(stream.to_string());
+                }
+                if let Some(q) = str_field(map, "query") {
+                    parts.push(format!("q={q}"));
+                }
+                parts.join(" ")
             }
-            parts.join(" ")
-        }
-        "repo_memory_list" => format!("tag={}", str_field(map, "tag")?),
-        "repo_session_read" => str_field(map, "session_id")?.to_string(),
-        "repo_memory_get" | "repo_memory_save" | "repo_memory_delete" => {
-            str_field(map, "key")?.to_string()
-        }
-        "sandbox_job_cancel" => str_field(map, "job_id")?.to_string(),
-        "sandbox_job_output" => {
-            let mut parts = vec![str_field(map, "output_id")?.to_string()];
-            if let Some(stream) = str_field(map, "stream") {
-                parts.push(stream.to_string());
-            }
-            if let Some(q) = str_field(map, "query") {
-                parts.push(format!("q={q}"));
-            }
-            parts.join(" ")
-        }
+            _ => format_generic_json_summary(map)?,
+        },
         _ => format_generic_json_summary(map)?,
     };
 

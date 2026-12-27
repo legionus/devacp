@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Read-only MCP tools exposing configured `devacp` skills (`skill_list`, `skill_read`).
+//! Read-only MCP tool exposing configured `devacp` skills (`skill`).
 
 use super::*;
 use crate::sandbox::SandboxDriverKind;
 use crate::skills::SANDBOX_SKILLS_MOUNT;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct SkillListArgs {}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct SkillReadArgs {
-    /// Skill identifier returned by skill_list.
-    pub name: String,
-    /// Optional path relative to the skill directory (defaults to SKILL.md).
+pub(crate) struct SkillArgs {
+    /// Skill name (omit to list all skills).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Relative path inside skill dir (default SKILL.md).
     #[serde(default)]
     pub path: Option<String>,
 }
@@ -26,7 +24,27 @@ impl ToolRegistry {
             .and_then(|g| g.as_ref().map(|a| a.driver))
     }
 
-    pub(super) fn skill_list(&self, _args: SkillListArgs) -> Result<String, ToolError> {
+    pub(super) fn skill(&self, args: SkillArgs) -> Result<ToolExecOutput, ToolError> {
+        let name_opt = args
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let text = match name_opt {
+            None => {
+                if args.path.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                    return Err(ToolError::InvalidArgs(
+                        "`name` is required when `path` is specified".into(),
+                    ));
+                }
+                self.skill_list()?
+            }
+            Some(name) => self.skill_read(name, args.path.as_deref())?,
+        };
+        Ok(ToolExecOutput::text_only("skill", text))
+    }
+
+    fn skill_list(&self) -> Result<String, ToolError> {
         let driver = self.active_sandbox_driver();
         let mut out = format!("Skills ({}):\n", self.skills.len());
         for (name, entry) in self.skills.iter() {
@@ -54,11 +72,10 @@ impl ToolRegistry {
         Ok(out)
     }
 
-    pub(super) fn skill_read(&self, args: SkillReadArgs) -> Result<String, ToolError> {
-        let name = args.name.trim();
+    fn skill_read(&self, name: &str, path: Option<&str>) -> Result<String, ToolError> {
         let (rel_path, content, truncated) = self
             .skills
-            .read_skill_file(name, args.path.as_deref())
+            .read_skill_file(name, path)
             .map_err(|e| ToolError::Execution(e.to_string()))?;
         let driver = self.active_sandbox_driver();
         let mut out = match self.skills.sandbox_path_for(name, driver) {

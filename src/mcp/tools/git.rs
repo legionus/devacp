@@ -13,172 +13,103 @@ const MAX_COMMIT_MESSAGE_BYTES: usize = 32 * 1024;
 const MAX_COMMIT_PATHS: usize = 512;
 const MAX_COMMIT_PREVIEW_LINES: usize = 80;
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitStatusArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// Include `git diff --stat` summary for modified files (default: true).
-    #[serde(default = "default_true")]
-    pub include_stat: bool,
-}
-
-fn default_true() -> bool {
-    true
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RepoGitOp {
+    Status,
+    Diff,
+    Show,
+    Log,
+    Blame,
+    Refs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitDiffArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
+pub(crate) struct RepoGitArgs {
+    /// Operation: status, diff, show, log, blame, or refs.
+    pub op: RepoGitOp,
+    /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
-    /// Show staged changes (`--cached`) instead of unstaged changes (default: false).
+    /// Revision or range (diff base, show default HEAD, log, blame).
     #[serde(default)]
-    pub staged: bool,
-    /// Optional base revision or range (e.g. "HEAD~1", "main..HEAD").
-    #[serde(default)]
-    pub base: Option<String>,
-    /// Optional relative path filter.
+    pub rev: Option<String>,
+    /// Relative path (required for blame; filter for diff/show/log).
     #[serde(default)]
     pub path: Option<String>,
-    /// Return only `--stat` summary instead of the full patch (default: false).
+    /// Staged diff (--cached).
+    #[serde(default)]
+    pub staged: bool,
+    /// Include --stat (status/show default true, log default false).
+    #[serde(default)]
+    pub stat: Option<bool>,
+    /// Summary --stat only without patch (diff/show).
     #[serde(default)]
     pub stat_only: bool,
-    /// Number of unified diff context lines (`-U`; 0..=20).
+    /// Diff -U context lines (0..20).
     #[serde(default)]
     pub context_lines: Option<usize>,
-    /// Ignore all whitespace changes (`-w`; default: false).
+    /// Diff -w.
     #[serde(default)]
     pub ignore_whitespace: bool,
-    /// Maximum diff lines to return before truncating (default: 300).
-    #[serde(default = "default_diff_lines")]
-    pub max_lines: usize,
+    /// Log message filter (--grep).
+    #[serde(default)]
+    pub grep: Option<String>,
+    /// Log author filter (--author).
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Log -S text (or -G regex if pickaxe_regex).
+    #[serde(default)]
+    pub pickaxe: Option<String>,
+    /// Use -G for pickaxe.
+    #[serde(default)]
+    pub pickaxe_regex: bool,
+    /// Blame 1-based start line (default 1).
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// Blame inclusive end line (max 100-line span).
+    #[serde(default)]
+    pub end_line: Option<usize>,
+    /// Max lines (diff/show: 300) or entries (log: 15, refs: 30).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct GitCommitArgs {
+    /// Commit message (required unless amend=true).
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Relative paths to stage and commit (exclusive with all=true).
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Stage modified/deleted tracked files (--all).
+    #[serde(default)]
+    pub all: bool,
+    /// Add Signed-off-by trailer (--signoff).
+    #[serde(default)]
+    pub signoff: bool,
+    /// Amend HEAD commit (--amend).
+    #[serde(default)]
+    pub amend: bool,
+    /// Keep existing message when amend=true (--no-edit).
+    #[serde(default)]
+    pub no_edit: bool,
+    /// Allow empty commit (--allow-empty).
+    #[serde(default)]
+    pub allow_empty: bool,
 }
 
 fn default_diff_lines() -> usize {
     300
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitShowArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// Commit revision to inspect (e.g. "HEAD", "HEAD~1", commit hash, tag; default: "HEAD").
-    #[serde(default = "default_git_rev")]
-    pub rev: String,
-    /// Include changed files `--stat` summary (default: true).
-    #[serde(default = "default_true")]
-    pub stat: bool,
-    /// Include unified diff patch (default: true). Set false for metadata + stat only.
-    #[serde(default = "default_true")]
-    pub patch: bool,
-    /// Optional relative path filter.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Maximum output lines to return before truncating (default: 300).
-    #[serde(default = "default_diff_lines")]
-    pub max_lines: usize,
-}
-
-fn default_git_rev() -> String {
-    "HEAD".to_string()
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitLogArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// Optional revision or range (e.g. "HEAD~10..HEAD", "main..feature").
-    #[serde(default)]
-    pub rev: Option<String>,
-    /// Maximum number of commits to show (default: 15).
-    #[serde(default = "default_log_limit")]
-    pub limit: usize,
-    /// Optional relative path to filter commit history.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Optional commit message substring/regex filter (`--grep`).
-    #[serde(default)]
-    pub grep: Option<String>,
-    /// Optional commit author filter (`--author`).
-    #[serde(default)]
-    pub author: Option<String>,
-    /// Optional pickaxe filter finding commits that added/removed text (`-S`, or regex `-G` when pickaxe_regex=true).
-    #[serde(default)]
-    pub pickaxe: Option<String>,
-    /// Interpret `pickaxe` as a regular expression (`-G` instead of `-S`; default: false).
-    #[serde(default)]
-    pub pickaxe_regex: bool,
-    /// Include changed files summary per commit (default: false).
-    #[serde(default)]
-    pub stat: bool,
-}
-
 fn default_log_limit() -> usize {
     15
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitBlameArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// File path relative to repository root.
-    pub path: String,
-    /// 1-based start line (default: 1).
-    #[serde(default = "default_blame_start")]
-    pub start_line: usize,
-    /// 1-based inclusive end line (default: start_line + 49; span capped at 100 lines).
-    #[serde(default)]
-    pub end_line: Option<usize>,
-    /// Optional revision to blame at (e.g. "HEAD", "HEAD~1", commit hash; default: working tree).
-    #[serde(default)]
-    pub rev: Option<String>,
-}
-
-fn default_blame_start() -> usize {
-    1
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitRefsArgs {
-    /// Optional reference repository name from repo_refs_list (defaults to primary repository; read-only).
-    #[serde(default)]
-    pub repo: Option<String>,
-    /// Maximum entries per section (branches, tags; default: 30, max: 100).
-    #[serde(default = "default_refs_limit")]
-    pub limit: usize,
-}
-
 fn default_refs_limit() -> usize {
     30
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitCommitArgs {
-    /// Commit message (subject and optional body/trailers). Required unless `amend=true` (when omitted with `amend=true`, keeps the existing commit message via `--no-edit`).
-    #[serde(default)]
-    pub message: Option<String>,
-    /// Optional repository-relative file or directory paths to stage and commit (cannot be combined with `all=true`). When omitted and `all=false`, commits currently staged index changes.
-    #[serde(default)]
-    pub paths: Vec<String>,
-    /// Automatically stage modified and deleted tracked files (`--all` / `-a`; does not stage untracked files; cannot be combined with `paths`).
-    #[serde(default)]
-    pub all: bool,
-    /// Add a `Signed-off-by` trailer using the repository's configured git user.name and user.email (`--signoff` / `-s`).
-    #[serde(default)]
-    pub signoff: bool,
-    /// Amend the tip commit of the current branch instead of creating a new commit (`--amend`).
-    #[serde(default)]
-    pub amend: bool,
-    /// Keep the existing commit message when `amend=true` (`--no-edit`; cannot be combined with `message`).
-    #[serde(default)]
-    pub no_edit: bool,
-    /// Allow creating a commit with no tree changes (`--allow-empty`).
-    #[serde(default)]
-    pub allow_empty: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -196,11 +127,26 @@ struct PreparedGitCommit {
 }
 
 impl ToolRegistry {
-    pub(super) fn repo_git_status(
+    pub(super) fn repo_git(&self, args: RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
+        let repo_ref = args.repo.as_deref();
+        match args.op {
+            RepoGitOp::Status => self.git_status(repo_ref, args.stat.unwrap_or(true)),
+            RepoGitOp::Diff => self.git_diff(&args),
+            RepoGitOp::Show => self.git_show(&args),
+            RepoGitOp::Log => self.git_log(&args),
+            RepoGitOp::Blame => self.git_blame(&args),
+            RepoGitOp::Refs => {
+                self.git_refs(repo_ref, args.limit.unwrap_or_else(default_refs_limit))
+            }
+        }
+    }
+
+    fn git_status(
         &self,
-        args: RepoGitStatusArgs,
+        repo_sel: Option<&str>,
+        include_stat: bool,
     ) -> Result<ToolExecOutput, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
+        let repo = self.resolve_read_repo(repo_sel)?;
         let raw = repo
             .run_git(&["status", "--porcelain=v1", "--branch"])
             .map_err(|e| ToolError::Execution(e.to_string()))?;
@@ -279,7 +225,7 @@ impl ToolRegistry {
             }
         );
 
-        if args.include_stat {
+        if include_stat {
             if let Ok(stat) = repo.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat"])
                 && !stat.trim().is_empty()
             {
@@ -298,9 +244,7 @@ impl ToolRegistry {
         }
 
         let branch_clean = sanitize_single_line(branch_line.trim());
-        let repo_prefix = args
-            .repo
-            .as_deref()
+        let repo_prefix = repo_sel
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|r| format!("repo={}", sanitize_single_line(r)));
@@ -372,7 +316,7 @@ impl ToolRegistry {
         Ok(ToolExecOutput::simple(
             out,
             ToolDisplay {
-                tool: "repo_git_status".to_string(),
+                tool: "git status".to_string(),
                 summary,
                 stats: None,
                 badge: Some(badge),
@@ -381,7 +325,7 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_git_diff(&self, args: RepoGitDiffArgs) -> Result<ToolExecOutput, ToolError> {
+    fn git_diff(&self, args: &RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let mut filter_args: Vec<String> = Vec::new();
         if args.staged {
@@ -390,12 +334,7 @@ impl ToolRegistry {
         if args.ignore_whitespace {
             filter_args.push("-w".into());
         }
-        if let Some(base) = args
-            .base
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(base) = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             RepoContext::validate_git_rev(base)
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
             filter_args.push(base.to_string());
@@ -424,17 +363,21 @@ impl ToolRegistry {
                 "(no diff)".to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no changes", DisplayTone::Muted)),
-                    ..ToolDisplay::minimal("repo_git_diff")
+                    ..ToolDisplay::minimal("git diff")
                 },
             ));
         }
 
+        let max_lines = args
+            .limit
+            .unwrap_or_else(default_diff_lines)
+            .clamp(20, 2000);
         if args.stat_only {
             let text = truncate_output_lines(
                 diff,
-                args.max_lines.clamp(20, 2000),
+                max_lines,
                 "diff stat",
-                "narrow with `path` or increase `max_lines`",
+                "narrow with `path` or increase `limit`",
             );
             let mut files_changed = None;
             let mut insertions = None;
@@ -471,7 +414,7 @@ impl ToolRegistry {
             return Ok(ToolExecOutput::simple(
                 text,
                 ToolDisplay {
-                    tool: "repo_git_diff".to_string(),
+                    tool: "git diff".to_string(),
                     summary: None,
                     stats,
                     badge,
@@ -482,10 +425,10 @@ impl ToolRegistry {
 
         let (mut text, was_truncated) = truncate_output_with_flag(
             diff,
-            args.max_lines.clamp(20, 2000),
+            max_lines,
             MAX_TOOL_OUTPUT_BYTES,
             "diff",
-            "narrow with `path`, set `stat_only: true`, or increase `max_lines`",
+            "narrow with `path`, set `stat_only: true`, or increase `limit`",
         );
         if was_truncated {
             let mut stat_args: Vec<String> = vec![
@@ -525,7 +468,7 @@ impl ToolRegistry {
         Ok(ToolExecOutput::simple(
             text,
             ToolDisplay {
-                tool: "repo_git_diff".to_string(),
+                tool: "git diff".to_string(),
                 summary: None,
                 stats: Some(format!("(+{added}/-{removed})")),
                 badge,
@@ -534,14 +477,18 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_git_show(&self, args: RepoGitShowArgs) -> Result<ToolExecOutput, ToolError> {
+    fn git_show(&self, args: &RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let rev = args.rev.trim();
-        let rev = if rev.is_empty() { "HEAD" } else { rev };
+        let rev = args
+            .rev
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("HEAD");
         RepoContext::validate_git_rev(rev).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if rev.contains(':') {
             return Err(ToolError::InvalidArgs(
-                "Invalid git revision: ':' object syntax is not allowed (use repo_read_context to read files)"
+                "Invalid git revision: ':' object syntax is not allowed (use repo_read to read files)"
                     .to_string(),
             ));
         }
@@ -561,13 +508,14 @@ impl ToolRegistry {
             "--no-ext-diff".into(),
             "--no-textconv".into(),
         ];
-        if args.patch {
-            cmd_args.push("--patch".into());
-        } else {
+        if args.stat_only {
             cmd_args.push("--no-patch".into());
-        }
-        if args.stat {
             cmd_args.push("--stat".into());
+        } else {
+            cmd_args.push("--patch".into());
+            if args.stat.unwrap_or(true) {
+                cmd_args.push("--stat".into());
+            }
         }
         cmd_args.push(commit_oid.to_string());
 
@@ -583,23 +531,27 @@ impl ToolRegistry {
                 "(empty commit output)".to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
-                    ..ToolDisplay::minimal("repo_git_show")
+                    ..ToolDisplay::minimal("git show")
                 },
             ));
         }
+        let max_lines = args
+            .limit
+            .unwrap_or_else(default_diff_lines)
+            .clamp(20, 2000);
         let text = truncate_output_lines(
             output,
-            args.max_lines.clamp(20, 2000),
+            max_lines,
             "commit output",
-            "narrow with `path`, set `patch: false`, or increase `max_lines`",
+            "narrow with `path`, set `stat_only: true`, or increase `limit`",
         );
-        let display = build_git_commit_display("repo_git_show", &text, true);
+        let display = build_git_commit_display("git show", &text, true);
         Ok(ToolExecOutput::simple(text, display))
     }
 
-    pub(super) fn repo_git_log(&self, args: RepoGitLogArgs) -> Result<ToolExecOutput, ToolError> {
+    fn git_log(&self, args: &RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let limit = args.limit.clamp(1, 100);
+        let limit = args.limit.unwrap_or_else(default_log_limit).clamp(1, 100);
         let limit_str = format!("-n{limit}");
         let mut cmd_args: Vec<String> = vec![
             "log".into(),
@@ -607,7 +559,7 @@ impl ToolRegistry {
             "--date=short".into(),
             "--pretty=format:%h %ad %an | %s".into(),
         ];
-        if args.stat {
+        if args.stat.unwrap_or(false) {
             cmd_args.push("--stat".into());
         }
         if let Some(grep) = args
@@ -668,7 +620,7 @@ impl ToolRegistry {
                 "(no commits found)".to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no commits", DisplayTone::Warning)),
-                    ..ToolDisplay::minimal("repo_git_log")
+                    ..ToolDisplay::minimal("git log")
                 },
             ));
         }
@@ -715,7 +667,7 @@ impl ToolRegistry {
         Ok(ToolExecOutput::simple(
             log,
             ToolDisplay {
-                tool: "repo_git_log".to_string(),
+                tool: "git log".to_string(),
                 summary: None,
                 stats: None,
                 badge: (total_commits > 0)
@@ -725,15 +677,18 @@ impl ToolRegistry {
         ))
     }
 
-    pub(super) fn repo_git_blame(
-        &self,
-        args: RepoGitBlameArgs,
-    ) -> Result<ToolExecOutput, ToolError> {
+    fn git_blame(&self, args: &RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
         const MAX_BLAME_SPAN: usize = 100;
+        let path = args
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ToolError::InvalidArgs("`path` is required for op=\"blame\"".into()))?;
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let target = resolve_public_repo_path(repo, &args.path)?;
+        let target = resolve_public_repo_path(repo, path)?;
         let rel = repo.relative_display(&target);
-        let start = args.start_line.max(1);
+        let start = args.start_line.unwrap_or(1).max(1);
         let raw_end = args.end_line.unwrap_or(start + 49).max(start);
         let end = raw_end.min(start + MAX_BLAME_SPAN - 1);
 
@@ -770,7 +725,7 @@ impl ToolRegistry {
                 format!("(no blame lines for {rel})"),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
-                    ..ToolDisplay::minimal("repo_git_blame")
+                    ..ToolDisplay::minimal("git blame")
                 },
             ));
         }
@@ -813,14 +768,14 @@ impl ToolRegistry {
             text,
             ToolDisplay {
                 badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("repo_git_blame")
+                ..ToolDisplay::minimal("git blame")
             },
         ))
     }
 
-    pub(super) fn repo_git_refs(&self, args: RepoGitRefsArgs) -> Result<ToolExecOutput, ToolError> {
-        let repo = self.resolve_read_repo(args.repo.as_deref())?;
-        let limit = args.limit.clamp(1, 100);
+    fn git_refs(&self, repo_sel: Option<&str>, limit: usize) -> Result<ToolExecOutput, ToolError> {
+        let repo = self.resolve_read_repo(repo_sel)?;
+        let limit = limit.clamp(1, 100);
         let mut out = String::new();
 
         let head_branch = repo
@@ -925,7 +880,7 @@ impl ToolRegistry {
             out,
             ToolDisplay {
                 badge: Some(ToolBadge::new(badge, DisplayTone::Muted)),
-                ..ToolDisplay::minimal("repo_git_refs")
+                ..ToolDisplay::minimal("git refs")
             },
         ))
     }
@@ -935,11 +890,11 @@ impl ToolRegistry {
         args: Value,
     ) -> Result<ToolExecOutput, ToolError> {
         if self.access_mode != McpAccessMode::Edit {
-            return Err(ToolError::UnknownTool("repo_git_commit".to_string()));
+            return Err(ToolError::UnknownTool("git_commit".to_string()));
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let normalized = if args.is_null() { json!({}) } else { args };
-        let parsed: RepoGitCommitArgs = parse_args(normalized)?;
+        let parsed: GitCommitArgs = parse_args(normalized)?;
         let had_message = parsed
             .message
             .as_deref()
@@ -953,7 +908,7 @@ impl ToolRegistry {
         let decision = self
             .permission_gate
             .request_approval(McpApprovalRequest {
-                tool_name: "repo_git_commit".to_string(),
+                tool_name: "git_commit".to_string(),
                 title: prepared.approval_title.clone(),
                 preview: prepared.approval_preview.clone(),
                 target: McpApprovalTarget::Generic,
@@ -969,11 +924,11 @@ impl ToolRegistry {
                         .map_err(|e| {
                             ToolError::Execution(format!("Git commit task panicked: {e}"))
                         })??;
-                let display = build_git_commit_display("repo_git_commit", &text, !had_message);
+                let display = build_git_commit_display("git commit", &text, !had_message);
                 Ok(ToolExecOutput::simple(text, display))
             }
             McpApprovalDecision::Denied(reason) => Err(ToolError::Execution(format!(
-                "User denied repo_git_commit: {reason}"
+                "User denied git_commit: {reason}"
             ))),
         }
     }
@@ -1004,7 +959,7 @@ fn validate_commit_message(raw: &str) -> Result<(), ToolError> {
 
 fn prepare_git_commit(
     repo: &RepoContext,
-    args: RepoGitCommitArgs,
+    args: GitCommitArgs,
 ) -> Result<PreparedGitCommit, ToolError> {
     if !repo.is_git {
         return Err(ToolError::Execution(format!(
@@ -1330,7 +1285,7 @@ fn execute_git_commit(
         out,
         200,
         "commit summary",
-        "use repo_git_show to inspect the full commit",
+        "use repo_git(op=\"show\") to inspect the full commit",
     ))
 }
 
