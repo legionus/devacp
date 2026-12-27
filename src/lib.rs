@@ -22,6 +22,7 @@ mod sandbox;
 mod sessions;
 mod skills;
 mod status_bar;
+mod system;
 mod theme;
 mod tool_display;
 mod tui;

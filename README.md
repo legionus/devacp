@@ -48,6 +48,10 @@ cargo build --release --locked
 ./target/release/devacp memory set task-brief --title "Task Brief" --content "Track syscall decoding." --tag brief
 ./target/release/devacp memory list
 ./target/release/devacp memory list --format '{key}\t{last_update}'
+
+# Inspect disk usage and prune stale logs, containers, and optional VM/image caches
+./target/release/devacp system df
+./target/release/devacp system prune --dry-run
 ```
 
 ## Documentation

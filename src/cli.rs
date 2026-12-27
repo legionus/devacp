@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::{acp, agents, cli_format, config, mcp, sandbox, sanitize, tui, util, worktree};
+use crate::{acp, agents, cli_format, config, mcp, sandbox, sanitize, system, tui, util, worktree};
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_with_mcp};
 use crate::acp::client::AcpEvent;
@@ -206,6 +206,86 @@ enum Commands {
         #[command(subcommand)]
         action: AgentCommands,
     },
+    /// Inspect disk usage and prune stale logs, containers, images, and VM caches
+    System {
+        #[command(subcommand)]
+        action: SystemCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SystemCommands {
+    /// Show disk usage across devacp logs, containers, images, and VM caches
+    Df {
+        /// Explicit path to devacprc configuration file
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+
+        /// Output format template (placeholders: type, total, active, size, size_bytes, reclaimable, reclaimable_bytes, reclaimable_count; {{ and }} escape braces; \t \n \r \\ are escapes)
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+    },
+    /// Remove unused devacp job logs, sandbox/build logs, stopped containers, and optional caches
+    Prune(SystemPruneArgs),
+}
+
+#[derive(Debug, Args)]
+struct SystemPruneArgs {
+    /// Show what would be removed without deleting anything
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Skip interactive confirmation prompt
+    #[arg(short, long)]
+    force: bool,
+
+    /// Also prune heavy caches (sandbox-images, agent-images, vm-snapshots, vm-images)
+    #[arg(long)]
+    all: bool,
+
+    /// Restrict pruning to specific categories (repeatable)
+    #[arg(long, value_enum, value_name = "CATEGORY")]
+    only: Vec<system::SystemCategory>,
+
+    /// Prune dangling sandbox job output logs
+    #[arg(long)]
+    job_logs: bool,
+
+    /// Prune dead sandbox logs and agent build logs
+    #[arg(long)]
+    logs: bool,
+
+    /// Prune stopped devacp-agent-* and devacp-sandbox-* Podman containers
+    #[arg(long)]
+    containers: bool,
+
+    /// Prune orphaned QEMU run disks and temp dirs
+    #[arg(long)]
+    vm_runs: bool,
+
+    /// Prune unused localhost/devacp-prepared:* Podman images
+    #[arg(long)]
+    sandbox_images: bool,
+
+    /// Prune unused localhost/devacp-agent-* Podman images
+    #[arg(long)]
+    agent_images: bool,
+
+    /// Prune prepared QEMU qcow2 snapshots
+    #[arg(long)]
+    vm_snapshots: bool,
+
+    /// Prune downloaded/unpacked QEMU base VM images
+    #[arg(long)]
+    vm_images: bool,
+
+    /// Only prune items older than DURATION (e.g. 24h, 7d, 2w)
+    #[arg(long, value_name = "DURATION")]
+    older_than: Option<String>,
+
+    /// Explicit path to devacprc configuration file
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args, Clone)]
@@ -533,6 +613,10 @@ pub(crate) async fn run() -> Result<()> {
         Some(Commands::Agent { action }) => {
             init_logging(None, false)?;
             run_agent_cli(action).await
+        }
+        Some(Commands::System { action }) => {
+            init_logging(None, false)?;
+            run_system_cli(action).await
         }
         None => Box::pin(launch_tui(cli.tui, false)).await,
     }
@@ -1975,6 +2059,230 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                         println!("Appended preset '{preset_name}' to {}.", p.display());
                     }
                 }
+            }
+            Ok(())
+        }
+    }
+}
+
+const SYSTEM_DF_FORMAT_VARS: &[&str] = &[
+    "type",
+    "total",
+    "active",
+    "size",
+    "size_bytes",
+    "reclaimable",
+    "reclaimable_bytes",
+    "reclaimable_count",
+];
+
+fn resolve_prune_categories(
+    args: &SystemPruneArgs,
+) -> std::collections::BTreeSet<system::SystemCategory> {
+    use system::SystemCategory;
+    let mut cats = std::collections::BTreeSet::new();
+    for c in &args.only {
+        cats.insert(*c);
+    }
+    if args.job_logs {
+        cats.insert(SystemCategory::JobLogs);
+    }
+    if args.logs {
+        cats.insert(SystemCategory::Logs);
+    }
+    if args.containers {
+        cats.insert(SystemCategory::Containers);
+    }
+    if args.vm_runs {
+        cats.insert(SystemCategory::VmRuns);
+    }
+    if args.sandbox_images {
+        cats.insert(SystemCategory::SandboxImages);
+    }
+    if args.agent_images {
+        cats.insert(SystemCategory::AgentImages);
+    }
+    if args.vm_snapshots {
+        cats.insert(SystemCategory::VmSnapshots);
+    }
+    if args.vm_images {
+        cats.insert(SystemCategory::VmImages);
+    }
+    if args.all {
+        for c in SystemCategory::all() {
+            cats.insert(c);
+        }
+    } else if cats.is_empty() {
+        for c in SystemCategory::all() {
+            if c.is_default_prune() {
+                cats.insert(c);
+            }
+        }
+    }
+    cats
+}
+
+async fn run_system_cli(action: SystemCommands) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+
+    match action {
+        SystemCommands::Df { config, format } => {
+            let cfg = AppConfig::load(config.as_deref())?;
+            let paths = system::SystemPaths::from_config(&cfg);
+            let podman = system::load_podman_inventory().await?;
+            let rows = system::collect_disk_usage(&paths, &podman, std::time::SystemTime::now())?;
+            if format.is_some() {
+                return cli_format::print_rows(
+                    &rows,
+                    format.as_deref(),
+                    SYSTEM_DF_FORMAT_VARS,
+                    |name, r| match name {
+                        "type" => r.category.as_str().to_string(),
+                        "total" => r.total_count.to_string(),
+                        "active" => r.active_count.to_string(),
+                        "size" => util::format_bytes(r.total_bytes),
+                        "size_bytes" => r.total_bytes.to_string(),
+                        "reclaimable" => util::format_bytes(r.reclaimable_bytes),
+                        "reclaimable_bytes" => r.reclaimable_bytes.to_string(),
+                        "reclaimable_count" => r.reclaimable_count.to_string(),
+                        _ => String::new(),
+                    },
+                );
+            }
+            println!(
+                "{:<16} {:>7} {:>7} {:>12} {:>12}",
+                "TYPE", "TOTAL", "ACTIVE", "SIZE", "RECLAIMABLE"
+            );
+            let mut sum_bytes = 0u64;
+            let mut sum_reclaim = 0u64;
+            for r in &rows {
+                sum_bytes = sum_bytes.saturating_add(r.total_bytes);
+                sum_reclaim = sum_reclaim.saturating_add(r.reclaimable_bytes);
+                println!(
+                    "{:<16} {:>7} {:>7} {:>12} {:>12}",
+                    r.category.as_str(),
+                    r.total_count,
+                    r.active_count,
+                    util::format_bytes(r.total_bytes),
+                    util::format_bytes(r.reclaimable_bytes),
+                );
+            }
+            println!(
+                "{:<16} {:>7} {:>7} {:>12} {:>12}",
+                "TOTAL",
+                "",
+                "",
+                util::format_bytes(sum_bytes),
+                util::format_bytes(sum_reclaim),
+            );
+            if !podman.available {
+                eprintln!("Note: podman not found; container and image usage omitted.");
+            }
+            Ok(())
+        }
+        SystemCommands::Prune(args) => {
+            let cfg = AppConfig::load(args.config.as_deref())?;
+            let paths = system::SystemPaths::from_config(&cfg);
+            let older_than = match args.older_than.as_deref() {
+                Some(raw) => Some(system::parse_duration_spec(raw)?),
+                None => None,
+            };
+            let categories = resolve_prune_categories(&args);
+            let podman = system::load_podman_inventory().await?;
+            let plan = system::build_prune_plan(
+                &paths,
+                &podman,
+                &system::PruneOptions {
+                    categories,
+                    older_than,
+                },
+                std::time::SystemTime::now(),
+            )?;
+            if plan.items.is_empty() {
+                println!("Nothing to prune.");
+                if !plan.skipped_active.is_empty() {
+                    let parts: Vec<String> = plan
+                        .skipped_active
+                        .iter()
+                        .map(|(c, n)| format!("{}={n}", c.as_str()))
+                        .collect();
+                    println!("Protected active items: {}", parts.join(", "));
+                }
+                return Ok(());
+            }
+
+            let mut by_cat: std::collections::BTreeMap<system::SystemCategory, (usize, u64)> =
+                std::collections::BTreeMap::new();
+            for item in &plan.items {
+                let entry = by_cat.entry(item.category).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 = entry.1.saturating_add(item.size_bytes);
+            }
+            println!("Planned removals:");
+            for (cat, (count, bytes)) in &by_cat {
+                println!(
+                    "  {:<16} {:>4} item(s)  {}",
+                    cat.as_str(),
+                    count,
+                    util::format_bytes(*bytes)
+                );
+            }
+            const MAX_LISTED_ITEMS: usize = 30;
+            for item in plan.items.iter().take(MAX_LISTED_ITEMS) {
+                println!(
+                    "    - [{}] {} ({})",
+                    item.category.as_str(),
+                    item.label,
+                    util::format_bytes(item.size_bytes)
+                );
+            }
+            if plan.items.len() > MAX_LISTED_ITEMS {
+                println!(
+                    "    ... and {} more item(s)",
+                    plan.items.len() - MAX_LISTED_ITEMS
+                );
+            }
+            println!(
+                "Total reclaimable: {} ({} item(s))",
+                util::format_bytes(plan.total_bytes()),
+                plan.items.len()
+            );
+
+            if args.dry_run {
+                println!("Dry run: no files, containers, or images were removed.");
+                return Ok(());
+            }
+            if !args.force {
+                if !std::io::stdin().is_terminal() {
+                    return Err(anyhow!(
+                        "Refusing to prune non-interactively without --force (or pass --dry-run to preview)"
+                    ));
+                }
+                print!("Proceed? [y/N] ");
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                let ans = answer.trim().to_ascii_lowercase();
+                if !matches!(ans.as_str(), "y" | "yes") {
+                    println!("Aborted.");
+                    return Ok(());
+                }
+            }
+
+            let report = system::execute_prune_plan(&plan).await;
+            println!(
+                "Reclaimed {} ({} item(s) removed).",
+                util::format_bytes(report.reclaimed_bytes),
+                report.removed_count
+            );
+            if !report.errors.is_empty() {
+                for err in &report.errors {
+                    eprintln!("Error: {err}");
+                }
+                return Err(anyhow!(
+                    "Prune completed with {} error(s)",
+                    report.errors.len()
+                ));
             }
             Ok(())
         }

@@ -9,7 +9,7 @@ engineering rules live in [Contributing](contributing.md).
 | `src/lib.rs` | Library crate root: `#![forbid(unsafe_code)]`, public utility modules (`cli_format`, `io_util`, `rc_lexer`, `sanitize`, `validate`), internal module tree, and `run()` entry point |
 | `src/fuzz_hooks.rs` | Feature-gated (`fuzzing`) facade exposing internal security-boundary and rendering parsers to `fuzz/` |
 | `src/main.rs` | Thin binary entry point invoking `devacp::run()` |
-| `src/cli.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`), signal handling |
+| `src/cli.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`, `system`), signal handling |
 | `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (enabled by default via the `provider-ollama` cargo feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
 | `src/config.rs` | `devacprc` loading, `agent`/`sandbox`/`project` validation, `ref`, `mcp` |
 | `src/rc/` | Mutt-style lexer, parser (with glob `source` and named blocks), typed option registry, internal `%`-commands, `SlashCommandTable`, built-in `default.rc` |
@@ -29,5 +29,6 @@ engineering rules live in [Contributing](contributing.md).
 | `src/tool_display.rs` | Structured tool-call display payloads (diff previews, tables, truncation metadata) rendered uniformly by the TUI instead of reverse-parsing LLM text |
 | `src/tui/` | Ratatui cockpit: chat app (`app/`, `ui/`), sessions index, Markdown renderer, runner (agent event loop), diff/editor, modals |
 | `src/status_bar.rs` | tmux-style status bar template engine (`chat_format` / `index_format`) |
+| `src/system.rs` | Disk usage reporting (`devacp system df`) and safe cleanup planner/executor (`devacp system prune`) |
 | `src/theme.rs` | Theme engine and color registry (64 color keys; see [Theme](theme.md)) |
 | `src/sanitize.rs`, `src/io_util.rs`, `src/validate.rs`, `src/util.rs` | Terminal sanitization, bounded I/O helpers, input validation, and shared utilities |

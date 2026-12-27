@@ -511,6 +511,8 @@ Subcommands:
 - `devacp ws list [--repo <PATH>] [--format <FORMAT>]` / `devacp ws new <NAME> [--base <REF>] [--path <PATH>] [--repo <PATH>]` — Manage linked `git worktree` workspaces for parallel patchsets without cloning.
 - `devacp sessions [--repo <PATH>] [--all] [--query <QUERY>] [--export <ID>] [--format <FORMAT>] [--config <PATH>]` (also `devacp sessions list ...`) — List threaded sessions or export JSONL to `stdout`.
 - `devacp memory <list|search|get|set|rm> ...` — Manage repository-scoped persistent memory notes.
+- `devacp system df [--config <PATH>] [--format <FORMAT>]` — Report disk usage and reclaimable space across job logs, sandbox/build logs, `devacp-*` Podman containers/images, and QEMU VM caches.
+- `devacp system prune [--dry-run] [-f|--force] [--all] [--only <CATEGORY>...] [--job-logs|--logs|--containers|--vm-runs|--sandbox-images|--agent-images|--vm-snapshots|--vm-images] [--older-than <DURATION>] [--config <PATH>]` — Safely remove stale logs, stopped `devacp-*` containers, and orphaned QEMU runs (plus heavy caches with explicit flags or `--all`), protecting active sessions, live sandboxes, running containers, and live QEMU backing files.
 
 `--format <FORMAT>` on the list commands (`memory list/search`, `sessions`,
 `sandbox list`, `ws list`, `agent list`) renders one line per row from a
@@ -522,6 +524,7 @@ Subcommands:
 - `sandbox list`: `name`, `status`, `driver`, `repo`, `pid`, `logs`.
 - `ws list`: `path`, `head`, `branch`, `bare`, `detached`, `current`.
 - `agent list`: `name`, `runtime`, `status`, `source`, `command`.
+- `system df`: `type`, `total`, `active`, `size`, `size_bytes`, `reclaimable`, `reclaimable_bytes`, `reclaimable_count`.
 
 ## Embedded `devacp-repo` MCP Tools
 

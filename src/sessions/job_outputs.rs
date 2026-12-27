@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -358,6 +359,20 @@ impl SessionStore {
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub(crate) fn list_live_job_output_ids(&self) -> Result<HashSet<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let mut stmt = conn.prepare("SELECT DISTINCT output_id FROM session_job_outputs")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
     }
 
     pub(crate) fn delete_session_with_outputs_dir(
