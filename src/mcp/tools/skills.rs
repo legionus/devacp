@@ -46,28 +46,25 @@ impl ToolRegistry {
 
     fn skill_list(&self) -> Result<String, ToolError> {
         let driver = self.active_sandbox_driver();
-        let mut out = format!("Skills ({}):\n", self.skills.len());
+        let mut out = format!("skills={}\n", self.skills.len());
         for (name, entry) in self.skills.iter() {
-            if entry.description.is_empty() {
-                let _ = writeln!(out, "- {name}");
+            let mut line = if entry.description.is_empty() {
+                format!("- {name}")
             } else {
-                let _ = writeln!(out, "- {name}: {}", entry.description);
-            }
+                format!("- {name}: {}", entry.description)
+            };
             if let Some(sb_path) = self.skills.sandbox_path_for(name, driver) {
-                let _ = writeln!(out, "  sandbox_path: {sb_path}");
-            } else if driver == Some(SandboxDriverKind::Ssh) {
-                let _ = writeln!(out, "  sandbox_path: (not mounted in ssh sandbox)");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "  sandbox_path: {SANDBOX_SKILLS_MOUNT}/{name} (when podman/qemu sandbox is active)"
-                );
+                let _ = write!(line, " | sandbox_path={sb_path}");
+            } else if driver != Some(SandboxDriverKind::Ssh) {
+                let _ = write!(line, " | sandbox_path={SANDBOX_SKILLS_MOUNT}/{name}");
             }
             if let Ok(files) = self.skills.list_skill_files(name)
                 && !files.is_empty()
             {
-                let _ = writeln!(out, "  files: {}", files.join(", "));
+                let _ = write!(line, " | files={}", files.join(","));
             }
+            out.push_str(&line);
+            out.push('\n');
         }
         Ok(out)
     }
@@ -84,11 +81,11 @@ impl ToolRegistry {
         };
         out.push_str(&content);
         if truncated {
-            let _ = writeln!(
-                out,
-                "\n\n... [truncated at {} bytes]",
-                crate::skills::MAX_SKILL_FILE_BYTES
-            );
+            let footer = format_truncation_footer(&[
+                ("reason", "bytes".to_string()),
+                ("limit", crate::skills::MAX_SKILL_FILE_BYTES.to_string()),
+            ]);
+            let _ = writeln!(out, "\n\n{footer}");
         }
         Ok(out)
     }

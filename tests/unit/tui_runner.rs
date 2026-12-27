@@ -2253,7 +2253,7 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         PromptBlock::Text { text, .. } => {
             assert!(
                 text.ends_with(
-                    "[Referenced repository files (read via MCP `repo_read_context`): src/lib.rs]"
+                    "[Referenced repository files (read via MCP `repo_read`): src/lib.rs]"
                 ),
                 "{text}"
             );

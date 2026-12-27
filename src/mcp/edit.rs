@@ -644,18 +644,18 @@ pub(crate) async fn apply_prepared_write(
             }
         }
 
-        let mut parts = Vec::new();
+        let mut parts = vec!["ok".to_string()];
         if !written.is_empty() {
-            parts.push(format!("Wrote: {}", written.join(", ")));
+            parts.push(format!("wrote={}", written.join(", ")));
         }
         if !deleted.is_empty() {
-            parts.push(format!("Deleted: {}", deleted.join(", ")));
+            parts.push(format!("deleted={}", deleted.join(", ")));
         }
         if !moved.is_empty() {
-            parts.push(format!("Moved: {}", moved.join(", ")));
+            parts.push(format!("moved={}", moved.join(", ")));
         }
         if let Some(id) = checkpoint_id {
-            parts.push(format!("checkpoint #{id}"));
+            parts.push(format!("checkpoint=#{id}"));
         }
         Ok(parts.join(" | "))
     })

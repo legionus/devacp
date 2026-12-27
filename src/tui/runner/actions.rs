@@ -1469,7 +1469,7 @@ pub(crate) fn build_attachment_from_path(
     }
 
     Err(anyhow!(
-        "Isolated agent does not advertise promptCapabilities.embeddedContext; reference @{rel} via MCP repo_read_context instead"
+        "Isolated agent does not advertise promptCapabilities.embeddedContext; reference @{rel} via MCP repo_read instead"
     ))
 }
 
@@ -1505,7 +1505,7 @@ fn collect_at_file_mentions(repo: &RepoContext, prompt_text: &str) -> Vec<(Strin
 }
 
 /// Assemble outgoing `PromptBlock` entries for `session/prompt`, handling `@path`
-/// isolation semantics (`resource_link` for host agents vs MCP `repo_read_context`
+/// isolation semantics (`resource_link` for host agents vs MCP `repo_read`
 /// guidance for isolated Podman/SSH agents), staged `/attach` items, and
 /// `PromptCapabilities` gating.
 pub(crate) fn build_prompt_blocks_for_submit(
@@ -1534,7 +1534,7 @@ pub(crate) fn build_prompt_blocks_for_submit(
         } else {
             let paths: Vec<&str> = mentions.iter().map(|(rel, _, _)| rel.as_str()).collect();
             wire_prompt.push_str(&format!(
-                "\n\n[Referenced repository files (read via MCP `repo_read_context`): {}]",
+                "\n\n[Referenced repository files (read via MCP `repo_read`): {}]",
                 paths.join(", ")
             ));
         }

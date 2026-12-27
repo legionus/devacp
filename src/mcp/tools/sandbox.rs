@@ -193,7 +193,12 @@ fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> Str
         }
         let _ = write!(
             out,
-            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\")"
+            "\n{}",
+            format_truncation_footer(&[
+                ("reason", "long_lines".to_string()),
+                ("stream", stream_name.to_string()),
+                ("output_id", output_id.to_string()),
+            ])
         );
         return out;
     }
@@ -212,12 +217,22 @@ fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> Str
     if omitted > 0 {
         let _ = write!(
             out,
-            "\n... ({omitted} lines omitted; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\") ..."
+            "\n{}",
+            format_truncation_footer(&[
+                ("omitted", omitted.to_string()),
+                ("stream", stream_name.to_string()),
+                ("output_id", output_id.to_string()),
+            ])
         );
     } else if long_single_lines {
         let _ = write!(
             out,
-            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job op=\"output\") ..."
+            "\n{}",
+            format_truncation_footer(&[
+                ("reason", "long_lines".to_string()),
+                ("stream", stream_name.to_string()),
+                ("output_id", output_id.to_string()),
+            ])
         );
     }
     for line in lines.iter().skip(tail_start) {
@@ -244,7 +259,7 @@ fn format_sandbox_job_snapshot(
     let status_override;
 
     let mut resp = String::new();
-    let _ = writeln!(resp, "job_id={job_id} | status={}", snap.state.as_str());
+    let _ = writeln!(resp, "job={job_id} | status={}", snap.state.as_str());
     match snap.state {
         SandboxJobState::PendingApproval => {
             status_override = "pending";
@@ -252,29 +267,17 @@ fn format_sandbox_job_snapshot(
                 "status=pending_approval",
                 DisplayTone::Muted,
             ));
-            let _ = writeln!(
-                resp,
-                "argv: {:?} | elapsed={elapsed_str} (awaiting user approval in the TUI; poll again)",
-                snap.argv
-            );
+            let _ = writeln!(resp, "argv={:?} | elapsed={elapsed_str}", snap.argv);
         }
         SandboxJobState::Running => {
             status_override = "in_progress";
             footer.push(ToolDisplaySpan::new("status=running", DisplayTone::Muted));
-            let _ = writeln!(
-                resp,
-                "argv: {:?} | elapsed={elapsed_str} (still running; poll again)",
-                snap.argv
-            );
+            let _ = writeln!(resp, "argv={:?} | elapsed={elapsed_str}", snap.argv);
         }
         SandboxJobState::Cancelled => {
             status_override = "failed";
             footer.push(ToolDisplaySpan::new("status=cancelled", DisplayTone::Muted));
-            let _ = writeln!(
-                resp,
-                "argv: {:?} | elapsed={elapsed_str} (cancelled)",
-                snap.argv
-            );
+            let _ = writeln!(resp, "argv={:?} | elapsed={elapsed_str}", snap.argv);
         }
         SandboxJobState::Denied => {
             status_override = "failed";
@@ -289,7 +292,7 @@ fn format_sandbox_job_snapshot(
             error = Some(clean_err.clone());
             let _ = writeln!(
                 resp,
-                "argv: {:?} | elapsed={elapsed_str} | error={clean_err}",
+                "argv={:?} | elapsed={elapsed_str} | error={clean_err}",
                 snap.argv
             );
         }
@@ -321,7 +324,7 @@ fn format_sandbox_job_snapshot(
                     .unwrap_or_default();
                 let _ = writeln!(
                     resp,
-                    "argv: {:?} | elapsed={elapsed_str} | exit_code={exit_str} | timed_out={} | truncated={}{output_id_suffix}",
+                    "argv={:?} | elapsed={elapsed_str} | exit={exit_str} | timed_out={} | truncated={}{output_id_suffix}",
                     snap.argv, out.timed_out, out.truncated
                 );
                 let clean_stdout = sanitize_terminal_text(&out.stdout);
@@ -332,32 +335,44 @@ fn format_sandbox_job_snapshot(
                     if !clean_stdout.trim().is_empty() {
                         let _ = writeln!(
                             resp,
-                            "\n[stdout]\n{}",
+                            "\n{}\n{}",
+                            format_section_header("stdout"),
                             format_stream_preview(&clean_stdout, "stdout", &meta.output_id)
                         );
                     }
                     if !clean_stderr.trim().is_empty() {
                         let _ = writeln!(
                             resp,
-                            "\n[stderr]\n{}",
+                            "\n{}\n{}",
+                            format_section_header("stderr"),
                             format_stream_preview(&clean_stderr, "stderr", &meta.output_id)
                         );
                     }
                     let _ = writeln!(
                         resp,
-                        "\nFull output stored (stdout: {} lines / {}, stderr: {} lines / {}). Call sandbox_job(op=\"output\", id=\"{}\", ...) to read ranges or search.",
+                        "\nstored: output_id={} | stdout={}L/{} | stderr={}L/{}",
+                        meta.output_id,
                         meta.stdout_lines,
                         format_bytes(meta.stdout_bytes as u64),
                         meta.stderr_lines,
                         format_bytes(meta.stderr_bytes as u64),
-                        meta.output_id
                     );
                 } else {
                     if !clean_stdout.trim().is_empty() {
-                        let _ = writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end());
+                        let _ = writeln!(
+                            resp,
+                            "\n{}\n{}",
+                            format_section_header("stdout"),
+                            clean_stdout.trim_end()
+                        );
                     }
                     if !clean_stderr.trim().is_empty() {
-                        let _ = writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end());
+                        let _ = writeln!(
+                            resp,
+                            "\n{}\n{}",
+                            format_section_header("stderr"),
+                            clean_stderr.trim_end()
+                        );
                     }
                 }
             }
@@ -370,7 +385,7 @@ fn format_sandbox_job_snapshot(
                 error = Some(sanitize_single_line(&clean_msg));
                 let _ = writeln!(
                     resp,
-                    "argv: {:?} | elapsed={elapsed_str} | error={clean_msg}",
+                    "argv={:?} | elapsed={elapsed_str} | error={clean_msg}",
                     snap.argv
                 );
             }
@@ -505,8 +520,7 @@ impl ToolRegistry {
         let Some((name, driver, allow_root, live_state, platform, skills_dir, jobs)) = info_opt
         else {
             return Ok(ToolExecOutput::simple(
-                "No sandbox is currently selected (pick one with Ctrl+S or pass --sandbox)."
-                    .to_string(),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("none", DisplayTone::Muted)),
                     ..ToolDisplay::minimal("sandbox info")
@@ -520,35 +534,35 @@ impl ToolRegistry {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Sandbox: {name} | driver={} | state={} | platform={plat_label} | allow_root={allow_root}",
+            "sandbox={name} | driver={} | state={} | platform={plat_label} | allow_root={allow_root}",
             driver.as_str(),
             live_state.as_str()
         );
         if mounted_refs.is_empty() {
-            let _ = writeln!(out, "Mounted refs (RO): (none)");
+            let _ = writeln!(out, "refs_mount: {EMPTY_OUTPUT}");
         } else {
-            let _ = writeln!(out, "Mounted refs (RO): {}", mounted_refs.join(", "));
+            let _ = writeln!(out, "refs_mount: {}", mounted_refs.join(", "));
         }
         if let Some(dir) = skills_dir.as_deref() {
             match driver {
                 SandboxDriverKind::Podman | SandboxDriverKind::Qemu => {
-                    let _ = writeln!(
-                        out,
-                        "Mounted skills (RO): {}",
-                        crate::skills::SANDBOX_SKILLS_MOUNT
-                    );
+                    let _ = writeln!(out, "skills_mount: {}", crate::skills::SANDBOX_SKILLS_MOUNT);
                 }
                 SandboxDriverKind::Local => {
-                    let _ = writeln!(out, "Skills dir (RO): {}", dir.display());
+                    let _ = writeln!(out, "skills_mount: {}", dir.display());
                 }
                 SandboxDriverKind::Ssh => {}
             }
         }
 
         let snapshots = jobs.list_snapshots().await;
-        let _ = writeln!(out, "Jobs ({}):", snapshots.len());
+        let _ = writeln!(
+            out,
+            "\n{}",
+            format_section_header(&format!("jobs ({})", snapshots.len()))
+        );
         if snapshots.is_empty() {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         } else {
             for (job_id, snap) in &snapshots {
                 let (_, _, cmd_preview) = format_sandbox_exec_preview(&snap.argv);
@@ -559,13 +573,13 @@ impl ToolRegistry {
                             .exit_code
                             .map(|c| c.to_string())
                             .unwrap_or_else(|| "-".to_string());
-                        format!(" exit={code}")
+                        format!(" | exit={code}")
                     }
                     _ => String::new(),
                 };
                 let _ = writeln!(
                     out,
-                    "  - {job_id} | [{}] | {}{exit_part} | {} | {cmd_line}",
+                    "- {job_id} | run_as={} | status={}{exit_part} | elapsed={} | {cmd_line}",
                     snap.run_as.as_str(),
                     snap.state.as_str(),
                     format_duration_compact(snap.elapsed)
@@ -775,14 +789,8 @@ impl ToolRegistry {
                     return Ok(format_sandbox_job_snapshot(&job_id, snap, false));
                 }
 
-                let mut resp = String::new();
-                let _ = writeln!(
-                    resp,
-                    "job_id={job_id} | status=running | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
-                );
-                let _ = writeln!(
-                    resp,
-                    "Poll with sandbox_job(op=\"status\", id=\"{job_id}\") or cancel with sandbox_job(op=\"cancel\", id=\"{job_id}\")."
+                let resp = format!(
+                    "job={job_id} | status=running | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s\n"
                 );
                 Ok(ToolExecOutput {
                     text: resp,
@@ -799,14 +807,8 @@ impl ToolRegistry {
                 "sandbox_exec was cancelled before approval".to_string(),
             )),
             Err(_) => {
-                let mut resp = String::new();
-                let _ = writeln!(
-                    resp,
-                    "job_id={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s"
-                );
-                let _ = writeln!(
-                    resp,
-                    "Waiting for interactive user approval in the TUI. Poll with sandbox_job(op=\"status\", id=\"{job_id}\") or cancel with sandbox_job(op=\"cancel\", id=\"{job_id}\")."
+                let resp = format!(
+                    "job={job_id} | status=pending_approval | sandbox={sandbox_name} ({driver_desc}) | timeout={timeout_sec}s\n"
                 );
                 Ok(ToolExecOutput {
                     text: resp,
@@ -966,7 +968,7 @@ impl ToolRegistry {
             format!("{}-{}", slice.shown_start_line, slice.shown_end_line)
         };
         let mut resp = format!(
-            "output_id={resolved_uuid} | stream={} | lines={range_part} (total {} lines, {}){match_part}{trunc_part}{job_label}\n",
+            "output_id={resolved_uuid} | stream={} | lines={range_part}/{} | bytes={}{match_part}{trunc_part}{job_label}\n",
             slice.stream.as_str(),
             slice.total_lines,
             format_bytes(slice.total_bytes as u64),
@@ -993,7 +995,7 @@ impl ToolRegistry {
         match sandbox_jobs.cancel(&job_id, &sandbox_session).await {
             CancelJobOutcome::Cancelled { argv, elapsed } => {
                 let text = format!(
-                    "job_id={job_id} | status=cancelled\nargv: {argv:?} | elapsed={} (cancelled)\n",
+                    "job={job_id} | status=cancelled | elapsed={} | argv={argv:?}\n",
                     format_duration_compact(elapsed)
                 );
                 Ok(ToolExecOutput::simple(
@@ -1006,8 +1008,7 @@ impl ToolRegistry {
             }
             CancelJobOutcome::AlreadyTerminal { state } => {
                 let st = state.as_str();
-                let text =
-                    format!("job_id={job_id} | status={st} (already {st}; nothing to cancel)\n",);
+                let text = format!("job={job_id} | status={st} (already terminal)\n");
                 Ok(ToolExecOutput::simple(
                     text,
                     ToolDisplay {

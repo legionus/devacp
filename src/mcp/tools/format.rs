@@ -10,7 +10,17 @@ use std::fmt::Write as _;
 
 pub(super) const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
 pub(super) const MAX_OUTPUT_LINE_CHARS: usize = 500;
+pub(super) const EMPTY_OUTPUT: &str = "(none)";
 const MAX_SCHEMA_REF_DEPTH: usize = 16;
+
+pub(super) fn format_section_header(title: &str) -> String {
+    format!("--- {title} ---")
+}
+
+pub(super) fn format_truncation_footer(fields: &[(&str, String)]) -> String {
+    let joined: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("[truncated: {}]", joined.join(" "))
+}
 
 pub(super) fn truncate_long_line(line: &str, max_chars: usize) -> String {
     let char_count = line.chars().count();
@@ -26,8 +36,6 @@ pub(super) fn truncate_output_with_flag(
     output: String,
     max_lines: usize,
     max_bytes: usize,
-    label: &str,
-    hint: &str,
 ) -> (String, bool) {
     let all_lines: Vec<&str> = output.lines().collect();
     let total_lines = all_lines.len();
@@ -59,12 +67,13 @@ pub(super) fn truncate_output_with_flag(
     }
 
     if truncated_by_lines || truncated_by_bytes {
-        let reason = if truncated_by_bytes {
-            format!("byte limit {max_bytes} B after {kept_lines} of {total_lines} lines")
-        } else {
-            format!("{max_lines} of {total_lines} lines")
-        };
-        let _ = writeln!(out, "\n\n... {label} truncated at {reason} ({hint})");
+        let reason = if truncated_by_bytes { "bytes" } else { "lines" };
+        let footer = format_truncation_footer(&[
+            ("shown", kept_lines.to_string()),
+            ("total", total_lines.to_string()),
+            ("reason", reason.to_string()),
+        ]);
+        let _ = writeln!(out, "\n\n{footer}");
         (out, true)
     } else if line_chars_trimmed {
         (out, false)
@@ -73,13 +82,8 @@ pub(super) fn truncate_output_with_flag(
     }
 }
 
-pub(super) fn truncate_output_lines(
-    output: String,
-    max_lines: usize,
-    label: &str,
-    hint: &str,
-) -> String {
-    truncate_output_with_flag(output, max_lines, MAX_TOOL_OUTPUT_BYTES, label, hint).0
+pub(super) fn truncate_output_lines(output: String, max_lines: usize) -> String {
+    truncate_output_with_flag(output, max_lines, MAX_TOOL_OUTPUT_BYTES).0
 }
 
 pub(super) fn compact_schema_json<T: JsonSchema>(include_repo: bool) -> Value {

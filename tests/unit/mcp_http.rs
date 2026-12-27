@@ -191,7 +191,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
         call_json["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("Indexed files: 1")
+            .contains("files=1")
     );
 
     // 9. GET /mcp -> 405 Method Not Allowed, DELETE /mcp -> 200 OK
@@ -619,7 +619,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         .lines()
         .next()
         .unwrap()
-        .split("job_id=")
+        .split("job=")
         .nth(1)
         .unwrap()
         .split(" |")
@@ -651,7 +651,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert!(r9_status.contains("exit_code=0"), "got: {r9_status}");
+    assert!(r9_status.contains("exit=0"), "got: {r9_status}");
     assert!(r9_status.contains("pub fn val() -> i32 { 42 }"));
 
     {

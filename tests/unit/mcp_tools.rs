@@ -39,7 +39,7 @@ fn all_five_base_tools_execute_against_git_repo() {
     let overview = reg
         .call_tool("repo_inspect", json!({ "op": "overview" }))
         .unwrap();
-    assert!(overview.contains("Git repo: true"));
+    assert!(overview.contains("git=true"));
     assert!(overview.contains("Cargo.toml"));
 
     let tree = reg
@@ -284,7 +284,7 @@ fn searches_and_reads_past_sessions_strictly_within_current_repo() {
             json!({ "op": "search", "query": "compute_answer", "tag": "parser" }),
         )
         .unwrap();
-    assert!(searched.contains("<untrusted_session_history"));
+    assert!(searched.contains("<untrusted_session>"));
     assert!(searched.contains("1000-curr"));
     assert!(!searched.contains("2000-foreign"));
     assert!(!searched.contains("TOP_SECRET_FOREIGN_TOKEN"));
@@ -342,7 +342,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
             }),
         )
         .unwrap();
-    assert!(saved.contains("Saved memory note 'arch/build'"));
+    assert!(saved.contains("saved | key=arch/build"));
 
     let listed = reg_a
         .call_tool("memory", json!({ "op": "list", "tag": "sqlite" }))
@@ -353,13 +353,13 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     let fetched = reg_a
         .call_tool("memory", json!({ "op": "get", "key": "arch/build" }))
         .unwrap();
-    assert!(fetched.contains("<untrusted_repo_memory"));
+    assert!(fetched.contains("<untrusted_memory>"));
     assert!(fetched.contains("Uses bundled SQLite FTS5 by default."));
-    assert!(fetched.contains("tags=[build,sqlite]"));
+    assert!(fetched.contains("tags=build,sqlite"));
     let get_miss = reg_a
         .call_tool("memory", json!({ "op": "get", "key": "arch/missing" }))
         .unwrap();
-    assert!(get_miss.contains("not found"));
+    assert_eq!(get_miss, "(none)");
     assert!(
         reg_a
             .call_tool(
@@ -372,7 +372,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     let found = reg_a
         .call_tool("memory", json!({ "op": "search", "query": "FTS5" }))
         .unwrap();
-    assert!(found.contains("<untrusted_repo_memory"));
+    assert!(found.contains("<untrusted_memory>"));
     assert!(found.contains("Uses bundled SQLite FTS5 by default."));
 
     // Isolated repo_b cannot see or delete repo_a's notes
@@ -388,11 +388,11 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     let miss = reg_b
         .call_tool("memory", json!({ "op": "search", "query": "FTS5" }))
         .unwrap();
-    assert!(miss.contains("No memory notes matched"));
+    assert_eq!(miss, "(none)");
     let del_miss = reg_b
         .call_tool("memory", json!({ "op": "delete", "key": "arch/build" }))
         .unwrap();
-    assert!(del_miss.contains("not found"));
+    assert_eq!(del_miss, "(none)");
 
     // Read-only memory policy rejects save/delete and keeps read operations
     let reg_ro = ToolRegistry::with_context(
@@ -425,7 +425,7 @@ fn memory_tools_persist_search_delete_and_enforce_write_policy_and_repo_isolatio
     let deleted = reg_a
         .call_tool("memory", json!({ "op": "delete", "key": "arch/build" }))
         .unwrap();
-    assert!(deleted.contains("Deleted memory note 'arch/build'"));
+    assert!(deleted.contains("deleted | key=arch/build"));
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     let no_refs_ov = no_refs_reg
         .call_tool("repo_inspect", json!({ "op": "overview" }))
         .unwrap();
-    assert!(!no_refs_ov.contains("Reference repositories"));
+    assert!(!no_refs_ov.contains("--- refs ---"));
 
     let mut ref_cfgs = BTreeMap::new();
     ref_cfgs.insert(
@@ -498,7 +498,7 @@ fn reference_repositories_are_exposed_read_only_and_isolated() {
     let listed = reg
         .call_tool("repo_inspect", json!({ "op": "overview" }))
         .unwrap();
-    assert!(listed.contains("linux [ro=true"));
+    assert!(listed.contains("linux | ro=true"));
     assert!(listed.contains("/refs/linux"));
     assert!(listed.contains("Linux kernel reference"));
 
@@ -1042,7 +1042,7 @@ fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbo
         )
         .unwrap();
     assert!(
-        read_big.contains("output byte limit reached at line "),
+        read_big.contains("reason=bytes next_start_line="),
         "got tail:\n{}",
         read_big
             .get(read_big.len().saturating_sub(200)..)
@@ -1063,10 +1063,7 @@ fn repo_read_context_truncates_long_lines_caps_bytes_and_reports_ambiguous_symbo
             json!({ "items": [{ "path": "dup.rs", "symbol": "new" }] }),
         )
         .unwrap();
-    assert!(
-        read_dup.contains("also matched: B::new"),
-        "got:\n{read_dup}"
-    );
+    assert!(read_dup.contains("also=B::new"), "got:\n{read_dup}");
 }
 
 #[test]
@@ -1113,7 +1110,7 @@ fn repo_git_diff_options_and_auto_stat_on_truncation() {
             json!({ "op": "diff", "path": "b.txt", "ignore_whitespace": true }),
         )
         .unwrap();
-    assert_eq!(no_ws, "(no diff)");
+    assert_eq!(no_ws, "(none)");
 
     let ctx0 = reg
         .call_tool(
@@ -1127,12 +1124,12 @@ fn repo_git_diff_options_and_auto_stat_on_truncation() {
     let trunc = reg
         .call_tool("repo_git", json!({ "op": "diff", "limit": 20 }))
         .unwrap();
-    assert!(trunc.starts_with("Diff summary (--stat):"), "got:\n{trunc}");
+    assert!(trunc.starts_with("--- diff_stat ---"), "got:\n{trunc}");
     assert!(
         trunc.contains("b.txt"),
         "stat header should list b.txt:\n{trunc}"
     );
-    assert!(trunc.contains("truncated at 20 of"), "got:\n{trunc}");
+    assert!(trunc.contains("[truncated: shown=20"), "got:\n{trunc}");
 }
 
 #[test]
@@ -1176,7 +1173,7 @@ fn repo_memory_search_enforces_byte_budget() {
         )
         .unwrap();
     assert!(
-        out.contains("more memory note(s) omitted"),
+        out.contains("[truncated: omitted=") && out.contains("reason=bytes]"),
         "got len={}",
         out.len()
     );
@@ -1267,7 +1264,7 @@ fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps(
     assert!(out.contains("fn main()"), "got:\n{out}");
     assert!(out.contains("ext:ref.rs"), "got:\n{out}");
     assert!(out.contains("from_ref"), "got:\n{out}");
-    assert!(out.contains("[ERROR: File does not exist]"), "got:\n{out}");
+    assert!(out.contains("error=not_found"), "got:\n{out}");
 
     // Line cap stops further items cleanly.
     let capped = reg
@@ -1283,7 +1280,7 @@ fn repo_read_batch_reads_multiple_ranges_symbols_and_enforces_security_and_caps(
         )
         .unwrap();
     assert!(
-        capped.contains("batch truncated after 1 of 2 items"),
+        capped.contains("[truncated: shown=1 total=2 reason=budget]"),
         "got:\n{capped}"
     );
 
@@ -1356,7 +1353,7 @@ fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
         .unwrap();
     assert!(blame.contains("Alice"), "got:\n{blame}");
     assert!(blame.contains("Bob"), "got:\n{blame}");
-    assert!(blame.contains("Commits:"), "got:\n{blame}");
+    assert!(blame.contains("--- commits ---"), "got:\n{blame}");
     assert!(blame.contains("MAGIC_TOKEN"), "got:\n{blame}");
     assert!(
         reg.call_tool(
@@ -1372,7 +1369,7 @@ fn git_blame_refs_rev_reads_and_log_filters_work_and_block_injections() {
 
     // repo_git(refs)
     let refs = reg.call_tool("repo_git", json!({ "op": "refs" })).unwrap();
-    assert!(refs.contains("HEAD:"), "got:\n{refs}");
+    assert!(refs.contains("head="), "got:\n{refs}");
     assert!(refs.contains("topic"), "got:\n{refs}");
     assert!(refs.contains("v0.1.0"), "got:\n{refs}");
 
@@ -1475,7 +1472,7 @@ fn covers_error_and_edge_branches_across_repo_and_git_tools() {
     let no_hit = reg
         .call_tool("repo_search", json!({ "query": "ZZZ_NEVER_EXISTS_999" }))
         .unwrap();
-    assert!(no_hit.contains("No matches") || no_hit.contains("0 match"));
+    assert_eq!(no_hit, "(none)");
     assert!(
         reg.call_tool(
             "repo_search",
@@ -1644,7 +1641,7 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
 
     let list = reg.call_tool("skill", json!({})).unwrap();
     assert!(list.contains("check-style: Style checker"));
-    assert!(list.contains("sandbox_path: /skills/check-style"));
+    assert!(list.contains("sandbox_path=/skills/check-style"));
     assert!(list.contains("scripts/lint.sh"));
 
     let md = reg
@@ -1673,7 +1670,7 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
-    assert!(info.contains("Mounted skills (RO): /skills"), "{info}");
+    assert!(info.contains("skills_mount: /skills"), "{info}");
 
     // Local sandbox reports host path instead of /skills.
     let local_sandbox = new_shared_sandbox(Some(crate::sandbox::ActiveSandbox::new(
@@ -1700,7 +1697,7 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         .await
         .unwrap();
     assert!(
-        local_info.contains(&format!("Skills dir (RO): {}", skills_root.display())),
+        local_info.contains(&format!("skills_mount: {}", skills_root.display())),
         "{local_info}"
     );
 }

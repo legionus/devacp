@@ -222,9 +222,10 @@ impl ToolRegistry {
             .filter(|s| !s.is_empty())
             .is_none_or(|s| s.eq_ignore_ascii_case("primary"));
         let repo = self.resolve_read_repo(repo_sel)?;
-        let mut out = String::new();
-        let _ = writeln!(out, "Repository: {}", repo.root.display());
-        let _ = writeln!(out, "Git repo: {}", repo.is_git);
+        let mut header_parts = vec![
+            format!("root={}", repo.root.display()),
+            format!("git={}", repo.is_git),
+        ];
         if repo.is_git {
             let branch = repo
                 .run_git(&["rev-parse", "--abbrev-ref", "HEAD"])
@@ -240,10 +241,9 @@ impl ToolRegistry {
                 .run_git(&["status", "--porcelain=v1"])
                 .unwrap_or_default();
             let dirty_count = porcelain.lines().filter(|l| !l.is_empty()).count();
-            let _ = writeln!(
-                out,
-                "Branch: {branch} | HEAD: {head} | Dirty entries: {dirty_count}"
-            );
+            header_parts.push(format!("branch={branch}"));
+            header_parts.push(format!("head={head}"));
+            header_parts.push(format!("dirty={dirty_count}"));
         }
 
         let mut ext_counts: HashMap<String, usize> = HashMap::new();
@@ -294,27 +294,28 @@ impl ToolRegistry {
         let mut sorted_exts: Vec<(String, usize)> = ext_counts.into_iter().collect();
         sorted_exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let _ = writeln!(out, "Indexed files: {total_files}");
+        header_parts.push(format!("files={total_files}"));
+        let mut out = format!("{}\n", header_parts.join(" | "));
         if !sorted_exts.is_empty() {
             let top_exts: Vec<String> = sorted_exts
                 .into_iter()
                 .take(10)
-                .map(|(ext, cnt)| format!("{ext}: {cnt}"))
+                .map(|(ext, cnt)| format!("{ext}:{cnt}"))
                 .collect();
-            let _ = writeln!(out, "Top extensions: {}", top_exts.join(", "));
+            let _ = writeln!(out, "exts: {}", top_exts.join(" "));
         }
         manifests.sort();
         if !manifests.is_empty() {
-            let _ = writeln!(out, "Key files: {}", manifests.join(", "));
+            let _ = writeln!(out, "manifests: {}", manifests.join(", "));
         }
 
         if is_primary && !self.refs.is_empty() {
-            let _ = writeln!(out, "\nReference repositories (pass repo=\"<name>\"):");
+            let _ = writeln!(out, "\n{}", format_section_header("refs"));
             for (_, entry) in self.refs.iter() {
                 let ctx = entry.context();
                 let git_summary = if ctx.is_git {
                     format!(
-                        "git branch={} HEAD={}",
+                        "branch={} head={}",
                         ctx.branch.as_deref().unwrap_or("-"),
                         ctx.head_short.as_deref().unwrap_or("-")
                     )
@@ -328,23 +329,21 @@ impl ToolRegistry {
                     .filter(|s| !s.is_empty())
                     .map(|s| format!(" | {s}"))
                     .unwrap_or_default();
+                let mount = if entry.mount_in_sandbox {
+                    format!("/refs/{}", entry.name)
+                } else {
+                    "none".to_string()
+                };
                 let _ = writeln!(
                     out,
-                    "  - {} [ro={} | {} | env_mount={}]{}",
+                    "- {} | ro={} | {git_summary} | mount={mount}{desc}",
                     entry.name,
                     entry.is_read_only(),
-                    git_summary,
-                    if entry.mount_in_sandbox {
-                        format!("/refs/{}", entry.name)
-                    } else {
-                        "no".to_string()
-                    },
-                    desc
                 );
             }
         }
 
-        let _ = writeln!(out, "\nTop-level structure (depth <= 2):");
+        let _ = writeln!(out, "\n{}", format_section_header("tree (depth<=2)"));
         let tree = build_tree(repo, &repo.root, 2, None, 80)?;
         out.push_str(&tree);
         Ok(out)
@@ -515,7 +514,11 @@ impl ToolRegistry {
             }
             skipped_matches += collector.skipped;
             if collector.match_count > 0 {
-                let block = format!("=== {rel} ===\n{}", collector.lines.join("\n"));
+                let block = format!(
+                    "{}\n{}",
+                    format_section_header(&rel),
+                    collector.lines.join("\n")
+                );
                 let block_cost = block.len() + 2;
                 if !output_blocks.is_empty() && output_bytes + block_cost > MAX_TOOL_OUTPUT_BYTES {
                     truncated = true;
@@ -540,7 +543,7 @@ impl ToolRegistry {
 
         if total_matches == 0 {
             return Ok(ToolExecOutput::simple(
-                format!("No matches for '{}'.", args.query),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no hits", DisplayTone::Warning)),
                     ..ToolDisplay::minimal("search")
@@ -552,12 +555,11 @@ impl ToolRegistry {
         if args.files_only {
             let _ = writeln!(
                 out,
-                "Matching files ({} files, {} matches):",
+                "files={} | matches={total_matches}",
                 matched_files.len(),
-                total_matches
             );
             for (file, count) in &matched_files {
-                let _ = writeln!(out, "  {file} ({count})");
+                let _ = writeln!(out, "{file} ({count})");
                 if display_rows.len() < MAX_DISPLAY_ROWS {
                     let word = if *count == 1 { "match" } else { "matches" };
                     display_rows.push(vec![
@@ -569,7 +571,7 @@ impl ToolRegistry {
         } else {
             let _ = writeln!(
                 out,
-                "Found {total_matches} matches across {} files:",
+                "matches={total_matches} | files={}",
                 matched_files.len()
             );
             out.push_str(&output_blocks.join("\n\n"));
@@ -577,22 +579,19 @@ impl ToolRegistry {
         }
 
         if truncated {
-            if truncated_by_bytes {
-                let _ = writeln!(
-                    out,
-                    "\n... truncated at byte limit ({MAX_TOOL_OUTPUT_BYTES} B; narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
-                );
-            } else if args.files_only {
-                let _ = writeln!(
-                    out,
-                    "\n... truncated at {max_matches} files (narrow with path, glob, or exclude_glob, or paginate with offset)"
-                );
+            let shown = if args.files_only {
+                matched_files.len()
             } else {
-                let _ = writeln!(
-                    out,
-                    "\n... truncated at {max_matches} matches (narrow with path, glob, exclude_glob, or max_per_file, or paginate with offset)"
-                );
-            }
+                total_matches
+            };
+            let reason = if truncated_by_bytes { "bytes" } else { "lines" };
+            let next_offset = args.offset + shown;
+            let footer = format_truncation_footer(&[
+                ("shown", shown.to_string()),
+                ("reason", reason.to_string()),
+                ("next_offset", next_offset.to_string()),
+            ]);
+            let _ = writeln!(out, "\n{footer}");
         }
         let hit_word = if total_matches == 1 { "hit" } else { "hits" };
         let file_word = if matched_files.len() == 1 {
@@ -778,7 +777,7 @@ impl ToolRegistry {
                 if single {
                     return Err(ToolError::Execution(format!("File does not exist: {rel}")));
                 }
-                let err_block = format!("=== {label} [ERROR: File does not exist] ===");
+                let err_block = format_section_header(&format!("path={label} | error=not_found"));
                 remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
                 blocks.push(err_block);
                 continue;
@@ -798,6 +797,7 @@ impl ToolRegistry {
                     max_lines: remaining_lines,
                     max_bytes: remaining_bytes,
                     explicit_continuation_hint: single,
+                    multi_header: !single,
                 },
             );
             match res {
@@ -831,11 +831,11 @@ impl ToolRegistry {
                             remaining_bytes =
                                 remaining_bytes.saturating_sub(section.text.len() + 2);
                         }
-                        blocks.push(format!("=== {} ===", section.text.trim_end()));
+                        blocks.push(section.text.trim_end().to_string());
                     }
                 }
                 Err(ToolError::Execution(msg)) if !single => {
-                    let err_block = format!("=== {label} [ERROR: {msg}] ===");
+                    let err_block = format_section_header(&format!("path={label} | error={msg}"));
                     remaining_bytes = remaining_bytes.saturating_sub(err_block.len() + 2);
                     blocks.push(err_block);
                 }
@@ -852,11 +852,12 @@ impl ToolRegistry {
             joined
         };
         if !single && truncated && sections < args.items.len() {
-            let _ = writeln!(
-                out,
-                "\n... batch truncated after {sections} of {} items (budget: {max_total_lines} lines / {MAX_TOOL_OUTPUT_BYTES} B)",
-                args.items.len()
-            );
+            let footer = format_truncation_footer(&[
+                ("shown", sections.to_string()),
+                ("total", args.items.len().to_string()),
+                ("reason", "budget".to_string()),
+            ]);
+            let _ = writeln!(out, "\n{footer}");
         }
         let badge_text = single_badge.unwrap_or_else(|| {
             let sec_word = if sections == 1 { "section" } else { "sections" };
@@ -893,33 +894,32 @@ impl ToolRegistry {
         let inbound = find_inbound_references(repo, &target, &rel, max_results);
         let cochanged = find_git_cochanged(repo, &rel, max_results);
 
-        let mut out = String::new();
-        let _ = writeln!(out, "Related files for {rel}:");
+        let mut out = format!("path={rel}\n");
 
-        let _ = writeln!(out, "\nLocal imports / referenced files:");
+        let _ = writeln!(out, "\n{}", format_section_header("imports"));
         if outbound.is_empty() {
-            let _ = writeln!(out, "  (none detected)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         } else {
             for p in outbound.iter().take(max_results) {
-                let _ = writeln!(out, "  {p}");
+                let _ = writeln!(out, "{p}");
             }
         }
 
-        let _ = writeln!(out, "\nReverse references (files mentioning this module):");
+        let _ = writeln!(out, "\n{}", format_section_header("references"));
         if inbound.is_empty() {
-            let _ = writeln!(out, "  (none detected)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         } else {
             for (p, cnt) in inbound.iter().take(max_results) {
-                let _ = writeln!(out, "  {p} ({cnt} hits)");
+                let _ = writeln!(out, "{p} ({cnt})");
             }
         }
 
-        let _ = writeln!(out, "\nGit co-changed files (recent history):");
+        let _ = writeln!(out, "\n{}", format_section_header("cochanged"));
         if cochanged.is_empty() {
-            let _ = writeln!(out, "  (none detected)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         } else {
             for (p, cnt) in cochanged.iter().take(max_results) {
-                let _ = writeln!(out, "  {p} ({cnt} shared commits)");
+                let _ = writeln!(out, "{p} ({cnt})");
             }
         }
 
@@ -1148,7 +1148,7 @@ impl Sink for MatchCollector {
             let raw = String::from_utf8_lossy(mat.bytes());
             let text = raw.trim_end_matches(&['\r', '\n'][..]);
             let bounded = truncate_long_line(text, 400);
-            self.lines.push(format!("{line_no:>5}: {bounded}"));
+            self.lines.push(format!("{line_no}:{bounded}"));
             if self.display_hits.len() < MAX_DISPLAY_ROWS {
                 self.display_hits
                     .push((line_no, sanitize_single_line(bounded.trim())));
@@ -1171,14 +1171,14 @@ impl Sink for MatchCollector {
             let raw = String::from_utf8_lossy(context.bytes());
             let text = raw.trim_end_matches(&['\r', '\n'][..]);
             let bounded = truncate_long_line(text, 400);
-            self.lines.push(format!("{line_no:>5}- {bounded}"));
+            self.lines.push(format!("{line_no}-{bounded}"));
         }
         Ok(true)
     }
 
     fn context_break(&mut self, _searcher: &Searcher) -> Result<bool, Self::Error> {
         if !self.files_only && !self.lines.is_empty() {
-            self.lines.push("  --".to_string());
+            self.lines.push("--".to_string());
         }
         Ok(true)
     }
@@ -1216,25 +1216,26 @@ fn format_symbols_output(
     truncated_at: Option<usize>,
 ) -> String {
     if files.is_empty() || files.iter().all(|(_, syms)| syms.is_empty()) {
-        return "(no symbols found)".to_string();
+        return EMPTY_OUTPUT.to_string();
     }
     let mut out = String::new();
     for (file, syms) in files {
         let mut file_buf = String::new();
         format_symbol_list(syms, filter, 0, max_depth, &mut file_buf);
         if !file_buf.is_empty() {
-            let _ = writeln!(out, "=== {file} ===");
+            let _ = writeln!(out, "{}", format_section_header(file));
             out.push_str(&file_buf);
         }
     }
     if out.is_empty() {
-        return "(no symbols matched filter)".to_string();
+        return EMPTY_OUTPUT.to_string();
     }
     if let Some(limit) = truncated_at {
-        let _ = writeln!(
-            out,
-            "... truncated at {limit} files (narrow `path`, `glob`, `kind`, or `query`)"
-        );
+        let footer = format_truncation_footer(&[
+            ("shown", limit.to_string()),
+            ("reason", "files".to_string()),
+        ]);
+        let _ = writeln!(out, "{footer}");
     }
     out
 }
@@ -1280,6 +1281,7 @@ struct ReadSectionParams<'a> {
     max_lines: usize,
     max_bytes: usize,
     explicit_continuation_hint: bool,
+    multi_header: bool,
 }
 
 struct ReadSectionResult {
@@ -1333,8 +1335,14 @@ fn read_context_section(
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
     if total_lines == 0 {
+        let hdr = format!("path={display_label} | lines=0 (empty)");
+        let text = if params.multi_header {
+            format_section_header(&hdr)
+        } else {
+            hdr
+        };
         return Ok(ReadSectionResult {
-            text: format!("{display_label} (empty file, 0 lines)"),
+            text,
             start_line: 0,
             end_line: 0,
             last_emitted: 0,
@@ -1358,7 +1366,7 @@ fn read_context_section(
             let e = (sym.end_line + ctx).min(total_lines);
             let clamped_e = e.min(s + max_lines - 1);
             let mut note = format!(
-                "symbol {} ({}, lines {}-{})",
+                "lines={s}-{clamped_e}/{total_lines} | symbol={} ({} {}-{})",
                 sym.name, sym.kind, sym.start_line, sym.end_line
             );
             if matches.len() > 1 {
@@ -1374,24 +1382,29 @@ fn read_context_section(
                 } else {
                     String::new()
                 };
-                let _ = write!(note, " | also matched: {}{suffix}", extras.join(", "));
+                let _ = write!(note, " | also={}{suffix}", extras.join(", "));
             }
             (s, clamped_e, note)
         } else {
             let s = params.start_line.unwrap_or(1).max(1).min(total_lines);
             let raw_end = params.end_line.unwrap_or(s + max_lines - 1).max(s);
             let e = raw_end.min(total_lines).min(s + max_lines - 1);
-            (s, e, format!("lines {s}-{e}"))
+            (s, e, format!("lines={s}-{e}/{total_lines}"))
         };
 
     let mut out = String::new();
-    let _ = writeln!(out, "{display_label} [{note} | total {total_lines} lines]:");
+    let meta = format!("path={display_label} | {note}");
+    if params.multi_header {
+        let _ = writeln!(out, "{}", format_section_header(&meta));
+    } else {
+        let _ = writeln!(out, "{meta}");
+    }
     let mut last_emitted = start_1.saturating_sub(1);
     let mut byte_capped = false;
     for (idx, text) in lines.iter().enumerate().take(end_1).skip(start_1 - 1) {
         let line_no = idx + 1;
         let trimmed = truncate_long_line(text, MAX_OUTPUT_LINE_CHARS);
-        let formatted = format!("{line_no:>5} | {trimmed}\n");
+        let formatted = format!("{line_no}|{trimmed}\n");
         if last_emitted >= start_1 && out.len() + formatted.len() > params.max_bytes {
             byte_capped = true;
             break;
@@ -1400,21 +1413,27 @@ fn read_context_section(
         last_emitted = line_no;
     }
     if byte_capped {
-        let _ = writeln!(
-            out,
-            "... (output byte limit reached at line {last_emitted}; continue with start_line={})",
-            last_emitted + 1
-        );
+        let shown = last_emitted.saturating_sub(start_1) + 1;
+        let footer = format_truncation_footer(&[
+            ("shown", shown.to_string()),
+            ("total", total_lines.to_string()),
+            ("reason", "bytes".to_string()),
+            ("next_start_line", (last_emitted + 1).to_string()),
+        ]);
+        let _ = writeln!(out, "{footer}");
     } else if params.explicit_continuation_hint
         && end_1 < total_lines
         && params.symbol.is_none()
         && params.end_line.is_none()
     {
-        let _ = writeln!(
-            out,
-            "... ({} more lines; specify start_line/end_line to continue)",
-            total_lines - end_1
-        );
+        let shown = end_1.saturating_sub(start_1) + 1;
+        let footer = format_truncation_footer(&[
+            ("shown", shown.to_string()),
+            ("total", total_lines.to_string()),
+            ("reason", "lines".to_string()),
+            ("next_start_line", (end_1 + 1).to_string()),
+        ]);
+        let _ = writeln!(out, "{footer}");
     }
     Ok(ReadSectionResult {
         text: out,
@@ -1486,15 +1505,16 @@ pub(super) fn build_tree(
     }
 
     if lines.is_empty() {
-        return Ok("(no matching entries)\n".to_string());
+        return Ok(format!("{EMPTY_OUTPUT}\n"));
     }
     let mut out = lines.join("\n");
     out.push('\n');
     if truncated {
-        let _ = writeln!(
-            out,
-            "... truncated at {max_entries} entries (pass path/glob/max_depth to narrow)"
-        );
+        let footer = format_truncation_footer(&[
+            ("shown", max_entries.to_string()),
+            ("reason", "entries".to_string()),
+        ]);
+        let _ = writeln!(out, "{footer}");
     }
     Ok(out)
 }

@@ -117,7 +117,7 @@ fn push_prefixed_line(out: &mut String, prefix: &str, line: &str, max_bytes: usi
 }
 
 fn push_numbered_line(out: &mut String, line_no: usize, line: &str, max_bytes: usize) -> bool {
-    let prefix = format!("L{line_no}: ");
+    let prefix = format!("{line_no}|");
     push_prefixed_line(out, &prefix, line, max_bytes)
 }
 
@@ -255,9 +255,9 @@ pub(crate) fn read_job_output_slice(
                     };
                     let line_no = idx + 1;
                     let prefix = if match_set.contains(&idx) {
-                        format!("L{line_no}: ")
+                        format!("{line_no}:")
                     } else {
-                        format!("L{line_no}- ")
+                        format!("{line_no}-")
                     };
                     if push_prefixed_line(&mut content, &prefix, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
                         if shown_start == 0 {
@@ -293,7 +293,7 @@ pub(crate) fn read_job_output_slice(
         let mut truncated = start_idx > 0;
         for (idx, line) in lines.iter().enumerate().skip(start_idx).rev() {
             let line_no = idx + 1;
-            let prefix_len = format!("L{line_no}: ").len();
+            let prefix_len = format!("{line_no}|").len();
             let extra = usize::from(!selected.is_empty()) + prefix_len + line.len();
             if used + extra > MAX_JOB_OUTPUT_SLICE_BYTES {
                 truncated = true;
@@ -308,7 +308,7 @@ pub(crate) fn read_job_output_slice(
             if !content.is_empty() {
                 content.push('\n');
             }
-            content.push_str(&format!("L{line_no}: {line}"));
+            content.push_str(&format!("{line_no}|{line}"));
         }
         let shown_start_line = selected.first().map_or(0, |(n, _)| *n);
         let shown_end_line = selected.last().map_or(0, |(n, _)| *n);

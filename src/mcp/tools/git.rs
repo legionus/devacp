@@ -180,56 +180,49 @@ impl ToolRegistry {
         }
 
         let mut out = String::new();
-        let _ = writeln!(out, "Branch: {branch_line}");
         let _ = writeln!(
             out,
-            "Staged ({}):\n{}",
+            "branch={branch_line} | staged={} | unstaged={} | untracked={}",
             staged.len(),
-            if staged.is_empty() {
-                "  (none)".to_string()
-            } else {
-                staged
-                    .iter()
-                    .map(|(x, f)| format!("  {x}  {f}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-        );
-        let _ = writeln!(
-            out,
-            "Unstaged ({}):\n{}",
             unstaged.len(),
-            if unstaged.is_empty() {
-                "  (none)".to_string()
-            } else {
-                unstaged
-                    .iter()
-                    .map(|(y, f)| format!("  {y}  {f}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
+            untracked.len()
         );
-        let _ = writeln!(
-            out,
-            "Untracked ({}):\n{}",
-            untracked.len(),
-            if untracked.is_empty() {
-                "  (none)".to_string()
-            } else {
-                untracked
-                    .iter()
-                    .take(50)
-                    .map(|s| format!("  {s}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+        if !staged.is_empty() {
+            let _ = writeln!(out, "\n{}", format_section_header("staged"));
+            for (x, f) in &staged {
+                let _ = writeln!(out, "{x} {f}");
             }
-        );
+        }
+        if !unstaged.is_empty() {
+            let _ = writeln!(out, "\n{}", format_section_header("unstaged"));
+            for (y, f) in &unstaged {
+                let _ = writeln!(out, "{y} {f}");
+            }
+        }
+        if !untracked.is_empty() {
+            let _ = writeln!(out, "\n{}", format_section_header("untracked"));
+            for s in untracked.iter().take(50) {
+                let _ = writeln!(out, "{s}");
+            }
+            if untracked.len() > 50 {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    format_truncation_footer(&[("omitted", (untracked.len() - 50).to_string())])
+                );
+            }
+        }
 
         if include_stat {
             if let Ok(stat) = repo.run_git(&["diff", "--no-ext-diff", "--no-textconv", "--stat"])
                 && !stat.trim().is_empty()
             {
-                let _ = writeln!(out, "\nUnstaged diff stat:\n{}", stat.trim_end());
+                let _ = writeln!(
+                    out,
+                    "\n{}\n{}",
+                    format_section_header("diff_stat (unstaged)"),
+                    stat.trim_end()
+                );
             }
             if let Ok(stat) = repo.run_git(&[
                 "diff",
@@ -239,7 +232,12 @@ impl ToolRegistry {
                 "--stat",
             ]) && !stat.trim().is_empty()
             {
-                let _ = writeln!(out, "\nStaged diff stat:\n{}", stat.trim_end());
+                let _ = writeln!(
+                    out,
+                    "\n{}\n{}",
+                    format_section_header("diff_stat (staged)"),
+                    stat.trim_end()
+                );
             }
         }
 
@@ -360,7 +358,7 @@ impl ToolRegistry {
 
         if diff.trim().is_empty() {
             return Ok(ToolExecOutput::simple(
-                "(no diff)".to_string(),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no changes", DisplayTone::Muted)),
                     ..ToolDisplay::minimal("git diff")
@@ -373,12 +371,7 @@ impl ToolRegistry {
             .unwrap_or_else(default_diff_lines)
             .clamp(20, 2000);
         if args.stat_only {
-            let text = truncate_output_lines(
-                diff,
-                max_lines,
-                "diff stat",
-                "narrow with `path` or increase `limit`",
-            );
+            let text = truncate_output_lines(diff, max_lines);
             let mut files_changed = None;
             let mut insertions = None;
             let mut deletions = None;
@@ -423,13 +416,8 @@ impl ToolRegistry {
             ));
         }
 
-        let (mut text, was_truncated) = truncate_output_with_flag(
-            diff,
-            max_lines,
-            MAX_TOOL_OUTPUT_BYTES,
-            "diff",
-            "narrow with `path`, set `stat_only: true`, or increase `limit`",
-        );
+        let (mut text, was_truncated) =
+            truncate_output_with_flag(diff, max_lines, MAX_TOOL_OUTPUT_BYTES);
         if was_truncated {
             let mut stat_args: Vec<String> = vec![
                 "diff".into(),
@@ -442,13 +430,11 @@ impl ToolRegistry {
             if let Ok(stat) = repo.run_git(&stat_refs)
                 && !stat.trim().is_empty()
             {
-                let stat_capped = truncate_output_lines(
-                    stat.trim_end().to_string(),
-                    60,
-                    "diff stat",
-                    "narrow with `path`",
+                let stat_capped = truncate_output_lines(stat.trim_end().to_string(), 60);
+                text = format!(
+                    "{}\n{stat_capped}\n\n{text}",
+                    format_section_header("diff_stat")
                 );
-                text = format!("Diff summary (--stat):\n{stat_capped}\n\n{text}");
             }
         }
         let (file_count, added, removed, diff_lines) = build_unified_diff(&text);
@@ -528,7 +514,7 @@ impl ToolRegistry {
 
         if output.trim().is_empty() {
             return Ok(ToolExecOutput::simple(
-                "(empty commit output)".to_string(),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
                     ..ToolDisplay::minimal("git show")
@@ -539,12 +525,7 @@ impl ToolRegistry {
             .limit
             .unwrap_or_else(default_diff_lines)
             .clamp(20, 2000);
-        let text = truncate_output_lines(
-            output,
-            max_lines,
-            "commit output",
-            "narrow with `path`, set `stat_only: true`, or increase `limit`",
-        );
+        let text = truncate_output_lines(output, max_lines);
         let display = build_git_commit_display("git show", &text, true);
         Ok(ToolExecOutput::simple(text, display))
     }
@@ -617,7 +598,7 @@ impl ToolRegistry {
 
         if log.trim().is_empty() {
             return Ok(ToolExecOutput::simple(
-                "(no commits found)".to_string(),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("no commits", DisplayTone::Warning)),
                     ..ToolDisplay::minimal("git log")
@@ -722,7 +703,7 @@ impl ToolRegistry {
         let (blame_lines, legend) = parse_git_blame_porcelain(&porcelain);
         if blame_lines.is_empty() {
             return Ok(ToolExecOutput::simple(
-                format!("(no blame lines for {rel})"),
+                EMPTY_OUTPUT.to_string(),
                 ToolDisplay {
                     badge: Some(ToolBadge::new("empty", DisplayTone::Muted)),
                     ..ToolDisplay::minimal("git blame")
@@ -730,25 +711,23 @@ impl ToolRegistry {
             ));
         }
 
-        let header = match rev_opt {
-            Some(rev) => format!("Blame {rel}@{rev} (L{start}-L{end}):"),
-            None => format!("Blame {rel} (L{start}-L{end}):"),
+        let label = match rev_opt {
+            Some(rev) => format!("{rel}@{rev}"),
+            None => rel,
         };
-        let mut out = format!("{header}\n");
+        let mut out = format!("path={label} | lines={start}-{end}\n");
         for line in &blame_lines {
             out.push_str(line);
             out.push('\n');
         }
         if !legend.is_empty() {
-            out.push_str("\nCommits:\n");
+            let _ = writeln!(out, "\n{}", format_section_header("commits"));
             for entry in &legend {
-                out.push_str("  ");
                 out.push_str(entry);
                 out.push('\n');
             }
         }
-        let text =
-            truncate_output_lines(out, 250, "blame output", "narrow start_line/end_line range");
+        let text = truncate_output_lines(out, 250);
         let badge_text = format!(
             "{} {} · {} {}",
             blame_lines.len(),
@@ -788,10 +767,10 @@ impl ToolRegistry {
             .ok()
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "-".to_string());
-        let _ = writeln!(out, "HEAD: {head_branch} ({head_oid})");
+        let _ = writeln!(out, "head={head_branch} ({head_oid})");
 
         let mut branch_count = 0usize;
-        let _ = writeln!(out, "\nBranches:");
+        let _ = writeln!(out, "\n{}", format_section_header("branches"));
         if let Ok(raw) = repo.run_git(&[
             "branch",
             "--format=%(HEAD)\t%(refname:short)\t%(objectname:short)\t%(upstream:short)",
@@ -799,7 +778,7 @@ impl ToolRegistry {
             let lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
             branch_count = lines.len();
             if lines.is_empty() {
-                let _ = writeln!(out, "  (none)");
+                let _ = writeln!(out, "{EMPTY_OUTPUT}");
             } else {
                 for line in lines.iter().take(limit) {
                     let mut parts = line.split('\t');
@@ -807,41 +786,45 @@ impl ToolRegistry {
                     let name = sanitize_single_line(parts.next().unwrap_or(""));
                     let oid = parts.next().unwrap_or("");
                     let upstream = parts.next().unwrap_or("");
-                    let prefix = if marker == "*" { "*" } else { " " };
+                    let prefix = if marker == "*" { "* " } else { "" };
                     if upstream.is_empty() {
-                        let _ = writeln!(out, "  {prefix} {name}  {oid}");
+                        let _ = writeln!(out, "{prefix}{name} {oid}");
                     } else {
                         let _ = writeln!(
                             out,
-                            "  {prefix} {name}  {oid} -> {}",
+                            "{prefix}{name} {oid} -> {}",
                             sanitize_single_line(upstream)
                         );
                     }
                 }
                 if lines.len() > limit {
-                    let _ = writeln!(out, "  ... ({} more branches)", lines.len() - limit);
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        format_truncation_footer(&[("omitted", (lines.len() - limit).to_string())])
+                    );
                 }
             }
         } else {
-            let _ = writeln!(out, "  (unavailable)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         }
 
-        let _ = writeln!(out, "\nRemotes:");
+        let _ = writeln!(out, "\n{}", format_section_header("remotes"));
         if let Ok(raw) = repo.run_git(&["remote"]) {
             let remotes: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
             if remotes.is_empty() {
-                let _ = writeln!(out, "  (none)");
+                let _ = writeln!(out, "{EMPTY_OUTPUT}");
             } else {
                 for r in remotes.iter().take(limit) {
-                    let _ = writeln!(out, "  {}", sanitize_single_line(r.trim()));
+                    let _ = writeln!(out, "{}", sanitize_single_line(r.trim()));
                 }
             }
         } else {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         }
 
         let mut tag_count = 0usize;
-        let _ = writeln!(out, "\nRecent tags:");
+        let _ = writeln!(out, "\n{}", format_section_header("tags"));
         if let Ok(raw) = repo.run_git(&[
             "tag",
             "--sort=-creatordate",
@@ -850,21 +833,25 @@ impl ToolRegistry {
             let tags: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
             tag_count = tags.len();
             if tags.is_empty() {
-                let _ = writeln!(out, "  (none)");
+                let _ = writeln!(out, "{EMPTY_OUTPUT}");
             } else {
                 for line in tags.iter().take(limit) {
                     let mut parts = line.split('\t');
                     let name = sanitize_single_line(parts.next().unwrap_or(""));
                     let oid = parts.next().unwrap_or("");
                     let date = parts.next().unwrap_or("");
-                    let _ = writeln!(out, "  {name}  {oid}  {date}");
+                    let _ = writeln!(out, "{name} {oid} {date}");
                 }
                 if tags.len() > limit {
-                    let _ = writeln!(out, "  ... ({} more tags)", tags.len() - limit);
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        format_truncation_footer(&[("omitted", (tags.len() - limit).to_string())])
+                    );
                 }
             }
         } else {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
         }
 
         let badge = format!(
@@ -1202,12 +1189,8 @@ fn prepare_git_commit(
         );
     }
 
-    let approval_preview = truncate_output_lines(
-        preview.trim_end().to_string(),
-        MAX_COMMIT_PREVIEW_LINES,
-        "commit preview",
-        "details truncated",
-    );
+    let approval_preview =
+        truncate_output_lines(preview.trim_end().to_string(), MAX_COMMIT_PREVIEW_LINES);
 
     Ok(PreparedGitCommit {
         message: args.message,
@@ -1281,12 +1264,7 @@ fn execute_git_commit(
     } else {
         summary
     };
-    Ok(truncate_output_lines(
-        out,
-        200,
-        "commit summary",
-        "use repo_git(op=\"show\") to inspect the full commit",
-    ))
+    Ok(truncate_output_lines(out, 200))
 }
 
 fn is_iso_date(s: &str) -> bool {
@@ -1563,7 +1541,7 @@ fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
         };
         let code_bounded = truncate_long_line(&code_line, 240);
         out_lines.push(format!(
-            "L{final_line:>5} {short_oid} {date} {author_short:<16} | {code_bounded}"
+            "{final_line}|{short_oid} {date} {author_short} | {code_bounded}"
         ));
         if !is_uncommitted && legend_seen.insert(oid.to_string()) {
             legend.push(format!("{short_oid} {date} {}: {}", author, entry.summary));

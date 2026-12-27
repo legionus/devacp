@@ -13,7 +13,7 @@ fn extract_job_id(output: &str) -> String {
         .lines()
         .next()
         .unwrap()
-        .split("job_id=")
+        .split("job=")
         .nth(1)
         .unwrap()
         .split(" |")
@@ -90,7 +90,7 @@ async fn approved_write_edit_and_checkpoint_rollback_work_and_block_escapes() {
         .await
         .unwrap();
     assert!(write_res.contains("sub/created.rs"));
-    assert!(write_res.contains("checkpoint #1"));
+    assert!(write_res.contains("checkpoint=#1"));
     assert_eq!(
         std::fs::read_to_string(repo.root.join("sub/created.rs")).unwrap(),
         "pub fn c() {}\n"
@@ -334,7 +334,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert!(status.contains("exit_code=0"), "got: {status}");
+    assert!(status.contains("exit=0"), "got: {status}");
     assert!(status.contains("sub"));
     assert!(status.contains("red-err"));
     assert!(!status.contains('\x1b'));
@@ -496,7 +496,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
         .await
         .unwrap();
     assert!(
-        repeat_cancel.contains("already cancelled"),
+        repeat_cancel.contains("already terminal"),
         "got: {repeat_cancel}"
     );
 }
@@ -1252,10 +1252,10 @@ async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
         .await
         .unwrap();
     assert!(
-        ok.contains("Wrote: src/lib.rs (L1-L4, +4/-2, total 4 lines)"),
+        ok.contains("ok | wrote=src/lib.rs (L1-L4, +4/-2, total 4 lines)"),
         "got: {ok}"
     );
-    assert!(ok.contains("checkpoint #1"), "got: {ok}");
+    assert!(ok.contains("checkpoint=#1"), "got: {ok}");
     assert_eq!(
         std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),
         "pub fn a() -> i32 { 10 }\npub fn b() -> i32 {\n    20\n}\n"
@@ -1339,7 +1339,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         .await
         .unwrap();
     assert!(
-        moved.contains("Moved: src/lib.rs -> pkg/inner/mod.rs"),
+        moved.contains("ok | moved=src/lib.rs -> pkg/inner/mod.rs"),
         "got: {moved}"
     );
     assert!(!repo.root.join("src/lib.rs").exists());
@@ -1367,7 +1367,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         )
         .await
         .unwrap();
-    assert!(overwrote.contains("Moved:"), "got: {overwrote}");
+    assert!(overwrote.contains("ok | moved="), "got: {overwrote}");
     assert!(!repo.root.join("pkg/inner/mod.rs").exists());
     assert!(
         std::fs::read_to_string(repo.root.join("pkg/existing.rs"))
@@ -1384,7 +1384,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         .await
         .unwrap();
     assert!(
-        deleted.contains("Deleted: pkg/existing.rs"),
+        deleted.contains("ok | deleted=pkg/existing.rs"),
         "got: {deleted}"
     );
     assert!(!repo.root.join("pkg/existing.rs").exists());
@@ -1441,10 +1441,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
         .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
-    assert!(
-        none_info.contains("No sandbox is currently selected"),
-        "got: {none_info}"
-    );
+    assert!(none_info.contains("(none)"), "got: {none_info}");
 
     // Active sandbox: default fast-wait finishes quick command in a single call.
     let cfg = Arc::new(SandboxConfig {
@@ -1476,17 +1473,17 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
         .await
         .unwrap();
     assert!(fast.contains("status=finished"), "got: {fast}");
-    assert!(fast.contains("exit_code=0"), "got: {fast}");
+    assert!(fast.contains("exit=0"), "got: {fast}");
     assert!(fast.contains("quick-done"), "got: {fast}");
 
     let info = reg
         .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
-    assert!(info.contains("Sandbox: local-sb"), "got:\n{info}");
+    assert!(info.contains("sandbox=local-sb"), "got:\n{info}");
     assert!(info.contains("driver=local"), "got:\n{info}");
     assert!(info.contains("/refs/linux"), "got:\n{info}");
-    assert!(info.contains("finished exit=0"), "got:\n{info}");
+    assert!(info.contains("status=finished | exit=0"), "got:\n{info}");
     assert!(info.contains("echo quick-done"), "got:\n{info}");
 }
 
@@ -1709,7 +1706,7 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
     assert!(large.contains("output_id="), "{large}");
     assert!(large.contains("line-1-payload-"), "{large}");
     assert!(large.contains("line-220-payload-"), "{large}");
-    assert!(large.contains("lines omitted"), "{large}");
+    assert!(large.contains("omitted="), "{large}");
     assert!(!large.contains("line-100-payload-"), "{large}");
 
     let job_id = extract_job_id(&large);
@@ -1733,7 +1730,7 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
         )
         .await
         .unwrap();
-    assert!(mid.contains("L100: line-100-payload-"), "{mid}");
+    assert!(mid.contains("100|line-100-payload-"), "{mid}");
 
     let tail = reg
         .call_tool_async(
@@ -1742,7 +1739,7 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
         )
         .await
         .unwrap();
-    assert!(tail.contains("L220: line-220-payload-"), "{tail}");
+    assert!(tail.contains("220|line-220-payload-"), "{tail}");
 
     let q_err = reg
         .call_tool_async(
@@ -1771,7 +1768,7 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
         .await
         .unwrap();
     assert!(
-        after_restart.contains("L120: line-120-payload-"),
+        after_restart.contains("120|line-120-payload-"),
         "{after_restart}"
     );
 
@@ -1887,10 +1884,10 @@ async fn sandbox_job_output_supports_regex_context_lines_and_rejects_bad_regex()
         .await
         .unwrap();
     assert!(res.contains("matches=2"), "{res}");
-    assert!(res.contains("L2- ctx-before"), "{res}");
-    assert!(res.contains("L3: FAILED test_one"), "{res}");
-    assert!(res.contains("L4- ctx-after"), "{res}");
-    assert!(res.contains("L6: error[E0425]: missing"), "{res}");
+    assert!(res.contains("2-ctx-before"), "{res}");
+    assert!(res.contains("3:FAILED test_one"), "{res}");
+    assert!(res.contains("4-ctx-after"), "{res}");
+    assert!(res.contains("6:error[E0425]: missing"), "{res}");
 
     let err = reg
         .call_tool_async(

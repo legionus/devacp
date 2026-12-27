@@ -142,8 +142,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
     assert_eq!(range.shown_start_line, 10);
     assert_eq!(range.shown_end_line, 12);
     assert!(range.truncated);
-    assert!(range.content.contains("L10: line 10: ok"));
-    assert!(range.content.contains("L12: line 12: ERROR boom"));
+    assert!(range.content.contains("10|line 10: ok"));
+    assert!(range.content.contains("12|line 12: ERROR boom"));
 
     // Tail slice
     let tail = read_job_output_slice(
@@ -163,7 +163,7 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
     assert_eq!(tail.shown_start_line, 49);
     assert_eq!(tail.shown_end_line, 50);
     assert!(tail.truncated);
-    assert!(tail.content.contains("L50: line 50: ok"));
+    assert!(tail.content.contains("50|line 50: ok"));
 
     // Case-insensitive query with start_line floor
     let matched = read_job_output_slice(
@@ -376,15 +376,15 @@ fn filters_with_regex_and_merges_context_line_groups() {
     assert_eq!(
         res.content,
         [
-            "L2- 2 before-a",
-            "L3: 3 error[E0308]: mismatched types",
-            "L4- 4 between-a-b",
-            "L5: 5 FATAL: aborting",
-            "L6- 6 after-b",
+            "2-2 before-a",
+            "3:3 error[E0308]: mismatched types",
+            "4-4 between-a-b",
+            "5:5 FATAL: aborting",
+            "6-6 after-b",
             "--",
-            "L10- 10 before-c",
-            "L11: 11 panicked at foo",
-            "L12- 12 after-c",
+            "10-10 before-c",
+            "11:11 panicked at foo",
+            "12-12 after-c",
         ]
         .join("\n")
     );
