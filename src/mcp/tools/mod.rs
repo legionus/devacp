@@ -894,7 +894,7 @@ impl ToolRegistry {
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_output",
-                description: "Read a bounded line range, tail, or case-insensitive substring match from stored stdout/stderr of a large sandbox_exec job by output_id (UUID) or recent job_id. No approval is required.",
+                description: "Read a bounded line range, tail, or case-insensitive substring/regex match (with optional context_lines, like grep -C) from stored stdout/stderr of a large sandbox_exec job by output_id (UUID) or recent job_id. No approval is required.",
                 input_schema: schema_json::<SandboxJobOutputArgs>(),
                 annotations: ToolAnnotations::read_only(),
             });

@@ -18,8 +18,8 @@ use crate::sandbox::jobs::{
 };
 use crate::sanitize::sanitize_terminal_text;
 use crate::sessions::{
-    JobOutputReadParams, JobOutputStream, MAX_JOB_OUTPUT_CAPTURE_BYTES, read_job_output_slice,
-    validate_output_id,
+    JobOutputReadParams, JobOutputStream, MAX_JOB_OUTPUT_CAPTURE_BYTES, compile_job_output_regex,
+    read_job_output_slice, validate_output_id,
 };
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_STREAM_LINES, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
@@ -161,9 +161,15 @@ pub(crate) struct SandboxJobOutputArgs {
     /// Optional number of trailing lines to return (ignored when `query` is set).
     #[serde(default)]
     pub tail_lines: Option<usize>,
-    /// Optional case-insensitive substring filter returning matching `L<n>: ...` lines.
+    /// Optional case-insensitive substring filter (or regex when `is_regex=true`) returning matching `L<n>: ...` lines.
     #[serde(default)]
     pub query: Option<String>,
+    /// Treat `query` as a case-insensitive regular expression (default: false).
+    #[serde(default)]
+    pub is_regex: bool,
+    /// Optional symmetric lines of context around each `query` match (`0..=20`, formatted as `L<n>- ...` with `--` between disjoint groups).
+    #[serde(default)]
+    pub context_lines: Option<usize>,
 }
 
 fn format_preview_line(line: &str) -> String {
@@ -866,6 +872,10 @@ impl ToolRegistry {
                         "query exceeds maximum length of {MAX_JOB_OUTPUT_QUERY_CHARS} characters"
                     )));
                 }
+                if parsed.is_regex {
+                    compile_job_output_regex(q)
+                        .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+                }
                 Some(q.to_string())
             }
             None => None,
@@ -942,6 +952,8 @@ impl ToolRegistry {
         let start_line = parsed.start_line;
         let max_lines = parsed.max_lines;
         let tail_lines = parsed.tail_lines;
+        let is_regex = parsed.is_regex;
+        let context_lines = parsed.context_lines;
         let slice = tokio::task::spawn_blocking(move || {
             let params = JobOutputReadParams {
                 stream,
@@ -949,6 +961,8 @@ impl ToolRegistry {
                 max_lines,
                 tail_lines,
                 query: query.as_deref(),
+                is_regex,
+                context_lines,
             };
             read_job_output_slice(&root_dir, &uuid_for_read, &params)
         })

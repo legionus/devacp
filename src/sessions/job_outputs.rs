@@ -20,6 +20,19 @@ pub(crate) const MAX_JOB_OUTPUT_CAPTURE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_JOB_OUTPUT_SLICE_BYTES: usize = 32 * 1024;
 pub(crate) const DEFAULT_JOB_OUTPUT_MAX_LINES: usize = 200;
 pub(crate) const MAX_JOB_OUTPUT_MAX_LINES: usize = 500;
+/// Maximum symmetric context lines (`grep -C N`) around each match.
+pub(crate) const MAX_JOB_OUTPUT_CONTEXT_LINES: usize = 20;
+const MAX_JOB_OUTPUT_REGEX_BYTES: usize = 1024 * 1024;
+
+/// Compile a bounded, case-insensitive regular expression for job output search.
+pub(crate) fn compile_job_output_regex(pattern: &str) -> Result<regex::Regex> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(MAX_JOB_OUTPUT_REGEX_BYTES)
+        .dfa_size_limit(MAX_JOB_OUTPUT_REGEX_BYTES)
+        .build()
+        .map_err(|e| anyhow!("Invalid regex '{pattern}': {e}"))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +58,8 @@ pub(crate) struct JobOutputReadParams<'a> {
     pub max_lines: Option<usize>,
     pub tail_lines: Option<usize>,
     pub query: Option<&'a str>,
+    pub is_regex: bool,
+    pub context_lines: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +103,7 @@ pub(crate) fn remove_job_output_files(root: &Path, output_id: &str) {
     }
 }
 
-fn push_numbered_line(out: &mut String, line_no: usize, line: &str, max_bytes: usize) -> bool {
-    let prefix = format!("L{line_no}: ");
+fn push_prefixed_line(out: &mut String, prefix: &str, line: &str, max_bytes: usize) -> bool {
     let extra = usize::from(!out.is_empty()) + prefix.len() + line.len();
     if out.len() + extra > max_bytes {
         return false;
@@ -97,9 +111,14 @@ fn push_numbered_line(out: &mut String, line_no: usize, line: &str, max_bytes: u
     if !out.is_empty() {
         out.push('\n');
     }
-    out.push_str(&prefix);
+    out.push_str(prefix);
     out.push_str(line);
     true
+}
+
+fn push_numbered_line(out: &mut String, line_no: usize, line: &str, max_bytes: usize) -> bool {
+    let prefix = format!("L{line_no}: ");
+    push_prefixed_line(out, &prefix, line, max_bytes)
 }
 
 pub(crate) fn read_job_output_slice(
@@ -141,40 +160,116 @@ pub(crate) fn read_job_output_slice(
     }
 
     if let Some(query) = params.query.map(str::trim).filter(|q| !q.is_empty()) {
-        let needle = query.to_lowercase();
+        let compiled = if params.is_regex {
+            Some(compile_job_output_regex(query)?)
+        } else {
+            None
+        };
+        let needle = if compiled.is_none() {
+            query.to_lowercase()
+        } else {
+            String::new()
+        };
         let start_floor = params.start_line.unwrap_or(1).max(1);
         let limit = params
             .max_lines
             .unwrap_or(DEFAULT_JOB_OUTPUT_MAX_LINES)
             .clamp(1, MAX_JOB_OUTPUT_MAX_LINES);
-        let mut matched_lines = 0usize;
+        let ctx = params
+            .context_lines
+            .unwrap_or(0)
+            .min(MAX_JOB_OUTPUT_CONTEXT_LINES);
+
+        let mut match_indices: Vec<usize> = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let line_no = idx + 1;
+            if line_no < start_floor {
+                continue;
+            }
+            let is_match = match &compiled {
+                Some(re) => re.is_match(line),
+                None => line.to_lowercase().contains(&needle),
+            };
+            if is_match {
+                match_indices.push(idx);
+            }
+        }
+        let matched_lines = match_indices.len();
         let mut shown_count = 0usize;
         let mut shown_start = 0usize;
         let mut shown_end = 0usize;
         let mut truncated = false;
         let mut content = String::new();
 
-        for (idx, line) in lines.iter().enumerate() {
-            let line_no = idx + 1;
-            if line_no < start_floor {
-                continue;
-            }
-            if !line.to_lowercase().contains(&needle) {
-                continue;
-            }
-            matched_lines += 1;
-            if shown_count >= limit || truncated {
-                truncated = true;
-                continue;
-            }
-            if push_numbered_line(&mut content, line_no, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
-                if shown_start == 0 {
-                    shown_start = line_no;
+        if ctx == 0 {
+            for &idx in &match_indices {
+                if shown_count >= limit || truncated {
+                    truncated = true;
+                    break;
                 }
-                shown_end = line_no;
-                shown_count += 1;
-            } else {
-                truncated = true;
+                let Some(line) = lines.get(idx) else {
+                    continue;
+                };
+                let line_no = idx + 1;
+                if push_numbered_line(&mut content, line_no, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
+                    if shown_start == 0 {
+                        shown_start = line_no;
+                    }
+                    shown_end = line_no;
+                    shown_count += 1;
+                } else {
+                    truncated = true;
+                    break;
+                }
+            }
+        } else {
+            let match_set: HashSet<usize> = match_indices.iter().copied().collect();
+            let last_idx = total_lines - 1;
+            let mut intervals: Vec<(usize, usize)> = Vec::new();
+            for &idx in &match_indices {
+                let lo = idx.saturating_sub(ctx);
+                let hi = idx.saturating_add(ctx).min(last_idx);
+                if let Some(prev) = intervals.last_mut()
+                    && lo <= prev.1.saturating_add(1)
+                {
+                    prev.1 = prev.1.max(hi);
+                } else {
+                    intervals.push((lo, hi));
+                }
+            }
+
+            'groups: for (group_idx, &(lo, hi)) in intervals.iter().enumerate() {
+                if group_idx > 0
+                    && !push_prefixed_line(&mut content, "", "--", MAX_JOB_OUTPUT_SLICE_BYTES)
+                {
+                    truncated = true;
+                    break;
+                }
+                for idx in lo..=hi {
+                    if shown_count >= limit {
+                        truncated = true;
+                        break 'groups;
+                    }
+                    let Some(line) = lines.get(idx) else {
+                        continue;
+                    };
+                    let line_no = idx + 1;
+                    let prefix = if match_set.contains(&idx) {
+                        format!("L{line_no}: ")
+                    } else {
+                        format!("L{line_no}- ")
+                    };
+                    if push_prefixed_line(&mut content, &prefix, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
+                        if shown_start == 0 {
+                            shown_start = line_no;
+                        }
+                        shown_end = line_no;
+                        shown_count += 1;
+                    } else {
+                        truncated = true;
+                        break 'groups;
+                    }
+                }
             }
         }
 

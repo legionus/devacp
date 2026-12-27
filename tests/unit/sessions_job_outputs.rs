@@ -133,6 +133,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: Some(3),
             tail_lines: None,
             query: None,
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap();
@@ -153,6 +155,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: None,
             tail_lines: Some(2),
             query: None,
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap();
@@ -171,6 +175,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: Some(10),
             tail_lines: None,
             query: Some("error"),
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap();
@@ -189,6 +195,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: None,
             tail_lines: None,
             query: Some("anything"),
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap();
@@ -212,6 +220,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: Some(300),
             tail_lines: None,
             query: None,
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap();
@@ -228,6 +238,8 @@ fn writes_private_files_and_slices_ranges_tail_and_queries() {
             max_lines: None,
             tail_lines: None,
             query: None,
+            is_regex: false,
+            context_lines: None,
         },
     )
     .unwrap_err();
