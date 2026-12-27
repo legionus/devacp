@@ -176,7 +176,12 @@ async fn pending_chat_actions_cover_new_attach_continue_fork_rebuild_mode_model_
         },
     })
     .unwrap();
-    assert_eq!(drain_attach_meta_updates(&mut rx, "s1").len(), 1);
+    assert_eq!(
+        drain_attach_meta_updates(&mut rx, "s1")
+            .session_updates
+            .len(),
+        1
+    );
 
     let init_min = InitializeResult {
         protocol_version: 1,

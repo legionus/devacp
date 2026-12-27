@@ -846,6 +846,7 @@ async fn event_loop(
                                         app.agent_name,
                                         sanitize_single_line(&method_id)
                                     )));
+                                    actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
                                     if let Some(action) = runtime_mgr.pending_action.take() {
                                         actions::run_pending_chat_action(
                                             action,

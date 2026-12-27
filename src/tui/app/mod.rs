@@ -22,10 +22,11 @@ use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest};
 use crate::acp::types::{
     AcpDiffContent, AgentInfo, AuthMethod, AuthMethodKind, AvailableCommand, AvailableCommandInput,
     ConfigOptionValue, InitializeResult, ModeInfo, ModelInfo, PermissionOptionKind,
-    PermissionOutcome, PermissionRequest, PlanState, PromptBlock, PromptUsage, SessionConfigOption,
-    SessionConfigOptionEntry, SessionConfigSelectGroup, SessionInitState, SessionUpdate,
-    SetSessionConfigOptionResult, ToolCallLocation, TurnOutcome, UsageCost, apply_plan_removed,
-    apply_plan_update, find_select_config_option, select_config_option_id,
+    PermissionOutcome, PermissionRequest, PlanState, PromptBlock, PromptUsage, QuotaExceededInfo,
+    QuotaSnapshot, RateLimitInfo, SessionConfigOption, SessionConfigOptionEntry,
+    SessionConfigSelectGroup, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    ToolCallLocation, TurnOutcome, UsageCost, apply_plan_removed, apply_plan_update,
+    find_select_config_option, select_config_option_id,
 };
 use crate::agents::probe::AgentAvailability;
 use crate::config::{AgentRuntime, AppConfig, McpAccessMode, MessageFormat};
@@ -723,6 +724,21 @@ impl MinibufferState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuotaNotice {
+    pub severity: crate::acp::types::NoticeSeverity,
+    pub summary: String,
+}
+
+fn is_quota_related_notice(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("quota")
+        || lower.contains("rate limit")
+        || lower.contains("rate-limit")
+        || lower.contains("usage limit")
+        || lower.contains("credit")
+}
+
 pub(crate) struct AppState {
     pub view: AppView,
     pub index: IndexState,
@@ -762,6 +778,13 @@ pub(crate) struct AppState {
     pub usage_size: u64,
     pub usage_cost: Option<UsageCost>,
     pub turn_received_usage_update: bool,
+    pub agent_supports_quota: bool,
+    pub quota_loading: bool,
+    pub quota_snapshot: Option<QuotaSnapshot>,
+    pub quota_error: Option<String>,
+    pub quota_exceeded: Option<QuotaExceededInfo>,
+    pub rate_limits: Vec<RateLimitInfo>,
+    pub quota_notice: Option<QuotaNotice>,
     pub mcp_mode: String,
     pub mcp_call_count: Option<Arc<AtomicU64>>,
     pub mcp_access: McpAccessMode,
@@ -1105,6 +1128,13 @@ impl AppState {
             usage_size: 0,
             usage_cost: None,
             turn_received_usage_update: false,
+            agent_supports_quota: false,
+            quota_loading: false,
+            quota_snapshot: None,
+            quota_error: None,
+            quota_exceeded: None,
+            rate_limits: Vec::new(),
+            quota_notice: None,
             mcp_mode: sanitize_single_line(&mcp_mode),
             mcp_call_count: None,
             mcp_access: McpAccessMode::ReadOnly,
@@ -1229,6 +1259,7 @@ impl AppState {
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
         self.agent_version = meta.agent_version;
+        self.agent_supports_quota = init.supports_quota();
         self.session_id = sess.session_id.clone();
         self.current_mode = meta.current_mode;
         self.available_modes = meta.available_modes;
@@ -1375,6 +1406,7 @@ impl AppState {
         self.sandbox_platform_handle = None;
         self.sandbox_platform = SandboxPlatform::default();
         self.reset_usage();
+        self.reset_quota();
         self.agent_status = status;
     }
 
@@ -1652,6 +1684,55 @@ impl AppState {
         self.usage_size = 0;
         self.usage_cost = None;
         self.turn_received_usage_update = false;
+    }
+
+    /// Clear connection-scoped account quota and rate-limit state.
+    pub(crate) fn reset_quota(&mut self) {
+        self.agent_supports_quota = false;
+        self.quota_loading = false;
+        self.quota_snapshot = None;
+        self.quota_error = None;
+        self.quota_exceeded = None;
+        self.rate_limits.clear();
+        self.quota_notice = None;
+    }
+
+    pub(crate) fn apply_quota_snapshot(&mut self, snap: QuotaSnapshot) {
+        self.quota_loading = false;
+        self.quota_error = None;
+        self.quota_snapshot = Some(snap);
+    }
+
+    pub(crate) fn apply_quota_status_result(&mut self, result: Result<QuotaSnapshot, String>) {
+        match result {
+            Ok(snap) => self.apply_quota_snapshot(snap),
+            Err(err) => {
+                self.quota_loading = false;
+                self.quota_error = Some(crate::util::truncate_chars(
+                    &sanitize_single_line(&err),
+                    240,
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn apply_rate_limits(&mut self, limits: Vec<RateLimitInfo>) {
+        for entry in limits {
+            crate::acp::wire::upsert_rate_limit(&mut self.rate_limits, entry);
+        }
+    }
+
+    pub(crate) fn apply_quota_exceeded(&mut self, info: QuotaExceededInfo) {
+        self.quota_exceeded = Some(info);
+    }
+
+    pub(crate) fn agent_advertises_usage_command(&self) -> bool {
+        self.available_commands.iter().any(|c| {
+            c.name
+                .trim()
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case("usage")
+        })
     }
 
     pub(crate) fn push_notice(&mut self, msg: String) {
@@ -3284,6 +3365,12 @@ impl AppState {
                     (t, None) => t.to_string(),
                 };
                 if !body.is_empty() {
+                    if is_quota_related_notice(&body) {
+                        self.quota_notice = Some(QuotaNotice {
+                            severity,
+                            summary: body.clone(),
+                        });
+                    }
                     self.items
                         .push(ChatItem::SystemNotice(format!("{prefix}{body}")));
                 }
@@ -3380,7 +3467,12 @@ impl AppState {
             SessionUpdate::PlanRemoved { plan_id } => {
                 apply_plan_removed(&mut self.plans, &plan_id);
             }
-            SessionUpdate::UsageUpdate { used, size, cost } => {
+            SessionUpdate::UsageUpdate {
+                used,
+                size,
+                cost,
+                rate_limits,
+            } => {
                 if used.is_some() || size.is_some() || cost.is_some() {
                     self.turn_received_usage_update = true;
                 }
@@ -3400,6 +3492,9 @@ impl AppState {
                         amount: c.amount,
                         currency: sanitize_single_line(&c.currency),
                     });
+                }
+                if !rate_limits.is_empty() {
+                    self.apply_rate_limits(rate_limits);
                 }
             }
             SessionUpdate::AvailableCommandsUpdate(cmds) => {
@@ -3444,6 +3539,7 @@ impl AppState {
         self.repo.refresh_git_meta();
         match result {
             Ok(res) => {
+                self.quota_exceeded = None;
                 if !self.turn_received_usage_update
                     && let Some(used) = res
                         .usage

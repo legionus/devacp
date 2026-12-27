@@ -10,9 +10,12 @@ pub(crate) use crate::acp::types::AcpEvent;
 use crate::acp::types::{
     ACP_ERROR_UNSUPPORTED_VERSION, AcpRpcError, ConfigOptionValue, InitializeResult,
     JSON_RPC_REQUEST_CANCELLED, JsonRpcError, McpServerSpec, PermissionOutcome, PromptBlock,
-    SessionInitState, SessionReplayFrom, SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
+    QuotaSnapshot, SessionInitState, SessionReplayFrom, SetSessionConfigOptionResult, TurnOutcome,
+    V2SessionState,
 };
-use crate::acp::wire::{AcpDialect, DecodedIncoming};
+use crate::acp::wire::{
+    AcpDialect, DecodedIncoming, extract_quota_from_rpc_error, parse_rate_limits_from_value,
+};
 #[cfg(test)]
 use crate::config::AgentPreset;
 use crate::repo::RepoContext;
@@ -325,6 +328,32 @@ impl AcpClient {
         Ok(())
     }
 
+    pub(crate) async fn quota_status(&self) -> Result<QuotaSnapshot> {
+        let dialect = self.dialect();
+        let (method, params) = dialect.encode_quota_status();
+        let fut = self.transport.request::<_, Value>(method, params);
+        let val = tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+            .await
+            .map_err(|_| anyhow!("Timed out waiting for ACP quota/status"))??;
+        dialect.decode_quota_status(val)
+    }
+
+    pub(crate) fn quota_status_async(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let res = this.quota_status().await;
+            match &res {
+                Ok(snap) => {
+                    tracing::debug!("ACP quota/status succeeded (pools={})", snap.pools.len());
+                }
+                Err(e) => tracing::debug!("ACP quota/status failed: {e}"),
+            }
+            let _ = this
+                .event_tx
+                .send(AcpEvent::QuotaStatusResult(res.map_err(|e| e.to_string())));
+        });
+    }
+
     pub(crate) fn authenticate_async(self: &Arc<Self>, method_id: String) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
@@ -370,6 +399,16 @@ fn take_active_v2_turn(turns: &mut HashSet<String>, session_id: Option<&str>) ->
     }
 }
 
+fn emit_error_quota_events(event_tx: &mpsc::UnboundedSender<AcpEvent>, rpc_err: &JsonRpcError) {
+    let (exceeded, limits) = extract_quota_from_rpc_error(rpc_err);
+    if !limits.is_empty() {
+        let _ = event_tx.send(AcpEvent::RateLimitUpdate(limits));
+    }
+    if let Some(info) = exceeded {
+        let _ = event_tx.send(AcpEvent::QuotaExceeded(info));
+    }
+}
+
 fn handle_prompt_response(
     ctx: &mut IncomingDispatchCtx,
     id: u64,
@@ -384,6 +423,18 @@ fn handle_prompt_response(
         tracing::debug!("Ignoring ACP response for unknown prompt request id={id}");
         return;
     };
+
+    match &result {
+        Ok(val) => {
+            let limits = parse_rate_limits_from_value(val);
+            if !limits.is_empty() {
+                let _ = ctx.event_tx.send(AcpEvent::RateLimitUpdate(limits));
+            }
+        }
+        Err(rpc_err) => {
+            emit_error_quota_events(&ctx.event_tx, rpc_err);
+        }
+    }
 
     let value = result.map_err(|error| {
         anyhow::Error::new(AcpRpcError {
@@ -499,6 +550,9 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                 .event_tx
                 .send(AcpEvent::ElicitationComplete { elicitation_id });
         }
+        DecodedIncoming::QuotaStatusUpdate(snapshot) => {
+            let _ = ctx.event_tx.send(AcpEvent::QuotaStatusUpdate(snapshot));
+        }
         DecodedIncoming::CancelRequest { request_id } => {
             if let Some(key) = RpcIdKey::from_value(&request_id)
                 && let Some(cancel_tx) = ctx
@@ -529,6 +583,9 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                 if let Some(active_sid) =
                     take_active_v2_turn(&mut ctx.active_v2_turns, session_id.as_deref())
                 {
+                    if let Some(ref rpc_err) = error {
+                        emit_error_quota_events(&ctx.event_tx, rpc_err);
+                    }
                     let result = if stop_reason == "error" || error.is_some() {
                         Err(error
                             .map(|e| e.to_string())

@@ -861,14 +861,18 @@ pub(crate) fn ctx_usage_style(pct: f64, theme: &Theme) -> Style {
     }
 }
 
+pub(crate) fn format_pct_bar(pct: f64) -> String {
+    const CELLS: usize = 8;
+    let ratio = (pct / 100.0).clamp(0.0, 1.0);
+    let filled = (ratio * CELLS as f64).round() as usize;
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(CELLS - filled))
+}
+
 pub(crate) fn format_ctx_bar(used: u64, size: u64) -> String {
     if size == 0 {
         return String::new();
     }
-    const CELLS: usize = 8;
-    let ratio = (used as f64 / size as f64).clamp(0.0, 1.0);
-    let filled = (ratio * CELLS as f64).round() as usize;
-    format!("[{}{}]", "█".repeat(filled), "░".repeat(CELLS - filled))
+    format_pct_bar((used as f64 / size as f64) * 100.0)
 }
 
 pub(crate) fn fg_style(color: Color) -> Style {

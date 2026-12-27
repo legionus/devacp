@@ -3,9 +3,9 @@
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
     AuthMethod, ConfigOptionValue, EmbeddedResourceContent, InitializeResult, PromptAnnotations,
-    PromptBlock, PromptCapabilities, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
-    filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
-    is_resource_not_found_error,
+    PromptBlock, PromptCapabilities, QuotaSnapshot, RateLimitInfo, SessionInitState, SessionUpdate,
+    SetSessionConfigOptionResult, filter_prompt_blocks_for_capabilities, is_auth_required_error,
+    is_method_not_found_error, is_resource_not_found_error,
 };
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::probe::{ProbeSnapshot, build_unified_agent_catalog};
@@ -137,29 +137,69 @@ fn handle_session_create_error(
     }
 }
 
+#[derive(Default)]
+struct DrainedAttachEvents {
+    session_updates: Vec<SessionUpdate>,
+    quota_snapshot: Option<QuotaSnapshot>,
+    quota_result: Option<std::result::Result<QuotaSnapshot, String>>,
+    rate_limits: Vec<RateLimitInfo>,
+}
+
 fn drain_attach_meta_updates(
     event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AcpEvent>,
     target_session_id: &str,
-) -> Vec<SessionUpdate> {
-    let mut updates = Vec::new();
+) -> DrainedAttachEvents {
+    let mut drained = DrainedAttachEvents::default();
     while let Ok(ev) = event_rx.try_recv() {
-        if let AcpEvent::SessionUpdate { session_id, update } = ev
-            && session_id
-                .as_deref()
-                .is_none_or(|sid| sid.is_empty() || sid == target_session_id)
-            && matches!(
-                update,
-                SessionUpdate::UsageUpdate { .. }
-                    | SessionUpdate::AvailableCommandsUpdate(_)
-                    | SessionUpdate::SessionInfoUpdate { .. }
-                    | SessionUpdate::CurrentModeUpdate { .. }
-                    | SessionUpdate::ConfigOptionUpdate(_)
-            )
-        {
-            updates.push(update);
+        match ev {
+            AcpEvent::SessionUpdate { session_id, update }
+                if session_id
+                    .as_deref()
+                    .is_none_or(|sid| sid.is_empty() || sid == target_session_id)
+                    && matches!(
+                        update,
+                        SessionUpdate::UsageUpdate { .. }
+                            | SessionUpdate::AvailableCommandsUpdate(_)
+                            | SessionUpdate::SessionInfoUpdate { .. }
+                            | SessionUpdate::CurrentModeUpdate { .. }
+                            | SessionUpdate::ConfigOptionUpdate(_)
+                    ) =>
+            {
+                drained.session_updates.push(update);
+            }
+            AcpEvent::QuotaStatusUpdate(snap) => {
+                drained.quota_snapshot = Some(snap);
+            }
+            AcpEvent::QuotaStatusResult(res) => {
+                drained.quota_result = Some(res);
+            }
+            AcpEvent::RateLimitUpdate(limits) => {
+                drained.rate_limits.extend(limits);
+            }
+            _ => {}
         }
     }
-    updates
+    drained
+}
+
+/// Request an asynchronous `quota/status` refresh when the active agent
+/// advertises quota support and no refresh is already in flight.
+pub(crate) fn trigger_quota_refresh_if_supported(
+    app: &mut AppState,
+    runtime_mgr: &RuntimeManager,
+) -> bool {
+    if let RuntimeState::Ready(rt) = &runtime_mgr.state
+        && rt.init.supports_quota()
+    {
+        app.agent_supports_quota = true;
+        if !app.quota_loading {
+            app.quota_loading = true;
+            app.quota_error = None;
+            rt.client.quota_status_async();
+        }
+        return true;
+    }
+    false
 }
 
 /// Tear down an active ACP session by deleting it when `delete_on_exit` is
@@ -320,7 +360,7 @@ pub(crate) async fn run_pending_chat_action(
                 && !loaded.agent_session_deleted
                 && same_agent;
 
-            let mut load_meta_updates: Vec<SessionUpdate> = Vec::new();
+            let mut load_meta_updates = DrainedAttachEvents::default();
             let mut native_how: Option<&'static str> = None;
             let mut attached_sess: Option<SessionInitState> = None;
 
@@ -451,8 +491,17 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             populate_app_from_loaded(app, &loaded);
-            for upd in load_meta_updates {
+            for upd in load_meta_updates.session_updates {
                 app.apply_session_update(upd);
+            }
+            if let Some(snap) = load_meta_updates.quota_snapshot {
+                app.apply_quota_snapshot(snap);
+            }
+            if let Some(res) = load_meta_updates.quota_result {
+                app.apply_quota_status_result(res);
+            }
+            if !load_meta_updates.rate_limits.is_empty() {
+                app.apply_rate_limits(load_meta_updates.rate_limits);
             }
             let (restore_mode, restore_model) = if same_agent {
                 (loaded.last_mode.as_deref(), loaded.last_model.as_deref())
@@ -1182,6 +1231,7 @@ pub(crate) fn apply_agent_selection(
     app.available_models.clear();
     app.config_options.clear();
     app.reset_usage();
+    app.reset_quota();
     app.message_format = msg_format;
     app.rebuild_slash_matcher();
 }

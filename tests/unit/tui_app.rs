@@ -1575,6 +1575,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(12_000),
         size: Some(128_000),
         cost: None,
+        rate_limits: Vec::new(),
     });
     assert_eq!(app.usage_used, 12_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1585,6 +1586,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(15_000),
         size: None,
         cost: None,
+        rate_limits: Vec::new(),
     });
     assert_eq!(app.usage_used, 15_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1593,6 +1595,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(16_000),
         size: Some(0),
         cost: None,
+        rate_limits: Vec::new(),
     });
     assert_eq!(app.usage_used, 16_000);
     assert_eq!(app.usage_size, 128_000);
@@ -1626,6 +1629,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(24_000),
         size: Some(128_000),
         cost: None,
+        rate_limits: Vec::new(),
     });
     assert_eq!(app.usage_used, 24_000);
 
@@ -1663,6 +1667,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(30_000),
         size: Some(200_000),
         cost: None,
+        rate_limits: Vec::new(),
     });
     let sess2 = SessionInitState {
         session_id: "s2".into(),
@@ -1677,6 +1682,7 @@ fn context_usage_preserves_size_uses_prompt_fallback_and_resets_on_session_or_mo
         used: Some(5_000),
         size: Some(64_000),
         cost: None,
+        rate_limits: Vec::new(),
     });
     app.detach_agent_runtime("idle".into());
     assert_eq!(app.usage_used, 0);
@@ -2713,6 +2719,7 @@ fn lossless_session_updates_plan_inplace_double_slash_title_clear_cost_and_multi
             amount: 0.05,
             currency: "USD".into(),
         }),
+        rate_limits: Vec::new(),
     });
     assert_eq!(
         app.usage_cost

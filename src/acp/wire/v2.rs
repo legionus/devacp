@@ -19,7 +19,8 @@ use crate::acp::wire::common::{
     SessionIdParams, WireMcpServerHttp, WirePromptContentBlock, cap_present,
     decode_elicitation_complete, decode_incoming_request, decode_session_attach_result,
     encode_mcp_http, encode_prompt_block, extract_chunk_text, extract_content_blocks_text,
-    parse_json_rpc_error_value, str_field, to_value_unchecked, unsupported_protocol_version_error,
+    parse_json_rpc_error_value, parse_quota_snapshot, str_field, to_value_unchecked,
+    unsupported_protocol_version_error,
 };
 use crate::acp::wire::v1;
 use anyhow::{Context, Result, anyhow};
@@ -93,6 +94,7 @@ pub(crate) fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
             delete: cap_default_true(session.and_then(|s| s.get("delete"))),
             title: cap_present(session.and_then(|s| s.get("title"))),
         },
+        quota: cap_present(raw.get("quota").or_else(|| raw.get("quotaCapabilities"))),
     }
 }
 
@@ -474,6 +476,9 @@ pub(crate) fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
                 }
                 tracing::debug!("Ignoring ACP v2 {method} with missing or empty elicitationId");
                 return DecodedIncoming::Ignored;
+            }
+            if matches!(method.as_str(), "quota/status_update" | "quota/update") {
+                return DecodedIncoming::QuotaStatusUpdate(parse_quota_snapshot(&params));
             }
             if method == "session/update" {
                 let session_id = params

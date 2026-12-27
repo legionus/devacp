@@ -6,8 +6,8 @@
 use super::*;
 use crate::acp::elicitation::{ElicitationField, ElicitationFieldKind, ElicitationMode};
 use crate::acp::types::{
-    ConfigOptionValue, PermissionOptionKind, PermissionRequest, SessionConfigOption,
-    SessionConfigOptionEntry,
+    ConfigOptionValue, NoticeSeverity, PermissionOptionKind, PermissionRequest, QuotaMeter,
+    RateLimitInfo, SessionConfigOption, SessionConfigOptionEntry, format_currency_amount,
 };
 use crate::sandbox::SandboxDriverKind;
 use crate::tool_display::{build_lcs_edit_diff, build_write_file_diff};
@@ -2620,13 +2620,12 @@ fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, sc
     let accent = theme.status_bar_ctx.color();
     // Anchor directly above the divider row like every other devacp modal.
     let popup = popup_rect(app, (76, 62), area);
-    let inner = render_panel(
-        frame,
-        popup,
-        theme,
-        " Context Breakdown (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) ",
-        accent,
-    );
+    let title = if app.agent_supports_quota {
+        " Context Breakdown (r=refresh, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) "
+    } else {
+        " Context Breakdown (j/k/PgUp/PgDn=scroll, Esc/Enter/q=close) "
+    };
+    let inner = render_panel(frame, popup, theme, title, accent);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -2740,6 +2739,8 @@ fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, sc
     {
         push_wrapped_kv(&mut lines, "Cost", &cost, wrap_w, label_style, value_style);
     }
+
+    push_quota_section(&mut lines, app, wrap_w);
 
     // Transcript breakdown
     let mut user_inc = 0usize;
@@ -2890,6 +2891,292 @@ fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, sc
         let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
+    }
+}
+
+fn compact_quota_window(raw: &str) -> String {
+    let clean = sanitize_single_line(raw);
+    let trimmed = clean.trim();
+    match trimmed.to_ascii_uppercase().as_str() {
+        "PT5H" => "5h".to_string(),
+        "PT1H" => "1h".to_string(),
+        "PT30M" => "30m".to_string(),
+        "P1D" => "1d".to_string(),
+        "P7D" => "7d".to_string(),
+        "P30D" => "30d".to_string(),
+        "P1M" => "1mo".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn format_quota_amount(value: f64, currency: Option<&str>, unit: Option<&str>) -> String {
+    if let Some(cur) = currency.filter(|c| !c.trim().is_empty()) {
+        return format_currency_amount(value, cur);
+    }
+    if unit.is_some_and(|u| u.eq_ignore_ascii_case("tokens")) && value < 1e15 {
+        return crate::status_bar::format_compact_tokens(value.round().max(0.0) as u64);
+    }
+    if value.fract() == 0.0 && value < 1e15 {
+        format!("{}", value as u64)
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+fn quota_status_style(status: Option<&str>, pct: Option<f64>, theme: &Theme) -> Style {
+    let lower = status.map(|s| s.trim().to_ascii_lowercase());
+    if matches!(
+        lower.as_deref(),
+        Some("exceeded" | "rejected" | "blocked" | "exhausted")
+    ) {
+        return fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD);
+    }
+    if matches!(lower.as_deref(), Some("warning" | "allowed_warning")) {
+        return fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD);
+    }
+    if let Some(p) = pct {
+        return crate::status_bar::ctx_usage_style(p, theme);
+    }
+    fg_style(theme.ui_text.color())
+}
+
+fn display_quota_unit(currency: Option<&str>, unit: Option<&str>) -> Option<String> {
+    if currency.is_some_and(|c| !c.trim().is_empty()) {
+        return None;
+    }
+    let u = unit?.trim();
+    (!u.is_empty() && !u.eq_ignore_ascii_case("tokens")).then(|| sanitize_single_line(u))
+}
+
+fn format_quota_meter_value(meter: &QuotaMeter) -> (String, Option<f64>) {
+    let pct = meter.effective_used_percent();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(p) = pct {
+        parts.push(format!("{p:.0}% {}", crate::status_bar::format_pct_bar(p)));
+    }
+    let cur = meter.currency.as_deref();
+    let unit = meter.unit.as_deref();
+    let suffix_unit = display_quota_unit(cur, unit);
+    if let (Some(used), Some(limit)) = (meter.used, meter.limit) {
+        let mut amt = format!(
+            "{} / {}",
+            format_quota_amount(used, cur, unit),
+            format_quota_amount(limit, cur, unit)
+        );
+        if let Some(ref u) = suffix_unit {
+            amt.push(' ');
+            amt.push_str(u);
+        }
+        parts.push(amt);
+    } else if let Some(rem) = meter.remaining {
+        let label = if cur.is_some() {
+            format!("{} balance", format_quota_amount(rem, cur, unit))
+        } else if let Some(ref u) = suffix_unit {
+            format!("{} {u} left", format_quota_amount(rem, cur, unit))
+        } else {
+            format!("{} left", format_quota_amount(rem, cur, unit))
+        };
+        parts.push(label);
+    } else if let Some(used) = meter.used {
+        let mut amt = format!("{} used", format_quota_amount(used, cur, unit));
+        if let Some(ref u) = suffix_unit {
+            amt.push(' ');
+            amt.push_str(u);
+        }
+        parts.push(amt);
+    }
+    if let Some(win) = meter.window.as_deref().filter(|w| !w.trim().is_empty()) {
+        parts.push(format!("({})", compact_quota_window(win)));
+    }
+    if let Some(st) = meter.status.as_deref().map(str::trim).filter(|s| {
+        !s.is_empty() && !s.eq_ignore_ascii_case("ok") && !s.eq_ignore_ascii_case("allowed")
+    }) {
+        parts.push(format!("[{}]", sanitize_single_line(st)));
+    }
+    if let Some(reset) = meter.resets_at.as_deref().filter(|r| !r.trim().is_empty()) {
+        parts.push(format!("resets {}", sanitize_single_line(reset)));
+    }
+    if parts.is_empty() {
+        parts.push("no data".to_string());
+    }
+    (parts.join(" "), pct)
+}
+
+fn rate_limit_label(kind: &str) -> String {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "five_hour" => "5-hour limit".to_string(),
+        "seven_day" => "Weekly limit".to_string(),
+        "seven_day_opus" => "Weekly Opus".to_string(),
+        "seven_day_sonnet" => "Weekly Sonnet".to_string(),
+        "overage" => "Overage".to_string(),
+        _ => sanitize_single_line(kind),
+    }
+}
+
+fn format_rate_limit_value(info: &RateLimitInfo) -> (String, Option<f64>) {
+    let pct = info.utilization.map(|u| (u * 100.0).clamp(0.0, 100.0));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(p) = pct {
+        parts.push(format!("{p:.0}% {}", crate::status_bar::format_pct_bar(p)));
+    }
+    if let Some(st) = info
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(sanitize_single_line(st));
+    }
+    if let Some(reset) = info.resets_at.as_deref().filter(|r| !r.trim().is_empty()) {
+        parts.push(format!("resets {}", sanitize_single_line(reset)));
+    }
+    if info.using_overage == Some(true) {
+        parts.push("(overage active)".to_string());
+    } else if let Some(ov) = info
+        .overage_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("(overage: {})", sanitize_single_line(ov)));
+    }
+    if parts.is_empty() {
+        parts.push("reported".to_string());
+    }
+    (parts.join(" "), pct)
+}
+
+fn push_quota_section(lines: &mut Vec<Line<'static>>, app: &AppState, wrap_w: usize) {
+    let theme = &app.theme;
+    let section_style = fg_style(theme.ui_accent.color()).add_modifier(Modifier::BOLD);
+    let label_style = fg_style(theme.ui_muted.color());
+    let value_style = fg_style(theme.ui_text.color());
+    let header = if app.quota_loading {
+        "Account Quotas & Limits (refreshing...)"
+    } else {
+        "Account Quotas & Limits"
+    };
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(header, section_style)));
+
+    let mut has_content = false;
+
+    if let Some(ex) = app.quota_exceeded.as_ref() {
+        has_content = true;
+        let mut detail = vec!["Quota exceeded".to_string()];
+        if let Some(pool) = ex.pool_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            detail.push(format!("pool={}", sanitize_single_line(pool)));
+        }
+        if let Some(meter) = ex.meter_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            detail.push(format!("meter={}", sanitize_single_line(meter)));
+        }
+        if let Some(reset) = ex.resets_at.as_deref().filter(|s| !s.trim().is_empty()) {
+            detail.push(format!("resets {}", sanitize_single_line(reset)));
+        }
+        if !ex.message.trim().is_empty() {
+            detail.push(format!("- {}", sanitize_single_line(&ex.message)));
+        }
+        push_wrapped_kv(
+            lines,
+            "Status",
+            &detail.join(" "),
+            wrap_w,
+            label_style,
+            fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+        );
+    }
+
+    let has_pools = app
+        .quota_snapshot
+        .as_ref()
+        .is_some_and(|s| !s.pools.is_empty());
+    if let Some(snap) = app.quota_snapshot.as_ref().filter(|s| !s.pools.is_empty()) {
+        has_content = true;
+        for pool in &snap.pools {
+            let pool_title = if pool.label.trim().is_empty() {
+                pool.id.as_str()
+            } else {
+                pool.label.as_str()
+            };
+            lines.push(Line::from(Span::styled(
+                format!("  {}", sanitize_single_line(pool_title)),
+                value_style.add_modifier(Modifier::BOLD),
+            )));
+            for meter in &pool.meters {
+                let m_label = if meter.label.trim().is_empty() {
+                    meter.id.as_str()
+                } else {
+                    meter.label.as_str()
+                };
+                let (text, pct) = format_quota_meter_value(meter);
+                let style = quota_status_style(meter.status.as_deref(), pct, theme);
+                push_wrapped_kv(
+                    lines,
+                    &sanitize_single_line(m_label),
+                    &text,
+                    wrap_w,
+                    label_style,
+                    style,
+                );
+            }
+        }
+    }
+
+    if !app.rate_limits.is_empty() {
+        has_content = true;
+        for rl in &app.rate_limits {
+            let label = rate_limit_label(&rl.kind);
+            let (text, pct) = format_rate_limit_value(rl);
+            let style = quota_status_style(rl.status.as_deref(), pct, theme);
+            push_wrapped_kv(lines, &label, &text, wrap_w, label_style, style);
+        }
+    }
+
+    if let Some(notice) = app.quota_notice.as_ref() {
+        has_content = true;
+        let style = match notice.severity {
+            NoticeSeverity::Warning => fg_style(theme.status_warning.color()),
+            NoticeSeverity::Error => fg_style(theme.status_error.color()),
+            NoticeSeverity::Info | NoticeSeverity::Other => value_style,
+        };
+        push_wrapped_kv(
+            lines,
+            "Notice",
+            &sanitize_single_line(&notice.summary),
+            wrap_w,
+            label_style,
+            style,
+        );
+    }
+
+    if let Some(err) = app.quota_error.as_deref() {
+        has_content = true;
+        push_wrapped_kv(
+            lines,
+            "Refresh",
+            &format!("failed: {}", sanitize_single_line(err)),
+            wrap_w,
+            label_style,
+            fg_style(theme.status_warning.color()),
+        );
+    }
+
+    if !has_content {
+        let msg = if app.quota_loading {
+            "  Fetching quota status from agent..."
+        } else if app.agent_supports_quota {
+            "  No quota pools reported (press r to refresh)."
+        } else {
+            "  Not exposed via ACP by this agent."
+        };
+        lines.push(Line::from(Span::styled(msg, label_style)));
+    }
+
+    if app.agent_advertises_usage_command() && !has_pools {
+        lines.push(Line::from(Span::styled(
+            "  Tip: run /usage in chat to inspect agent quota.",
+            label_style,
+        )));
     }
 }
 

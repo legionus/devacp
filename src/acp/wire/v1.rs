@@ -18,8 +18,9 @@ use crate::acp::wire::common::{
     WireSessionModelsState, WireSessionModesState, cap_bool, cap_present,
     decode_elicitation_complete, decode_incoming_request, decode_session_attach_result,
     encode_mcp_http, encode_prompt_block, extract_chunk_text, extract_tool_content,
-    extract_tool_locations, normalize_session_init, parse_usage_cost, resolve_tool_call_title,
-    str_field, to_value_unchecked, unsupported_protocol_version_error,
+    extract_tool_locations, normalize_session_init, parse_quota_snapshot,
+    parse_rate_limits_from_value, parse_usage_cost, resolve_tool_call_title, str_field,
+    to_value_unchecked, unsupported_protocol_version_error,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,7 @@ pub(crate) fn parse_agent_capabilities(raw: &Value) -> AgentCapabilities {
             delete: cap_present(session.and_then(|s| s.get("delete"))),
             title: cap_present(session.and_then(|s| s.get("title"))),
         },
+        quota: cap_present(raw.get("quota").or_else(|| raw.get("quotaCapabilities"))),
     }
 }
 
@@ -407,6 +409,9 @@ pub(crate) fn decode_incoming(rpc: IncomingRpc) -> DecodedIncoming {
                 tracing::debug!("Ignoring {method} with missing or empty elicitationId");
                 return DecodedIncoming::Ignored;
             }
+            if matches!(method.as_str(), "quota/status_update" | "quota/update") {
+                return DecodedIncoming::QuotaStatusUpdate(parse_quota_snapshot(&params));
+            }
             if method == "session/update" {
                 let session_id = params
                     .get("sessionId")
@@ -503,6 +508,7 @@ pub(crate) fn parse_session_update(update: &Value) -> SessionUpdate {
             used: update.get("used").and_then(parse_json_u64),
             size: update.get("size").and_then(parse_json_u64),
             cost: parse_usage_cost(update.get("cost")),
+            rate_limits: parse_rate_limits_from_value(update),
         },
         "available_commands_update" => {
             let cmds = update

@@ -181,6 +181,18 @@ pub(crate) fn handle_acp_event(
             flush_unlogged_items(app, logger);
         }
         AcpEvent::AuthFinished { .. } => {}
+        AcpEvent::QuotaStatusUpdate(snap) => {
+            app.apply_quota_snapshot(snap);
+        }
+        AcpEvent::QuotaStatusResult(res) => {
+            app.apply_quota_status_result(res);
+        }
+        AcpEvent::QuotaExceeded(info) => {
+            app.apply_quota_exceeded(info);
+        }
+        AcpEvent::RateLimitUpdate(limits) => {
+            app.apply_rate_limits(limits);
+        }
         AcpEvent::StderrLine(line) => {
             let clean = sanitize_single_line(&line);
             let captured = app.push_auth_stderr_line(&clean);
@@ -195,6 +207,7 @@ pub(crate) fn handle_acp_event(
         AcpEvent::AgentExited => {
             app.stop_turn();
             app.cancel_acp_interactions();
+            app.reset_quota();
             if let Some(ActiveModal::AuthDialog {
                 in_progress, error, ..
             }) = &mut app.modal
@@ -255,6 +268,7 @@ pub(crate) async fn handle_runtime_boot_msg(
             runtime_mgr.state = RuntimeState::Ready(Box::new(rt));
             app.agent_status = "ready".to_string();
             app.index.status_flash = None;
+            crate::tui::runner::actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
             runtime_mgr.sync_cockpit_status(app).await;
             if let Some(action) = runtime_mgr.pending_action.take() {
                 crate::tui::runner::actions::run_pending_chat_action(

@@ -480,6 +480,7 @@ async fn execute_command_call(
         CommandId::PlanPopup => app.open_plan_viewer(),
         CommandId::ContextPopup => {
             app.modal = Some(ActiveModal::ContextViewer { scroll: 0 });
+            crate::tui::runner::actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
         }
         CommandId::PlanToggle => {
             app.plan_banner_mode = app.plan_banner_mode.cycle();

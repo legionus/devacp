@@ -1190,6 +1190,11 @@ async fn handle_modal_key_inner(
             if is_cancel || matches!(key.code, KeyCode::Enter | KeyCode::Char('q')) {
                 return None;
             }
+            if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::NONE {
+                crate::tui::runner::actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
+                app.modal = Some(modal);
+                return None;
+            }
             apply_text_viewer_scroll_key(scroll, key);
             app.modal = Some(modal);
         }

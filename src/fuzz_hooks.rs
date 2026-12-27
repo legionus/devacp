@@ -10,6 +10,7 @@ use crate::acp::elicitation::{
     validate_single_select, validate_string_format, validate_text_input,
 };
 use crate::acp::rpc::IncomingRpc;
+use crate::acp::types::{QuotaSnapshot, RateLimitInfo, SessionUpdate};
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
 use crate::mcp::symbols::{SymbolInfo, extract_file_symbols, find_symbols_in_file};
 use crate::mcp::tools::resolve_public_repo_path;
@@ -137,6 +138,47 @@ pub struct AcpWireAudit {
     pub negotiated_v1_or_v2: Option<bool>,
 }
 
+fn record_quota_snapshot_strings(snap: &QuotaSnapshot, out: &mut Vec<String>) {
+    for pool in &snap.pools {
+        out.push(pool.id.clone());
+        out.push(pool.label.clone());
+        for meter in &pool.meters {
+            out.push(meter.id.clone());
+            out.push(meter.label.clone());
+            if let Some(ref s) = meter.unit {
+                out.push(s.clone());
+            }
+            if let Some(ref s) = meter.currency {
+                out.push(s.clone());
+            }
+            if let Some(ref s) = meter.window {
+                out.push(s.clone());
+            }
+            if let Some(ref s) = meter.resets_at {
+                out.push(s.clone());
+            }
+            if let Some(ref s) = meter.status {
+                out.push(s.clone());
+            }
+        }
+    }
+}
+
+fn record_rate_limit_strings(limits: &[RateLimitInfo], out: &mut Vec<String>) {
+    for rl in limits {
+        out.push(rl.kind.clone());
+        if let Some(ref s) = rl.status {
+            out.push(s.clone());
+        }
+        if let Some(ref s) = rl.resets_at {
+            out.push(s.clone());
+        }
+        if let Some(ref s) = rl.overage_status {
+            out.push(s.clone());
+        }
+    }
+}
+
 /// Exercise ACP v1/v2 wire decoders and incoming RPC decoding against an
 /// arbitrary JSON payload, collecting sanitized elicitation strings.
 pub fn exercise_acp_wire(
@@ -166,6 +208,9 @@ pub fn exercise_acp_wire(
     let _ = dialect.decode_prompt_ack(payload.clone());
     let _ = dialect.decode_prompt_result(payload.clone());
     let _ = dialect.decode_set_config_option(payload.clone());
+    if let Ok(snap) = dialect.decode_quota_status(payload.clone()) {
+        record_quota_snapshot_strings(&snap, &mut audit.sanitized_single_lines);
+    }
 
     let rpc = if is_request {
         IncomingRpc::Request {
@@ -201,6 +246,15 @@ pub fn exercise_acp_wire(
         }
         DecodedIncoming::ElicitationComplete { elicitation_id } => {
             audit.sanitized_single_lines.push(elicitation_id);
+        }
+        DecodedIncoming::QuotaStatusUpdate(snap) => {
+            record_quota_snapshot_strings(&snap, &mut audit.sanitized_single_lines);
+        }
+        DecodedIncoming::SessionUpdate {
+            update: SessionUpdate::UsageUpdate { rate_limits, .. },
+            ..
+        } => {
+            record_rate_limit_strings(&rate_limits, &mut audit.sanitized_single_lines);
         }
         DecodedIncoming::SessionUpdate { .. }
         | DecodedIncoming::TurnState { .. }

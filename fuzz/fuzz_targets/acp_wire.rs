@@ -16,6 +16,8 @@ const KNOWN_METHODS: &[&str] = &[
     "elicitation/complete",
     "$/cancel_request",
     "session/state",
+    "quota/status_update",
+    "quota/update",
 ];
 
 fn run_and_check(dialect_v2: bool, is_request: bool, method: &str, id: Value, payload: Value) {

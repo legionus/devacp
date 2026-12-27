@@ -68,7 +68,9 @@ fn parses_session_updates_and_permission_request() {
         "size": 1048576
     });
     match parse_session_update(&usage) {
-        SessionUpdate::UsageUpdate { used, size, cost } => {
+        SessionUpdate::UsageUpdate {
+            used, size, cost, ..
+        } => {
             assert_eq!(used, Some(9299));
             assert_eq!(size, Some(1048576));
             assert_eq!(cost, None);
@@ -221,6 +223,7 @@ fn parses_typed_agent_capabilities_and_summary_labels() {
                 delete: true,
                 title: false,
             },
+            quota: false,
         }
     );
     assert_eq!(

@@ -12,6 +12,8 @@ use tokio::sync::oneshot;
 pub(crate) const ACP_ERROR_AUTH_REQUIRED: i64 = -32000;
 /// ACP JSON-RPC error code: requested resource (e.g. session) was not found.
 pub(crate) const ACP_ERROR_RESOURCE_NOT_FOUND: i64 = -32002;
+/// ACP JSON-RPC error code: account quota or usage limit exceeded.
+pub(crate) const ACP_ERROR_QUOTA_EXCEEDED: i64 = -32003;
 /// ACP JSON-RPC error code: unsupported protocol version during `initialize`.
 pub(crate) const ACP_ERROR_UNSUPPORTED_VERSION: i64 = -32022;
 /// Standard JSON-RPC error code: requested method does not exist / is not supported.
@@ -48,6 +50,7 @@ pub(crate) struct AgentCapabilities {
     pub mcp: McpCapabilities,
     pub prompt: PromptCapabilities,
     pub session: SessionCapabilities,
+    pub quota: bool,
 }
 
 impl AgentCapabilities {
@@ -65,6 +68,7 @@ impl AgentCapabilities {
             (self.session.close, "session.close"),
             (self.session.delete, "session.delete"),
             (self.session.title, "session.title"),
+            (self.quota, "quota"),
         ];
         checks
             .into_iter()
@@ -236,6 +240,10 @@ impl InitializeResult {
 
     pub(crate) fn supports_session_title(&self) -> bool {
         self.agent_capabilities.session.title
+    }
+
+    pub(crate) fn supports_quota(&self) -> bool {
+        self.agent_capabilities.quota
     }
 }
 
@@ -991,6 +999,22 @@ impl PlanState {
     }
 }
 
+/// Format a monetary amount with a currency code or symbol.
+pub(crate) fn format_currency_amount(amount: f64, currency: &str) -> String {
+    let cur = crate::sanitize::sanitize_single_line(currency);
+    let cur_trim = cur.trim();
+    let formatted_amount = if amount > 0.0 && amount < 0.01 {
+        format!("{amount:.4}")
+    } else {
+        format!("{amount:.2}")
+    };
+    if cur_trim.eq_ignore_ascii_case("USD") || cur_trim == "$" || cur_trim.is_empty() {
+        format!("${formatted_amount}")
+    } else {
+        format!("{formatted_amount} {cur_trim}")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct UsageCost {
     pub amount: f64,
@@ -999,19 +1023,72 @@ pub(crate) struct UsageCost {
 
 impl UsageCost {
     pub(crate) fn format_compact(&self) -> String {
-        let cur = crate::sanitize::sanitize_single_line(&self.currency);
-        let cur_trim = cur.trim();
-        let formatted_amount = if self.amount > 0.0 && self.amount < 0.01 {
-            format!("{:.4}", self.amount)
-        } else {
-            format!("{:.2}", self.amount)
-        };
-        if cur_trim.eq_ignore_ascii_case("USD") || cur_trim == "$" || cur_trim.is_empty() {
-            format!("${formatted_amount}")
-        } else {
-            format!("{formatted_amount} {cur_trim}")
-        }
+        format_currency_amount(self.amount, &self.currency)
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QuotaMeter {
+    pub id: String,
+    pub label: String,
+    pub used_percent: Option<f64>,
+    pub used: Option<f64>,
+    pub limit: Option<f64>,
+    pub remaining: Option<f64>,
+    pub unit: Option<String>,
+    pub currency: Option<String>,
+    pub window: Option<String>,
+    pub resets_at: Option<String>,
+    pub status: Option<String>,
+}
+
+impl QuotaMeter {
+    pub(crate) fn effective_used_percent(&self) -> Option<f64> {
+        if let Some(pct) = self.used_percent {
+            return Some(pct.clamp(0.0, 100.0));
+        }
+        if let (Some(used), Some(limit)) = (self.used, self.limit)
+            && limit > 0.0
+        {
+            return Some(((used / limit) * 100.0).clamp(0.0, 100.0));
+        }
+        if let (Some(remaining), Some(limit)) = (self.remaining, self.limit)
+            && limit > 0.0
+        {
+            return Some((((limit - remaining) / limit) * 100.0).clamp(0.0, 100.0));
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QuotaPool {
+    pub id: String,
+    pub label: String,
+    pub meters: Vec<QuotaMeter>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct QuotaSnapshot {
+    pub pools: Vec<QuotaPool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RateLimitInfo {
+    pub kind: String,
+    pub status: Option<String>,
+    pub utilization: Option<f64>,
+    pub resets_at: Option<String>,
+    pub using_overage: Option<bool>,
+    pub overage_status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuotaExceededInfo {
+    pub message: String,
+    pub pool_id: Option<String>,
+    pub meter_id: Option<String>,
+    pub resets_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1192,6 +1269,7 @@ pub(crate) enum SessionUpdate {
         used: Option<u64>,
         size: Option<u64>,
         cost: Option<UsageCost>,
+        rate_limits: Vec<RateLimitInfo>,
     },
     AvailableCommandsUpdate(Vec<AvailableCommand>),
     SessionInfoUpdate {
@@ -1319,6 +1397,10 @@ pub(crate) enum AcpEvent {
         method_id: String,
         result: anyhow::Result<(), String>,
     },
+    QuotaStatusUpdate(QuotaSnapshot),
+    QuotaStatusResult(anyhow::Result<QuotaSnapshot, String>),
+    QuotaExceeded(QuotaExceededInfo),
+    RateLimitUpdate(Vec<RateLimitInfo>),
     StderrLine(String),
     AgentExited,
 }

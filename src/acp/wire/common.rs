@@ -5,17 +5,18 @@
 use crate::acp::SUPPORTED_PROTOCOL_VERSIONS;
 use crate::acp::elicitation::{parse_elicitation_request, sanitize_elicitation_id};
 use crate::acp::types::{
-    AcpDiffContent, AvailableCommand, ConfigOptionValue, EmbeddedResourceContent,
-    JSON_RPC_METHOD_NOT_FOUND, ModeInfo, ModelInfo, PermissionOption, PermissionOutcome,
-    PermissionRequest, PermissionToolCall, PromptAnnotations, PromptBlock, SessionConfigOption,
-    SessionInitState, ToolCallLocation, find_select_config_option, parse_config_options,
-    parse_json_u64,
+    ACP_ERROR_QUOTA_EXCEEDED, AcpDiffContent, AvailableCommand, ConfigOptionValue,
+    EmbeddedResourceContent, JSON_RPC_METHOD_NOT_FOUND, JsonRpcError, ModeInfo, ModelInfo,
+    PermissionOption, PermissionOutcome, PermissionRequest, PermissionToolCall, PromptAnnotations,
+    PromptBlock, QuotaExceededInfo, QuotaMeter, QuotaPool, QuotaSnapshot, RateLimitInfo,
+    SessionConfigOption, SessionInitState, ToolCallLocation, find_select_config_option,
+    parse_config_options, parse_json_u64,
 };
 use crate::acp::wire::DecodedIncoming;
 use crate::mcp::tools::canonical_mcp_tool_name;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub(super) fn to_value_unchecked<T: Serialize>(v: T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
@@ -729,4 +730,356 @@ pub(super) fn parse_usage_cost(raw: Option<&Value>) -> Option<crate::acp::types:
         .unwrap_or("USD")
         .to_string();
     Some(crate::acp::types::UsageCost { amount, currency })
+}
+
+pub(crate) const MAX_QUOTA_POOLS: usize = 32;
+pub(crate) const MAX_QUOTA_METERS_PER_POOL: usize = 16;
+pub(crate) const MAX_RATE_LIMIT_ENTRIES: usize = 16;
+const MAX_QUOTA_FIELD_CHARS: usize = 128;
+
+fn clean_quota_str(raw: Option<&str>) -> Option<String> {
+    let clean = crate::sanitize::sanitize_single_line(raw?);
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| crate::util::truncate_chars(trimmed, MAX_QUOTA_FIELD_CHARS))
+}
+
+fn parse_non_neg_f64(val: Option<&Value>) -> Option<f64> {
+    let v = val?.as_f64()?;
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+fn parse_resets_at(val: Option<&Value>) -> Option<String> {
+    let val = val?;
+    match val {
+        Value::String(s) => clean_quota_str(Some(s)),
+        Value::Number(_) => {
+            let secs = if let Some(u) = val.as_u64() {
+                u
+            } else {
+                let f = val.as_f64()?;
+                if !f.is_finite() || f < 0.0 || f > 1e15 {
+                    return None;
+                }
+                f.trunc() as u64
+            };
+            let epoch_secs = if secs >= 10_000_000_000 {
+                secs / 1_000
+            } else {
+                secs
+            };
+            Some(format!(
+                "{} UTC",
+                crate::util::format_unix_datetime(epoch_secs)
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn format_window_seconds(secs: u64) -> String {
+    if secs == 0 {
+        return "0s".to_string();
+    }
+    if secs % 86_400 == 0 {
+        format!("{}d", secs / 86_400)
+    } else if secs % 3_600 == 0 {
+        format!("{}h", secs / 3_600)
+    } else if secs % 60 == 0 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn parse_quota_meter(val: &Value, idx: usize) -> Option<QuotaMeter> {
+    let obj = val.as_object()?;
+    let id = clean_quota_str(
+        obj.get("meterId")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str),
+    )
+    .unwrap_or_else(|| format!("meter-{}", idx + 1));
+    let label = clean_quota_str(
+        obj.get("label")
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str),
+    )
+    .unwrap_or_else(|| id.clone());
+    let used_percent = parse_non_neg_f64(obj.get("usedPercent"))
+        .map(|p| p.clamp(0.0, 100.0))
+        .or_else(|| {
+            parse_non_neg_f64(obj.get("remainingPercent"))
+                .filter(|r| *r <= 100.0)
+                .map(|r| (100.0 - r).clamp(0.0, 100.0))
+        })
+        .or_else(|| {
+            parse_non_neg_f64(obj.get("utilization"))
+                .filter(|u| *u <= 1.0)
+                .map(|u| (u * 100.0).clamp(0.0, 100.0))
+        });
+    let used = parse_non_neg_f64(obj.get("used").or_else(|| obj.get("spent")));
+    let limit = parse_non_neg_f64(
+        obj.get("limit")
+            .or_else(|| obj.get("cap"))
+            .or_else(|| obj.get("spendCap"))
+            .or_else(|| obj.get("max")),
+    );
+    let remaining = parse_non_neg_f64(obj.get("remaining").or_else(|| obj.get("balance")));
+    let unit = clean_quota_str(obj.get("unit").and_then(Value::as_str));
+    let currency = clean_quota_str(obj.get("currency").and_then(Value::as_str));
+    let window = clean_quota_str(obj.get("window").and_then(Value::as_str)).or_else(|| {
+        obj.get("windowSeconds")
+            .and_then(parse_json_u64)
+            .map(format_window_seconds)
+    });
+    let resets_at = parse_resets_at(obj.get("resetsAt").or_else(|| obj.get("resets_at")));
+    let status = clean_quota_str(obj.get("status").and_then(Value::as_str));
+
+    Some(QuotaMeter {
+        id,
+        label,
+        used_percent,
+        used,
+        limit,
+        remaining,
+        unit,
+        currency,
+        window,
+        resets_at,
+        status,
+    })
+}
+
+pub(super) fn parse_quota_snapshot(raw: &Value) -> QuotaSnapshot {
+    let Some(arr) = raw
+        .get("pools")
+        .and_then(Value::as_array)
+        .or_else(|| raw.as_array())
+    else {
+        return QuotaSnapshot::default();
+    };
+    let pools = arr
+        .iter()
+        .take(MAX_QUOTA_POOLS)
+        .enumerate()
+        .filter_map(|(i, val)| {
+            let obj = val.as_object()?;
+            let id = clean_quota_str(
+                obj.get("poolId")
+                    .or_else(|| obj.get("id"))
+                    .and_then(Value::as_str),
+            )
+            .unwrap_or_else(|| format!("pool-{}", i + 1));
+            let label = clean_quota_str(
+                obj.get("label")
+                    .or_else(|| obj.get("name"))
+                    .or_else(|| obj.get("title"))
+                    .and_then(Value::as_str),
+            )
+            .unwrap_or_else(|| id.clone());
+            let meters = obj
+                .get("meters")
+                .and_then(Value::as_array)
+                .map(|m_arr| {
+                    m_arr
+                        .iter()
+                        .take(MAX_QUOTA_METERS_PER_POOL)
+                        .enumerate()
+                        .filter_map(|(mi, mv)| parse_quota_meter(mv, mi))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(QuotaPool { id, label, meters })
+        })
+        .collect();
+    QuotaSnapshot { pools }
+}
+
+pub(super) fn encode_quota_status() -> (&'static str, Value) {
+    ("quota/status", json!({}))
+}
+
+pub(super) fn decode_quota_status(val: Value) -> Result<QuotaSnapshot> {
+    if val.is_null() {
+        return Ok(QuotaSnapshot::default());
+    }
+    if val.is_object() || val.is_array() {
+        return Ok(parse_quota_snapshot(&val));
+    }
+    Err(anyhow!(
+        "Invalid quota/status response (expected object, array, or null)"
+    ))
+}
+
+fn parse_one_rate_limit(
+    obj: &serde_json::Map<String, Value>,
+    allow_loose: bool,
+) -> Option<RateLimitInfo> {
+    const SPECIFIC_KEYS: &[&str] = &[
+        "utilization",
+        "usedPercent",
+        "rateLimitType",
+        "rate_limit_type",
+        "overageStatus",
+        "isUsingOverage",
+    ];
+    const LOOSE_KEYS: &[&str] = &["status", "resetsAt", "resets_at"];
+    let has_match = SPECIFIC_KEYS.iter().any(|k| obj.contains_key(*k))
+        || (allow_loose && LOOSE_KEYS.iter().any(|k| obj.contains_key(*k)));
+    if !has_match {
+        return None;
+    }
+    let kind = clean_quota_str(
+        obj.get("rateLimitType")
+            .or_else(|| obj.get("rate_limit_type"))
+            .or_else(|| obj.get("id"))
+            .or_else(|| obj.get("type"))
+            .and_then(Value::as_str),
+    )
+    .unwrap_or_else(|| "rate_limit".to_string());
+    let status = clean_quota_str(obj.get("status").and_then(Value::as_str));
+    let utilization = parse_non_neg_f64(obj.get("utilization"))
+        .and_then(|u| {
+            if u <= 1.0 {
+                Some(u)
+            } else if u <= 100.0 {
+                Some(u / 100.0)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            parse_non_neg_f64(obj.get("usedPercent"))
+                .filter(|p| *p <= 100.0)
+                .map(|p| p / 100.0)
+        });
+    let resets_at = parse_resets_at(obj.get("resetsAt").or_else(|| obj.get("resets_at")));
+    let using_overage = obj
+        .get("isUsingOverage")
+        .or_else(|| obj.get("is_using_overage"))
+        .and_then(Value::as_bool);
+    let overage_status = clean_quota_str(
+        obj.get("overageStatus")
+            .or_else(|| obj.get("overage_status"))
+            .and_then(Value::as_str),
+    );
+    Some(RateLimitInfo {
+        kind,
+        status,
+        utilization,
+        resets_at,
+        using_overage,
+        overage_status,
+    })
+}
+
+pub(crate) fn upsert_rate_limit(out: &mut Vec<RateLimitInfo>, entry: RateLimitInfo) {
+    if let Some(existing) = out.iter_mut().find(|e| e.kind == entry.kind) {
+        *existing = entry;
+    } else if out.len() < MAX_RATE_LIMIT_ENTRIES {
+        out.push(entry);
+    }
+}
+
+fn collect_rate_limits_value(val: &Value, out: &mut Vec<RateLimitInfo>, allow_status_only: bool) {
+    match val {
+        Value::Object(obj) => {
+            if let Some(entry) = parse_one_rate_limit(obj, allow_status_only) {
+                upsert_rate_limit(out, entry);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter().take(MAX_RATE_LIMIT_ENTRIES) {
+                if let Some(obj) = item.as_object()
+                    && let Some(entry) = parse_one_rate_limit(obj, allow_status_only)
+                {
+                    upsert_rate_limit(out, entry);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn parse_rate_limits_from_value(raw: &Value) -> Vec<RateLimitInfo> {
+    let mut out = Vec::new();
+    collect_rate_limits_value(raw, &mut out, false);
+    if let Some(obj) = raw.as_object() {
+        for key in ["rate_limit_info", "rateLimitInfo", "limits"] {
+            if let Some(nested) = obj.get(key) {
+                collect_rate_limits_value(nested, &mut out, true);
+            }
+        }
+        if let Some(meta) = obj.get("_meta").and_then(Value::as_object) {
+            for key in [
+                "_claude/rateLimit",
+                "rateLimit",
+                "rate_limit",
+                "rateLimits",
+                "_claude/rateLimits",
+            ] {
+                if let Some(nested) = meta.get(key) {
+                    collect_rate_limits_value(nested, &mut out, true);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn extract_quota_from_rpc_error(
+    err: &JsonRpcError,
+) -> (Option<QuotaExceededInfo>, Vec<RateLimitInfo>) {
+    let data = err.data.as_ref();
+    let limits = data.map(parse_rate_limits_from_value).unwrap_or_default();
+    let data_obj = data.and_then(Value::as_object);
+    let error_kind = data_obj
+        .and_then(|o| o.get("errorKind").or_else(|| o.get("error_kind")))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let is_rate_limit_kind = matches!(
+        error_kind.as_deref(),
+        Some("rate_limit" | "quota_exceeded" | "usage_limit")
+    );
+    let has_rate_limit_type = data_obj.is_some_and(|o| {
+        o.get("rateLimitType")
+            .or_else(|| o.get("rate_limit_type"))
+            .is_some_and(|v| !v.is_null())
+    });
+
+    if err.code != ACP_ERROR_QUOTA_EXCEEDED && !is_rate_limit_kind && !has_rate_limit_type {
+        return (None, limits);
+    }
+
+    let pool_id = data_obj.and_then(|o| {
+        clean_quota_str(
+            o.get("poolId")
+                .or_else(|| o.get("pool_id"))
+                .and_then(Value::as_str),
+        )
+    });
+    let meter_id = data_obj.and_then(|o| {
+        clean_quota_str(
+            o.get("meterId")
+                .or_else(|| o.get("meter_id"))
+                .or_else(|| o.get("rateLimitType"))
+                .or_else(|| o.get("rate_limit_type"))
+                .and_then(Value::as_str),
+        )
+    });
+    let resets_at =
+        data_obj.and_then(|o| parse_resets_at(o.get("resetsAt").or_else(|| o.get("resets_at"))));
+    let message =
+        clean_quota_str(Some(&err.message)).unwrap_or_else(|| "Quota exceeded".to_string());
+
+    (
+        Some(QuotaExceededInfo {
+            message,
+            pool_id,
+            meter_id,
+            resets_at,
+        }),
+        limits,
+    )
 }

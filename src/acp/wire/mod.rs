@@ -9,10 +9,13 @@ use crate::acp::elicitation::{ElicitationOutcome, ElicitationRequest, encode_eli
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{
     ConfigOptionValue, InitializeResult, McpServerSpec, PermissionOutcome, PermissionRequest,
-    PromptBlock, SessionInitState, SessionReplayFrom, SessionUpdate, SetSessionConfigOptionResult,
-    TurnOutcome, V2SessionState,
+    PromptBlock, QuotaSnapshot, SessionInitState, SessionReplayFrom, SessionUpdate,
+    SetSessionConfigOptionResult, TurnOutcome, V2SessionState,
 };
 use anyhow::Result;
+pub(crate) use common::{
+    extract_quota_from_rpc_error, parse_rate_limits_from_value, upsert_rate_limit,
+};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -36,6 +39,7 @@ pub(crate) enum DecodedIncoming {
     ElicitationComplete {
         elicitation_id: String,
     },
+    QuotaStatusUpdate(QuotaSnapshot),
     CancelRequest {
         request_id: Value,
     },
@@ -94,6 +98,14 @@ impl AcpDialect {
             Self::V1 => None,
             Self::V2 => Some(v2::encode_logout()),
         }
+    }
+
+    pub(crate) fn encode_quota_status(self) -> (&'static str, Value) {
+        common::encode_quota_status()
+    }
+
+    pub(crate) fn decode_quota_status(self, val: Value) -> Result<QuotaSnapshot> {
+        common::decode_quota_status(val)
     }
 
     pub(crate) fn encode_session_new(
