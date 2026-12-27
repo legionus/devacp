@@ -332,3 +332,96 @@ fn scopes_records_by_repo_and_preserves_files_across_forks_until_last_delete() {
     );
     assert!(!outputs_dir.join(out_id).exists());
 }
+
+#[test]
+fn filters_with_regex_and_merges_context_line_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_id = "550e8400-e29b-41d4-a716-446655440020";
+    let stdout = [
+        "1 ok",
+        "2 before-a",
+        "3 error[E0308]: mismatched types",
+        "4 between-a-b",
+        "5 FATAL: aborting",
+        "6 after-b",
+        "7 filler",
+        "8 filler",
+        "9 filler",
+        "10 before-c",
+        "11 panicked at foo",
+        "12 after-c",
+    ]
+    .join("\n");
+    write_job_output_files(dir.path(), out_id, &stdout, "").unwrap();
+
+    // Regex alternation + overlapping windows (lines 3 and 5 merge) + disjoint group (line 11).
+    let res = read_job_output_slice(
+        dir.path(),
+        out_id,
+        &JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: None,
+            tail_lines: None,
+            query: Some(r"error\[E\d+\]|fatal|panicked"),
+            is_regex: true,
+            context_lines: Some(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(res.matched_lines, Some(3));
+    assert!(!res.truncated);
+    assert_eq!(res.shown_start_line, 2);
+    assert_eq!(res.shown_end_line, 12);
+    assert_eq!(
+        res.content,
+        [
+            "L2- 2 before-a",
+            "L3: 3 error[E0308]: mismatched types",
+            "L4- 4 between-a-b",
+            "L5: 5 FATAL: aborting",
+            "L6- 6 after-b",
+            "--",
+            "L10- 10 before-c",
+            "L11: 11 panicked at foo",
+            "L12- 12 after-c",
+        ]
+        .join("\n")
+    );
+
+    // Truncating with max_lines stops cleanly inside context output.
+    let limited = read_job_output_slice(
+        dir.path(),
+        out_id,
+        &JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: Some(3),
+            tail_lines: None,
+            query: Some(r"error\[E\d+\]|fatal|panicked"),
+            is_regex: true,
+            context_lines: Some(1),
+        },
+    )
+    .unwrap();
+    assert!(limited.truncated);
+    assert_eq!(limited.shown_start_line, 2);
+    assert_eq!(limited.shown_end_line, 4);
+
+    // Invalid regex fails with an explicit error.
+    let bad = read_job_output_slice(
+        dir.path(),
+        out_id,
+        &JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: None,
+            tail_lines: None,
+            query: Some("[unclosed"),
+            is_regex: true,
+            context_lines: Some(1),
+        },
+    )
+    .unwrap_err();
+    assert!(bad.to_string().contains("Invalid regex"), "{bad}");
+}

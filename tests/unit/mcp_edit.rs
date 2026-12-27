@@ -1870,3 +1870,103 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sandbox_job_output_supports_regex_context_lines_and_rejects_bad_regex() {
+    use crate::config::MemoryConfig;
+    use crate::mcp::tools::McpStoreContext;
+    use crate::sessions::{
+        CreateSessionParams, SandboxJobOutputRecord, SessionStore, write_job_output_files,
+    };
+
+    let (_dir, repo) = init_git_dir();
+    let state_dir = tempfile::tempdir().unwrap();
+    let outputs_dir = state_dir.path().join("job-outputs");
+    let store = SessionStore::open(state_dir.path().join("sessions.db")).unwrap();
+    let repo_root = repo.root.to_string_lossy().into_owned();
+    store
+        .create_session(&CreateSessionParams {
+            id: "sess-re".into(),
+            parent_session_id: None,
+            repo_root: repo_root.clone(),
+            repo_name: "repo".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: String::new(),
+            mode: String::new(),
+            sandbox: "local".into(),
+            acp_session_id: "acp-re".into(),
+            title: "regex test".into(),
+            ts: 1,
+        })
+        .unwrap();
+
+    let out_id = "550e8400-e29b-41d4-a716-446655440030";
+    let stdout = "alpha\nctx-before\nFAILED test_one\nctx-after\nomega\nerror[E0425]: missing\n";
+    write_job_output_files(&outputs_dir, out_id, stdout, "").unwrap();
+    store
+        .record_sandbox_job_output(
+            "sess-re",
+            &SandboxJobOutputRecord {
+                output_id: out_id.into(),
+                repo_root,
+                job_id: "job-7-beef".into(),
+                argv_json: "[\"cargo\",\"test\"]".into(),
+                exit_code: Some(101),
+                timed_out: false,
+                truncated: false,
+                stdout_bytes: stdout.len() as u64,
+                stderr_bytes: 0,
+                stdout_lines: 6,
+                stderr_lines: 0,
+                created_ts: 2,
+            },
+        )
+        .unwrap();
+
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        repo,
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                true,
+                MemoryConfig::default(),
+                "test",
+            )),
+            access_mode: McpAccessMode::Edit,
+            job_outputs_dir: Some(outputs_dir),
+            ..Default::default()
+        },
+    ));
+
+    let res = reg
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({
+                "output_id": out_id,
+                "query": "failed|error\\[E",
+                "is_regex": true,
+                "context_lines": 1
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(res.contains("matches=2"), "{res}");
+    assert!(res.contains("L2- ctx-before"), "{res}");
+    assert!(res.contains("L3: FAILED test_one"), "{res}");
+    assert!(res.contains("L4- ctx-after"), "{res}");
+    assert!(res.contains("L6: error[E0425]: missing"), "{res}");
+
+    let err = reg
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({
+                "output_id": out_id,
+                "query": "(unclosed",
+                "is_regex": true
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Invalid regex"), "{err}");
+}
