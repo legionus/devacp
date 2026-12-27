@@ -91,7 +91,7 @@ color syntax_string "#a6e3a1"
 color syntax_number "#f9e2af"
 color syntax_constant "#f9e2af"
 
-# Diff highlighting (fenced diffs and repo_edit / repo_apply_patch previews)
+# Diff highlighting (fenced diffs and repo_edit previews)
 color diff_added "#a6e3a1"
 color diff_removed "#f38ba8"
 color diff_hunk "#89b4fa"

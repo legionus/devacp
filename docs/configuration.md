@@ -67,11 +67,11 @@ rejected at config load time):
 |---|---|---|
 | `default_agent` | unset | Agent preset launched automatically; unset/missing opens the Agent Picker (`Ctrl+G` / `:agent-popup`) |
 | `default_sandbox` | unset | Sandbox preset selected on repo attach (overridden by `--sandbox`) |
-| `skills_dir` | unset | Directory of `<name>/SKILL.md` Agent Skills mounted read-only at `/skills` in Podman/QEMU sandboxes, exposed via `/` autocomplete and `skill_list`/`skill_read` MCP tools |
+| `skills_dir` | unset | Directory of `<name>/SKILL.md` Agent Skills mounted read-only at `/skills` in Podman/QEMU sandboxes, exposed via `/` autocomplete and the `skill` MCP tool |
 | `interactive_shell` | guest `$SHELL`, then `/bin/sh` | Shell for the TUI `/shell` command and `devacp sandbox shell`; may include arguments, validated at load time |
 | `message_format` | `"markdown"` | `"markdown"` or `"raw"` transcript rendering (toggle via `%message-format`) |
 | `plan_banner_mode` | `"compact"` | `"compact"`, `"expanded"`, or `"hidden"` session plan banner (cycle via `:plan-toggle`) |
-| `edit_preview_lines` | `8` | Maximum inline diff lines rendered for `repo_edit`/`repo_write_file`/`repo_apply_patch` previews (`0` = show all) |
+| `edit_preview_lines` | `8` | Maximum inline diff lines rendered for `repo_edit` (`edit`/`write`) previews (`0` = show all) |
 | `search_preview_lines` | `6` | Maximum inline match lines rendered per file for `repo_search` (`0` = show all) |
 | `clipboard_command` | unset (OSC 52 escape) | External clipboard helper for `%copy`, e.g. `set clipboard_command = "wl-copy"` |
 | `chord_timeout_ms` | `1000` | Chord matching window for space-separated binds (e.g. `"g g"`) |
@@ -107,8 +107,8 @@ set memory_max_memories_per_repo = 500
 set memory_max_memory_bytes = 16384
 ```
 
-- `memory_enabled` (default `true`) — repository-scoped persistent memory notes (`devacp memory ...`, `repo_memory_*` MCP tools).
-- `memory_allow_agent_write` (default `true`) — expose `repo_memory_save` / `repo_memory_delete` to agents; set `false` to keep memory notes human-managed only.
+- `memory_enabled` (default `true`) — repository-scoped persistent memory notes (`devacp memory ...`, `memory` MCP tool).
+- `memory_allow_agent_write` (default `true`) — enable `op="save"` / `op="delete"` on the `memory` tool for agents; set `false` to keep memory notes human-managed only.
 - `memory_max_memories_per_repo` (default `500`) — maximum stored notes per repository.
 - `memory_max_memory_bytes` (default `16384`) — per-note body size bound; saves exceeding it are rejected.
 
@@ -268,7 +268,7 @@ sandbox linux-clang {
   `idle` in `#{sandbox}`); in `readonly` mode it remains `idle`. Owned
   containers/VMs are stopped cleanly when switching sandboxes or exiting `devacp`.
 - Approved `sandbox_exec` calls run as background jobs (at most 4 concurrent) and
-  return a `job_id` immediately; poll `sandbox_job_status` for the exit code and
+  return a `job` id immediately; poll `sandbox_job(op="status")` for the exit code and
   bounded output. The status bar (`#{sandbox}`) reflects live sandbox state
   (`starting`/`active`/`idle`).
 - Owned Podman containers are watched by a detached `podman wait` child: if the
@@ -440,19 +440,19 @@ set mcp_max_tree_entries = 200
   agents that do not support HTTP MCP (such as `agy`). `http` and `stdio`
   override auto-selection explicitly (`stdio` is restricted to `host` agents).
 - **`access`:** `readonly` (default) exposes inspection tools only. `edit`
-  adds controlled write tools (`repo_write_file`, `repo_edit`,
-  `repo_apply_patch`), `repo_git_commit`, and `sandbox_exec`/`sandbox_job_status`/`sandbox_job_cancel`
+  adds controlled write tools (`repo_edit` with `edit`/`write`/`delete`/`move`),
+  `git_commit`, and `sandbox_exec`/`sandbox_job` (`info`/`status`/`output`/`cancel`)
   (hot-swappable via `Ctrl+S`, including `(none)` to disable). Every mutating
   or `sandbox_exec` call requires interactive confirmation in the TUI permission
-  modal (never auto-approved in code; polling `sandbox_job_status` or calling
-  `sandbox_job_cancel` needs no extra approval), captures a lightweight
+  modal (never auto-approved in code; `sandbox_job` `info`/`status`/`output`/`cancel`
+  needs no extra approval), captures a lightweight
   `git write-tree` checkpoint before the turn's first mutation, and detects
   external host edits (e.g. from `vim`) before rollback.
 
 ## Read-Only Tool Loop Guard (`set loop_guard_*`)
 
 Two-layer guard protecting against LLM read-only tool-call doom loops
-(`repo_search`, `repo_read_context`, etc. repeated identically without edits or
+(`repo_search`, `repo_read`, etc. repeated identically without edits or
 `sandbox_exec` runs):
 
 ```text
@@ -473,10 +473,10 @@ set loop_guard_tui_trigger_after = 5  # TUI divider warning / auto-cancel thresh
 - **Layer 2 (TUI safety net):** At `tui_trigger_after` repeats in the same
   turn, the divider shows a warning badge (`status_warning`); with
   `mode = "cancel"`, `devacp` automatically cancels the ACP turn.
-- **Automatic resets & polling exclusion:** State-mutating tools (`repo_edit`,
-  `repo_write_file`, `repo_apply_patch`, `repo_git_commit`, `sandbox_exec`,
-  `sandbox_job_cancel`, `repo_memory_save`/`delete`) reset the sliding window,
-  while `sandbox_job_status` polling is excluded completely.
+- **Automatic resets & polling exclusion:** State-mutating operations
+  (`repo_edit`, `git_commit`, `sandbox_exec`, `sandbox_job(op="cancel")`,
+  `memory(op="save"|"delete")`) reset the sliding window, while
+  `sandbox_job(op="status")` polling is excluded completely.
 
 ## CLI Options & Subcommands
 
@@ -528,48 +528,33 @@ Subcommands:
 
 ## Embedded `devacp-repo` MCP Tools
 
-Read-only tools (available in both `readonly` and `edit` modes; accept optional
-`repo` selector defaulting to the primary repository):
+`devacp-repo` exposes up to 12 compact tools whose TUI display uses short
+action labels (e.g. `overview`, `read`, `git diff`, `edit`, `sandbox[user]`).
+Responses share a unified compact format: `key=value` header lines,
+`--- <title> ---` section dividers, `(none)` for empty results, bare
+`<n>|` / `<n>:` / `<n>-` line prefixes, and `[truncated: k=v ...]` footers.
+
+Read-only tools (available in both `readonly` and `edit` modes; repository
+tools accept an optional `repo` selector when reference repositories are
+attached):
 
 | Tool | Purpose |
 |---|---|
-| `repo_refs_list` | List configured read-only reference repositories (`name`, description, branch/`HEAD`) |
-| `skill_list` | List configured `devacp` skills (`name`, description, `/skills/<name>` sandbox path, and auxiliary files) when `skills_dir` has skills |
-| `skill_read` | Read `SKILL.md` (default) or a bounded text file strictly inside a configured skill directory |
-| `repo_overview` | Git root, branch, HEAD, dirty count, extension breakdown, key manifests, depth-2 tree |
-| `repo_tree` | `.gitignore`-aware directory listing with depth, glob, and entry limits |
-| `repo_search` | Ripgrep search (`grep-searcher`) with regex, case, glob, context, and `files_only` |
-| `repo_symbols` | `tree-sitter` AST symbol outline + regex fallback |
-| `repo_read_context` | Targeted line-range or symbol-name file reader with 1-based line numbers |
-| `repo_read_batch` | Read multiple targeted line ranges or symbols across files in one call |
-| `repo_git_status` | Branch tracking summary, staged/unstaged/untracked lists, and diff stat |
-| `repo_git_diff` | Unified diff (`--no-ext-diff --no-textconv`) with validated base revision and path filter |
-| `repo_git_show` | Specific commit metadata, `--stat`, and unified diff (`--no-ext-diff --no-textconv`) |
-| `repo_git_log` | Recent commits with optional `rev`, `author`, `pickaxe` (`-S`/`-G`), `path`, `--grep`, and `--stat` filters |
-| `repo_git_blame` | Bounded per-line `git blame` attribution with deduplicated commit legend |
-| `repo_git_refs` | List `HEAD`, local branches, remotes, and recent tags |
-| `repo_related_files` | Local imports/`mod` references, reverse repo mentions, and git co-change history |
-| `repo_session_search` | FTS5/tag search over past `devacp` sessions (primary repository only) |
-| `repo_session_read` | Read bounded `User`/`Assistant` turns from a past session (primary repository only) |
-| `repo_memory_list` | List saved memory keys, titles, sources, and tags (primary repository only) |
-| `repo_memory_get` | Fetch a single saved memory note by exact key (primary repository only) |
-| `repo_memory_search` | FTS5/tag search over repository memory notes (primary repository only) |
-| `repo_memory_save` | Create or update a memory note by key (primary repository; when `allow_agent_write = true`) |
-| `repo_memory_delete` | Delete a memory note by key (primary repository; when `allow_agent_write = true`) |
+| `repo_inspect` | `op`: `overview` (git root, branch, HEAD, dirty count, extensions, manifests, refs, depth-2 tree), `tree` (`.gitignore`-aware listing with depth/glob/entry limits), or `related` (imports/`mod`, reverse mentions, git co-changes) |
+| `repo_search` | Ripgrep search (`grep-searcher`) with regex, case, glob, context, offset, and `files_only` |
+| `repo_symbols` | `tree-sitter` AST symbol outline + regex fallback with glob/kind/query/depth filters |
+| `repo_read` | Batch reader accepting `items: [...]` (1..20 line ranges or symbol names, optional `rev` and `repo`) with 1-based line numbers |
+| `repo_git` | `op`: `status`, `diff` (`--no-ext-diff --no-textconv`), `show`, `log` (`rev`/`author`/`pickaxe`/`grep`/`stat`), `blame` (with deduplicated commit legend), or `refs` (`HEAD`, branches, remotes, tags) |
+| `session` | `op`: `search` (FTS5/tag search) or `read` (bounded `user`/`assistant` turns) over past `devacp` sessions (primary repository only; wrapped in `<untrusted_session>`) |
+| `memory` | `op`: `list`, `search`, `get`, and — when `memory_allow_agent_write = true` — `save`/`delete` for persistent memory notes (primary repository only; wrapped in `<untrusted_memory>`) |
+| `skill` | Omit `name` to list configured `devacp` skills (`/skills/<name>` sandbox path and auxiliary files), or pass `name` (and optional `path`) to read `SKILL.md` or a bounded auxiliary file when `skills_dir` has skills |
 
 Gated `edit`-mode tools (primary repository only; require `--mcp-access edit`
-and per-call user approval):
+and per-call user approval for mutations and `sandbox_exec`):
 
 | Tool | Purpose |
 |---|---|
-| `repo_write_file` | Create or overwrite a regular file inside primary `repo.root` (captures checkpoint first) |
-| `repo_edit` | Exact unique/all substring replacement inside primary `repo.root` |
-| `repo_apply_patch` | Apply a structured unified diff (`git apply`) cleanly inside primary `repo.root` |
-| `repo_delete_file` | Delete a regular file inside primary `repo.root` (captures checkpoint first) |
-| `repo_move_file` | Move or rename a regular file inside primary `repo.root` with overwrite guard (captures checkpoint first) |
-| `repo_git_commit` | Create or amend a git commit in primary `repo.root` with optional `paths`, `all`, `signoff`, `amend`, `no_edit`, and `allow_empty` (always requires per-commit user approval) |
-| `sandbox_info` | Inspect the active sandbox (`name`, `driver`, `state`, `platform`, `allow_root`, mounted `/refs/*`, and active/recent job IDs) |
-| `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job with explicit `run_as` (`"user"` or `"root"`; `"root"` requires `allow_root = true` on `podman`/`qemu` and is never auto-approved, rendered as `sandbox_exec[root]` vs `sandbox_exec[user]`), relative `cwd`, `timeout_sec` default 120 / max 3600, `wait_sec` default 5 / max 20 for quick completion; captures up to 2 MiB per stream, returning small outputs inline and large outputs as a compact head/tail preview with a UUID `output_id` persisted for `sandbox_job_output` |
-| `sandbox_job_status` | Poll a background `sandbox_exec` job by `job_id`: state, elapsed time, exit code, `timed_out`/`truncated` flags, and inline output or head/tail preview + `output_id` (no additional approval needed for polling) |
-| `sandbox_job_output` | Read a bounded line range (`start_line`/`max_lines`), trailing lines (`tail_lines`), or case-insensitive substring/regex match (`query`, `is_regex`, `context_lines` up to 20) from stored `stdout`/`stderr` of a large `sandbox_exec` job by `output_id` or recent `job_id` |
-| `sandbox_job_cancel` | Cancel a running background `sandbox_exec` job by `job_id` (kills the host process and recreates owned Podman containers or QEMU VMs to clean up orphaned children; no additional approval needed) |
+| `repo_edit` | `op`: `edit` (default; exact unique/all or atomic multi-edit replacement), `write` (create/overwrite), `delete`, or `move` (with overwrite guard) inside primary `repo.root` (captures checkpoint first) |
+| `git_commit` | Create or amend a git commit in primary `repo.root` with optional `paths`, `all`, `signoff`, `amend`, `no_edit`, and `allow_empty` (always requires per-commit user approval) |
+| `sandbox_exec` | Start `argv` inside the active sandbox (`local`/`podman`/`qemu`/`ssh`) as a background job with explicit `run_as` (`"user"` or `"root"`; `"root"` requires `allow_root = true` on `podman`/`qemu` and is never auto-approved, rendered as `sandbox[root]` vs `sandbox[user]`), relative `cwd`, `timeout_sec` default 120 / max 3600, `wait_sec` default 5 / max 20 for quick completion; captures up to 2 MiB per stream, returning small outputs inline and large outputs as a compact head/tail preview with a UUID `output_id` persisted for `sandbox_job(op="output")` |
+| `sandbox_job` | `op`: `info` (active sandbox, mounted `/refs/*`/`/skills`, job list), `status` (poll job by `id` for state, elapsed time, exit code, output preview/`output_id`), `output` (bounded line range, `tail_lines`, or substring/regex `query` with `context_lines` over stored `stdout`/`stderr`), or `cancel` (kills process and recreates owned Podman/QEMU guests; no additional approval needed) |

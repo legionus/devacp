@@ -43,8 +43,8 @@ Key invariants:
   `devacp` process and shuts down cleanly on exit or `SIGINT`/`SIGTERM`.
 - **Agents never see the source tree directly:** containerized and remote
   agents get an empty `--tmpfs` over their working directory and reach the
-  repository exclusively through token-efficient MCP tools (`repo_overview`,
-  `repo_symbols`, `repo_read_context`, `repo_search`, ...), so they cannot burn
+  repository exclusively through token-efficient MCP tools (`repo_inspect`,
+  `repo_symbols`, `repo_read`, `repo_search`, ...), so they cannot burn
   tokens on `grep | sed | head` loops against a mounted tree.
 - **Untrusted-agent threat model:** every agent is treated as an untrusted
   client — path/symlink containment via `canonicalize`, `.git/` isolation,
@@ -116,14 +116,14 @@ lowercase `cidata`) with separate ephemeral `ssh_user` and `root` SSH keys
 against a copy-on-write `qcow2` overlay.
 
 Approved `sandbox_exec` calls (requiring explicit `run_as: "user" | "root"`,
-displayed as `sandbox_exec[user]` / `sandbox_exec[root]`, with `root` never
+displayed as `sandbox[user]` / `sandbox[root]`, with `root` never
 auto-approved) run as detached background jobs
-(`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
-the agent polls `sandbox_job_status` for state, exit code, and sanitized output
+(`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job` id immediately;
+the agent polls `sandbox_job(op="status")` for state, exit code, and sanitized output
 (up to 2 MiB captured per stream; small outputs return inline while large
 outputs return a compact head/tail preview with a UUID `output_id` stored under
 `$XDG_STATE_HOME/devacp/job-outputs/` and tracked in SQLite for
-`sandbox_job_output`), or aborts a running job via `sandbox_job_cancel` (which also
+`sandbox_job(op="output")`), or aborts a running job via `sandbox_job(op="cancel")` (which also
 recreates owned Podman containers and QEMU VMs so orphaned child processes are
 cleaned up).
 This keeps long compilations from holding the sandbox session mutex and lets

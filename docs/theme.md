@@ -164,7 +164,7 @@ Tool call status colors come from `status_*`; `tool_*` styles the block content 
 
 ### Diff Highlighting (`diff_*`)
 
-Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` / `repo_apply_patch` previews:
+Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` previews:
 
 | Key | Default | Element |
 |---|---|---|
