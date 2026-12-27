@@ -3641,8 +3641,12 @@ fn renders_web_search_tool_call_with_human_readable_subject_and_body() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Human-readable subject replaces the agent-supplied JSON-ish title.
-    assert!(screen.contains("Web search on the 'docs.rs'"), "{screen}");
+    // Human-readable subject replaces the agent-supplied JSON-ish title without `[search]`.
+    assert!(
+        screen.contains("Search on 'docs.rs' (completed)"),
+        "{screen}"
+    );
+    assert!(!screen.contains("[search]"), "{screen}");
     // Domain and query appear as separate labeled body lines.
     assert!(screen.contains("Domain: docs.rs"), "{screen}");
     assert!(screen.contains("Query: rust async"), "{screen}");

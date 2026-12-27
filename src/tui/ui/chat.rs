@@ -1953,15 +1953,11 @@ fn render_tool_call_block(
     let arg_summary = input_obj.and_then(format_generic_json_summary);
     let is_empty_json_obj = input_obj.is_some_and(|m| m.is_empty());
 
-    // Web-search tool calls (opencode-style `{domain, query}` input) get a
-    // human-readable subject and body instead of the raw JSON preview the
-    // generic branch below would produce.
-    if tool.kind == Some("search")
-        && let Some(obj) = input_obj
-        && let Some(domain) = str_field(obj, "domain")
-        && let Some(query) = str_field(obj, "query")
-    {
-        render_web_search_call(lines, tool, domain, query, opts);
+    // Standard ACP `kind: "search"` tool calls carrying a JSON `query` (and
+    // optional `domain` / `site`) get a synthesized subject and labeled body
+    // lines without the redundant `[search]` badge or raw JSON preview.
+    if let Some(search) = parse_search_call_display_from_obj(tool.kind, input_obj) {
+        render_search_call(lines, tool, &search, opts);
         return;
     }
 
@@ -2054,56 +2050,81 @@ fn render_tool_call_block(
     }
 }
 
-/// Render an opencode-style web-search tool call (`kind: search` carrying a
-/// `{domain, query}` input object) as a human-readable subject plus separate
-/// `Domain:` / `Query:` body lines, instead of the raw JSON preview the generic
-/// branch would produce.
-fn render_web_search_call(
+const MAX_SEARCH_FIELD_CHARS: usize = 512;
+
+fn push_wrapped_labeled_field(
+    lines: &mut Vec<Line<'static>>,
+    gutter: Color,
+    label: &str,
+    value: &str,
+    opts: &BlockRenderOpts<'_>,
+) {
+    let first_prefix = format!("  {label}: ");
+    let prefix_w = display_width(&first_prefix);
+    let cont_prefix = " ".repeat(prefix_w);
+    let wrap_w = opts.width.saturating_sub(prefix_w).max(1);
+    let label_style = fg_style(opts.theme.ui_muted.color());
+    let value_style = fg_style(opts.theme.tool_input.color());
+    let wrapped = wrap_plain_lines(value, wrap_w);
+    if wrapped.is_empty() {
+        lines.push(gutter_line(
+            Some(gutter),
+            vec![Span::styled(first_prefix, label_style)],
+        ));
+        return;
+    }
+    for (idx, chunk) in wrapped.into_iter().enumerate() {
+        let spans = if idx == 0 {
+            vec![
+                Span::styled(first_prefix.clone(), label_style),
+                Span::styled(chunk, value_style),
+            ]
+        } else {
+            vec![Span::styled(format!("{cont_prefix}{chunk}"), value_style)]
+        };
+        lines.push(gutter_line(Some(gutter), spans));
+    }
+}
+
+/// Render a parsed ACP `kind: "search"` tool call as a synthesized subject
+/// (without the redundant `[search]` badge) plus labeled body lines instead of
+/// escaped titles or raw JSON previews.
+fn render_search_call(
     lines: &mut Vec<Line<'static>>,
     tool: ToolCallRenderArgs<'_>,
-    domain: &str,
-    query: &str,
+    search: &SearchCallDisplay,
     opts: &BlockRenderOpts<'_>,
 ) {
     let theme = opts.theme;
     let color = tool_status_color(tool.status, theme);
-    let subject = format!("Web search on the '{}'", sanitize_single_line(domain));
-    let kind_badge = tool
-        .kind
-        .filter(|k| *k != "other")
-        .map(|k| format!(" [{k}]"))
-        .unwrap_or_default();
+    let subject = &search.subject;
     let status_suffix = format!(" ({})", tool.status);
 
-    let header_spans = vec![
+    let mut header_spans = vec![
         Span::styled(
-            subject,
+            subject.clone(),
             fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(kind_badge, fg_style(theme.tool_input.color())),
-        Span::styled(status_suffix, fg_style(color)),
+        Span::styled(status_suffix.clone(), fg_style(color)),
     ];
+    if let Some(mime) = tool.mime_type {
+        let left_width = display_width(subject) + display_width(&status_suffix);
+        if left_width + 1 + display_width(mime) <= opts.width {
+            append_right_aligned_span(
+                &mut header_spans,
+                left_width,
+                opts.width,
+                mime.to_string(),
+                theme.ui_muted.color(),
+            );
+        }
+    }
     lines.push(gutter_line(Some(color), header_spans));
 
-    let wrap_w = opts.width.saturating_sub(6);
-    push_wrapped_prefixed(
-        lines,
-        color,
-        "  Domain: ",
-        "          ",
-        &sanitize_single_line(domain),
-        fg_style(theme.tool_input.color()),
-        wrap_w,
-    );
-    push_wrapped_prefixed(
-        lines,
-        color,
-        "  Query: ",
-        "         ",
-        &truncate_chars(&sanitize_single_line(query), 240),
-        fg_style(theme.tool_input.color()),
-        wrap_w,
-    );
+    for (label, value) in &search.fields {
+        let truncated = truncate_chars(value, MAX_SEARCH_FIELD_CHARS);
+        push_wrapped_labeled_field(lines, color, label, &truncated, opts);
+    }
 
     if let Some(out) = tool.output_preview {
         let out_color = if matches!(tool.status, "failed" | "error") {

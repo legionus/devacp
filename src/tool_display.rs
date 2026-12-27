@@ -166,11 +166,76 @@ pub(crate) fn fingerprint_output_prefix(output: &str) -> String {
     sha256_hex(prefix.as_bytes())
 }
 
-pub(crate) fn str_field<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+fn str_field<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
     map.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn clean_str_field(map: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    let clean = sanitize_single_line(str_field(map, key)?);
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Parsed human-readable representation of an ACP `kind: "search"` tool call
+/// derived strictly from its JSON input (`query`, plus optional `domain` /
+/// `site`), shared across chat transcript rendering, clipboard copy/search
+/// text, detail viewer, permission prompts, and live turn-phase status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchCallDisplay {
+    pub subject: String,
+    pub fields: Vec<(&'static str, String)>,
+    pub has_extra_fields: bool,
+}
+
+pub(crate) fn parse_search_call_display_from_obj(
+    kind: Option<&str>,
+    input_obj: Option<&serde_json::Map<String, Value>>,
+) -> Option<SearchCallDisplay> {
+    if kind != Some("search") {
+        return None;
+    }
+    let obj = input_obj?;
+    let query = clean_str_field(obj, "query")?;
+    let domain = clean_str_field(obj, "domain");
+    let site = clean_str_field(obj, "site");
+
+    let target = domain.as_deref().or(site.as_deref());
+    let subject = match target {
+        Some(t) => format!("Search on '{t}'"),
+        None => "Web search".to_string(),
+    };
+
+    let mut fields = Vec::new();
+    if let Some(d) = domain {
+        fields.push(("Domain", d));
+    }
+    if let Some(s) = site {
+        fields.push(("Site", s));
+    }
+    fields.push(("Query", query));
+
+    const KNOWN_KEYS: &[&str] = &["domain", "site", "query"];
+    let has_extra_fields = obj
+        .iter()
+        .any(|(k, v)| !v.is_null() && !KNOWN_KEYS.contains(&k.as_str()));
+
+    Some(SearchCallDisplay {
+        subject,
+        fields,
+        has_extra_fields,
+    })
+}
+
+pub(crate) fn parse_search_call_display(
+    kind: Option<&str>,
+    input_preview: Option<&str>,
+) -> Option<SearchCallDisplay> {
+    let parsed = input_preview.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let obj = parsed.as_ref().and_then(Value::as_object);
+    parse_search_call_display_from_obj(kind, obj)
 }
 
 pub(crate) fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Option<String> {

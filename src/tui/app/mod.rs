@@ -45,7 +45,7 @@ use crate::theme::Theme;
 use crate::tool_display::{
     DiffPreviewLine, McpToolEvent, ToolDisplay, ToolDisplayBody, build_lcs_edit_diff,
     build_write_file_diff, fingerprint_json_args, fingerprint_output_prefix,
-    format_generic_json_summary,
+    format_generic_json_summary, parse_search_call_display, parse_search_call_display_from_obj,
 };
 use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
@@ -256,16 +256,29 @@ impl ChatItem {
                 status,
                 input_preview,
                 output_preview,
+                display,
                 ..
             } => {
                 let kind_part = kind
                     .as_deref()
                     .map(|k| format!(" [{k}]"))
                     .unwrap_or_default();
-                let mut out = format!("{title}{kind_part} ({status})");
-                if let Some(inp) = input_preview {
-                    out.push_str(&format!("\nin: {inp}"));
-                }
+                let mut out = if display.is_none()
+                    && let Some(search) =
+                        parse_search_call_display(kind.as_deref(), input_preview.as_deref())
+                {
+                    let mut text = format!("{} ({status})", search.subject);
+                    for (label, value) in &search.fields {
+                        text.push_str(&format!("\n{label}: {value}"));
+                    }
+                    text
+                } else {
+                    let mut text = format!("{title}{kind_part} ({status})");
+                    if let Some(inp) = input_preview {
+                        text.push_str(&format!("\nin: {inp}"));
+                    }
+                    text
+                };
                 if let Some(outp) = output_preview {
                     out.push_str(&format!("\nout: {outp}"));
                 }
@@ -1796,14 +1809,25 @@ impl AppState {
                 ChatItem::UserMessage { .. } => break,
                 ChatItem::ToolCallBlock {
                     title,
+                    kind,
                     status,
+                    input_preview,
                     display,
                     ..
                 } if matches!(status.as_str(), "in_progress" | "pending") => {
-                    let raw_name = display
-                        .as_deref()
-                        .map(|d| d.tool.as_str())
-                        .unwrap_or_else(|| display_tool_title(title));
+                    let search_subject = display
+                        .is_none()
+                        .then(|| {
+                            parse_search_call_display(kind.as_deref(), input_preview.as_deref())
+                        })
+                        .flatten();
+                    let raw_name = match &search_subject {
+                        Some(search) => search.subject.as_str(),
+                        None => display
+                            .as_deref()
+                            .map(|d| d.tool.as_str())
+                            .unwrap_or_else(|| display_tool_title(title)),
+                    };
                     let short = truncate_chars(&sanitize_single_line(raw_name), 28);
                     return format!("Running {short}…");
                 }
@@ -3581,31 +3605,49 @@ impl AppState {
                 display,
                 ..
             } => {
-                let short_title = display
-                    .as_ref()
-                    .map(|d| d.tool.clone())
-                    .unwrap_or_else(|| display_tool_title(title).to_string());
-                let mut subtitle = format!("status: {status}");
-                if let Some(k) = kind.as_deref().filter(|k| *k != "other") {
-                    subtitle.push_str(&format!(" | kind: {k}"));
-                }
                 let parsed_input = input_preview
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-                let summary = display
+                let input_obj = parsed_input.as_ref().and_then(Value::as_object);
+                let search_display = display
+                    .is_none()
+                    .then(|| parse_search_call_display_from_obj(kind.as_deref(), input_obj))
+                    .flatten();
+                let short_title = search_display
                     .as_ref()
-                    .and_then(|d| d.summary.clone())
-                    .or_else(|| {
-                        parsed_input
-                            .as_ref()
-                            .and_then(Value::as_object)
-                            .and_then(format_generic_json_summary)
-                    });
-                if let Some(summary) = summary {
-                    subtitle.push_str(&format!(" | {summary}"));
+                    .map(|s| s.subject.clone())
+                    .or_else(|| display.as_ref().map(|d| d.tool.clone()))
+                    .unwrap_or_else(|| display_tool_title(title).to_string());
+                let mut subtitle = format!("status: {status}");
+                if search_display.is_none() {
+                    if let Some(k) = kind.as_deref().filter(|k| *k != "other") {
+                        subtitle.push_str(&format!(" | kind: {k}"));
+                    }
+                    let summary = display
+                        .as_ref()
+                        .and_then(|d| d.summary.clone())
+                        .or_else(|| input_obj.and_then(format_generic_json_summary));
+                    if let Some(summary) = summary {
+                        subtitle.push_str(&format!(" | {summary}"));
+                    }
                 }
                 let mut body = String::new();
-                if let Some(inp) = input_preview {
+                if let Some(search) = &search_display {
+                    body.push_str("[input]");
+                    for (label, value) in &search.fields {
+                        body.push_str(&format!("\n{label}: {value}"));
+                    }
+                    if search.has_extra_fields
+                        && let Some(inp) = input_preview
+                    {
+                        let pretty = parsed_input
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string_pretty(v).ok())
+                            .unwrap_or_else(|| inp.clone());
+                        body.push_str("\n\n[raw input]\n");
+                        body.push_str(&pretty);
+                    }
+                } else if let Some(inp) = input_preview {
                     let pretty = parsed_input
                         .as_ref()
                         .and_then(|v| serde_json::to_string_pretty(v).ok())

@@ -24,8 +24,8 @@ pub(crate) use crate::status_bar::format_compact_tokens;
 pub(super) use crate::status_bar::{IndexStatusBarContext, StatusBarContext, fg_style};
 pub(super) use crate::theme::Theme;
 pub(super) use crate::tool_display::{
-    DiffPreviewLine, DisplayTone, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
-    format_generic_json_summary, str_field,
+    DiffPreviewLine, DisplayTone, SearchCallDisplay, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
+    format_generic_json_summary, parse_search_call_display_from_obj,
 };
 pub(super) use crate::tui::app::{
     ActiveModal, AppState, ChatFocus, ChatItem, InputViewport, MemoryEditorField,

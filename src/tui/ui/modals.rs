@@ -564,7 +564,19 @@ fn render_permission_modal(
         ])
         .areas(inner);
 
-    let title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
+    let raw_title = req.tool_call.title.as_deref().unwrap_or("Tool execution");
+    let search_display = if req.tool_call.diffs.is_empty() && req.tool_call.text_content.is_none() {
+        parse_search_call_display_from_obj(
+            req.tool_call.kind.as_deref(),
+            req.tool_call
+                .raw_input
+                .as_ref()
+                .and_then(serde_json::Value::as_object),
+        )
+        .filter(|s| !s.has_extra_fields)
+    } else {
+        None
+    };
     let kind = req.tool_call.kind.as_deref().unwrap_or("unknown");
     let status_part = req
         .tool_call
@@ -580,17 +592,33 @@ fn render_permission_modal(
         .filter(|id| !id.is_empty())
         .map(|id| format!(" #{}", truncate_chars(id, 24)))
         .unwrap_or_default();
+    let header_text = match &search_display {
+        Some(search) => format!("Tool: {}{status_part}{id_part}", search.subject),
+        None => format!("Tool: {raw_title} [{kind}]{status_part}{id_part}"),
+    };
 
     let mut info_lines = vec![
         Line::from(Span::styled(
-            format!("Tool: {title} [{kind}]{status_part}{id_part}"),
+            header_text,
             fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD),
         )),
         Line::default(),
     ];
     append_permission_locations(&mut info_lines, req, theme);
     append_permission_diffs(&mut info_lines, req, theme);
-    append_permission_content_and_input(&mut info_lines, req, theme);
+    if let Some(search) = search_display {
+        for (label, value) in search.fields {
+            info_lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{label}: "),
+                    fg_style(theme.ui_muted.color()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(value, fg_style(theme.tool_input.color())),
+            ]));
+        }
+    } else {
+        append_permission_content_and_input(&mut info_lines, req, theme);
+    }
 
     let wrap_w = if info_area.width > 12 {
         (info_area.width - 1) as usize
