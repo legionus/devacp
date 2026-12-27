@@ -284,6 +284,34 @@ pub(crate) fn format_duration_compact(d: std::time::Duration) -> String {
     )
 }
 
+/// Format a byte count using binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const UNITS: [(&str, u128); 4] = [
+        ("TiB", 1024_u128 * 1024 * 1024 * 1024),
+        ("GiB", 1024_u128 * 1024 * 1024),
+        ("MiB", 1024_u128 * 1024),
+        ("KiB", 1024_u128),
+    ];
+    let val = u128::from(bytes);
+    if val < 1024 {
+        return format!("{bytes} B");
+    }
+    for (idx, &(unit, scale)) in UNITS.iter().enumerate() {
+        if val >= scale {
+            let tenths = (val * 10 + scale / 2) / scale;
+            if idx > 0
+                && tenths >= 10_240
+                && let Some(&(next_unit, next_scale)) = UNITS.get(idx - 1)
+            {
+                let next_tenths = (val * 10 + next_scale / 2) / next_scale;
+                return format!("{}.{} {next_unit}", next_tenths / 10, next_tenths % 10);
+            }
+            return format!("{}.{} {unit}", tenths / 10, tenths % 10);
+        }
+    }
+    format!("{bytes} B")
+}
+
 fn unix_to_utc_parts(ts: u64) -> (i64, u32, u32, u64, u64) {
     // Howard Hinnant's civil-from-days algorithm in UTC.
     let days = (ts / 86_400) as i64;

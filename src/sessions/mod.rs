@@ -2,11 +2,13 @@
 
 //! Persistent SQLite session store, transcript replay, and repo memory.
 
+mod job_outputs;
 mod memory;
 mod replay;
 mod schema;
 mod threads;
 
+pub(crate) use job_outputs::*;
 pub(crate) use memory::*;
 pub(crate) use replay::*;
 pub(crate) use schema::*;
@@ -539,21 +541,24 @@ impl SessionStore {
                 ));
             };
 
-            if let Some(target_seq) = p.up_to_seq {
-                let exists: Option<i64> = tx
+            let cutoff_ts: Option<i64> = if let Some(target_seq) = p.up_to_seq {
+                let ev_ts: Option<i64> = tx
                     .query_row(
-                        "SELECT seq FROM session_events WHERE session_id = ?1 AND seq = ?2",
+                        "SELECT ts FROM session_events WHERE session_id = ?1 AND seq = ?2",
                         params![p.source_session_id, target_seq],
                         |r| r.get(0),
                     )
                     .optional()?;
-                if exists.is_none() {
+                if ev_ts.is_none() {
                     return Err(anyhow!(
                         "Event #{target_seq} not found in session '{}'",
                         p.source_session_id
                     ));
                 }
-            }
+                ev_ts
+            } else {
+                None
+            };
 
             let clean_title = truncate_chars(&sanitize_single_line(&p.title), 200);
             let clean_agent = sanitize_single_line(&p.agent);
@@ -637,6 +642,16 @@ impl SessionStore {
                     params![p.new_session_id, ev_ts, kind, text_body, payload_json],
                 )?;
             }
+
+            tx.execute(
+                "INSERT OR IGNORE INTO session_job_outputs (session_id, output_id)
+                 SELECT ?1, sjo.output_id
+                 FROM session_job_outputs sjo
+                 JOIN sandbox_job_outputs s ON s.output_id = sjo.output_id
+                 WHERE sjo.session_id = ?2
+                   AND (?3 IS NULL OR s.created_ts <= ?3)",
+                params![p.new_session_id, p.source_session_id, cutoff_ts],
+            )?;
 
             recompute_session_aggregates(&tx, &p.new_session_id)?;
             tx.commit()?;
@@ -1445,19 +1460,7 @@ impl SessionStore {
     }
 
     pub(crate) fn delete_session(&self, session_id: &str) -> Result<bool> {
-        validate_session_id(session_id)?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM session_fts WHERE session_id = ?1",
-            params![session_id],
-        )?;
-        let affected = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
-        tx.commit()?;
-        Ok(affected > 0)
+        self.delete_session_with_outputs_dir(session_id, &default_job_outputs_dir())
     }
 
     pub(crate) fn export_jsonl(&self, session_id: &str, writer: &mut impl Write) -> Result<()> {

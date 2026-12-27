@@ -59,7 +59,7 @@ async fn job_runs_in_background_and_reports_output() {
 
     let snap = wait_finished(&registry, &id).await;
     match snap.outcome.unwrap() {
-        SandboxJobOutcome::Output(out) => {
+        SandboxJobOutcome::Output { output: out, .. } => {
             assert_eq!(out.exit_code, Some(0));
             assert!(!out.timed_out);
             assert!(out.stdout.contains("hello-job"));
@@ -251,7 +251,7 @@ async fn cancel_aborts_running_job_records_cancelled_state_and_is_idempotent() {
         .unwrap();
     let followup = wait_finished(&registry, &followup_id).await;
     match followup.outcome.unwrap() {
-        SandboxJobOutcome::Output(out) => {
+        SandboxJobOutcome::Output { output: out, .. } => {
             assert_eq!(out.exit_code, Some(0));
             assert!(out.stdout.contains("after-cancel"));
         }
@@ -302,6 +302,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
+                persist: None,
             },
         )
         .await
@@ -327,7 +328,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
     assert_eq!(snap.state, SandboxJobState::Finished);
     assert!(matches!(
         snap.outcome,
-        Some(SandboxJobOutcome::Output(out)) if out.stdout.contains("approved-run")
+        Some(SandboxJobOutcome::Output { output: out, .. }) if out.stdout.contains("approved-run")
     ));
 
     // 2. Denied job transitions PendingApproval -> Denied and preserves reason.
@@ -347,6 +348,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
+                persist: None,
             },
         )
         .await
@@ -386,6 +388,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
                 run_as: crate::sandbox::SandboxExecUser::User,
                 timeout: Duration::from_secs(10),
                 max_output_bytes: 64 * 1024,
+                persist: None,
             },
         )
         .await

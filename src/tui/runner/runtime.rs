@@ -241,6 +241,12 @@ impl RuntimeManager {
         }
     }
 
+    pub(crate) fn set_active_session_id(&self, session_id: Option<&str>) {
+        if let Some(ctx) = self.store_ctx.as_ref() {
+            ctx.set_current_session_id(session_id);
+        }
+    }
+
     pub(crate) fn mcp_access_is_edit(&self) -> bool {
         self.mcp_opts.access == McpAccessMode::Edit
     }

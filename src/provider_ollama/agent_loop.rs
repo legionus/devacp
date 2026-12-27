@@ -130,7 +130,7 @@ pub(crate) fn infer_tool_kind(tool_name: &str) -> &'static str {
         "repo_overview" | "repo_tree" | "repo_read_context" | "repo_read_batch"
         | "repo_symbols" | "repo_refs_list" | "skill_list" | "skill_read"
         | "repo_related_files" | "repo_memory_list" | "repo_memory_get" | "repo_git_blame"
-        | "repo_git_refs" | "sandbox_info" | "repo_session_read" => "read",
+        | "repo_git_refs" | "sandbox_info" | "sandbox_job_output" | "repo_session_read" => "read",
         "repo_search" | "repo_memory_search" | "repo_session_search" => "search",
         "repo_write_file" | "repo_edit" | "repo_apply_patch" | "repo_delete_file"
         | "repo_move_file" | "repo_git_commit" | "repo_memory_save" | "repo_memory_delete" => {

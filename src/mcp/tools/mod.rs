@@ -41,7 +41,7 @@ pub(crate) use repo::{
 pub(crate) use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
     DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs, SandboxInfoArgs, SandboxJobIdArgs,
-    SandboxJobStatusArgs,
+    SandboxJobOutputArgs, SandboxJobStatusArgs,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
@@ -141,6 +141,7 @@ pub(crate) struct McpStoreContext {
     pub sessions_enabled: bool,
     pub memory: MemoryConfig,
     pub agent_label: Arc<std::sync::RwLock<String>>,
+    pub current_session_id: Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl McpStoreContext {
@@ -155,6 +156,7 @@ impl McpStoreContext {
             sessions_enabled,
             memory,
             agent_label: Arc::new(std::sync::RwLock::new(agent_label.into())),
+            current_session_id: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -170,6 +172,16 @@ impl McpStoreContext {
             *g = label.to_string();
         }
     }
+
+    pub(crate) fn current_session_id(&self) -> Option<String> {
+        self.current_session_id.read().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn set_current_session_id(&self, session_id: Option<&str>) {
+        if let Ok(mut g) = self.current_session_id.write() {
+            *g = session_id.map(str::to_string);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -181,6 +193,7 @@ pub(crate) struct McpToolContext {
     pub permission_gate: Arc<dyn McpPermissionGate>,
     pub checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     pub sandbox: SharedSandbox,
+    pub job_outputs_dir: Option<PathBuf>,
     pub sandbox_exec_approval_wait: Duration,
     pub sandbox_exec_run_wait: Duration,
     pub sandbox_job_status_wait: Duration,
@@ -198,6 +211,7 @@ impl Default for McpToolContext {
             permission_gate: Arc::new(DenyAllGate),
             checkpoints: None,
             sandbox: new_shared_sandbox(None),
+            job_outputs_dir: None,
             sandbox_exec_approval_wait: DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT,
             sandbox_exec_run_wait: DEFAULT_SANDBOX_EXEC_RUN_WAIT,
             sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
@@ -232,6 +246,7 @@ pub(crate) const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "repo_memory_get",
     "repo_memory_search",
     "sandbox_info",
+    "sandbox_job_output",
 ];
 
 /// Repository file-editing MCP tools gated by approval and rendered with diff previews.
@@ -289,6 +304,7 @@ pub(crate) const ALL_MCP_TOOLS: &[&str] = &[
     "sandbox_info",
     "sandbox_exec",
     "sandbox_job_status",
+    "sandbox_job_output",
     "sandbox_job_cancel",
     "repo_memory_save",
     "repo_memory_delete",
@@ -401,6 +417,7 @@ pub(crate) struct ToolRegistry {
     permission_gate: Arc<dyn McpPermissionGate>,
     checkpoints: Option<Arc<tokio::sync::Mutex<CheckpointManager>>>,
     sandbox: SharedSandbox,
+    job_outputs_dir: PathBuf,
     sandbox_exec_approval_wait: Duration,
     sandbox_exec_run_wait: Duration,
     sandbox_job_status_wait: Duration,
@@ -445,6 +462,9 @@ impl ToolRegistry {
             permission_gate: ctx.permission_gate,
             checkpoints: ctx.checkpoints,
             sandbox: ctx.sandbox,
+            job_outputs_dir: ctx
+                .job_outputs_dir
+                .unwrap_or_else(crate::sessions::default_job_outputs_dir),
             sandbox_exec_approval_wait: ctx.sandbox_exec_approval_wait,
             sandbox_exec_run_wait: ctx.sandbox_exec_run_wait,
             sandbox_job_status_wait: ctx.sandbox_job_status_wait,
@@ -643,7 +663,7 @@ impl ToolRegistry {
         }
         if self.access_mode == McpAccessMode::Edit {
             steps.push(
-                "make changes with repo_edit, repo_write_file, repo_apply_patch, repo_delete_file, or repo_move_file, commit with repo_git_commit, inspect the active sandbox with sandbox_info, and run builds or tests with sandbox_exec and sandbox_job_status".to_string(),
+                "make changes with repo_edit, repo_write_file, repo_apply_patch, repo_delete_file, or repo_move_file, commit with repo_git_commit, inspect the active sandbox with sandbox_info, and run builds or tests with sandbox_exec, sandbox_job_status, and sandbox_job_output".to_string(),
             );
         }
         let mut out = String::from(
@@ -868,8 +888,14 @@ impl ToolRegistry {
             });
             list.push(ToolDescriptor {
                 name: "sandbox_job_status",
-                description: "Wait up to wait_sec (default 25s) via server-side long-poll for a sandbox_exec job to transition, returning its state (pending_approval, running, finished, cancelled, or denied), exit code, and bounded stdout/stderr. Keep polling while pending_approval or running. No additional approval is required.",
+                description: "Wait up to wait_sec (default 25s) via server-side long-poll for a sandbox_exec job to transition, returning its state (pending_approval, running, finished, cancelled, or denied), exit code, and inline output (or compact head/tail preview plus output_id for large outputs). Keep polling while pending_approval or running. No additional approval is required.",
                 input_schema: schema_json::<SandboxJobStatusArgs>(),
+                annotations: ToolAnnotations::read_only(),
+            });
+            list.push(ToolDescriptor {
+                name: "sandbox_job_output",
+                description: "Read a bounded line range, tail, or case-insensitive substring match from stored stdout/stderr of a large sandbox_exec job by output_id (UUID) or recent job_id. No approval is required.",
+                input_schema: schema_json::<SandboxJobOutputArgs>(),
                 annotations: ToolAnnotations::read_only(),
             });
             list.push(ToolDescriptor {
@@ -905,6 +931,11 @@ impl ToolRegistry {
         if name == "sandbox_job_status" {
             let res = self.call_sandbox_job_status(normalized.clone()).await;
             return self.emit_result(name, &normalized, res);
+        }
+        if name == "sandbox_job_output" {
+            let res = self.call_sandbox_job_output(normalized.clone()).await;
+            let guarded = self.apply_read_only_loop_guard(name, &normalized, res);
+            return self.emit_result(name, &normalized, guarded);
         }
         if name == "sandbox_job_cancel" {
             let res = self.call_sandbox_job_cancel(normalized.clone()).await;

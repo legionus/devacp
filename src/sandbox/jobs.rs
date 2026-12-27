@@ -10,6 +10,8 @@
 
 use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGate};
 use crate::sandbox::{ExecOutput, SandboxExecUser, SandboxSession};
+use crate::sanitize::sanitize_terminal_text;
+use crate::sessions::{SandboxJobOutputRecord, SessionStore, unix_now, write_job_output_files};
 use crate::util::random_hex;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -23,6 +25,10 @@ use tokio::sync::{Mutex, Notify, oneshot};
 pub(crate) const MAX_RUNNING_JOBS: usize = 4;
 /// Number of finished job records retained before older ones are evicted.
 pub(crate) const FINISHED_JOB_HISTORY: usize = 10;
+/// Maximum combined sanitized bytes kept fully inline in `sandbox_exec` / `sandbox_job_status`.
+pub(crate) const MAX_INLINE_OUTPUT_BYTES: usize = 8 * 1024;
+/// Maximum combined sanitized lines kept fully inline in `sandbox_exec` / `sandbox_job_status`.
+pub(crate) const MAX_INLINE_OUTPUT_LINES: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SandboxJobState {
@@ -62,6 +68,36 @@ pub(crate) enum CancelJobOutcome {
     NotFound,
 }
 
+/// Metadata for a large job output persisted to disk (and optionally SQLite).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedJobOutputMeta {
+    pub output_id: String,
+    pub stdout_bytes: usize,
+    pub stderr_bytes: usize,
+    pub stdout_lines: usize,
+    pub stderr_lines: usize,
+}
+
+/// Optional persistence target passed to a background sandbox job.
+#[derive(Clone)]
+pub(crate) struct JobOutputPersistConfig {
+    pub root_dir: PathBuf,
+    pub repo_root: String,
+    pub store: Option<SessionStore>,
+    pub session_id: Option<String>,
+}
+
+impl std::fmt::Debug for JobOutputPersistConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobOutputPersistConfig")
+            .field("root_dir", &self.root_dir)
+            .field("repo_root", &self.repo_root)
+            .field("has_store", &self.store.is_some())
+            .field("session_id", &self.session_id)
+            .finish()
+    }
+}
+
 /// Owned execution specification for a background sandbox job.
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxJobSpec {
@@ -70,12 +106,16 @@ pub(crate) struct SandboxJobSpec {
     pub run_as: SandboxExecUser,
     pub timeout: Duration,
     pub max_output_bytes: usize,
+    pub persist: Option<JobOutputPersistConfig>,
 }
 
 /// Outcome of a finished job: command output, spawn error, or user denial.
 #[derive(Debug, Clone)]
 pub(crate) enum SandboxJobOutcome {
-    Output(ExecOutput),
+    Output {
+        output: ExecOutput,
+        saved: Option<SavedJobOutputMeta>,
+    },
     Error(String),
     Denied(String),
 }
@@ -194,9 +234,10 @@ impl SandboxJobRegistry {
             run_as: SandboxExecUser::User,
             timeout,
             max_output_bytes,
+            persist: None,
         };
         let handle = tokio::spawn(async move {
-            let outcome = run_job(session, started, spec).await;
+            let outcome = run_job(session, started, job_id_for_task.clone(), spec).await;
             registry.complete(job_id_for_task, outcome).await;
         });
         inner.set_handle(&id, handle);
@@ -229,7 +270,8 @@ impl SandboxJobRegistry {
                     let transitioned = registry.mark_approved(&job_id_for_task).await;
                     let _ = decision_tx.send(McpApprovalDecision::Approved);
                     if transitioned {
-                        let outcome = run_job(session, started, spec).await;
+                        let outcome =
+                            run_job(session, started, job_id_for_task.clone(), spec).await;
                         registry.complete(job_id_for_task, outcome).await;
                     }
                 }
@@ -286,6 +328,28 @@ impl SandboxJobRegistry {
     #[cfg(test)]
     pub(crate) async fn status(&self, id: &str) -> Option<JobSnapshot> {
         self.snapshot(id).await
+    }
+
+    /// Look up persisted output metadata for a finished job by `job_id` or `output_id`.
+    pub(crate) async fn find_saved_output(&self, id_or_job_id: &str) -> Option<SavedJobOutputMeta> {
+        let inner = self.inner.lock().await;
+        if let Some(rec) = inner.finished.get(id_or_job_id)
+            && let Some(SandboxJobOutcome::Output {
+                saved: Some(meta), ..
+            }) = &rec.outcome
+        {
+            return Some(meta.clone());
+        }
+        for rec in inner.finished.values() {
+            if let Some(SandboxJobOutcome::Output {
+                saved: Some(meta), ..
+            }) = &rec.outcome
+                && meta.output_id == id_or_job_id
+            {
+                return Some(meta.clone());
+            }
+        }
+        None
     }
 
     /// Wait up to `max_wait` for a job to enter a terminal state, returning the
@@ -481,6 +545,7 @@ pub(crate) struct JobSnapshot {
 async fn run_job(
     session: Arc<Mutex<SandboxSession>>,
     started: Arc<AtomicBool>,
+    job_id: String,
     spec: SandboxJobSpec,
 ) -> SandboxJobOutcome {
     let req = crate::sandbox::ExecRequest {
@@ -493,8 +558,82 @@ async fn run_job(
     let mut guard = session.lock().await;
     started.store(true, Ordering::Release);
     match guard.exec(req).await {
-        Ok(out) => SandboxJobOutcome::Output(out),
+        Ok(output) => {
+            drop(guard);
+            let saved = maybe_persist_job_output(&job_id, &spec, &output).await;
+            SandboxJobOutcome::Output { output, saved }
+        }
         Err(e) => SandboxJobOutcome::Error(format!("{e:#}")),
+    }
+}
+
+async fn maybe_persist_job_output(
+    job_id: &str,
+    spec: &SandboxJobSpec,
+    output: &ExecOutput,
+) -> Option<SavedJobOutputMeta> {
+    let persist = spec.persist.clone()?;
+    let clean_stdout = sanitize_terminal_text(&output.stdout);
+    let clean_stderr = sanitize_terminal_text(&output.stderr);
+    let stdout_bytes = clean_stdout.len();
+    let stderr_bytes = clean_stderr.len();
+    let stdout_lines = clean_stdout.lines().count();
+    let stderr_lines = clean_stderr.lines().count();
+    if stdout_bytes + stderr_bytes <= MAX_INLINE_OUTPUT_BYTES
+        && stdout_lines + stderr_lines <= MAX_INLINE_OUTPUT_LINES
+    {
+        return None;
+    }
+
+    let output_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    let meta = SavedJobOutputMeta {
+        output_id: output_id.clone(),
+        stdout_bytes,
+        stderr_bytes,
+        stdout_lines,
+        stderr_lines,
+    };
+    let argv_json = serde_json::to_string(&spec.argv).unwrap_or_else(|_| "[]".to_string());
+    let rec = SandboxJobOutputRecord {
+        output_id: output_id.clone(),
+        repo_root: persist.repo_root,
+        job_id: job_id.to_string(),
+        argv_json,
+        exit_code: output.exit_code,
+        timed_out: output.timed_out,
+        truncated: output.truncated,
+        stdout_bytes: stdout_bytes as u64,
+        stderr_bytes: stderr_bytes as u64,
+        stdout_lines: stdout_lines as u64,
+        stderr_lines: stderr_lines as u64,
+        created_ts: unix_now(),
+    };
+
+    let write_res = tokio::task::spawn_blocking(move || {
+        write_job_output_files(&persist.root_dir, &output_id, &clean_stdout, &clean_stderr)?;
+        if let (Some(store), Some(session_id)) = (persist.store, persist.session_id)
+            && let Err(err) = store.record_sandbox_job_output(&session_id, &rec)
+        {
+            tracing::warn!(
+                output_id = %rec.output_id,
+                session_id = %session_id,
+                "Failed to record sandbox job output metadata: {err:#}"
+            );
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+
+    match write_res {
+        Ok(Ok(())) => Some(meta),
+        Ok(Err(err)) => {
+            tracing::warn!("Failed to persist sandbox job output for '{job_id}': {err:#}");
+            None
+        }
+        Err(err) => {
+            tracing::warn!("Sandbox job output writer task panicked for '{job_id}': {err}");
+            None
+        }
     }
 }
 

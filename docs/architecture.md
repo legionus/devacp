@@ -119,8 +119,11 @@ Approved `sandbox_exec` calls (requiring explicit `run_as: "user" | "root"`,
 displayed as `sandbox_exec[user]` / `sandbox_exec[root]`, with `root` never
 auto-approved) run as detached background jobs
 (`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job_id` immediately;
-the agent polls `sandbox_job_status` for state, exit code, and bounded (64 KiB),
-sanitized output, or aborts a running job via `sandbox_job_cancel` (which also
+the agent polls `sandbox_job_status` for state, exit code, and sanitized output
+(up to 2 MiB captured per stream; small outputs return inline while large
+outputs return a compact head/tail preview with a UUID `output_id` stored under
+`$XDG_STATE_HOME/devacp/job-outputs/` and tracked in SQLite for
+`sandbox_job_output`), or aborts a running job via `sandbox_job_cancel` (which also
 recreates owned Podman containers and QEMU VMs so orphaned child processes are
 cleaned up).
 This keeps long compilations from holding the sandbox session mutex and lets

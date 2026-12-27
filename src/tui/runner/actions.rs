@@ -341,10 +341,12 @@ pub(crate) async fn run_pending_chat_action(
                 };
                 if let Ok(l) = SessionLogger::create_deferred(store, params) {
                     app.devacp_session_id = Some(sid);
+                    runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
                     *logger = Some(l);
                 }
             } else {
                 app.devacp_session_id = None;
+                runtime_mgr.set_active_session_id(None);
             }
             if let Some(pid) = &parent_session_id {
                 app.items.push(ChatItem::SystemNotice(format!(
@@ -491,6 +493,9 @@ pub(crate) async fn run_pending_chat_action(
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
             populate_app_from_loaded(app, &loaded);
+            if let Some(ctx) = runtime_mgr.store_ctx.as_ref() {
+                ctx.set_current_session_id(app.devacp_session_id.as_deref());
+            }
             for upd in load_meta_updates.session_updates {
                 app.apply_session_update(upd);
             }
@@ -680,6 +685,7 @@ pub(crate) async fn run_pending_chat_action(
                             let _ = l.modify_tags(&deferred_tags, &[]);
                         }
                         app.devacp_session_id = Some(sid);
+                        runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
                         *logger = Some(l);
                     }
                 }
@@ -798,6 +804,7 @@ pub(crate) async fn open_existing_session(
 
     app.view = AppView::Chat;
     populate_app_from_loaded(app, &loaded);
+    runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
     if let Some(notice) = missing_agent_notice {
         app.items.push(ChatItem::SystemNotice(notice));
     }

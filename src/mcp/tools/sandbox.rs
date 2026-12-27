@@ -12,15 +12,26 @@ use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };
 use crate::sandbox::SandboxExecUser;
-use crate::sandbox::jobs::{CancelJobOutcome, SandboxJobSpec, SandboxJobState};
+use crate::sandbox::jobs::{
+    CancelJobOutcome, JobOutputPersistConfig, MAX_INLINE_OUTPUT_BYTES, SandboxJobSpec,
+    SandboxJobState,
+};
 use crate::sanitize::sanitize_terminal_text;
+use crate::sessions::{
+    JobOutputReadParams, JobOutputStream, MAX_JOB_OUTPUT_CAPTURE_BYTES, read_job_output_slice,
+    validate_output_id,
+};
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_STREAM_LINES, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
 };
-use crate::util::format_duration_compact;
+use crate::util::{format_bytes, format_duration_compact, truncate_utf8_bytes};
 use crate::validate::validate_no_control_chars;
 
-const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = 64 * 1024;
+const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = MAX_JOB_OUTPUT_CAPTURE_BYTES;
+const INLINE_HEAD_LINES: usize = 20;
+const INLINE_TAIL_LINES: usize = 80;
+const INLINE_MAX_LINE_BYTES: usize = 400;
+const MAX_JOB_OUTPUT_QUERY_CHARS: usize = 256;
 /// Safety-net upper bound for `sandbox_exec timeout_sec`. The default stays 120s;
 /// long compilations are expected to run as background jobs polled via
 /// `sandbox_job_status`, so this cap only guards against runaway processes.
@@ -134,6 +145,91 @@ pub(crate) struct SandboxJobStatusArgs {
     pub wait_sec: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct SandboxJobOutputArgs {
+    /// Stored output UUID (`output_id=...`) or recent finished `job_id`.
+    pub output_id: String,
+    /// Stream to read: "stdout" (default) or "stderr".
+    #[serde(default)]
+    pub stream: JobOutputStream,
+    /// Optional 1-based starting line number (also acts as floor when `query` is set).
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    /// Optional maximum number of lines to return (default: 200, max: 500).
+    #[serde(default)]
+    pub max_lines: Option<usize>,
+    /// Optional number of trailing lines to return (ignored when `query` is set).
+    #[serde(default)]
+    pub tail_lines: Option<usize>,
+    /// Optional case-insensitive substring filter returning matching `L<n>: ...` lines.
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+fn format_preview_line(line: &str) -> String {
+    if line.len() <= INLINE_MAX_LINE_BYTES {
+        line.to_string()
+    } else {
+        let head = truncate_utf8_bytes(line, INLINE_MAX_LINE_BYTES);
+        format!("{head} ... [line truncated: {} bytes]", line.len())
+    }
+}
+
+fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> String {
+    let lines: Vec<&str> = clean.lines().collect();
+    let total_lines = lines.len();
+    let max_preview_lines = INLINE_HEAD_LINES + INLINE_TAIL_LINES;
+    let long_single_lines = lines.iter().any(|l| l.len() > INLINE_MAX_LINE_BYTES);
+
+    if total_lines <= max_preview_lines && clean.len() <= MAX_INLINE_OUTPUT_BYTES / 2 {
+        if !long_single_lines {
+            return clean.trim_end().to_string();
+        }
+        let mut out = String::new();
+        for (idx, line) in lines.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(&format_preview_line(line));
+        }
+        let _ = write!(
+            out,
+            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job_output)"
+        );
+        return out;
+    }
+
+    let mut out = String::new();
+    let head_count = INLINE_HEAD_LINES.min(total_lines);
+    for (idx, line) in lines.iter().take(head_count).enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format_preview_line(line));
+    }
+    let tail_count = INLINE_TAIL_LINES.min(total_lines.saturating_sub(head_count));
+    let tail_start = total_lines.saturating_sub(tail_count);
+    let omitted = tail_start.saturating_sub(head_count);
+    if omitted > 0 {
+        let _ = write!(
+            out,
+            "\n... ({omitted} lines omitted; full {stream_name} stored as output_id={output_id} — use sandbox_job_output) ..."
+        );
+    } else if long_single_lines {
+        let _ = write!(
+            out,
+            "\n... (long line(s) truncated; full {stream_name} stored as output_id={output_id} — use sandbox_job_output) ..."
+        );
+    }
+    for line in lines.iter().skip(tail_start) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format_preview_line(line));
+    }
+    out
+}
+
 fn format_sandbox_job_snapshot(
     job_id: &str,
     snap: crate::sandbox::jobs::JobSnapshot,
@@ -199,7 +295,7 @@ fn format_sandbox_job_snapshot(
             );
         }
         SandboxJobState::Finished => match snap.outcome {
-            Some(crate::sandbox::jobs::SandboxJobOutcome::Output(out)) => {
+            Some(crate::sandbox::jobs::SandboxJobOutcome::Output { output: out, saved }) => {
                 let ok = out.exit_code == Some(0) && !out.timed_out;
                 status_override = if ok { "completed" } else { "failed" };
                 let exit_str = out
@@ -220,20 +316,50 @@ fn format_sandbox_job_snapshot(
                 if out.truncated {
                     footer.push(ToolDisplaySpan::new("truncated", DisplayTone::Warning));
                 }
+                let output_id_suffix = saved
+                    .as_ref()
+                    .map(|m| format!(" | output_id={}", m.output_id))
+                    .unwrap_or_default();
                 let _ = writeln!(
                     resp,
-                    "argv: {:?} | elapsed={elapsed_str} | exit_code={exit_str} | timed_out={} | truncated={}",
+                    "argv: {:?} | elapsed={elapsed_str} | exit_code={exit_str} | timed_out={} | truncated={}{output_id_suffix}",
                     snap.argv, out.timed_out, out.truncated
                 );
                 let clean_stdout = sanitize_terminal_text(&out.stdout);
                 let clean_stderr = sanitize_terminal_text(&out.stderr);
                 stdout_lines = bounded_stream_tail(&clean_stdout);
                 stderr_lines = bounded_stream_tail(&clean_stderr);
-                if !clean_stdout.trim().is_empty() {
-                    let _ = writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end());
-                }
-                if !clean_stderr.trim().is_empty() {
-                    let _ = writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end());
+                if let Some(meta) = saved {
+                    if !clean_stdout.trim().is_empty() {
+                        let _ = writeln!(
+                            resp,
+                            "\n[stdout]\n{}",
+                            format_stream_preview(&clean_stdout, "stdout", &meta.output_id)
+                        );
+                    }
+                    if !clean_stderr.trim().is_empty() {
+                        let _ = writeln!(
+                            resp,
+                            "\n[stderr]\n{}",
+                            format_stream_preview(&clean_stderr, "stderr", &meta.output_id)
+                        );
+                    }
+                    let _ = writeln!(
+                        resp,
+                        "\nFull output stored (stdout: {} lines / {}, stderr: {} lines / {}). Call sandbox_job_output(output_id=\"{}\", ...) to read ranges or search.",
+                        meta.stdout_lines,
+                        format_bytes(meta.stdout_bytes as u64),
+                        meta.stderr_lines,
+                        format_bytes(meta.stderr_bytes as u64),
+                        meta.output_id
+                    );
+                } else {
+                    if !clean_stdout.trim().is_empty() {
+                        let _ = writeln!(resp, "\n[stdout]\n{}", clean_stdout.trim_end());
+                    }
+                    if !clean_stderr.trim().is_empty() {
+                        let _ = writeln!(resp, "\n[stderr]\n{}", clean_stderr.trim_end());
+                    }
                 }
             }
             Some(
@@ -425,7 +551,7 @@ impl ToolRegistry {
                 let (_, _, cmd_preview) = format_sandbox_exec_preview(&snap.argv);
                 let cmd_line = truncate_chars(&sanitize_single_line(&cmd_preview), 100);
                 let exit_part = match &snap.outcome {
-                    Some(crate::sandbox::jobs::SandboxJobOutcome::Output(o)) => {
+                    Some(crate::sandbox::jobs::SandboxJobOutcome::Output { output: o, .. }) => {
                         let code = o
                             .exit_code
                             .map(|c| c.to_string())
@@ -561,6 +687,15 @@ impl ToolRegistry {
                 argv: parsed.argv.clone(),
             },
         };
+        let persist = Some(JobOutputPersistConfig {
+            root_dir: self.job_outputs_dir.clone(),
+            repo_root: self.repo.root.to_string_lossy().into_owned(),
+            store: self.store_ctx.as_ref().map(|s| s.store.clone()),
+            session_id: self
+                .store_ctx
+                .as_ref()
+                .and_then(McpStoreContext::current_session_id),
+        });
         let (job_id, decision_rx) = sandbox_jobs
             .spawn_with_approval(
                 sandbox_session,
@@ -572,6 +707,7 @@ impl ToolRegistry {
                     run_as,
                     timeout: Duration::from_secs(timeout_sec),
                     max_output_bytes: MAX_SANDBOX_EXEC_OUTPUT_BYTES,
+                    persist,
                 },
             )
             .await
@@ -698,6 +834,161 @@ impl ToolRegistry {
         };
 
         Ok(format_sandbox_job_snapshot(&job_id, snap, true))
+    }
+
+    pub(super) async fn call_sandbox_job_output(
+        &self,
+        args: Value,
+    ) -> Result<ToolExecOutput, ToolError> {
+        if self.access_mode != McpAccessMode::Edit {
+            return Err(ToolError::UnknownTool("sandbox_job_output".to_string()));
+        }
+        self.call_count.fetch_add(1, Ordering::Relaxed);
+        let normalized = if args.is_null() { json!({}) } else { args };
+        let parsed: SandboxJobOutputArgs = parse_args(normalized)?;
+        let raw_id = parsed.output_id.trim();
+        if raw_id.is_empty() {
+            return Err(ToolError::InvalidArgs("output_id cannot be empty".into()));
+        }
+        validate_no_control_chars(raw_id, "sandbox_job_output output_id")
+            .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+        let query = match parsed
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
+            Some(q) => {
+                validate_no_control_chars(q, "sandbox_job_output query")
+                    .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+                if q.chars().count() > MAX_JOB_OUTPUT_QUERY_CHARS {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "query exceeds maximum length of {MAX_JOB_OUTPUT_QUERY_CHARS} characters"
+                    )));
+                }
+                Some(q.to_string())
+            }
+            None => None,
+        };
+
+        let repo_root = self.repo.root.to_string_lossy().into_owned();
+        let active_jobs = {
+            let guard = self.sandbox.read().await;
+            guard.as_ref().map(|a| Arc::clone(&a.jobs))
+        };
+
+        let (resolved_uuid, job_label) = if let Ok(uuid_str) = validate_output_id(raw_id) {
+            let from_store = if let Some(store_ctx) = &self.store_ctx {
+                store_ctx
+                    .store
+                    .get_sandbox_job_output(&uuid_str, &repo_root)
+                    .map_err(|e| ToolError::Execution(e.to_string()))?
+            } else {
+                None
+            };
+            if let Some(rec) = from_store {
+                let exit_part = rec
+                    .exit_code
+                    .map_or_else(|| "-".to_string(), |c| c.to_string());
+                let meta = format!(
+                    " | job_id={} | exit_code={exit_part} | timed_out={} | truncated={} | created_ts={} | argv={} | stdout={}/{}L | stderr={}/{}L",
+                    rec.job_id,
+                    rec.timed_out,
+                    rec.truncated,
+                    rec.created_ts,
+                    rec.argv_json,
+                    format_bytes(rec.stdout_bytes),
+                    rec.stdout_lines,
+                    format_bytes(rec.stderr_bytes),
+                    rec.stderr_lines,
+                );
+                (rec.output_id, meta)
+            } else if let Some(jobs) = active_jobs
+                && let Some(saved) = jobs.find_saved_output(&uuid_str).await
+            {
+                let meta = format!(
+                    " | stdout={}/{}L | stderr={}/{}L",
+                    format_bytes(saved.stdout_bytes as u64),
+                    saved.stdout_lines,
+                    format_bytes(saved.stderr_bytes as u64),
+                    saved.stderr_lines,
+                );
+                (saved.output_id, meta)
+            } else {
+                return Err(ToolError::Execution(format!(
+                    "Unknown or inaccessible sandbox job output '{raw_id}'"
+                )));
+            }
+        } else if let Some(jobs) = active_jobs
+            && let Some(saved) = jobs.find_saved_output(raw_id).await
+        {
+            let meta = format!(
+                " | job_id={raw_id} | stdout={}/{}L | stderr={}/{}L",
+                format_bytes(saved.stdout_bytes as u64),
+                saved.stdout_lines,
+                format_bytes(saved.stderr_bytes as u64),
+                saved.stderr_lines,
+            );
+            (saved.output_id, meta)
+        } else {
+            return Err(ToolError::Execution(format!(
+                "Unknown or inaccessible sandbox job output '{raw_id}'"
+            )));
+        };
+
+        let root_dir = self.job_outputs_dir.clone();
+        let uuid_for_read = resolved_uuid.clone();
+        let stream = parsed.stream;
+        let start_line = parsed.start_line;
+        let max_lines = parsed.max_lines;
+        let tail_lines = parsed.tail_lines;
+        let slice = tokio::task::spawn_blocking(move || {
+            let params = JobOutputReadParams {
+                stream,
+                start_line,
+                max_lines,
+                tail_lines,
+                query: query.as_deref(),
+            };
+            read_job_output_slice(&root_dir, &uuid_for_read, &params)
+        })
+        .await
+        .map_err(|e| ToolError::Execution(format!("Output read task panicked: {e}")))?
+        .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        let match_part = slice
+            .matched_lines
+            .map(|m| format!(" | matches={m}"))
+            .unwrap_or_default();
+        let trunc_part = if slice.truncated {
+            " | truncated=true"
+        } else {
+            ""
+        };
+        let range_part = if slice.shown_start_line == 0 {
+            "none".to_string()
+        } else {
+            format!("{}-{}", slice.shown_start_line, slice.shown_end_line)
+        };
+        let mut resp = format!(
+            "output_id={resolved_uuid} | stream={} | lines={range_part} (total {} lines, {}){match_part}{trunc_part}{job_label}\n",
+            slice.stream.as_str(),
+            slice.total_lines,
+            format_bytes(slice.total_bytes as u64),
+        );
+        if !slice.content.is_empty() {
+            resp.push_str(&slice.content);
+            resp.push('\n');
+        }
+        let badge_text = format!("{} {range_part}", slice.stream.as_str());
+        Ok(ToolExecOutput::simple(
+            resp,
+            ToolDisplay {
+                summary: Some(format!("{} {resolved_uuid}", slice.stream.as_str())),
+                badge: Some(ToolBadge::new(badge_text, DisplayTone::Muted)),
+                ..ToolDisplay::minimal("sandbox_job_output")
+            },
+        ))
     }
 
     pub(super) async fn call_sandbox_job_cancel(

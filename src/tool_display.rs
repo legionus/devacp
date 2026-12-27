@@ -548,6 +548,16 @@ pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String>
             str_field(map, "key")?.to_string()
         }
         "sandbox_job_cancel" => str_field(map, "job_id")?.to_string(),
+        "sandbox_job_output" => {
+            let mut parts = vec![str_field(map, "output_id")?.to_string()];
+            if let Some(stream) = str_field(map, "stream") {
+                parts.push(stream.to_string());
+            }
+            if let Some(q) = str_field(map, "query") {
+                parts.push(format!("q={q}"));
+            }
+            parts.join(" ")
+        }
         _ => format_generic_json_summary(map)?,
     };
 

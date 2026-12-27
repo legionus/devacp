@@ -1449,6 +1449,7 @@ async fn handle_expunge(
                     )
                     .await;
                 app.devacp_session_id = None;
+                runtime_mgr.set_active_session_id(None);
                 app.items.clear();
                 app.clear_plans();
                 app.transcript_cache.invalidate_all();

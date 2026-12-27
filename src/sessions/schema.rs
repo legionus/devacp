@@ -19,7 +19,7 @@ pub(super) const MAX_SESSION_EVENTS: usize = 10_000;
 pub(super) const MAX_LIST_RESULTS: usize = 2_000;
 pub(super) const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
 pub(super) const MAX_TAGS_PER_ITEM: usize = 32;
-pub(super) const SCHEMA_VERSION: i32 = 5;
+pub(super) const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -600,6 +600,42 @@ pub(crate) fn default_sessions_db_path() -> PathBuf {
     .unwrap_or_else(|| PathBuf::from(".devacp").join("sessions.db"))
 }
 
+pub(crate) fn default_job_outputs_dir() -> PathBuf {
+    xdg_path(
+        "XDG_STATE_HOME",
+        &[".local", "state"],
+        &["devacp", "job-outputs"],
+    )
+    .unwrap_or_else(|| std::env::temp_dir().join("devacp-job-outputs"))
+}
+
+/// Strictly validate and normalize a sandbox job `output_id` to lowercase hyphenated UUID.
+pub(crate) fn validate_output_id(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Invalid output_id: cannot be empty"));
+    }
+    let parsed = uuid::Uuid::parse_str(trimmed)
+        .map_err(|_| anyhow!("Invalid output_id '{trimmed}': expected a UUID"))?;
+    Ok(parsed.hyphenated().to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SandboxJobOutputRecord {
+    pub output_id: String,
+    pub repo_root: String,
+    pub job_id: String,
+    pub argv_json: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub truncated: bool,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub stdout_lines: u64,
+    pub stderr_lines: u64,
+    pub created_ts: u64,
+}
+
 pub(super) fn ensure_parent_dir(file_path: &Path) -> Result<()> {
     let Some(parent) = file_path.parent() else {
         return Ok(());
@@ -817,7 +853,32 @@ pub(super) fn init_schema(conn: &Connection) -> Result<()> {
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
             memory_id UNINDEXED,
             content
-        );",
+        );
+
+        CREATE TABLE IF NOT EXISTS sandbox_job_outputs (
+            output_id    TEXT PRIMARY KEY,
+            repo_root    TEXT NOT NULL,
+            job_id       TEXT NOT NULL,
+            argv_json    TEXT NOT NULL DEFAULT '[]',
+            exit_code    INTEGER,
+            timed_out    INTEGER NOT NULL DEFAULT 0,
+            truncated    INTEGER NOT NULL DEFAULT 0,
+            stdout_bytes INTEGER NOT NULL DEFAULT 0,
+            stderr_bytes INTEGER NOT NULL DEFAULT 0,
+            stdout_lines INTEGER NOT NULL DEFAULT 0,
+            stderr_lines INTEGER NOT NULL DEFAULT 0,
+            created_ts   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sandbox_job_outputs_repo_created
+            ON sandbox_job_outputs(repo_root, created_ts DESC);
+
+        CREATE TABLE IF NOT EXISTS session_job_outputs (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            output_id  TEXT NOT NULL REFERENCES sandbox_job_outputs(output_id) ON DELETE CASCADE,
+            PRIMARY KEY (session_id, output_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_job_outputs_output
+            ON session_job_outputs(output_id);",
     )
     .context("Failed to initialize sessions SQLite schema")?;
 

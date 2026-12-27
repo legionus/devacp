@@ -414,6 +414,7 @@ pub(crate) async fn switch_agent_preset(
         app.clear_plans();
         app.transcript_cache.invalidate_all();
         app.devacp_session_id = None;
+        runtime_mgr.set_active_session_id(None);
         app.session_title = None;
         app.active_parent_session_id = None;
         app.pending_replay_context = None;
