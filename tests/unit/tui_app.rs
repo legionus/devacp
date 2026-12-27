@@ -3853,3 +3853,91 @@ fn formats_search_calls_in_copy_viewer_and_phase_label() {
     });
     assert_eq!(app.active_turn_phase(), "Running Search on 'docs.rs'…");
 }
+
+#[test]
+fn sandbox_job_status_collapses_while_output_renders_as_read_block() {
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+    use crate::tool_display::{McpToolEvent, ToolDisplay, fingerprint_json_args};
+    app.loop_guard = crate::loop_guard::LoopGuardConfig {
+        tui_trigger_after: 2,
+        ..Default::default()
+    };
+
+    // Initial sandbox_exec block.
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("in_progress".into()),
+        args_hash: fingerprint_json_args(&serde_json::json!({"run_as": "user", "argv": ["make"]})),
+        output_hash: None,
+        job_id: Some("job-9".into()),
+        is_job_status_poll: false,
+        display: ToolDisplay::minimal("sandbox[user]"),
+    });
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "exec-9".into(),
+        title: "devacp-repo_sandbox_exec".into(),
+        kind: Some("execute".into()),
+        status: Some("in_progress".into()),
+        raw_input: Some(serde_json::json!({"run_as": "user", "argv": ["make"]})),
+        raw_output: Some(Value::String("job=job-9 | status=running".into())),
+        text_content: None,
+        locations: vec![],
+        diffs: vec![],
+        mime_types: vec![],
+    });
+    assert_eq!(app.items.len(), 1);
+
+    // sandbox_job(op="status") polls collapse into exec-9 and are excluded from loop guard.
+    for i in 0..4 {
+        app.apply_session_update(SessionUpdate::ToolCall {
+            tool_call_id: format!("status-{i}"),
+            title: "devacp-repo_sandbox_job".into(),
+            kind: Some("other".into()),
+            status: Some("pending".into()),
+            raw_input: Some(serde_json::json!({"op": "status", "id": "job-9"})),
+            raw_output: None,
+            text_content: None,
+            locations: vec![],
+            diffs: vec![],
+            mime_types: vec![],
+        });
+    }
+    assert_eq!(app.items.len(), 1);
+    assert!(app.loop_warning.is_none());
+
+    // sandbox_job(op="output") is NOT a status poll: renders as its own "job output" read block.
+    let output_args = serde_json::json!({"op": "output", "id": "job-9", "tail_lines": 5});
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("completed".into()),
+        args_hash: fingerprint_json_args(&output_args),
+        output_hash: None,
+        job_id: None,
+        is_job_status_poll: false,
+        display: ToolDisplay::minimal("job output"),
+    });
+    app.apply_session_update(SessionUpdate::ToolCall {
+        tool_call_id: "output-1".into(),
+        title: "devacp-repo_sandbox_job".into(),
+        kind: Some("read".into()),
+        status: Some("completed".into()),
+        raw_input: Some(output_args),
+        raw_output: Some(Value::String("1|ok".into())),
+        text_content: None,
+        locations: vec![],
+        diffs: vec![],
+        mime_types: vec![],
+    });
+    assert_eq!(app.items.len(), 2);
+    match &app.items[1] {
+        ChatItem::ToolCallBlock {
+            id, kind, display, ..
+        } => {
+            assert_eq!(id, "output-1");
+            assert_eq!(kind.as_deref(), Some("read"));
+            assert_eq!(
+                display.as_ref().map(|d| d.tool.as_str()),
+                Some("job output")
+            );
+        }
+        other => panic!("expected ToolCallBlock for job output, got {other:?}"),
+    }
+}

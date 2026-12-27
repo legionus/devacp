@@ -1903,3 +1903,156 @@ async fn sandbox_job_output_supports_regex_context_lines_and_rejects_bad_regex()
         .unwrap_err();
     assert!(err.to_string().contains("Invalid regex"), "{err}");
 }
+
+#[tokio::test]
+async fn loop_guard_tracks_memory_and_sandbox_job_ops_accurately() {
+    use crate::config::MemoryConfig;
+    use crate::loop_guard::{LOOP_ERROR_PREFIX, LOOP_WARN_PREFIX, LoopGuardConfig};
+    use crate::mcp::tools::McpStoreContext;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+    use crate::sessions::{SandboxJobOutputRecord, SessionStore, write_job_output_files};
+
+    let (_dir, repo) = init_git_dir();
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+    let outputs_dir = db_dir.path().join("job-outputs");
+    let out_id = "550e8400-e29b-41d4-a716-446655440042";
+    write_job_output_files(&outputs_dir, out_id, "line-a\nline-b\n", "").unwrap();
+    store
+        .create_session(&crate::sessions::CreateSessionParams {
+            id: "sess-lg".into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: "repo".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: String::new(),
+            mode: String::new(),
+            sandbox: "local".into(),
+            acp_session_id: "acp-sess-lg".into(),
+            title: "lg".into(),
+            ts: 1,
+        })
+        .unwrap();
+    store
+        .record_sandbox_job_output(
+            "sess-lg",
+            &SandboxJobOutputRecord {
+                output_id: out_id.into(),
+                repo_root: repo.root.to_string_lossy().into_owned(),
+                job_id: "job-lg-1".into(),
+                argv_json: "[\"echo\",\"hi\"]".into(),
+                exit_code: Some(0),
+                timed_out: false,
+                truncated: false,
+                stdout_bytes: 14,
+                stderr_bytes: 0,
+                stdout_lines: 2,
+                stderr_lines: 0,
+                created_ts: 2,
+            },
+        )
+        .unwrap();
+
+    let cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                true,
+                MemoryConfig::default(),
+                "test",
+            )),
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+                "local-sb".into(),
+                cfg,
+                Arc::clone(&repo),
+                Arc::new(crate::refs::RefRepoRegistry::default()),
+                None,
+            ))),
+            job_outputs_dir: Some(outputs_dir),
+            loop_guard: LoopGuardConfig {
+                mcp_warn_after: 2,
+                mcp_error_after: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+
+    // memory(op="get") is tracked as read-only; memory(op="save") resets the window.
+    reg.call_tool_async(
+        "memory",
+        json!({ "op": "save", "key": "note", "content": "v1" }),
+    )
+    .await
+    .unwrap();
+    let get_args = json!({ "op": "get", "key": "note" });
+    let g1 = reg
+        .call_tool_async("memory", get_args.clone())
+        .await
+        .unwrap();
+    assert!(!g1.starts_with(LOOP_WARN_PREFIX));
+    let g2 = reg
+        .call_tool_async("memory", get_args.clone())
+        .await
+        .unwrap();
+    assert!(g2.starts_with(LOOP_WARN_PREFIX), "got: {g2}");
+
+    reg.call_tool_async(
+        "memory",
+        json!({ "op": "save", "key": "note", "content": "v1" }),
+    )
+    .await
+    .unwrap();
+    let g_after_save = reg.call_tool_async("memory", get_args).await.unwrap();
+    assert!(
+        !g_after_save.starts_with(LOOP_WARN_PREFIX),
+        "got: {g_after_save}"
+    );
+
+    // sandbox_job(op="output") is tracked as read-only; sandbox_job(op="cancel") resets.
+    let exec_out = reg
+        .call_tool_async(
+            "sandbox_exec",
+            json!({ "run_as": "user", "argv": ["sleep", "5"], "wait_sec": 0 }),
+        )
+        .await
+        .unwrap();
+    let running_job_id = extract_job_id(&exec_out);
+
+    let out_args = json!({ "op": "output", "id": out_id, "start_line": 1, "max_lines": 2 });
+    let o1 = reg
+        .call_tool_async("sandbox_job", out_args.clone())
+        .await
+        .unwrap();
+    assert!(!o1.starts_with(LOOP_WARN_PREFIX));
+    let o2 = reg
+        .call_tool_async("sandbox_job", out_args.clone())
+        .await
+        .unwrap();
+    assert!(o2.starts_with(LOOP_WARN_PREFIX), "got: {o2}");
+    let o3_err = reg
+        .call_tool_async("sandbox_job", out_args.clone())
+        .await
+        .unwrap_err();
+    assert!(o3_err.to_string().contains(LOOP_ERROR_PREFIX));
+
+    reg.call_tool_async(
+        "sandbox_job",
+        json!({ "op": "cancel", "id": running_job_id }),
+    )
+    .await
+    .unwrap();
+    let o_after_cancel = reg.call_tool_async("sandbox_job", out_args).await.unwrap();
+    assert!(
+        !o_after_cancel.starts_with(LOOP_WARN_PREFIX),
+        "got: {o_after_cancel}"
+    );
+}

@@ -1701,3 +1701,444 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         "{local_info}"
     );
 }
+
+#[test]
+fn compact_schemas_strip_noise_and_respect_repo_and_memory_policies() {
+    use crate::config::McpAccessMode;
+    use crate::refs::{RefRepoConfig, RefRepoRegistry};
+    use crate::skills::SkillRegistry;
+    use std::collections::BTreeMap;
+
+    fn assert_no_schema_noise(tool: &str, v: &Value, path: &str, is_properties_map: bool) {
+        match v {
+            Value::Object(map) => {
+                if !is_properties_map {
+                    for banned in ["$schema", "$defs", "definitions", "title", "format"] {
+                        assert!(
+                            !map.contains_key(banned),
+                            "{tool} at {path} still contains `{banned}`: {map:?}"
+                        );
+                    }
+                    if let Some(def) = map.get("default") {
+                        assert!(!def.is_null(), "{tool} at {path} has `default: null`");
+                    }
+                    if let Some(Value::Array(types)) = map.get("type") {
+                        let is_nullable_pair =
+                            types.len() == 2 && types.iter().any(|t| t == "null");
+                        assert!(
+                            !is_nullable_pair,
+                            "{tool} at {path} still uses nullable type array: {types:?}"
+                        );
+                    }
+                }
+                for (k, child) in map {
+                    assert_no_schema_noise(
+                        tool,
+                        child,
+                        &format!("{path}.{k}"),
+                        !is_properties_map && k == "properties",
+                    );
+                }
+            }
+            Value::Array(arr) => {
+                for (i, child) in arr.iter().enumerate() {
+                    assert_no_schema_noise(tool, child, &format!("{path}[{i}]"), false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (_dir, repo) = setup_sample_git_repo();
+    let repo_arc = Arc::new(repo);
+    let ref_dir = tempfile::tempdir().unwrap();
+    std::fs::write(ref_dir.path().join("ref.rs"), "pub fn r() {}\n").unwrap();
+    let mut ref_cfgs = BTreeMap::new();
+    ref_cfgs.insert(
+        "example".into(),
+        RefRepoConfig {
+            path: ref_dir.path().to_path_buf(),
+            description: Some("Example ref".into()),
+            mount_in_sandbox: true,
+        },
+    );
+    let refs = Arc::new(RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
+
+    let skills_tmp = tempfile::tempdir().unwrap();
+    let skill_dir = skills_tmp.path().join("demo");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\ndescription: Demo\n---\nBody\n",
+    )
+    .unwrap();
+    let skills = Arc::new(SkillRegistry::discover(Some(skills_tmp.path())).unwrap());
+
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(db_dir.path().join("sessions.db")).unwrap();
+
+    // Full 12-tool edit registry with refs, skills, sessions, and writable memory.
+    let full_reg = ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store.clone(),
+                true,
+                MemoryConfig::default(),
+                "test",
+            )),
+            refs,
+            skills: Arc::clone(&skills),
+            access_mode: McpAccessMode::Edit,
+            ..Default::default()
+        },
+    );
+    let descs = full_reg.descriptors();
+    assert_eq!(descs.len(), 12);
+
+    let tools_json: Vec<Value> = descs
+        .iter()
+        .map(|d| {
+            json!({
+                "name": d.name,
+                "description": d.description,
+                "inputSchema": d.input_schema,
+                "annotations": d.annotations,
+            })
+        })
+        .collect();
+    let payload = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "tools": tools_json }
+    }))
+    .unwrap();
+    assert!(
+        payload.len() < 16_000,
+        "tools/list JSON exceeded budget: {} bytes",
+        payload.len()
+    );
+
+    for d in &descs {
+        assert_no_schema_noise(d.name, &d.input_schema, "$", false);
+    }
+
+    fn find_schema<'a>(list: &'a [ToolDescriptor], name: &str) -> &'a Value {
+        list.iter()
+            .find(|d| d.name == name)
+            .map(|d| &d.input_schema)
+            .unwrap()
+    }
+    for name in ["repo_inspect", "repo_search", "repo_symbols", "repo_git"] {
+        assert!(
+            find_schema(&descs, name)["properties"]
+                .get("repo")
+                .is_some(),
+            "{name} should expose `repo` when refs are attached"
+        );
+    }
+    assert!(
+        find_schema(&descs, "repo_read")["properties"]["items"]["items"]["properties"]
+            .get("repo")
+            .is_some(),
+        "repo_read.items should expose `repo` when refs are attached"
+    );
+
+    // Without refs, `repo` property is stripped everywhere.
+    let no_refs_reg =
+        ToolRegistry::with_tool_context(Arc::clone(&repo_arc), McpToolContext::default());
+    let no_refs_descs = no_refs_reg.descriptors();
+    for name in ["repo_inspect", "repo_search", "repo_symbols", "repo_git"] {
+        assert!(
+            find_schema(&no_refs_descs, name)["properties"]
+                .get("repo")
+                .is_none(),
+            "{name} should omit `repo` when no refs are attached"
+        );
+    }
+    assert!(
+        find_schema(&no_refs_descs, "repo_read")["properties"]["items"]["items"]["properties"]
+            .get("repo")
+            .is_none(),
+        "repo_read.items should omit `repo` when no refs are attached"
+    );
+
+    // Read-only memory policy prunes write op enum variants and write-only fields.
+    let ro_mem_reg = ToolRegistry::with_tool_context(
+        repo_arc,
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                true,
+                MemoryConfig {
+                    enabled: true,
+                    allow_agent_write: false,
+                    ..Default::default()
+                },
+                "test",
+            )),
+            ..Default::default()
+        },
+    );
+    let ro_mem_descs = ro_mem_reg.descriptors();
+    let mem_schema = find_schema(&ro_mem_descs, "memory");
+    assert_eq!(
+        mem_schema["properties"]["op"]["enum"],
+        json!(["list", "search", "get"])
+    );
+    for field in ["title", "content", "tags"] {
+        assert!(
+            mem_schema["properties"].get(field).is_none(),
+            "read-only memory schema should omit `{field}`"
+        );
+    }
+    assert!(
+        ro_mem_reg
+            .call_tool(
+                "memory",
+                json!({ "op": "save", "key": "k", "content": "v" })
+            )
+            .is_err()
+    );
+    assert!(
+        ro_mem_reg
+            .call_tool("memory", json!({ "op": "delete", "key": "k" }))
+            .is_err()
+    );
+}
+
+#[test]
+fn normalize_classify_and_display_labels_handle_mixed_tools_and_third_party_names() {
+    for (raw, expected) in [
+        ("devacp-repo_memory", "memory"),
+        ("mcp__devacp-repo__session", "session"),
+        ("MCP Tool: devacp-repo_skill", "skill"),
+        ("devacp-repo_repo_git", "repo_git"),
+        ("mcp__devacp-repo__sandbox_job", "sandbox_job"),
+        ("other_repo_git", "repo_git"),
+        // Third-party tools sharing single-word names must NOT match.
+        ("other_memory", "other_memory"),
+        ("foo_session", "foo_session"),
+        ("bar_skill", "bar_skill"),
+        ("custom/memory", "custom/memory"),
+    ] {
+        assert_eq!(normalize_mcp_tool_title(raw), expected, "raw={raw}");
+    }
+
+    assert_eq!(
+        classify_mcp_call("memory", &json!({ "op": "get", "key": "a" })),
+        McpCallEffect::ReadOnly
+    );
+    assert_eq!(
+        classify_mcp_call("memory", &json!({ "op": "list" })),
+        McpCallEffect::ReadOnly
+    );
+    assert_eq!(
+        classify_mcp_call("memory", &json!({ "op": "search", "query": "x" })),
+        McpCallEffect::ReadOnly
+    );
+    assert_eq!(
+        classify_mcp_call("memory", &json!({ "op": "save", "key": "a" })),
+        McpCallEffect::Mutating
+    );
+    assert_eq!(
+        classify_mcp_call("memory", &json!({ "op": "delete", "key": "a" })),
+        McpCallEffect::Mutating
+    );
+    assert_eq!(
+        classify_mcp_call("sandbox_job", &json!({ "op": "info" })),
+        McpCallEffect::ReadOnly
+    );
+    assert_eq!(
+        classify_mcp_call("sandbox_job", &json!({ "op": "output", "id": "j" })),
+        McpCallEffect::ReadOnly
+    );
+    assert_eq!(
+        classify_mcp_call("sandbox_job", &json!({ "op": "status", "id": "j" })),
+        McpCallEffect::Poll
+    );
+    assert_eq!(
+        classify_mcp_call("sandbox_job", &json!({ "op": "cancel", "id": "j" })),
+        McpCallEffect::Mutating
+    );
+
+    let label_cases = [
+        (
+            "repo_inspect",
+            Some(json!({"op": "overview"})),
+            "overview",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_inspect",
+            Some(json!({"op": "tree"})),
+            "tree",
+            TuiToolClass::Search,
+        ),
+        (
+            "repo_inspect",
+            Some(json!({"op": "related"})),
+            "related",
+            TuiToolClass::Search,
+        ),
+        ("repo_search", None, "search", TuiToolClass::Search),
+        ("repo_symbols", None, "symbols", TuiToolClass::Search),
+        ("repo_read", None, "read", TuiToolClass::Read),
+        (
+            "repo_git",
+            Some(json!({"op": "status"})),
+            "git status",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_git",
+            Some(json!({"op": "diff"})),
+            "git diff",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_git",
+            Some(json!({"op": "show"})),
+            "git show",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_git",
+            Some(json!({"op": "log"})),
+            "git log",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_git",
+            Some(json!({"op": "blame"})),
+            "git blame",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "repo_git",
+            Some(json!({"op": "refs"})),
+            "git refs",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "memory",
+            Some(json!({"op": "list"})),
+            "memory list",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "memory",
+            Some(json!({"op": "search"})),
+            "memory search",
+            TuiToolClass::Search,
+        ),
+        (
+            "memory",
+            Some(json!({"op": "get"})),
+            "memory",
+            TuiToolClass::Read,
+        ),
+        (
+            "memory",
+            Some(json!({"op": "save"})),
+            "memory save",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "memory",
+            Some(json!({"op": "delete"})),
+            "memory delete",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "session",
+            Some(json!({"op": "search"})),
+            "session search",
+            TuiToolClass::Search,
+        ),
+        (
+            "session",
+            Some(json!({"op": "read"})),
+            "session",
+            TuiToolClass::Read,
+        ),
+        ("skill", None, "skill", TuiToolClass::Read),
+        (
+            "repo_edit",
+            Some(json!({"op": "edit"})),
+            "edit",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "repo_edit",
+            Some(json!({"op": "write"})),
+            "write",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "repo_edit",
+            Some(json!({"op": "delete"})),
+            "delete",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "repo_edit",
+            Some(json!({"op": "move"})),
+            "move",
+            TuiToolClass::Mutating,
+        ),
+        ("git_commit", None, "git commit", TuiToolClass::Mutating),
+        (
+            "sandbox_exec",
+            Some(json!({"run_as": "user"})),
+            "sandbox[user]",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "sandbox_exec",
+            Some(json!({"run_as": "root"})),
+            "sandbox[root]",
+            TuiToolClass::Mutating,
+        ),
+        (
+            "sandbox_job",
+            Some(json!({"op": "info"})),
+            "sandbox info",
+            TuiToolClass::OtherReadOnly,
+        ),
+        (
+            "sandbox_job",
+            Some(json!({"op": "status"})),
+            "sandbox job",
+            TuiToolClass::Poll,
+        ),
+        (
+            "sandbox_job",
+            Some(json!({"op": "output"})),
+            "job output",
+            TuiToolClass::Read,
+        ),
+        (
+            "sandbox_job",
+            Some(json!({"op": "cancel"})),
+            "job cancel",
+            TuiToolClass::Mutating,
+        ),
+    ];
+    for (tool, args, expected_label, expected_class) in label_cases {
+        let label = mcp_display_label(tool, args.as_ref());
+        assert_eq!(label, expected_label, "tool={tool} args={args:?}");
+        assert_eq!(
+            classify_tui_tool_label(label),
+            expected_class,
+            "label={label}"
+        );
+    }
+
+    assert_eq!(short_mcp_display_label("devacp-repo_repo_read"), "read");
+    assert_eq!(
+        short_mcp_display_label("mcp__devacp-repo__memory"),
+        "memory"
+    );
+    assert_eq!(short_mcp_display_label("other_memory"), "other_memory");
+}
