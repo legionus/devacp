@@ -424,6 +424,11 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
     assert_eq!(ctx.current_agent_label(), "agy");
     ctx.set_agent_label("opencode");
     assert_eq!(ctx.current_agent_label(), "opencode");
+    assert_eq!(ctx.current_session_id(), None);
+    ctx.set_current_session_id(Some("sess-42"));
+    assert_eq!(ctx.current_session_id().as_deref(), Some("sess-42"));
+    ctx.set_current_session_id(None);
+    assert_eq!(ctx.current_session_id(), None);
 
     let repo = Arc::new(RepoContext {
         root: store_dir.path().to_path_buf(),

@@ -237,6 +237,7 @@ fn classifies_read_only_mutating_and_excluded_polling_tools() {
         "repo_session_read",
         "repo_memory_list",
         "repo_memory_search",
+        "sandbox_job_output",
     ];
     let mutating = [
         "repo_write_file",

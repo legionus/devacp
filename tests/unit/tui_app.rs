@@ -3106,6 +3106,14 @@ fn formats_root_sandbox_exec_summary_with_root_prefix() {
         .as_deref(),
         Some("cargo test")
     );
+    assert_eq!(
+        format_mcp_arg_summary(
+            "sandbox_job_output",
+            &serde_json::json!({"output_id":"550e8400","stream":"stderr","query":"error"})
+        )
+        .as_deref(),
+        Some("550e8400 stderr q=error")
+    );
 }
 
 #[test]

@@ -1676,3 +1676,197 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
         captured[0].preview
     );
 }
+
+fn extract_output_id(text: &str) -> String {
+    let (_, rest) = text.split_once("output_id=").expect("missing output_id=");
+    rest.chars()
+        .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+        .collect()
+}
+
+#[tokio::test]
+async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
+    use crate::config::MemoryConfig;
+    use crate::mcp::tools::McpStoreContext;
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
+    use crate::sessions::{CreateSessionParams, SessionStore};
+    use crate::test_support::ApproveAllGate;
+    use std::time::Duration;
+
+    let (_dir, repo) = init_git_dir();
+    let refs = Arc::new(RefRepoRegistry::default());
+    let state_dir = tempfile::tempdir().unwrap();
+    let outputs_dir = state_dir.path().join("job-outputs");
+    let store = SessionStore::open(state_dir.path().join("sessions.db")).unwrap();
+    store
+        .create_session(&CreateSessionParams {
+            id: "sess-spill".into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: "repo".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: String::new(),
+            mode: String::new(),
+            sandbox: "local".into(),
+            acp_session_id: "acp-1".into(),
+            title: "spill test".into(),
+            ts: 1,
+        })
+        .unwrap();
+    let store_ctx =
+        McpStoreContext::with_agent_label(store.clone(), true, MemoryConfig::default(), "test");
+    store_ctx.set_current_session_id(Some("sess-spill"));
+
+    let sandbox_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+        "local".into(),
+        Arc::clone(&sandbox_cfg),
+        Arc::clone(&repo),
+        Arc::clone(&refs),
+        None,
+    )));
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            store: Some(store_ctx.clone()),
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            sandbox: Arc::clone(&shared_sandbox),
+            job_outputs_dir: Some(outputs_dir.clone()),
+            sandbox_exec_run_wait: Duration::from_secs(10),
+            ..Default::default()
+        },
+    ));
+
+    // 1. Small output stays fully inline and writes nothing to disk.
+    let small = reg
+        .call_tool_async(
+            "sandbox_exec",
+            json!({
+                "run_as": "user",
+                "argv": ["/bin/sh", "-c", "echo tiny-inline-output"],
+                "wait_sec": 5
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(small.contains("tiny-inline-output"), "{small}");
+    assert!(!small.contains("output_id="), "{small}");
+    assert!(!outputs_dir.exists());
+
+    // 2. Large output (> 120 lines and > 8 KiB) spills to disk with compact head+tail preview.
+    let cmd = "i=1; while [ $i -le 220 ]; do echo \"line-$i-payload-$(printf '%040d' $i)\"; i=$((i+1)); done; echo 'needle-err-line' >&2";
+    let large = reg
+        .call_tool_async(
+            "sandbox_exec",
+            json!({
+                "run_as": "user",
+                "argv": ["/bin/sh", "-c", cmd],
+                "wait_sec": 10
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(large.contains("output_id="), "{large}");
+    assert!(large.contains("line-1-payload-"), "{large}");
+    assert!(large.contains("line-220-payload-"), "{large}");
+    assert!(large.contains("lines omitted"), "{large}");
+    assert!(!large.contains("line-100-payload-"), "{large}");
+
+    let job_id = extract_job_id(&large);
+    let output_id = extract_output_id(&large);
+    assert!(outputs_dir.join(&output_id).join("stdout").is_file());
+    assert!(outputs_dir.join(&output_id).join("stderr").is_file());
+
+    // 3. Repeated sandbox_job_status calls reuse the same output_id without duplicating dirs.
+    let polled = reg
+        .call_tool_async("sandbox_job_status", json!({ "job_id": job_id }))
+        .await
+        .unwrap();
+    assert_eq!(extract_output_id(&polled), output_id);
+    assert_eq!(std::fs::read_dir(&outputs_dir).unwrap().count(), 1);
+
+    // 4. sandbox_job_output supports line ranges, tail_lines, query, stderr, and job_id lookup.
+    let mid = reg
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({ "output_id": output_id, "start_line": 98, "max_lines": 5 }),
+        )
+        .await
+        .unwrap();
+    assert!(mid.contains("L100: line-100-payload-"), "{mid}");
+
+    let tail = reg
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({ "output_id": job_id, "tail_lines": 2 }),
+        )
+        .await
+        .unwrap();
+    assert!(tail.contains("L220: line-220-payload-"), "{tail}");
+
+    let q_err = reg
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({ "output_id": output_id, "stream": "stderr", "query": "NEEDLE-ERR" }),
+        )
+        .await
+        .unwrap();
+    assert!(q_err.contains("needle-err-line"), "{q_err}");
+
+    // 5. Simulated restart: fresh ToolRegistry with empty SandboxJobRegistry reads from DB + disk.
+    let restarted = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            store: Some(store_ctx),
+            access_mode: McpAccessMode::Edit,
+            job_outputs_dir: Some(outputs_dir.clone()),
+            ..Default::default()
+        },
+    ));
+    let after_restart = restarted
+        .call_tool_async(
+            "sandbox_job_output",
+            json!({ "output_id": output_id, "start_line": 120, "max_lines": 1 }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        after_restart.contains("L120: line-120-payload-"),
+        "{after_restart}"
+    );
+
+    // 6. Cross-repo access and path traversal are rejected.
+    let (_other_dir, other_repo) = init_git_dir();
+    let other_reg = Arc::new(ToolRegistry::with_tool_context(
+        other_repo,
+        McpToolContext {
+            store: Some(McpStoreContext::with_agent_label(
+                store,
+                true,
+                MemoryConfig::default(),
+                "other",
+            )),
+            access_mode: McpAccessMode::Edit,
+            job_outputs_dir: Some(outputs_dir),
+            ..Default::default()
+        },
+    ));
+    assert!(
+        other_reg
+            .call_tool_async("sandbox_job_output", json!({ "output_id": output_id }))
+            .await
+            .is_err()
+    );
+    assert!(
+        restarted
+            .call_tool_async("sandbox_job_output", json!({ "output_id": "../secret" }))
+            .await
+            .is_err()
+    );
+}

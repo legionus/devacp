@@ -409,3 +409,7 @@ impl SessionStore {
         Ok(deleted)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/sessions_job_outputs.rs"]
+mod tests;

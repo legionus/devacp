@@ -138,3 +138,14 @@ fn encodes_base64_and_iso8601_timestamps_correctly() {
     assert_eq!(format_unix_iso8601(0), "1970-01-01T00:00:00Z");
     assert_eq!(format_unix_iso8601(1_700_000_005), "2023-11-14T22:13:25Z");
 }
+
+#[test]
+fn formats_binary_byte_counts_concisely() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(1024), "1.0 KiB");
+    assert_eq!(format_bytes(1536), "1.5 KiB");
+    assert_eq!(format_bytes(1024 * 1024), "1.0 MiB");
+    assert_eq!(format_bytes(5 * 1024 * 1024 + 512 * 1024), "5.5 MiB");
+    assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GiB");
+}
