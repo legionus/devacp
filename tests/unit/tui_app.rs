@@ -3654,3 +3654,212 @@ fn quota_lifecycle_preserves_across_sessions_and_resets_on_detach() {
     assert!(app.rate_limits.is_empty());
     assert!(app.quota_notice.is_none());
 }
+
+#[test]
+fn parses_search_call_display_strictly_from_json_input() {
+    use crate::tool_display::parse_search_call_display;
+
+    // Query-only JSON yields "Web search" with unescaped quotes in the field value.
+    let query_only = r#"{"query":"\"quota/status\" \"agentclientprotocol\" OR \"quota/status_update\" site:agentclientprotocol.com OR site:github.com/agentclientprotocol"}"#;
+    let parsed = parse_search_call_display(Some("search"), Some(query_only)).unwrap();
+    assert_eq!(parsed.subject, "Web search");
+    assert_eq!(
+        parsed.fields,
+        vec![(
+            "Query",
+            "\"quota/status\" \"agentclientprotocol\" OR \"quota/status_update\" site:agentclientprotocol.com OR site:github.com/agentclientprotocol"
+                .to_string(),
+        )]
+    );
+    assert!(!parsed.has_extra_fields);
+    assert!(!parsed.fields[0].1.contains("\\\""));
+
+    // Domain + query yields "Search on '<domain>'".
+    let with_domain = parse_search_call_display(
+        Some("search"),
+        Some(r#"{"domain":"docs.rs","query":"rust async"}"#),
+    )
+    .unwrap();
+    assert_eq!(with_domain.subject, "Search on 'docs.rs'");
+    assert_eq!(
+        with_domain.fields,
+        vec![
+            ("Domain", "docs.rs".to_string()),
+            ("Query", "rust async".to_string()),
+        ]
+    );
+    assert!(!with_domain.has_extra_fields);
+
+    // Site + query yields "Search on '<site>'".
+    let with_site = parse_search_call_display(
+        Some("search"),
+        Some(r#"{"site":"github.com","query":"acp quota"}"#),
+    )
+    .unwrap();
+    assert_eq!(with_site.subject, "Search on 'github.com'");
+    assert_eq!(
+        with_site.fields,
+        vec![
+            ("Site", "github.com".to_string()),
+            ("Query", "acp quota".to_string()),
+        ]
+    );
+    assert!(!with_site.has_extra_fields);
+
+    // When both domain and site are present, domain drives the subject and both fields show.
+    let with_both = parse_search_call_display(
+        Some("search"),
+        Some(r#"{"domain":"docs.rs","site":"github.com","query":"acp"}"#),
+    )
+    .unwrap();
+    assert_eq!(with_both.subject, "Search on 'docs.rs'");
+    assert_eq!(
+        with_both.fields,
+        vec![
+            ("Domain", "docs.rs".to_string()),
+            ("Site", "github.com".to_string()),
+            ("Query", "acp".to_string()),
+        ]
+    );
+    assert!(!with_both.has_extra_fields);
+
+    // Missing query, non-JSON input, or non-search kind return None (title is never parsed).
+    assert!(parse_search_call_display(Some("search"), None).is_none());
+    assert!(parse_search_call_display(Some("search"), Some("{}")).is_none());
+    assert!(parse_search_call_display(Some("search"), Some(r#"{"domain":"docs.rs"}"#)).is_none());
+    assert!(parse_search_call_display(Some("search"), Some("{bad json")).is_none());
+    assert!(parse_search_call_display(Some("search"), Some("q=alpha")).is_none());
+    assert!(parse_search_call_display(Some("execute"), Some(r#"{"query":"ls"}"#)).is_none());
+
+    // Extra non-null keys set has_extra_fields; null extra keys do not.
+    let with_extra =
+        parse_search_call_display(Some("search"), Some(r#"{"query":"acp","max_results":5}"#))
+            .unwrap();
+    assert!(with_extra.has_extra_fields);
+
+    let with_null_extra = parse_search_call_display(
+        Some("search"),
+        Some(r#"{"query":"acp","domain":null,"max_results":null}"#),
+    )
+    .unwrap();
+    assert!(!with_null_extra.has_extra_fields);
+
+    // ANSI escape sequences inside JSON domain, site, and query are stripped.
+    let escaped = parse_search_call_display(
+        Some("search"),
+        Some(
+            r#"{"domain":"\u001b[32mdocs.rs\u001b[0m","site":"\u001b[33mgithub.com\u001b[0m","query":"\u001b[31mhello\u001b[0m"}"#,
+        ),
+    )
+    .unwrap();
+    assert_eq!(escaped.subject, "Search on 'docs.rs'");
+    assert_eq!(
+        escaped.fields,
+        vec![
+            ("Domain", "docs.rs".to_string()),
+            ("Site", "github.com".to_string()),
+            ("Query", "hello".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn formats_search_calls_in_copy_viewer_and_phase_label() {
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+    app.items.clear();
+
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(1),
+        id: "search-1".into(),
+        title: r#""\"quota/status\" docs" on Web"#.into(),
+        kind: Some("search".into()),
+        status: "in_progress".into(),
+        input_preview: Some(r#"{"query":"\"quota/status\" docs"}"#.into()),
+        output_preview: None,
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+    });
+
+    assert_eq!(app.active_turn_phase(), "Running Web search…");
+    assert_eq!(
+        app.items[0].copyable_text().as_deref(),
+        Some("Web search (in_progress)\nQuery: \"quota/status\" docs")
+    );
+
+    app.selected_message_key = Some(1);
+    assert!(app.open_selected_item_viewer());
+    match &app.modal {
+        Some(ActiveModal::DetailViewer {
+            title,
+            subtitle,
+            body,
+            ..
+        }) => {
+            assert_eq!(title, "Web search");
+            assert_eq!(subtitle, "status: in_progress");
+            assert_eq!(body, "[input]\nQuery: \"quota/status\" docs");
+            assert!(!body.contains("{\"query\""));
+            assert!(!body.contains("[raw input]"));
+        }
+        _ => panic!("expected DetailViewer modal"),
+    }
+
+    // Domain + extra keys format cleanly while preserving `[raw input]` in DetailViewer.
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(2),
+        id: "search-2".into(),
+        title: "WebSearch".into(),
+        kind: Some("search".into()),
+        status: "completed".into(),
+        input_preview: Some(r#"{"domain":"docs.rs","query":"acp","max_results":5}"#.into()),
+        output_preview: Some("3 hits".into()),
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+    });
+    assert_eq!(
+        app.items[1].copyable_text().as_deref(),
+        Some("Search on 'docs.rs' (completed)\nDomain: docs.rs\nQuery: acp\nout: 3 hits")
+    );
+
+    app.selected_message_key = Some(2);
+    assert!(app.open_selected_item_viewer());
+    match &app.modal {
+        Some(ActiveModal::DetailViewer {
+            title,
+            subtitle,
+            body,
+            ..
+        }) => {
+            assert_eq!(title, "Search on 'docs.rs'");
+            assert_eq!(subtitle, "status: completed");
+            assert!(
+                body.contains("[input]\nDomain: docs.rs\nQuery: acp"),
+                "{body}"
+            );
+            assert!(body.contains("[raw input]"), "{body}");
+            assert!(body.contains("\"max_results\": 5"), "{body}");
+            assert!(body.contains("[output]\n3 hits"), "{body}");
+        }
+        _ => panic!("expected DetailViewer modal"),
+    }
+
+    // Running search with site updates active turn phase to `Running Search on '<site>'…`.
+    app.items.push(ChatItem::ToolCallBlock {
+        seq: Some(3),
+        id: "search-3".into(),
+        title: "ignored title".into(),
+        kind: Some("search".into()),
+        status: "in_progress".into(),
+        input_preview: Some(r#"{"site":"docs.rs","query":"acp"}"#.into()),
+        output_preview: None,
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+    });
+    assert_eq!(app.active_turn_phase(), "Running Search on 'docs.rs'…");
+}

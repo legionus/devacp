@@ -5136,3 +5136,190 @@ fn context_viewer_renders_quotas_rate_limits_and_usage_tip() {
         "got:\n{screen_c}"
     );
 }
+
+#[test]
+fn renders_search_calls_from_json_with_query_site_and_wrapping() {
+    let (_tmp, mut app) = make_test_app();
+    app.items.clear();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "web-1",
+        title: r#""\"quota/status\" \"agentclientprotocol\" OR \"quota/status_update\" site:agentclientprotocol.com OR site:github.com/agentclientprotocol" on Web"#,
+        kind: Some("search"),
+        status: "completed",
+        input: Some(
+            r#"{"query":"\"quota/status\" \"agentclientprotocol\" OR \"quota/status_update\" site:agentclientprotocol.com OR site:github.com/agentclientprotocol"}"#,
+        ),
+        output: None,
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "site-1",
+        title: "ignored escaped title",
+        kind: Some("search"),
+        status: "completed",
+        input: Some(r#"{"site":"github.com","query":"acp quota"}"#),
+        output: None,
+        ..Default::default()
+    }));
+
+    // Render on a narrow width (60) to verify wrapping keeps all tokens intact without overflow.
+    let backend = TestBackend::new(60, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let rows: Vec<String> = (0..15)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect();
+    let screen = rows.join("\n");
+
+    assert!(screen.contains("Web search (completed)"), "{screen}");
+    assert!(screen.contains("Query: \"quota/status\""), "{screen}");
+    assert!(!screen.contains("[search]"), "{screen}");
+    assert!(!screen.contains("\\\""), "{screen}");
+    assert!(!screen.contains("{\"query\""), "{screen}");
+    let joined: String = rows.iter().map(|r| r.trim()).collect();
+    assert!(joined.contains("site:agentclientprotocol.com"), "{screen}");
+    assert!(
+        joined.contains("site:github.com/agentclientprotocol"),
+        "{screen}"
+    );
+
+    assert!(
+        screen.contains("Search on 'github.com' (completed)"),
+        "{screen}"
+    );
+    assert!(screen.contains("Site: github.com"), "{screen}");
+    assert!(screen.contains("Query: acp quota"), "{screen}");
+    assert!(!screen.contains("ignored escaped title"), "{screen}");
+    assert!(!screen.contains("{\"site\""), "{screen}");
+}
+
+#[test]
+fn renders_permission_modal_for_search_calls_with_extra_key_fallback() {
+    use crate::acp::types::{
+        PermissionOption, PermissionOptionKind, PermissionRequest, PermissionToolCall,
+    };
+    use serde_json::json;
+
+    let make_opts = || {
+        vec![
+            PermissionOption {
+                option_id: "allow".into(),
+                name: "Allow once".into(),
+                kind: Some(PermissionOptionKind::AllowOnce),
+            },
+            PermissionOption {
+                option_id: "deny".into(),
+                name: "Reject".into(),
+                kind: Some(PermissionOptionKind::RejectOnce),
+            },
+        ]
+    };
+
+    let (_tmp, mut app) = make_test_app();
+    let backend = TestBackend::new(90, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Query-only search without extra keys drops `[search]` and shows clean Tool/Query lines.
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc-web".into()),
+                title: Some(r#""\"quota/status\" docs" on Web"#.into()),
+                kind: Some("search".into()),
+                status: Some("pending".into()),
+                raw_input: Some(json!({"query": "\"quota/status\" docs"})),
+                ..Default::default()
+            },
+            options: make_opts(),
+        },
+        reply: None,
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let clean_screen = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        clean_screen.contains("Tool: Web search (pending) #tc-web"),
+        "{clean_screen}"
+    );
+    assert!(
+        clean_screen.contains("Query: \"quota/status\" docs"),
+        "{clean_screen}"
+    );
+    assert!(!clean_screen.contains("[search]"), "{clean_screen}");
+    assert!(!clean_screen.contains("Input:"), "{clean_screen}");
+    assert!(!clean_screen.contains("\\\""), "{clean_screen}");
+
+    // Domain + query renders `Tool: Search on 'docs.rs'` without `[search]`.
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc-dom".into()),
+                title: Some("ignored".into()),
+                kind: Some("search".into()),
+                status: Some("pending".into()),
+                raw_input: Some(json!({"domain": "docs.rs", "query": "rust async"})),
+                ..Default::default()
+            },
+            options: make_opts(),
+        },
+        reply: None,
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let domain_screen = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        domain_screen.contains("Tool: Search on 'docs.rs' (pending) #tc-dom"),
+        "{domain_screen}"
+    );
+    assert!(domain_screen.contains("Domain: docs.rs"), "{domain_screen}");
+    assert!(
+        domain_screen.contains("Query: rust async"),
+        "{domain_screen}"
+    );
+    assert!(!domain_screen.contains("[search]"), "{domain_screen}");
+
+    // Extra unknown key falls back to raw header with `[search]` and `Input:`.
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc-web-extra".into()),
+                title: Some(r#""\"quota/status\" docs" on Web"#.into()),
+                kind: Some("search".into()),
+                status: Some("pending".into()),
+                raw_input: Some(json!({"query": "\"quota/status\" docs", "max_results": 5})),
+                ..Default::default()
+            },
+            options: make_opts(),
+        },
+        reply: None,
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: true,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let fallback_screen = (0..20)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(fallback_screen.contains("[search]"), "{fallback_screen}");
+    assert!(fallback_screen.contains("Input:"), "{fallback_screen}");
+    assert!(fallback_screen.contains("max_results"), "{fallback_screen}");
+}
