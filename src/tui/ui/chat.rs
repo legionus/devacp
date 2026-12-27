@@ -1015,25 +1015,39 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                         .lines
                         .len()
                         .min(window_end.saturating_sub(line_cursor));
-                    let spin_header = start == 0
-                        && active_spinner.is_some()
-                        && matches!(
-                            app.items.get(idx),
-                            Some(ChatItem::ToolCallBlock { status, .. }) if status == "in_progress"
-                        );
+                    let spinner_status = (start == 0 && active_spinner.is_some())
+                        .then_some(app.items.get(idx))
+                        .flatten()
+                        .and_then(|item| match item {
+                            ChatItem::ToolCallBlock { status, .. }
+                                if matches!(status.as_str(), "in_progress" | "pending") =>
+                            {
+                                Some(status.as_str())
+                            }
+                            _ => None,
+                        });
                     let mut sliced: Vec<Line<'static>> =
                         block.lines.get(start..end).unwrap_or_default().to_vec();
-                    if spin_header
+                    if let Some(status) = spinner_status
                         && let Some(spin) = active_spinner
                         && let Some(first_line) = sliced.first_mut()
                         && first_line.spans.len() >= 2
                     {
+                        let spin_text = format!("{spin} ");
+                        let spin_w = display_width(&spin_text);
+                        if let Some(gap_idx) =
+                            first_line.spans.len().checked_sub(2).filter(|&i| i >= 2)
+                            && let Some(gap_span) = first_line.spans.get_mut(gap_idx)
+                            && gap_span.style == Style::default()
+                            && !gap_span.content.is_empty()
+                            && gap_span.content.bytes().all(|b| b == b' ')
+                            && gap_span.content.len() > spin_w
+                        {
+                            gap_span.content = " ".repeat(gap_span.content.len() - spin_w).into();
+                        }
                         first_line.spans.insert(
                             2,
-                            Span::styled(
-                                format!("{spin} "),
-                                fg_style(theme.status_running.color()),
-                            ),
+                            Span::styled(spin_text, fg_style(tool_status_color(status, theme))),
                         );
                     }
                     let base_row = visible.len();
@@ -1382,6 +1396,17 @@ fn tool_status_color(status: &str, theme: &Theme) -> Color {
     }
 }
 
+fn tool_status_prefix(status: &str, theme: &Theme) -> Option<(&'static str, Color)> {
+    matches!(status, "failed" | "error").then(|| ("✗ ", theme.status_error.color()))
+}
+
+fn tool_status_suffix(status: &str) -> Option<String> {
+    match status {
+        "" | "completed" | "in_progress" | "pending" | "failed" | "error" => None,
+        other => Some(format!(" ({other})")),
+    }
+}
+
 fn push_wrapped_prefixed(
     lines: &mut Vec<Line<'static>>,
     gutter: Color,
@@ -1625,35 +1650,40 @@ fn push_compact_tool_header(
     let short_title = header
         .title_override
         .unwrap_or_else(|| display_tool_title(tool.title));
-    let mut header_spans = if let Some(base) = short_title.strip_suffix("[root]") {
-        vec![
-            Span::styled(
-                base.to_string(),
-                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "[root]".to_string(),
-                fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
-            ),
-        ]
+    let mut header_spans = Vec::new();
+    let mut left_width = 0usize;
+    if let Some((pfx, pfx_color)) = tool_status_prefix(tool.status, theme) {
+        left_width += display_width(pfx);
+        header_spans.push(Span::styled(pfx.to_string(), fg_style(pfx_color)));
+    }
+    if let Some(base) = short_title.strip_suffix("[root]") {
+        header_spans.push(Span::styled(
+            base.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ));
+        header_spans.push(Span::styled(
+            "[root]".to_string(),
+            fg_style(theme.status_error.color()).add_modifier(Modifier::BOLD),
+        ));
     } else if let Some(base) = short_title.strip_suffix("[user]") {
-        vec![
-            Span::styled(
-                base.to_string(),
-                fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("[user]".to_string(), fg_style(theme.ui_muted.color())),
-        ]
+        header_spans.push(Span::styled(
+            base.to_string(),
+            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+        ));
+        header_spans.push(Span::styled(
+            "[user]".to_string(),
+            fg_style(theme.ui_muted.color()),
+        ));
     } else {
-        vec![Span::styled(
+        header_spans.push(Span::styled(
             short_title.to_string(),
             fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-        )]
-    };
-    let mut left_width = display_width(short_title);
+        ));
+    }
+    left_width += display_width(short_title);
 
     let stats_w = header.stats.map_or(0, |s| 1 + display_width(s));
-    let status_suffix = (tool.status != "completed").then(|| format!(" ({})", tool.status));
+    let status_suffix = tool_status_suffix(tool.status);
     let status_w = status_suffix.as_deref().map_or(0, display_width);
     let badge_reserve = header
         .right_badge
@@ -1989,27 +2019,35 @@ fn render_tool_call_block(
         return;
     }
 
-    let status_suffix = format!(" ({})", tool.status);
-    let mut header_spans = vec![
-        Span::styled(
-            short_title.to_string(),
-            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(kind_badge.clone(), fg_style(theme.tool_input.color())),
-        Span::styled(status_suffix.clone(), fg_style(color)),
-    ];
-    if let Some(mime) = tool.mime_type {
-        let left_width =
-            display_width(short_title) + display_width(&kind_badge) + display_width(&status_suffix);
-        if left_width + 1 + display_width(mime) <= opts.width {
-            append_right_aligned_span(
-                &mut header_spans,
-                left_width,
-                opts.width,
-                mime.to_string(),
-                theme.ui_muted.color(),
-            );
-        }
+    let mut header_spans = Vec::new();
+    let mut left_width = 0usize;
+    if let Some((pfx, pfx_color)) = tool_status_prefix(tool.status, theme) {
+        left_width += display_width(pfx);
+        header_spans.push(Span::styled(pfx.to_string(), fg_style(pfx_color)));
+    }
+    left_width += display_width(short_title);
+    header_spans.push(Span::styled(
+        short_title.to_string(),
+        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+    ));
+    if !kind_badge.is_empty() {
+        left_width += display_width(&kind_badge);
+        header_spans.push(Span::styled(kind_badge, fg_style(theme.tool_input.color())));
+    }
+    if let Some(st) = tool_status_suffix(tool.status) {
+        left_width += display_width(&st);
+        header_spans.push(Span::styled(st, fg_style(color)));
+    }
+    if let Some(mime) = tool.mime_type
+        && left_width + 1 + display_width(mime) <= opts.width
+    {
+        append_right_aligned_span(
+            &mut header_spans,
+            left_width,
+            opts.width,
+            mime.to_string(),
+            theme.ui_muted.color(),
+        );
     }
     lines.push(gutter_line(Some(color), header_spans));
 
@@ -2098,26 +2136,31 @@ fn render_search_call(
     let theme = opts.theme;
     let color = tool_status_color(tool.status, theme);
     let subject = &search.subject;
-    let status_suffix = format!(" ({})", tool.status);
-
-    let mut header_spans = vec![
-        Span::styled(
-            subject.clone(),
-            fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(status_suffix.clone(), fg_style(color)),
-    ];
-    if let Some(mime) = tool.mime_type {
-        let left_width = display_width(subject) + display_width(&status_suffix);
-        if left_width + 1 + display_width(mime) <= opts.width {
-            append_right_aligned_span(
-                &mut header_spans,
-                left_width,
-                opts.width,
-                mime.to_string(),
-                theme.ui_muted.color(),
-            );
-        }
+    let mut header_spans = Vec::new();
+    let mut left_width = 0usize;
+    if let Some((pfx, pfx_color)) = tool_status_prefix(tool.status, theme) {
+        left_width += display_width(pfx);
+        header_spans.push(Span::styled(pfx.to_string(), fg_style(pfx_color)));
+    }
+    left_width += display_width(subject);
+    header_spans.push(Span::styled(
+        subject.clone(),
+        fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
+    ));
+    if let Some(st) = tool_status_suffix(tool.status) {
+        left_width += display_width(&st);
+        header_spans.push(Span::styled(st, fg_style(color)));
+    }
+    if let Some(mime) = tool.mime_type
+        && left_width + 1 + display_width(mime) <= opts.width
+    {
+        append_right_aligned_span(
+            &mut header_spans,
+            left_width,
+            opts.width,
+            mime.to_string(),
+            theme.ui_muted.color(),
+        );
     }
     lines.push(gutter_line(Some(color), header_spans));
 

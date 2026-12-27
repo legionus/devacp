@@ -2354,7 +2354,7 @@ fn renders_sandbox_exec_elapsed_time_right_aligned_in_header() {
     let header_line = row_text(buf, header_y);
     assert!(!header_line.contains("Running build"), "got: {header_line}");
     assert!(!header_line.contains("[other]"), "got: {header_line}");
-    assert!(header_line.contains("(in_progress)"), "got: {header_line}");
+    assert!(!header_line.contains("(in_progress)"), "got: {header_line}");
     assert!(
         header_line.trim_end().ends_with("45ms"),
         "got: {header_line}"
@@ -3163,11 +3163,12 @@ fn renders_tool_display_lines_search_cap_and_git_tools() {
         "{capped}"
     );
     assert!(
-        capped.contains("repo_read_context src/missing.rs (failed)")
+        capped.contains("✗ repo_read_context src/missing.rs")
+            && !capped.contains("(failed)")
             && capped.contains("File does not exist: src/missing.rs"),
         "{capped}"
     );
-    for icon in ['✓', '✗', '⚙', '⏳'] {
+    for icon in ['✓', '⚙', '⏳'] {
         assert!(
             !capped.contains(icon),
             "unexpected status icon {icon} in:\n{capped}"
@@ -3426,7 +3427,8 @@ fn renders_universal_acp_fallback_for_reads_mimes_and_empty_inputs() {
     assert!(full.contains("Read diagram docs/arch.png"), "{full}");
     assert!(full.contains("image/png"), "{full}");
 
-    assert!(full.contains("repo_git_status (completed)"), "{full}");
+    assert!(full.contains("repo_git_status"), "{full}");
+    assert!(!full.contains("(completed)"), "{full}");
     assert!(full.contains("text/plain"), "{full}");
     assert!(!full.contains("in: {}"), "{full}");
     assert!(full.contains("out: Branch: main"), "{full}");
@@ -3642,10 +3644,8 @@ fn renders_web_search_tool_call_with_human_readable_subject_and_body() {
         .join("\n");
 
     // Human-readable subject replaces the agent-supplied JSON-ish title without `[search]`.
-    assert!(
-        screen.contains("Search on 'docs.rs' (completed)"),
-        "{screen}"
-    );
+    assert!(screen.contains("Search on 'docs.rs'"), "{screen}");
+    assert!(!screen.contains("(completed)"), "{screen}");
     assert!(!screen.contains("[search]"), "{screen}");
     // Domain and query appear as separate labeled body lines.
     assert!(screen.contains("Domain: docs.rs"), "{screen}");
@@ -5173,7 +5173,8 @@ fn renders_search_calls_from_json_with_query_site_and_wrapping() {
         .collect();
     let screen = rows.join("\n");
 
-    assert!(screen.contains("Web search (completed)"), "{screen}");
+    assert!(screen.contains("Web search"), "{screen}");
+    assert!(!screen.contains("(completed)"), "{screen}");
     assert!(screen.contains("Query: \"quota/status\""), "{screen}");
     assert!(!screen.contains("[search]"), "{screen}");
     assert!(!screen.contains("\\\""), "{screen}");
@@ -5185,10 +5186,8 @@ fn renders_search_calls_from_json_with_query_site_and_wrapping() {
         "{screen}"
     );
 
-    assert!(
-        screen.contains("Search on 'github.com' (completed)"),
-        "{screen}"
-    );
+    assert!(screen.contains("Search on 'github.com'"), "{screen}");
+    assert!(!screen.contains("(completed)"), "{screen}");
     assert!(screen.contains("Site: github.com"), "{screen}");
     assert!(screen.contains("Query: acp quota"), "{screen}");
     assert!(!screen.contains("ignored escaped title"), "{screen}");
