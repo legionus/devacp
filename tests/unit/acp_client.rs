@@ -1391,3 +1391,84 @@ async fn handles_v2_url_elicitation_complete_and_cancel_request() {
     assert_eq!(lines[1]["id"], 61);
     assert_eq!(lines[1]["error"]["code"], -32800);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn quota_status_rpc_push_update_and_quota_exceeded_prompt_error() {
+    use crate::acp::types::PromptBlock;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = crate::test_support::mock_acp_spec_with_version(
+        tmp.path(),
+        "mock-quota.sh",
+        concat!(
+            "IFS= read -r _init\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"quota\":{}}}}'\n",
+            "IFS= read -r qreq\n",
+            "qid=$(printf '%s' \"$qreq\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+            "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"pools\":[{\"poolId\":\"plan\",\"label\":\"Plan\",\"meters\":[{\"meterId\":\"m1\",\"label\":\"5h\",\"usedPercent\":25.0}]}]}}\\n' \"$qid\"\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"quota/status_update\",\"params\":{\"pools\":[{\"poolId\":\"plan\",\"label\":\"Plan\",\"meters\":[{\"meterId\":\"m1\",\"label\":\"5h\",\"usedPercent\":80.0}]}]}}'\n",
+            "IFS= read -r preq\n",
+            "pid=$(printf '%s' \"$preq\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+            "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32003,\"message\":\"Quota reached\",\"data\":{\"poolId\":\"plan\",\"meterId\":\"m1\",\"resetsAt\":\"2026-12-31T00:00:00Z\"}}}\\n' \"$pid\"\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        Some(AcpVersion::V1),
+    );
+
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    let init = client.initialize().await.unwrap();
+    assert!(init.supports_quota());
+
+    let snap = client.quota_status().await.unwrap();
+    assert_eq!(snap.pools.len(), 1);
+    assert_eq!(snap.pools[0].meters[0].used_percent, Some(25.0));
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::QuotaStatusUpdate(push) => {
+            assert_eq!(push.pools.len(), 1);
+            assert_eq!(push.pools[0].meters[0].used_percent, Some(80.0));
+        }
+        other => panic!("expected QuotaStatusUpdate, got {other:?}"),
+    }
+
+    client.prompt_async(
+        "s1".into(),
+        vec![PromptBlock::Text {
+            text: "hi".into(),
+            annotations: None,
+        }],
+    );
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::QuotaExceeded(info) => {
+            assert_eq!(info.message, "Quota reached");
+            assert_eq!(info.pool_id.as_deref(), Some("plan"));
+            assert_eq!(info.meter_id.as_deref(), Some("m1"));
+            assert_eq!(info.resets_at.as_deref(), Some("2026-12-31T00:00:00Z"));
+        }
+        other => panic!("expected QuotaExceeded, got {other:?}"),
+    }
+
+    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::TurnFinished { session_id, result } => {
+            assert_eq!(session_id, "s1");
+            assert!(result.is_err());
+        }
+        other => panic!("expected TurnFinished(Err), got {other:?}"),
+    }
+
+    client.shutdown().await;
+}

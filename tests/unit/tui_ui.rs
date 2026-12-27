@@ -5015,3 +5015,120 @@ fn renders_diff_viewer_above_divider_empty_error_and_split_pane() {
     assert!(screen.contains("+new line"), "got:\n{screen}");
     assert!(screen.contains("-old line"), "got:\n{screen}");
 }
+
+#[test]
+fn context_viewer_renders_quotas_rate_limits_and_usage_tip() {
+    use crate::acp::types::{
+        AvailableCommand, QuotaExceededInfo, QuotaMeter, QuotaPool, QuotaSnapshot, RateLimitInfo,
+    };
+
+    let (_tmp, mut app) = make_test_app();
+
+    // (a) Structured ACP QuotaSnapshot with refresh hint in title.
+    app.agent_supports_quota = true;
+    app.quota_snapshot = Some(QuotaSnapshot {
+        pools: vec![QuotaPool {
+            id: "pro".into(),
+            label: "Pro Plan".into(),
+            meters: vec![
+                QuotaMeter {
+                    id: "5h".into(),
+                    label: "5-hour".into(),
+                    used_percent: Some(50.0),
+                    used: None,
+                    limit: None,
+                    remaining: None,
+                    unit: None,
+                    currency: None,
+                    window: Some("PT5H".into()),
+                    resets_at: Some("2026-12-31T00:00:00Z".into()),
+                    status: None,
+                },
+                QuotaMeter {
+                    id: "credits".into(),
+                    label: "Credits".into(),
+                    used_percent: None,
+                    used: None,
+                    limit: None,
+                    remaining: Some(15.25),
+                    unit: None,
+                    currency: Some("USD".into()),
+                    window: None,
+                    resets_at: None,
+                    status: None,
+                },
+            ],
+        }],
+    });
+    app.modal = Some(ActiveModal::ContextViewer { scroll: 0 });
+    let mut term = Terminal::new(TestBackend::new(96, 30)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let screen_a = (0..30)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen_a.contains("r=refresh"), "got:\n{screen_a}");
+    assert!(
+        screen_a.contains("Account Quotas & Limits"),
+        "got:\n{screen_a}"
+    );
+    assert!(screen_a.contains("Pro Plan"), "got:\n{screen_a}");
+    assert!(screen_a.contains("50% [████░░░░]"), "got:\n{screen_a}");
+    assert!(screen_a.contains("(5h)"), "got:\n{screen_a}");
+    assert!(
+        screen_a.contains("resets 2026-12-31T00:00:00Z"),
+        "got:\n{screen_a}"
+    );
+    assert!(screen_a.contains("$15.25 balance"), "got:\n{screen_a}");
+
+    // (b) Passive vendor RateLimitInfo + QuotaExceededInfo.
+    app.quota_snapshot = None;
+    app.rate_limits = vec![RateLimitInfo {
+        kind: "five_hour".into(),
+        status: Some("allowed_warning".into()),
+        utilization: Some(0.9),
+        resets_at: Some("2026-12-31 12:00 UTC".into()),
+        using_overage: Some(true),
+        overage_status: None,
+    }];
+    app.quota_exceeded = Some(QuotaExceededInfo {
+        message: "Rate limit hit".into(),
+        pool_id: Some("plan".into()),
+        meter_id: Some("five_hour".into()),
+        resets_at: Some("2026-12-31 12:00 UTC".into()),
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let screen_b = (0..30)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen_b.contains("Quota exceeded"), "got:\n{screen_b}");
+    assert!(screen_b.contains("pool=plan"), "got:\n{screen_b}");
+    assert!(screen_b.contains("5-hour limit"), "got:\n{screen_b}");
+    assert!(screen_b.contains("90%"), "got:\n{screen_b}");
+    assert!(screen_b.contains("(overage active)"), "got:\n{screen_b}");
+
+    // (c) Unsupported agent advertising /usage shows fallback and tip.
+    app.agent_supports_quota = false;
+    app.rate_limits.clear();
+    app.quota_exceeded = None;
+    app.available_commands.push(AvailableCommand {
+        name: "usage".into(),
+        description: "Show usage".into(),
+        input: None,
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let screen_c = (0..30)
+        .map(|y| row_text(term.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!screen_c.contains("r=refresh"), "got:\n{screen_c}");
+    assert!(
+        screen_c.contains("Not exposed via ACP by this agent."),
+        "got:\n{screen_c}"
+    );
+    assert!(
+        screen_c.contains("Tip: run /usage in chat to inspect agent quota."),
+        "got:\n{screen_c}"
+    );
+}

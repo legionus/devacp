@@ -513,3 +513,40 @@ fn decodes_v2_elicitation_request_and_complete_notification() {
         DecodedIncoming::ElicitationComplete { elicitation_id } if elicitation_id == "el-v2"
     ));
 }
+
+#[test]
+fn v2_parses_quota_capability_and_status_update_notification() {
+    let raw = json!({
+        "protocolVersion": 2,
+        "info": { "name": "mock-v2", "version": "2.0.0" },
+        "capabilities": { "quota": {} }
+    });
+    let (version, init) = decode_initialize(raw).unwrap();
+    assert_eq!(version, AcpVersion::V2);
+    assert!(init.supports_quota());
+    assert!(init.agent_capabilities.summary_labels().contains(&"quota"));
+
+    let decoded = decode_incoming(IncomingRpc::Notification {
+        method: "quota/status_update".into(),
+        params: json!({
+            "pools": [{
+                "poolId": "default",
+                "label": "Default Pool",
+                "meters": [{
+                    "meterId": "weekly",
+                    "label": "Weekly",
+                    "usedPercent": 33.0,
+                    "window": "P7D"
+                }]
+            }]
+        }),
+    });
+    match decoded {
+        DecodedIncoming::QuotaStatusUpdate(snap) => {
+            assert_eq!(snap.pools.len(), 1);
+            assert_eq!(snap.pools[0].id, "default");
+            assert_eq!(snap.pools[0].meters[0].used_percent, Some(33.0));
+        }
+        other => panic!("expected QuotaStatusUpdate, got {other:?}"),
+    }
+}

@@ -1798,3 +1798,208 @@ fn initialize_advertises_elicitation_and_decodes_elicitation_rpcs() {
         DecodedIncoming::ElicitationComplete { elicitation_id } if elicitation_id == "el-42"
     ));
 }
+
+#[test]
+fn quota_capability_wire_parsing_sanitization_and_bounds() {
+    use crate::acp::types::JsonRpcError;
+    use crate::acp::wire::common::{MAX_QUOTA_METERS_PER_POOL, MAX_QUOTA_POOLS};
+    use crate::acp::wire::{extract_quota_from_rpc_error, parse_rate_limits_from_value};
+
+    // 1. quota capability parsing and summary_labels().
+    let (_, init_obj) = decode_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "quota": {} }
+    }))
+    .unwrap();
+    assert!(init_obj.supports_quota());
+    assert!(
+        init_obj
+            .agent_capabilities
+            .summary_labels()
+            .contains(&"quota")
+    );
+
+    let (_, init_true) = decode_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "quota": true }
+    }))
+    .unwrap();
+    assert!(init_true.supports_quota());
+
+    let (_, init_false) = decode_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "quota": false }
+    }))
+    .unwrap();
+    assert!(!init_false.supports_quota());
+
+    let (_, init_absent) = decode_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {}
+    }))
+    .unwrap();
+    assert!(!init_absent.supports_quota());
+
+    // 2. quota/status_update and quota/update parsing, sanitization, and unit variants.
+    let decoded = decode_incoming(IncomingRpc::Notification {
+        method: "quota/status_update".into(),
+        params: json!({
+            "pools": [
+                {
+                    "poolId": "plan\x1b[31m",
+                    "label": "Pro Plan\r\n",
+                    "meters": [
+                        {
+                            "meterId": "five_hour",
+                            "label": "5h Window",
+                            "usedPercent": 42.5,
+                            "windowSeconds": 18000,
+                            "resetsAt": 1767225600
+                        },
+                        {
+                            "meterId": "rem",
+                            "label": "Weekly",
+                            "remainingPercent": 25.0,
+                            "window": "P7D",
+                            "resetsAt": "2026-12-31T00:00:00Z"
+                        },
+                        {
+                            "meterId": "util",
+                            "label": "Model",
+                            "utilization": 0.6,
+                            "spent": 12.5,
+                            "spendCap": 25.0,
+                            "balance": 12.5,
+                            "currency": "USD",
+                            "resetsAt": 1767225600000_u64,
+                            "status": "warning\x1b[0m"
+                        }
+                    ]
+                }
+            ]
+        }),
+    });
+    match decoded {
+        DecodedIncoming::QuotaStatusUpdate(snap) => {
+            assert_eq!(snap.pools.len(), 1);
+            let pool = &snap.pools[0];
+            assert_eq!(pool.id, "plan");
+            assert_eq!(pool.label, "Pro Plan");
+            assert_eq!(pool.meters.len(), 3);
+
+            assert_eq!(pool.meters[0].used_percent, Some(42.5));
+            assert_eq!(pool.meters[0].window.as_deref(), Some("5h"));
+            assert_eq!(
+                pool.meters[0].resets_at.as_deref(),
+                Some("2026-01-01 00:00 UTC")
+            );
+
+            assert_eq!(pool.meters[1].used_percent, Some(75.0));
+            assert_eq!(pool.meters[1].window.as_deref(), Some("P7D"));
+            assert_eq!(
+                pool.meters[1].resets_at.as_deref(),
+                Some("2026-12-31T00:00:00Z")
+            );
+
+            assert_eq!(pool.meters[2].used_percent, Some(60.0));
+            assert_eq!(pool.meters[2].used, Some(12.5));
+            assert_eq!(pool.meters[2].limit, Some(25.0));
+            assert_eq!(pool.meters[2].remaining, Some(12.5));
+            assert_eq!(pool.meters[2].currency.as_deref(), Some("USD"));
+            assert_eq!(
+                pool.meters[2].resets_at.as_deref(),
+                Some("2026-01-01 00:00 UTC")
+            );
+            assert_eq!(pool.meters[2].status.as_deref(), Some("warning"));
+        }
+        other => panic!("expected QuotaStatusUpdate, got {other:?}"),
+    }
+
+    // 3. Anti-DoS bounds on quota pools and meters via quota/update alias.
+    let huge_pools: Vec<_> = (0..(MAX_QUOTA_POOLS + 10))
+        .map(|i| {
+            let meters: Vec<_> = (0..(MAX_QUOTA_METERS_PER_POOL + 8))
+                .map(|m| json!({ "id": format!("m{m}"), "usedPercent": 10.0 }))
+                .collect();
+            json!({ "id": format!("p{i}"), "meters": meters })
+        })
+        .collect();
+    match decode_incoming(IncomingRpc::Notification {
+        method: "quota/update".into(),
+        params: json!({ "pools": huge_pools }),
+    }) {
+        DecodedIncoming::QuotaStatusUpdate(snap) => {
+            assert_eq!(snap.pools.len(), MAX_QUOTA_POOLS);
+            assert_eq!(snap.pools[0].meters.len(), MAX_QUOTA_METERS_PER_POOL);
+        }
+        other => panic!("expected bounded QuotaStatusUpdate, got {other:?}"),
+    }
+
+    // 4. usage_update passive vendor _meta and limits array parsing + negative status-only guard.
+    match parse_session_update(&json!({
+        "sessionUpdate": "usage_update",
+        "used": 1000,
+        "size": 10000,
+        "status": "ok",
+        "_meta": {
+            "_claude/rateLimit": {
+                "rateLimitType": "five_hour\x1b[31m",
+                "status": "allowed_warning",
+                "utilization": 0.85,
+                "resetsAt": 1767225600,
+                "isUsingOverage": false
+            }
+        },
+        "limits": [
+            {
+                "id": "seven_day",
+                "usedPercent": 50.0,
+                "status": "allowed"
+            }
+        ]
+    })) {
+        SessionUpdate::UsageUpdate { rate_limits, .. } => {
+            assert_eq!(rate_limits.len(), 2);
+            assert_eq!(rate_limits[0].kind, "seven_day");
+            assert_eq!(rate_limits[0].utilization, Some(0.5));
+            assert_eq!(rate_limits[1].kind, "five_hour");
+            assert_eq!(rate_limits[1].status.as_deref(), Some("allowed_warning"));
+            assert_eq!(rate_limits[1].utilization, Some(0.85));
+            assert_eq!(rate_limits[1].using_overage, Some(false));
+        }
+        other => panic!("expected UsageUpdate, got {other:?}"),
+    }
+
+    assert!(parse_rate_limits_from_value(&json!({ "status": "ok" })).is_empty());
+
+    // 5. extract_quota_from_rpc_error for -32003 and errorKind: "rate_limit".
+    let (ex1, _) = extract_quota_from_rpc_error(&JsonRpcError {
+        code: -32003,
+        message: "Limit reached\x1b[2J".into(),
+        data: Some(json!({
+            "poolId": "codex",
+            "meterId": "primary",
+            "resetsAt": "2026-12-31T12:00:00Z"
+        })),
+    });
+    let ex1 = ex1.expect("expected QuotaExceededInfo for -32003");
+    assert_eq!(ex1.message, "Limit reached");
+    assert_eq!(ex1.pool_id.as_deref(), Some("codex"));
+    assert_eq!(ex1.meter_id.as_deref(), Some("primary"));
+    assert_eq!(ex1.resets_at.as_deref(), Some("2026-12-31T12:00:00Z"));
+
+    let (ex2, limits2) = extract_quota_from_rpc_error(&JsonRpcError {
+        code: -32000,
+        message: "Rate limited".into(),
+        data: Some(json!({
+            "errorKind": "rate_limit",
+            "rateLimitType": "five_hour",
+            "utilization": 1.0,
+            "resetsAt": 1767225600
+        })),
+    });
+    let ex2 = ex2.expect("expected QuotaExceededInfo for errorKind=rate_limit");
+    assert_eq!(ex2.meter_id.as_deref(), Some("five_hour"));
+    assert_eq!(limits2.len(), 1);
+    assert_eq!(limits2[0].kind, "five_hour");
+}

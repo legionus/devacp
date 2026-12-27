@@ -3513,3 +3513,144 @@ fn pasted_chips_fold_delete_atomically_and_expand_single_pass() {
     assert!(app.pasted_chunks.is_empty());
     assert_eq!(app.next_paste_id, 1);
 }
+
+#[test]
+fn quota_lifecycle_preserves_across_sessions_and_resets_on_detach() {
+    use crate::acp::types::{
+        NoticeSeverity, QuotaExceededInfo, QuotaMeter, QuotaPool, QuotaSnapshot, RateLimitInfo,
+    };
+
+    let (_tmp, mut app) = (
+        tempfile::tempdir().unwrap(),
+        AppState::new_standalone(
+            None,
+            None,
+            "test".into(),
+            "http".into(),
+            crate::config::AppConfig::default().keymap,
+            Theme::default(),
+            crate::status_bar::StatusBarConfig::default(),
+        ),
+    );
+    let repo = RepoContext::discover(Some(_tmp.path())).unwrap();
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: AgentCapabilities {
+            quota: true,
+            ..Default::default()
+        },
+        auth_methods: vec![],
+    };
+    let sess1 = SessionInitState {
+        session_id: "s1".into(),
+        ..Default::default()
+    };
+    app.attach_agent_session(repo, &init, &sess1, "http".into(), None);
+    assert!(app.agent_supports_quota);
+
+    app.quota_loading = true;
+    app.quota_error = Some("stale".into());
+    app.apply_quota_snapshot(QuotaSnapshot {
+        pools: vec![QuotaPool {
+            id: "plan".into(),
+            label: "Plan".into(),
+            meters: vec![QuotaMeter {
+                id: "primary".into(),
+                label: "5h".into(),
+                used_percent: Some(40.0),
+                used: None,
+                limit: None,
+                remaining: None,
+                unit: None,
+                currency: None,
+                window: Some("5h".into()),
+                resets_at: None,
+                status: None,
+            }],
+        }],
+    });
+    assert!(!app.quota_loading);
+    assert!(app.quota_error.is_none());
+    assert!(app.quota_snapshot.is_some());
+
+    // Upsert by kind replaces existing entry instead of duplicating.
+    app.apply_rate_limits(vec![RateLimitInfo {
+        kind: "five_hour".into(),
+        status: Some("allowed".into()),
+        utilization: Some(0.4),
+        resets_at: None,
+        using_overage: None,
+        overage_status: None,
+    }]);
+    app.apply_rate_limits(vec![RateLimitInfo {
+        kind: "five_hour".into(),
+        status: Some("allowed_warning".into()),
+        utilization: Some(0.85),
+        resets_at: None,
+        using_overage: Some(true),
+        overage_status: None,
+    }]);
+    assert_eq!(app.rate_limits.len(), 1);
+    assert_eq!(app.rate_limits[0].utilization, Some(0.85));
+
+    // Only quota-related SessionNotice updates quota_notice.
+    app.apply_session_update(SessionUpdate::SessionNotice {
+        title: "Heads up".into(),
+        severity: NoticeSeverity::Warning,
+        description: Some("Quota low: 90% used".into()),
+    });
+    assert_eq!(
+        app.quota_notice.as_ref().map(|n| n.severity),
+        Some(NoticeSeverity::Warning)
+    );
+    app.apply_session_update(SessionUpdate::SessionNotice {
+        title: "Info".into(),
+        severity: NoticeSeverity::Info,
+        description: Some("File saved".into()),
+    });
+    assert!(
+        app.quota_notice
+            .as_ref()
+            .is_some_and(|n| n.summary.contains("Quota low"))
+    );
+
+    // Oversized quota error string is truncated.
+    app.apply_quota_status_result(Err("e".repeat(500)));
+    assert!(
+        app.quota_error
+            .as_ref()
+            .is_some_and(|s| s.chars().count() <= 240)
+    );
+
+    // QuotaExceeded clears on successful turn completion.
+    app.apply_quota_exceeded(QuotaExceededInfo {
+        message: "exhausted".into(),
+        pool_id: Some("plan".into()),
+        meter_id: Some("primary".into()),
+        resets_at: None,
+    });
+    assert!(app.quota_exceeded.is_some());
+    app.apply_turn_finished(Ok(TurnOutcome {
+        stop_reason: "end_turn".into(),
+        usage: None,
+    }));
+    assert!(app.quota_exceeded.is_none());
+
+    // reset_usage preserves connection-scoped quota state.
+    app.reset_usage();
+    assert!(app.agent_supports_quota);
+    assert!(app.quota_snapshot.is_some());
+    assert_eq!(app.rate_limits.len(), 1);
+    assert!(app.quota_notice.is_some());
+
+    // detach_agent_runtime clears all quota state.
+    app.detach_agent_runtime("idle".into());
+    assert!(!app.agent_supports_quota);
+    assert!(!app.quota_loading);
+    assert!(app.quota_snapshot.is_none());
+    assert!(app.quota_error.is_none());
+    assert!(app.quota_exceeded.is_none());
+    assert!(app.rate_limits.is_empty());
+    assert!(app.quota_notice.is_none());
+}
