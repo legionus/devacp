@@ -5322,3 +5322,236 @@ fn renders_permission_modal_for_search_calls_with_extra_key_fallback() {
     assert!(fallback_screen.contains("Input:"), "{fallback_screen}");
     assert!(fallback_screen.contains("max_results"), "{fallback_screen}");
 }
+
+#[test]
+fn renders_tool_status_prefixes_and_custom_suffix_across_header_paths() {
+    let (_tmp, mut app) = make_test_app();
+    let error_color = app.theme.status_error.color();
+
+    let standard_statuses = ["completed", "in_progress", "pending", "failed", "error"];
+    for status in standard_statuses {
+        app.items.clear();
+        app.transcript_cache.invalidate_all();
+        app.items.push(make_tool_block(TestToolSpec {
+            seq: 1,
+            id: "compact",
+            title: "Read",
+            kind: Some("read"),
+            status,
+            display: Some(ToolDisplay {
+                badge: Some(ToolBadge::new("text/plain", DisplayTone::Muted)),
+                ..ToolDisplay::with_summary("repo_read_context", Some("src/main.rs".into()))
+            }),
+            mime_type: Some("text/plain"),
+            ..Default::default()
+        }));
+        app.items.push(make_tool_block(TestToolSpec {
+            seq: 2,
+            id: "generic",
+            title: "custom_tool",
+            kind: Some("other"),
+            status,
+            mime_type: Some("text/plain"),
+            ..Default::default()
+        }));
+        app.items.push(make_tool_block(TestToolSpec {
+            seq: 3,
+            id: "search",
+            title: "ignored",
+            kind: Some("search"),
+            status,
+            input: Some(r#"{"query":"devacp"}"#),
+            mime_type: Some("text/plain"),
+            ..Default::default()
+        }));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..13).map(|y| row_text(buf, y)).collect();
+        let full = rows.join("\n");
+
+        assert!(
+            !full.contains(&format!("({status})")),
+            "unexpected status suffix for {status}:\n{full}"
+        );
+
+        let is_failure = matches!(status, "failed" | "error");
+        for expected in ["repo_read_context src/main.rs", "custom_tool", "Web search"] {
+            let y = rows
+                .iter()
+                .position(|r| r.contains(expected))
+                .unwrap_or_else(|| panic!("missing {expected:?} for status {status}:\n{full}"));
+            let row = &rows[y];
+            if is_failure {
+                assert!(
+                    row.contains(&format!("✗ {expected}")),
+                    "expected error prefix for {status} on {expected:?}: {row:?}"
+                );
+                assert_eq!(buf[(2, y as u16)].symbol(), "✗");
+                assert_eq!(buf[(2, y as u16)].fg, error_color);
+            } else {
+                assert!(
+                    !row.contains('✗'),
+                    "unexpected error prefix for {status} on {expected:?}: {row:?}"
+                );
+            }
+            let badge_idx = row
+                .rfind("text/plain")
+                .unwrap_or_else(|| panic!("missing mime badge in {row:?}"));
+            let badge_col = row.get(..badge_idx).unwrap().chars().count();
+            assert_eq!(
+                badge_col, 69,
+                "expected right-aligned text/plain at col 69 for {status}: {row:?}"
+            );
+        }
+    }
+
+    // Non-standard statuses keep their parenthesized suffix across all three header paths.
+    app.items.clear();
+    app.transcript_cache.invalidate_all();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "compact-c",
+        title: "Read",
+        kind: Some("read"),
+        status: "cancelled",
+        display: Some(ToolDisplay::with_summary(
+            "repo_read_context",
+            Some("src/a.rs".into()),
+        )),
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "generic-c",
+        title: "custom_tool",
+        kind: Some("other"),
+        status: "cancelled",
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 3,
+        id: "search-c",
+        title: "ignored",
+        kind: Some("search"),
+        status: "cancelled",
+        input: Some(r#"{"query":"devacp"}"#),
+        ..Default::default()
+    }));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let cancelled = (0..13)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        cancelled.contains("repo_read_context src/a.rs (cancelled)"),
+        "{cancelled}"
+    );
+    assert!(cancelled.contains("custom_tool (cancelled)"), "{cancelled}");
+    assert!(cancelled.contains("Web search (cancelled)"), "{cancelled}");
+}
+
+#[test]
+fn renders_live_spinner_for_in_progress_and_pending_tools_preserving_badge_alignment() {
+    let (_tmp, mut app) = make_test_app();
+    let running_color = app.theme.status_running.color();
+    let pending_color = app.theme.status_pending.color();
+    app.items.clear();
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 1,
+        id: "run-1",
+        title: "Running build",
+        kind: Some("other"),
+        status: "in_progress",
+        display: Some(ToolDisplay {
+            tool: "sandbox_exec".into(),
+            summary: None,
+            stats: None,
+            badge: None,
+            body: ToolDisplayBody::Command {
+                command: "make".into(),
+                elapsed: Some("45ms".into()),
+                stdout_lines: vec![],
+                stderr_lines: vec![],
+                footer: vec![],
+                error: None,
+            },
+        }),
+        ..Default::default()
+    }));
+    app.items.push(make_tool_block(TestToolSpec {
+        seq: 2,
+        id: "pend-1",
+        title: "Pending read",
+        kind: Some("read"),
+        status: "pending",
+        mime_type: Some("text/plain"),
+        ..Default::default()
+    }));
+
+    app.is_generating = true;
+    app.tick = 2;
+    let spin = spinner_frame(app.tick);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..11).map(|y| row_text(buf, y)).collect();
+
+    let run_y = rows
+        .iter()
+        .position(|r| r.contains("sandbox_exec"))
+        .expect("missing sandbox_exec header row");
+    let run_row = &rows[run_y];
+    assert!(
+        run_row.contains(&format!("{spin} sandbox_exec")),
+        "expected spinner before sandbox_exec: {run_row:?}"
+    );
+    assert!(!run_row.contains("(in_progress)"), "{run_row:?}");
+    assert_eq!(buf[(2, run_y as u16)].symbol(), spin);
+    assert_eq!(buf[(2, run_y as u16)].fg, running_color);
+    let elapsed_idx = run_row.rfind("45ms").expect("missing 45ms badge");
+    let elapsed_col = run_row.get(..elapsed_idx).unwrap().chars().count();
+    assert_eq!(
+        elapsed_col, 75,
+        "expected 45ms flush at col 75 with spinner: {run_row:?}"
+    );
+
+    let pend_y = rows
+        .iter()
+        .position(|r| r.contains("Pending read"))
+        .expect("missing Pending read header row");
+    let pend_row = &rows[pend_y];
+    assert!(
+        pend_row.contains(&format!("{spin} Pending read")),
+        "expected spinner before Pending read: {pend_row:?}"
+    );
+    assert!(!pend_row.contains("(pending)"), "{pend_row:?}");
+    assert_eq!(buf[(2, pend_y as u16)].symbol(), spin);
+    assert_eq!(buf[(2, pend_y as u16)].fg, pending_color);
+    let mime_idx = pend_row.rfind("text/plain").expect("missing mime badge");
+    let mime_col = pend_row.get(..mime_idx).unwrap().chars().count();
+    assert_eq!(
+        mime_col, 69,
+        "expected text/plain flush at col 69 with spinner: {pend_row:?}"
+    );
+
+    // When idle, neither in_progress nor pending shows the spinner prefix.
+    app.is_generating = false;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let idle = (0..11)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !idle.contains(&format!("{spin} sandbox_exec")),
+        "unexpected idle spinner on in_progress:\n{idle}"
+    );
+    assert!(
+        !idle.contains(&format!("{spin} Pending read")),
+        "unexpected idle spinner on pending:\n{idle}"
+    );
+}
