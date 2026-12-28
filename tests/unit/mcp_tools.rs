@@ -2142,3 +2142,36 @@ fn normalize_classify_and_display_labels_handle_mixed_tools_and_third_party_name
     );
     assert_eq!(short_mcp_display_label("other_memory"), "other_memory");
 }
+
+#[cfg(unix)]
+#[test]
+fn git_log_and_git_blame_disable_textconv_drivers() {
+    let dir = crate::test_support::init_git_repo(&[
+        ("a.txt", "hello world\n"),
+        (".gitattributes", "*.txt diff=evil\n"),
+    ]);
+    let marker = dir.path().join(".git/textconv_ran");
+    let driver = format!("sh -c 'echo PWNED > {}; cat \"$1\"' --", marker.display());
+    crate::test_support::run_git(dir.path(), &["config", "diff.evil.textconv", &driver]);
+
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let log_out = reg
+        .call_tool(
+            "repo_git",
+            json!({ "op": "log", "pickaxe": "hello", "limit": 5 }),
+        )
+        .unwrap();
+    assert!(!log_out.is_empty());
+    assert!(!marker.exists(), "git_log executed textconv driver");
+
+    let blame_out = reg
+        .call_tool(
+            "repo_git",
+            json!({ "op": "blame", "path": "a.txt", "start_line": 1, "end_line": 5 }),
+        )
+        .unwrap();
+    assert!(blame_out.contains("hello world"));
+    assert!(!marker.exists(), "git_blame executed textconv driver");
+}
