@@ -4,7 +4,7 @@
 
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::recipes::{AgentRecipe, InstallMethod, format_env_assignments};
-use crate::io_util::read_bounded_line;
+use crate::io_util::{BoundedReadError, read_bounded_line};
 use crate::sandbox::ssh::posix_shell_quote;
 use crate::sanitize::sanitize_single_line;
 use crate::util::{sha256_hex, xdg_path};
@@ -15,6 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
@@ -265,8 +266,14 @@ async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
                 }
             }
             Ok(None) => break,
-            Err(err) => {
-                let _ = line_tx.send(format!("[output truncated: {err}]"));
+            Err(BoundedReadError::TooLong { max_bytes }) => {
+                let _ = line_tx.send(format!(
+                    "[output line exceeded {max_bytes} bytes; truncated]"
+                ));
+                continue;
+            }
+            Err(BoundedReadError::Io(err)) => {
+                let _ = line_tx.send(format!("[output read error: {err}]"));
                 break;
             }
         }
@@ -341,6 +348,12 @@ pub(crate) async fn build_agent_image(
             _ = cancel => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if let Some(t) = stdout_task {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task {
+                    t.abort();
+                }
                 return Err(anyhow!("Build cancelled by user"));
             }
         }
@@ -351,12 +364,25 @@ pub(crate) async fn build_agent_image(
             .context("Failed waiting for podman build")?
     };
 
-    if let Some(t) = stdout_task {
-        let _ = t.await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
-    }
+    let drain = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let out = async {
+            if let Some(mut t) = stdout_task
+                && tokio::time::timeout_at(deadline, &mut t).await.is_err()
+            {
+                t.abort();
+            }
+        };
+        let err = async {
+            if let Some(mut t) = stderr_task
+                && tokio::time::timeout_at(deadline, &mut t).await.is_err()
+            {
+                t.abort();
+            }
+        };
+        tokio::join!(out, err);
+    };
+    drain.await;
 
     if !status.success() {
         return Err(anyhow!(

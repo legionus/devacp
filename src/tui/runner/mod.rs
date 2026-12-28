@@ -545,8 +545,14 @@ pub(crate) async fn run_tui(
 }
 
 enum AgentBuildMsg {
-    Line(String),
-    Done(std::result::Result<String, String>),
+    Line {
+        id: u64,
+        line: String,
+    },
+    Done {
+        id: u64,
+        result: std::result::Result<String, String>,
+    },
 }
 
 const MAX_AGENT_BUILD_OUTPUT_LINES: usize = 200;
@@ -621,6 +627,8 @@ async fn event_loop(
     let (agent_build_tx, mut agent_build_rx) = mpsc::unbounded_channel::<AgentBuildMsg>();
     let mut agent_build_cancel_tx: Option<oneshot::Sender<()>> = None;
     let mut agent_build_recipe: Option<&'static AgentRecipe> = None;
+    let mut agent_build_seq: u64 = 0;
+    let mut active_agent_build_id: Option<u64> = None;
 
     loop {
         if app.agent_probe_requested {
@@ -643,6 +651,9 @@ async fn event_loop(
             if let Some(prev_cancel) = agent_build_cancel_tx.take() {
                 let _ = prev_cancel.send(());
             }
+            agent_build_seq = agent_build_seq.wrapping_add(1);
+            let build_id = agent_build_seq;
+            active_agent_build_id = Some(build_id);
             let (cancel_tx, cancel_rx) = oneshot::channel();
             agent_build_cancel_tx = Some(cancel_tx);
             agent_build_recipe = Some(recipe);
@@ -657,7 +668,10 @@ async fn event_loop(
             let fwd_tx = agent_build_tx.clone();
             tokio::spawn(async move {
                 while let Some(line) = line_rx.recv().await {
-                    if fwd_tx.send(AgentBuildMsg::Line(line)).is_err() {
+                    if fwd_tx
+                        .send(AgentBuildMsg::Line { id: build_id, line })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -674,11 +688,14 @@ async fn event_loop(
                     Some(cancel_rx),
                 )
                 .await;
-                let msg = match res {
+                let result = match res {
                     Ok(outcome) => Ok(outcome.image),
                     Err(err) => Err(sanitize_single_line(&format!("{err:#}"))),
                 };
-                let _ = btx.send(AgentBuildMsg::Done(msg));
+                let _ = btx.send(AgentBuildMsg::Done {
+                    id: build_id,
+                    result,
+                });
             });
         }
 
@@ -732,7 +749,7 @@ async fn event_loop(
             maybe_build = agent_build_rx.recv() => {
                 if let Some(msg) = maybe_build {
                     match msg {
-                        AgentBuildMsg::Line(line) => {
+                        AgentBuildMsg::Line { id, line } if active_agent_build_id == Some(id) => {
                             if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
                                 if state.output_lines.len() >= MAX_AGENT_BUILD_OUTPUT_LINES {
                                     let drop_n = state.output_lines.len() - MAX_AGENT_BUILD_OUTPUT_LINES + 1;
@@ -741,7 +758,8 @@ async fn event_loop(
                                 state.output_lines.push(line);
                             }
                         }
-                        AgentBuildMsg::Done(Ok(image)) => {
+                        AgentBuildMsg::Done { id, result: Ok(image) } if active_agent_build_id == Some(id) => {
+                            active_agent_build_id = None;
                             agent_build_cancel_tx = None;
                             let recipe = agent_build_recipe.take();
                             if let Some(snap) = runtime_mgr.probe_snapshot.as_mut() {
@@ -773,7 +791,8 @@ async fn event_loop(
                                 app.modal = None;
                             }
                         }
-                        AgentBuildMsg::Done(Err(err)) => {
+                        AgentBuildMsg::Done { id, result: Err(err) } if active_agent_build_id == Some(id) => {
+                            active_agent_build_id = None;
                             agent_build_cancel_tx = None;
                             agent_build_recipe = None;
                             if err.contains("cancelled by user") {
@@ -785,6 +804,7 @@ async fn event_loop(
                                 app.push_notice(format!("Agent container build failed: {err}"));
                             }
                         }
+                        AgentBuildMsg::Line { .. } | AgentBuildMsg::Done { .. } => {}
                     }
                 }
             }
@@ -1292,7 +1312,17 @@ async fn handle_key_event(
         .matches_command(ctx, key, CommandId::QuitOrCancel)
     {
         app.chord_matcher.reset();
-        if app.view == AppView::Chat && app.is_generating {
+        if matches!(
+            app.modal,
+            Some(ActiveModal::AgentBuild(
+                crate::tui::app::AgentBuildModalState {
+                    phase: AgentBuildPhase::Building,
+                    ..
+                }
+            ))
+        ) {
+            app.cancel_agent_build = true;
+        } else if app.view == AppView::Chat && app.is_generating {
             cancel_active_turn(
                 app,
                 runtime_mgr,
