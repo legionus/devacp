@@ -2056,3 +2056,85 @@ async fn loop_guard_tracks_memory_and_sandbox_job_ops_accurately() {
         "got: {o_after_cancel}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_blocks_dangling_symlinks_and_toctou_swaps() {
+    let (_dir, repo) = init_git_dir();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_target = outside.path().join("pwn.txt");
+    let hook_target = repo.root.join(".git/hooks/pre-commit");
+    let _ = std::fs::remove_file(&hook_target);
+
+    std::os::unix::fs::symlink(&outside_target, repo.root.join("dangling_out.txt")).unwrap();
+    std::os::unix::fs::symlink(".git/hooks/pre-commit", repo.root.join("dangling_hook")).unwrap();
+
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+
+    assert!(
+        reg.call_tool_async(
+            "repo_edit",
+            json!({ "op": "write", "path": "dangling_out.txt", "content": "evil\n" })
+        )
+        .await
+        .is_err()
+    );
+    assert!(!outside_target.exists());
+
+    assert!(
+        reg.call_tool_async(
+            "repo_edit",
+            json!({ "op": "write", "path": "dangling_hook", "content": "#!/bin/sh\nexit 1\n" })
+        )
+        .await
+        .is_err()
+    );
+    assert!(!hook_target.exists());
+
+    // TOCTOU: replace prepared target file with symlink before apply_prepared_write.
+    let prepared_file = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "write",
+            "path": "src/swap_target.txt",
+            "content": "payload\n"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside_target, repo.root.join("src/swap_target.txt")).unwrap();
+    assert!(
+        apply_prepared_write(&repo, prepared_file, None)
+            .await
+            .is_err()
+    );
+    assert!(!outside_target.exists());
+
+    // TOCTOU: replace missing parent dir with symlink before apply_prepared_write.
+    let outside_dir = outside.path().join("nested");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let prepared_nested = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "write",
+            "path": "newdir/sub/file.txt",
+            "content": "payload\n"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside_dir, repo.root.join("newdir")).unwrap();
+    assert!(
+        apply_prepared_write(&repo, prepared_nested, None)
+            .await
+            .is_err()
+    );
+    assert!(!outside_dir.join("sub/file.txt").exists());
+}

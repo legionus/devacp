@@ -138,3 +138,38 @@ fn detects_linked_worktree_and_protects_dotgit_file() {
     assert!(wt_ctx.worktree_slug().starts_with("linked-patchset-"));
     assert_ne!(main_ctx.worktree_slug(), wt_ctx.worktree_slug());
 }
+
+#[cfg(unix)]
+#[test]
+fn handles_dangling_chained_and_looping_symlinks_safely() {
+    let dir = init_temp_git_repo();
+    let outside = tempfile::tempdir().unwrap();
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+
+    // Dangling symlink escaping root must be rejected.
+    std::os::unix::fs::symlink(
+        outside.path().join("new_secret.txt"),
+        dir.path().join("dangling_out"),
+    )
+    .unwrap();
+    assert!(ctx.resolve_safe_path("dangling_out").is_err());
+
+    // Dangling symlink pointing into .git/ must resolve inside .git/ so callers block it.
+    std::os::unix::fs::symlink(".git/hooks/pre-commit", dir.path().join("hook_link")).unwrap();
+    let resolved_hook = ctx.resolve_safe_path("hook_link").unwrap();
+    assert!(ctx.is_git_internal_path(&resolved_hook));
+
+    // Dangling intermediate directory symlink escaping root must be rejected.
+    std::os::unix::fs::symlink(outside.path().join("missing_dir"), dir.path().join("dlink"))
+        .unwrap();
+    assert!(ctx.resolve_safe_path("dlink/sub/pwn.txt").is_err());
+
+    // Chained symlink escaping root must be rejected.
+    std::os::unix::fs::symlink("dangling_out", dir.path().join("chain_link")).unwrap();
+    assert!(ctx.resolve_safe_path("chain_link").is_err());
+
+    // Symlink loop must fail cleanly instead of hanging.
+    std::os::unix::fs::symlink("loop_b", dir.path().join("loop_a")).unwrap();
+    std::os::unix::fs::symlink("loop_a", dir.path().join("loop_b")).unwrap();
+    assert!(ctx.resolve_safe_path("loop_a").is_err());
+}
