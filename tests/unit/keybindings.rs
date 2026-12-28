@@ -238,3 +238,35 @@ fn active_chord_completes_over_solo_bound_followup_keys() {
         ChordFeedResult::Passthrough
     );
 }
+
+#[test]
+fn canonicalizes_lone_shift_on_uppercase_and_punctuation() {
+    let bare_upper = KeyCombo::parse("G").unwrap();
+    let shift_lower = KeyCombo::parse("Shift+g").unwrap();
+    let shift_upper = KeyCombo::parse("Shift+G").unwrap();
+
+    assert_eq!(bare_upper, shift_lower);
+    assert_eq!(bare_upper, shift_upper);
+    assert_eq!(bare_upper.to_string(), "G");
+    assert!(bare_upper.matches(key(KeyCode::Char('G'), KeyModifiers::SHIFT)));
+    assert!(bare_upper.matches(key(KeyCode::Char('G'), KeyModifiers::NONE)));
+    assert!(!bare_upper.matches(key(KeyCode::Char('g'), KeyModifiers::NONE)));
+
+    for sym in ["?", ":", "|", "$"] {
+        let combo = KeyCombo::parse(sym).unwrap();
+        let ch = sym.chars().next().unwrap();
+        assert!(combo.matches(key(KeyCode::Char(ch), KeyModifiers::SHIFT)));
+        assert!(combo.matches(key(KeyCode::Char(ch), KeyModifiers::NONE)));
+    }
+
+    let ctrl_shift = KeyCombo::parse("Ctrl+Shift+c").unwrap();
+    assert_eq!(ctrl_shift.to_string(), "Ctrl+Shift+c");
+    assert_eq!(
+        ctrl_shift.modifiers,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT
+    );
+
+    let shift_space = KeyCombo::parse("Shift+Space").unwrap();
+    assert_eq!(shift_space.to_string(), "Shift+Space");
+    assert_eq!(shift_space.modifiers, KeyModifiers::SHIFT);
+}
