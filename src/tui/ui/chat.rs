@@ -640,7 +640,7 @@ fn render_history_search_popup(
             let text = state.entries.get(idx).map(String::as_str).unwrap_or("");
             let preview = truncate_chars(&sanitize_single_line(text), max_w);
             let style = if i == state.selected {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(theme.ui_accent.color())
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -681,7 +681,7 @@ fn render_file_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppStat
         .map(|(i, &idx)| {
             let path = app.file_matcher.path(idx).unwrap_or("");
             let style = if i == state.selected {
-                fg_style(app.theme.ui_selected_fg.color())
+                fg_style(app.theme.modal_selected_fg.color())
                     .bg(app.theme.ui_accent.color())
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -2191,13 +2191,13 @@ fn highlight_selected_message(
     theme: &Theme,
     width: usize,
 ) {
-    // Paint the selected message band with `ui_selected_bg`, but keep the first
+    // Paint the selected message band with `chat_selected_bg`, but keep the first
     // (gutter) cell in its own per-message color so the type indicator stays
     // visible. Cells are painted left-to-right, so appending a filler span
     // alone would not cover cells already owned by gutter/text spans: patch
     // every span's background and append a full-width filler for the empty
     // tail (Paragraph clips it at the render area width).
-    let bg = theme.ui_selected_bg.color();
+    let bg = theme.chat_selected_bg.color();
     for line in lines.get_mut(msg_start..msg_end).unwrap_or_default() {
         let mut first_cell_kept = false;
         for span in &mut line.spans {
@@ -2225,7 +2225,7 @@ pub(crate) fn highlight_search_matches_in_lines(
         return;
     }
     let match_style = Style::default()
-        .fg(theme.ui_selected_fg.color())
+        .fg(theme.ui_search_match_fg.color())
         .bg(theme.ui_search_match.color())
         .add_modifier(Modifier::BOLD);
 

@@ -202,6 +202,7 @@ pub(crate) struct Theme {
     pub ui_selected_bg: ThemeColor,
     pub ui_selected_gutter: ThemeColor,
     pub ui_command_gutter: ThemeColor,
+    pub ui_search_match_fg: ThemeColor,
     pub ui_search_match: ThemeColor,
 
     // Semantic UI statuses
@@ -214,6 +215,7 @@ pub(crate) struct Theme {
     // Chat transcript & input zone
     pub chat_bg: ThemeColor,
     pub chat_input_bg: ThemeColor,
+    pub chat_selected_bg: ThemeColor,
     pub chat_user_gutter: ThemeColor,
     pub chat_user_text: ThemeColor,
     pub chat_agent_gutter: ThemeColor,
@@ -243,6 +245,7 @@ pub(crate) struct Theme {
 
     // Modals & floating popups
     pub modal_bg: ThemeColor,
+    pub modal_selected_fg: ThemeColor,
     pub modal_permission: ThemeColor,
     pub modal_permission_allow: ThemeColor,
     pub modal_permission_reject: ThemeColor,
@@ -292,9 +295,10 @@ impl Theme {
             ui_accent: rgb(0xa6, 0xe3, 0xa1),
             ui_panel_bg: rgb(0x31, 0x32, 0x44),
             ui_selected_fg: rgb(0x1e, 0x1e, 0x2e),
-            ui_selected_bg: rgb(0x45, 0x47, 0x5a),
+            ui_selected_bg: rgb(0x89, 0xb4, 0xfa),
             ui_selected_gutter: rgb(0xf9, 0xe2, 0xaf),
             ui_command_gutter: rgb(0xf5, 0xc2, 0xe7),
+            ui_search_match_fg: rgb(0x1e, 0x1e, 0x2e),
             ui_search_match: rgb(0xf9, 0xe2, 0xaf),
 
             status_ok: rgb(0xa6, 0xe3, 0xa1),
@@ -305,6 +309,7 @@ impl Theme {
 
             chat_bg: rgb(0x1e, 0x1e, 0x2e),
             chat_input_bg: rgb(0x28, 0x28, 0x3a),
+            chat_selected_bg: rgb(0x45, 0x47, 0x5a),
             chat_user_gutter: rgb(0xa6, 0xe3, 0xa1),
             chat_user_text: rgb(0xcd, 0xd6, 0xf4),
             chat_agent_gutter: rgb(0x89, 0xb4, 0xfa),
@@ -314,7 +319,7 @@ impl Theme {
             chat_plan_gutter: rgb(0x89, 0xb4, 0xfa),
             chat_plan_text: rgb(0x89, 0xb4, 0xfa),
             chat_system_gutter: rgb(0x6c, 0x70, 0x86),
-            chat_system_text: rgb(0x6c, 0x70, 0x86),
+            chat_system_text: rgb(0xc1, 0xc6, 0xd6),
 
             tool_title: rgb(0xf9, 0xe2, 0xaf),
             tool_input: rgb(0x6c, 0x70, 0x86),
@@ -331,6 +336,7 @@ impl Theme {
             status_bar_help: rgb(0x89, 0xd4, 0xfa),
 
             modal_bg: rgb(0x31, 0x32, 0x44),
+            modal_selected_fg: rgb(0x1e, 0x1e, 0x2e),
             modal_permission: rgb(0xf9, 0xe2, 0xaf),
             modal_permission_allow: rgb(0xa6, 0xe3, 0xa1),
             modal_permission_reject: rgb(0xf3, 0x8b, 0xa8),
@@ -374,6 +380,7 @@ impl Theme {
             "ui_selected_bg" => &mut self.ui_selected_bg,
             "ui_selected_gutter" => &mut self.ui_selected_gutter,
             "ui_command_gutter" => &mut self.ui_command_gutter,
+            "ui_search_match_fg" => &mut self.ui_search_match_fg,
             "ui_search_match" => &mut self.ui_search_match,
             "status_ok" => &mut self.status_ok,
             "status_running" => &mut self.status_running,
@@ -382,6 +389,7 @@ impl Theme {
             "status_error" => &mut self.status_error,
             "chat_bg" => &mut self.chat_bg,
             "chat_input_bg" => &mut self.chat_input_bg,
+            "chat_selected_bg" => &mut self.chat_selected_bg,
             "chat_user_gutter" => &mut self.chat_user_gutter,
             "chat_user_text" => &mut self.chat_user_text,
             "chat_agent_gutter" => &mut self.chat_agent_gutter,
@@ -405,6 +413,7 @@ impl Theme {
             "status_bar_ctx" => &mut self.status_bar_ctx,
             "status_bar_help" => &mut self.status_bar_help,
             "modal_bg" => &mut self.modal_bg,
+            "modal_selected_fg" => &mut self.modal_selected_fg,
             "modal_permission" => &mut self.modal_permission,
             "modal_permission_allow" => &mut self.modal_permission_allow,
             "modal_permission_reject" => &mut self.modal_permission_reject,

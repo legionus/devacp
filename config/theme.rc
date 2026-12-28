@@ -18,9 +18,10 @@ color ui_muted "#6c7086"
 color ui_accent "#a6e3a1"
 color ui_panel_bg "#313244"
 color ui_selected_fg "#1e1e2e"
-color ui_selected_bg "#45475a"
+color ui_selected_bg "#89b4fa"
 color ui_selected_gutter "#f9e2af"
 color ui_command_gutter "#f5c2e7"
+color ui_search_match_fg "#1e1e2e"
 color ui_search_match "#f9e2af"
 
 # Semantic UI statuses (tools, agent idle/busy, sandbox states, warnings, errors)
@@ -33,6 +34,7 @@ color status_error "#f38ba8"
 # Chat transcript & input zone
 color chat_bg "#1e1e2e"
 color chat_input_bg "#28283a"
+color chat_selected_bg "#45475a"
 color chat_user_gutter "#a6e3a1"
 color chat_user_text "#cdd6f4"
 color chat_agent_gutter "#89b4fa"
@@ -42,7 +44,7 @@ color chat_thinking_text "#9399b2"
 color chat_plan_gutter "#89b4fa"
 color chat_plan_text "#89b4fa"
 color chat_system_gutter "#6c7086"
-color chat_system_text "#6c7086"
+color chat_system_text "#c1c6d6"
 
 # Tool call content (status gutter and labels come from `status_*`)
 color tool_title "#f9e2af"
@@ -62,6 +64,7 @@ color status_bar_help "#89d4fa"
 
 # Modals & floating popups
 color modal_bg "#313244"
+color modal_selected_fg "#1e1e2e"
 color modal_permission "#f9e2af"
 color modal_permission_allow "#a6e3a1"
 color modal_permission_reject "#f38ba8"

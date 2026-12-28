@@ -71,7 +71,16 @@ fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
         .set_color("ui_command_gutter", ThemeColor::parse("#abcdef").unwrap())
         .unwrap();
     theme
+        .set_color("ui_search_match_fg", ThemeColor::parse("#223344").unwrap())
+        .unwrap();
+    theme
         .set_color("ui_search_match", ThemeColor::parse("#123456").unwrap())
+        .unwrap();
+    theme
+        .set_color("chat_selected_bg", ThemeColor::parse("#334455").unwrap())
+        .unwrap();
+    theme
+        .set_color("modal_selected_fg", ThemeColor::parse("#445566").unwrap())
         .unwrap();
 
     assert_eq!(theme.chat_user_gutter.color(), Color::Rgb(0x11, 0x22, 0x33));
@@ -81,7 +90,16 @@ fn set_color_updates_theme_fields_and_rejects_unknown_keys() {
         theme.ui_command_gutter.color(),
         Color::Rgb(0xab, 0xcd, 0xef)
     );
+    assert_eq!(
+        theme.ui_search_match_fg.color(),
+        Color::Rgb(0x22, 0x33, 0x44)
+    );
     assert_eq!(theme.ui_search_match.color(), Color::Rgb(0x12, 0x34, 0x56));
+    assert_eq!(theme.chat_selected_bg.color(), Color::Rgb(0x33, 0x44, 0x55));
+    assert_eq!(
+        theme.modal_selected_fg.color(),
+        Color::Rgb(0x44, 0x55, 0x66)
+    );
     assert_eq!(theme.ui_divider.color(), Color::Rgb(0x45, 0x47, 0x5a));
     assert!(
         theme
@@ -95,14 +113,24 @@ fn default_theme_is_catppuccin_muted_with_backgrounds() {
     let theme = Theme::default();
     assert_eq!(theme, Theme::catppuccin_muted());
     assert_eq!(theme.chat_bg.color(), Color::Rgb(0x1e, 0x1e, 0x2e));
+    assert_eq!(theme.chat_system_text.color(), Color::Rgb(0xc1, 0xc6, 0xd6));
     assert_eq!(theme.ui_panel_bg.color(), Color::Rgb(0x31, 0x32, 0x44));
     assert_eq!(theme.chat_input_bg.color(), Color::Rgb(0x28, 0x28, 0x3a));
     assert_eq!(theme.status_bar_bg.color(), Color::Rgb(0x18, 0x18, 0x25));
-    assert_eq!(theme.ui_selected_bg.color(), Color::Rgb(0x45, 0x47, 0x5a));
+    assert_eq!(theme.ui_selected_bg.color(), Color::Rgb(0x89, 0xb4, 0xfa));
+    assert_eq!(theme.chat_selected_bg.color(), Color::Rgb(0x45, 0x47, 0x5a));
     assert_eq!(theme.modal_bg.color(), Color::Rgb(0x31, 0x32, 0x44));
+    assert_eq!(
+        theme.modal_selected_fg.color(),
+        Color::Rgb(0x1e, 0x1e, 0x2e)
+    );
     assert_eq!(
         theme.ui_command_gutter.color(),
         Color::Rgb(0xf5, 0xc2, 0xe7)
+    );
+    assert_eq!(
+        theme.ui_search_match_fg.color(),
+        Color::Rgb(0x1e, 0x1e, 0x2e)
     );
     assert_eq!(theme.ui_search_match.color(), Color::Rgb(0xf9, 0xe2, 0xaf));
 }

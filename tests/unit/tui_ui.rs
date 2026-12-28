@@ -832,6 +832,13 @@ fn renders_sessions_index_table_selection_and_repo_filter() {
     terminal.draw(|f| render(f, &mut app)).unwrap();
     let buf = terminal.backend().buffer();
     let sel_bg = app.theme.ui_selected_bg.color();
+    let sel_fg = app.theme.ui_selected_fg.color();
+    assert_ne!(sel_fg, sel_bg, "selected row fg and bg must differ");
+    assert_eq!(
+        buf[(0, 2)].fg,
+        sel_fg,
+        "selected row should use ui_selected_fg"
+    );
     assert_eq!(buf[(0, 2)].bg, sel_bg, "selected row should be highlighted");
     assert_ne!(buf[(0, 3)].bg, sel_bg, "unselected row should not be");
 
@@ -1144,7 +1151,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
         .join("\n");
 
     // Row 0: user message; row 1 is a blank spacer line; rows 2..=4: selected
-    // excluded message (highlighted with ui_selected_bg across the full width).
+    // excluded message (highlighted with chat_selected_bg across the full width).
     assert!(!row_text(buf, 1).chars().all(|c| c == '─'));
     assert!(!full.contains('▶'));
     assert!(full.contains("  [excluded from context]"), "got: {full}");
@@ -1190,9 +1197,9 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     );
     app.close_minibuffer();
 
-    // Custom ui_selected_bg theme override applies to the selection highlight
+    // Custom chat_selected_bg theme override applies to the selection highlight
     // (gutter cell keeps its own color, so check column 1).
-    app.theme = crate::config::AppConfig::from_rc_str("color ui_selected_bg \"magenta\"\n", None)
+    app.theme = crate::config::AppConfig::from_rc_str("color chat_selected_bg \"magenta\"\n", None)
         .unwrap()
         .theme;
     terminal.draw(|f| render(f, &mut app)).unwrap();
@@ -1213,7 +1220,7 @@ fn renders_transcript_selection_highlight_and_excluded_badge() {
     assert_eq!(buf3[(0, 6)].bg, Color::Rgb(0x6c, 0x70, 0x86));
     assert_eq!(buf3[(1, 6)].bg, Color::Rgb(0x45, 0x47, 0x5a));
 
-    // Selected ToolCallBlock highlights header, in:, and out: lines with ui_selected_bg
+    // Selected ToolCallBlock highlights header, in:, and out: lines with chat_selected_bg
     app.items.push(ChatItem::ToolCallBlock {
         seq: Some(4),
         id: "tc1".into(),
@@ -2727,7 +2734,7 @@ fn highlights_selected_system_notice_in_transcript_focus() {
     let notice_row = (0..12)
         .find(|&y| row_text(buf, y).contains("Sandbox 'ubuntu-latest'"))
         .expect("system notice row must be rendered");
-    assert_eq!(buf[(2, notice_row)].bg, app.theme.ui_selected_bg.color());
+    assert_eq!(buf[(2, notice_row)].bg, app.theme.chat_selected_bg.color());
 }
 
 #[test]
@@ -3834,6 +3841,16 @@ fn renders_plan_banner_modes_and_plan_viewer_modal() {
         .join("\n");
     assert!(modal_text.contains("[1] main [completed]"), "{modal_text}");
     assert!(modal_text.contains("[2] PLAN.md [1/2]"), "{modal_text}");
+    let modal_buf = modal_term.backend().buffer();
+    let tab_pos = (0..24)
+        .find_map(|y| {
+            row_text(modal_buf, y)
+                .split_once("[2] PLAN.md")
+                .map(|(prefix, _)| (prefix.chars().count() as u16, y))
+        })
+        .expect("active plan tab must be rendered");
+    assert_eq!(modal_buf[tab_pos].fg, app.theme.modal_selected_fg.color());
+    assert_eq!(modal_buf[tab_pos].bg, app.theme.chat_plan_gutter.color());
     assert!(modal_text.contains("Path: /repo/PLAN.md"), "{modal_text}");
     assert!(modal_text.contains("Heading"), "{modal_text}");
     assert!(modal_text.contains("Todo"), "{modal_text}");
@@ -4880,7 +4897,7 @@ fn highlights_transcript_search_matches_without_mutating_cache_and_shows_copy_co
     term.draw(|f| render(f, &mut app)).unwrap();
     let buf = term.backend().buffer();
     let match_bg = app.theme.ui_search_match.color();
-    let match_fg = app.theme.ui_selected_fg.color();
+    let match_fg = app.theme.ui_search_match_fg.color();
     let mut found_highlighted = false;
     for y in 0..9 {
         for x in 0..80 {

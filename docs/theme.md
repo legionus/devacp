@@ -17,7 +17,7 @@ never bleed into rendered code, diffs, or prose, and vice versa:
 - **Every content-highlighting format uses its own prefix:** `markdown_*`,
   `syntax_*`, and `diff_*`.
 - **Backgrounds live inside the category they paint** using a `*_bg` suffix
-  (`chat_bg`, `chat_input_bg`, `status_bar_bg`, `modal_bg`, `ui_panel_bg`,
+  (`chat_bg`, `chat_input_bg`, `chat_selected_bg`, `status_bar_bg`, `modal_bg`, `ui_panel_bg`,
   `ui_selected_bg`) rather than a separate global `bg_*` group.
 - **No cross-layer reuse:** semantic UI states (`status_*`) are never used for
   Markdown links/checklists, syntax comments, or diff `+/-` lines, and content
@@ -67,12 +67,13 @@ or `:source "theme.rc"`.
 | `ui_divider` | `"#45475a"` | Divider row above the input zone and index-view divider rows |
 | `ui_text` | `"#cdd6f4"` | General UI text in pickers, modals, bottom prompts, and index tables |
 | `ui_muted` | `"#6c7086"` | Muted UI metadata, timestamps, hints, placeholders, and collapsed-line footers |
-| `ui_accent` | `"#a6e3a1"` | Focused popup/index highlights, flash notices, and bottom prompt labels |
+| `ui_accent` | `"#a6e3a1"` | Autocomplete popup highlight, flash notices, and modal section headers |
 | `ui_panel_bg` | `"#313244"` | Table header background in the index view |
-| `ui_selected_fg` | `"#1e1e2e"` | Foreground color of highlighted/selected rows in popups, modals, and index lists |
-| `ui_selected_bg` | `"#45475a"` | Background color of the selected message in chat and selected rows in index lists |
+| `ui_selected_fg` | `"#1e1e2e"` | Foreground color of the selected row in Sessions and Memories index tables |
+| `ui_selected_bg` | `"#89b4fa"` | Background color of the selected row in Sessions and Memories index tables |
 | `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when transcript selection mode (`:focus-transcript`) is focused |
 | `ui_command_gutter` | `"#f5c2e7"` | Left gutter and prefix for the command and inline minibuffer inputs |
+| `ui_search_match_fg` | `"#1e1e2e"` | Foreground color for matching substrings during transcript `/` search |
 | `ui_search_match` | `"#f9e2af"` | Highlight background for matching substrings during transcript `/` search |
 
 ### Semantic UI Statuses (`status_*`)
@@ -91,16 +92,17 @@ or `:source "theme.rc"`.
 |---|---|---|
 | `chat_bg` | `"#1e1e2e"` | Transcript area background |
 | `chat_input_bg` | `"#28283a"` | Chat input zone and scrollbar background |
+| `chat_selected_bg` | `"#45475a"` | Background band for the selected message in transcript focus (preserves per-span text colors) |
 | `chat_user_gutter` | `"#a6e3a1"` | Left gutter for the prompt input and sent user messages |
 | `chat_user_text` | `"#cdd6f4"` | Sent user message text |
 | `chat_agent_gutter` | `"#89b4fa"` | Left gutter for agent responses |
 | `chat_agent_text` | `"#c1c6d6"` | Regular and bold agent prose |
 | `chat_thinking_gutter` | `"#6c7086"` | Left gutter for agent thinking blocks |
 | `chat_thinking_text` | `"#9399b2"` | Thinking block text |
-| `chat_plan_gutter` | `"#89b4fa"` | Left gutter, accent border, `Plan` header, and `#{plan}` status indicator for the pinned plan banner and plan viewer modal |
+| `chat_plan_gutter` | `"#89b4fa"` | Left gutter, accent border, `Plan` header, `#{plan}` status indicator, and active tab background for the pinned plan banner and plan viewer modal |
 | `chat_plan_text` | `"#89b4fa"` | Plan entry text in the pinned plan banner and plan viewer modal |
 | `chat_system_gutter` | `"#6c7086"` | Left gutter for system notices and excluded messages |
-| `chat_system_text` | `"#6c7086"` | System notices and excluded message text |
+| `chat_system_text` | `"#c1c6d6"` | System notices and excluded message text |
 
 ### Tool Call Content (`tool_*`)
 
@@ -131,11 +133,12 @@ Tool call status colors come from `status_*`; `tool_*` styles the block content 
 | Key | Default | Element |
 |---|---|---|
 | `modal_bg` | `"#313244"` | Floating modal, picker, and autocomplete popup background |
+| `modal_selected_fg` | `"#1e1e2e"` | Foreground color of selected items on accent backgrounds in modals, pickers, and autocomplete popups |
 | `modal_permission` | `"#f9e2af"` | Permission, auth, elicitation, `:permissions-popup`, and `:rewind` modal borders and neutral selected row background |
 | `modal_permission_allow` | `"#a6e3a1"` | Permission allow option label and selected row highlight |
 | `modal_permission_reject` | `"#f38ba8"` | Permission reject option label and selected row highlight |
 | `modal_mode` | `"#a6e3a1"` | Mode and agent picker border and selected row background |
-| `modal_model` | `"#89b4fa"` | Model, sandbox, refs, detail viewer, and memory editor border |
+| `modal_model` | `"#89b4fa"` | Model, sandbox, refs, detail viewer, and memory editor border and selected row background |
 | `modal_help` | `"#89d4fa"` | Help popup border and section headers |
 
 ### Markdown Highlighting (`markdown_*`)
@@ -180,12 +183,17 @@ Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` previews:
 color ui_text "black"
 color ui_divider "gray"
 color ui_panel_bg "reset"
-color ui_selected_bg "light_gray"
+color ui_selected_fg "white"
+color ui_selected_bg "blue"
+color ui_search_match_fg "black"
 color chat_bg "reset"
 color chat_input_bg "reset"
+color chat_selected_bg "light_gray"
+color modal_selected_fg "black"
 color chat_user_text "reset"
 color chat_agent_text "reset"
 color chat_thinking_text "reset"
+color chat_system_text "reset"
 color status_bar_bg "reset"
 color status_bar_agent "black"
 color status_bar_model "blue"

@@ -260,7 +260,7 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
         .map(|(i, m)| {
             let prefix = if i == view.selected { "▶ " } else { "  " };
             let style = if i == view.selected {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(accent)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -713,7 +713,7 @@ fn render_permission_modal(
                 let prefix = if i == view.selected { "▶ " } else { "  " };
                 let accent = permission_option_accent(opt.kind.as_ref(), theme);
                 let style = if i == view.selected {
-                    fg_style(theme.ui_selected_fg.color())
+                    fg_style(theme.modal_selected_fg.color())
                         .bg(accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -852,7 +852,7 @@ fn render_config_picker_modal(
                         )
                     };
                     let style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color())
+                        fg_style(theme.modal_selected_fg.color())
                             .bg(accent)
                             .add_modifier(Modifier::BOLD)
                     } else {
@@ -892,7 +892,7 @@ fn render_config_picker_modal(
                             )
                         };
                         let style = if is_sel {
-                            fg_style(theme.ui_selected_fg.color())
+                            fg_style(theme.modal_selected_fg.color())
                                 .bg(accent)
                                 .add_modifier(Modifier::BOLD)
                         } else {
@@ -974,7 +974,7 @@ fn render_config_picker_modal(
                 .unwrap_or_default();
             let val = format_config_current_value(o);
             let style = if i == sel_opt {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(accent)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -1232,14 +1232,14 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     // background.
                     let is_sel = orig_i == sel_orig;
                     let name_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color())
+                        fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_model.color())
                             .add_modifier(Modifier::BOLD)
                     } else {
                         fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
                     };
                     let desc_style = if is_sel {
-                        fg_style(theme.ui_selected_fg.color()).bg(theme.modal_model.color())
+                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
                     } else {
                         fg_style(theme.ui_muted.color())
                     };
@@ -1623,7 +1623,7 @@ fn render_elicitation_action_bar(
             spans.push(Span::raw("   "));
         }
         let style = if focused_action == Some(action) {
-            fg_style(theme.ui_selected_fg.color())
+            fg_style(theme.modal_selected_fg.color())
                 .bg(accent)
                 .add_modifier(Modifier::BOLD)
         } else {
@@ -1828,7 +1828,7 @@ fn build_elicitation_form_rows(
                     let is_cur = focused && opt_idx == *cursor;
                     let mark = if is_checked { "[x]" } else { "[ ]" };
                     let opt_style = if is_cur {
-                        fg_style(theme.ui_selected_fg.color())
+                        fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_permission.color())
                             .add_modifier(Modifier::BOLD)
                     } else if is_checked {
@@ -2203,9 +2203,8 @@ fn render_plan_viewer_modal(
             };
             let label = format!(" [{}] {}{} ", i + 1, p.display_title(), badge);
             let style = if i == selected_idx {
-                Style::default()
-                    .fg(theme.ui_selected_fg.color())
-                    .bg(theme.ui_selected_bg.color())
+                fg_style(theme.modal_selected_fg.color())
+                    .bg(accent)
                     .add_modifier(Modifier::BOLD)
             } else if p.completed {
                 fg_style(theme.ui_muted.color())
@@ -2439,7 +2438,7 @@ fn render_diff_viewer_modal(
                 if is_sel {
                     ListItem::new(Line::from(Span::styled(
                         format!("{short_path}{stats}"),
-                        fg_style(theme.ui_selected_fg.color())
+                        fg_style(theme.modal_selected_fg.color())
                             .bg(accent)
                             .add_modifier(Modifier::BOLD),
                     )))
@@ -2613,7 +2612,7 @@ fn render_permissions_picker_modal(
                 if is_sel {
                     ListItem::new(Line::from(Span::styled(
                         display,
-                        fg_style(theme.ui_selected_fg.color())
+                        fg_style(theme.modal_selected_fg.color())
                             .bg(accent)
                             .add_modifier(Modifier::BOLD),
                     )))
@@ -3283,7 +3282,7 @@ fn render_rewind_picker_modal(
                 opt.added_files.len()
             );
             let style = if is_sel {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(accent)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -4018,7 +4017,7 @@ fn render_picker_list(
             // to compare against the absolute selection index.
             if relative + scroll == spec.selected {
                 item.style(
-                    fg_style(theme.ui_selected_fg.color())
+                    fg_style(theme.modal_selected_fg.color())
                         .bg(spec.accent)
                         .add_modifier(Modifier::BOLD),
                 )
@@ -4114,24 +4113,24 @@ fn render_tagged_picker_table(
             // to stay readable on the accent background.
             let is_sel = vis_i == filter.selected;
             let name_style = if is_sel {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(spec.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
             };
             let tag_style = if is_sel {
-                fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+                fg_style(theme.modal_selected_fg.color()).bg(spec.accent)
             } else {
                 fg_style(spec.accent)
             };
             let desc_style = if is_sel {
-                fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+                fg_style(theme.modal_selected_fg.color()).bg(spec.accent)
             } else {
                 fg_style(theme.ui_muted.color())
             };
             let mark_style = if is_sel {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(spec.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -4155,7 +4154,7 @@ fn render_tagged_picker_table(
             if badge_col > 0 {
                 let (label, color) = item.badge.unwrap_or(("", theme.ui_muted.color()));
                 let badge_style = if is_sel {
-                    fg_style(theme.ui_selected_fg.color()).bg(spec.accent)
+                    fg_style(theme.modal_selected_fg.color()).bg(spec.accent)
                 } else {
                     fg_style(color)
                 };
@@ -4167,7 +4166,7 @@ fn render_tagged_picker_table(
             cells.push(Cell::from(format!(" {}", item.detail)).style(desc_style));
             let row = Row::new(cells);
             Some(if is_sel {
-                row.style(fg_style(theme.ui_selected_fg.color()).bg(spec.accent))
+                row.style(fg_style(theme.modal_selected_fg.color()).bg(spec.accent))
             } else {
                 row
             })

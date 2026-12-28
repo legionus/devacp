@@ -280,14 +280,14 @@ pub(super) fn render_command_popup(
             };
             let selected = i == state.selected;
             let name_style = if selected {
-                fg_style(theme.ui_selected_fg.color())
+                fg_style(theme.modal_selected_fg.color())
                     .bg(theme.ui_accent.color())
                     .add_modifier(Modifier::BOLD)
             } else {
                 fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
             };
             let desc_style = if selected {
-                fg_style(theme.ui_selected_fg.color()).bg(theme.ui_accent.color())
+                fg_style(theme.modal_selected_fg.color()).bg(theme.ui_accent.color())
             } else {
                 fg_style(theme.ui_muted.color())
             };
