@@ -341,3 +341,95 @@ async fn rpc_event_request_preserves_stdout_order_and_fails_before_closed() {
         .unwrap();
     assert!(matches!(ev5, TransportEvent::Closed { .. }));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_closed_transport_rejects_new_requests_without_hanging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = mock_spec(tmp.path(), "rpc-exit-idle.sh", "exit 3\n");
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match ev {
+        TransportEvent::Closed { reason } => {
+            let detail = reason.unwrap_or_default();
+            assert!(
+                detail.contains("code 3"),
+                "expected exit code 3 in close reason, got {detail:?}"
+            );
+        }
+        other => panic!("expected TransportEvent::Closed, got {other:?}"),
+    }
+
+    assert!(transport.is_closed());
+    let req_res = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        transport.request::<_, Value>("ping", json!({})),
+    )
+    .await
+    .unwrap();
+    assert!(req_res.is_err());
+
+    let ev_req_res = transport.send_event_request(99, "session/prompt", json!({}));
+    assert!(ev_req_res.is_err());
+    assert!(transport.notify("session/cancel", json!({})).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_process_exit_closes_transport_even_if_grandchild_holds_stdout() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Spawn a background sleep inheriting stdout, then exit the main agent process.
+    let spec = mock_spec(
+        tmp.path(),
+        "rpc-grandchild-stdout.sh",
+        "sleep 30 &\nexit 9\n",
+    );
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match ev {
+        TransportEvent::Closed { reason } => {
+            let detail = reason.unwrap_or_default();
+            assert!(
+                detail.contains("code 9"),
+                "expected exit code 9 in close reason, got {detail:?}"
+            );
+        }
+        other => panic!("expected TransportEvent::Closed, got {other:?}"),
+    }
+    assert!(transport.is_closed());
+    transport.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_writer_epipe_fails_pending_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Close stdin immediately while keeping stdout open long enough to hit EPIPE on write.
+    let spec = mock_spec(tmp.path(), "rpc-close-stdin.sh", "exec 0<&-\nsleep 5\n");
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let payload = "x".repeat(256 * 1024);
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        transport.request::<_, Value>("ping", json!({ "data": payload })),
+    )
+    .await
+    .unwrap();
+    assert!(res.is_err());
+
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, TransportEvent::Closed { .. }));
+    transport.shutdown().await;
+}

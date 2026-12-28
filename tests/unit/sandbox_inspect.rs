@@ -245,3 +245,14 @@ fn build_interactive_shell_command_supports_root_flag() {
     };
     assert!(build_interactive_shell_command(&ssh, None, SandboxExecUser::Root).is_err());
 }
+
+#[test]
+fn parse_proc_status_detects_zombie_state() {
+    let running = "Name:\tqemu\nState:\tS (sleeping)\nPid:\t1234\n";
+    let zombie = "Name:\tqemu\nState:\tZ (zombie)\nPid:\t1234\n";
+    let dead = "Name:\tqemu\nState:\tX (dead)\nPid:\t1234\n";
+    assert!(!parse_proc_status_is_zombie(running));
+    assert!(parse_proc_status_is_zombie(zombie));
+    assert!(!parse_proc_status_is_zombie(dead));
+    assert!(!parse_proc_status_is_zombie(""));
+}

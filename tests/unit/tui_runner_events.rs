@@ -353,3 +353,265 @@ async fn switch_agent_preset_covers_unknown_same_generating_index_and_read_only(
     switch_folder_and_runtime(&mut app, &mut mgr, idx, &store, &mut logger, &sess_cfg).await;
     assert_eq!(app.agent_status, "missing-repo");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handle_agent_exited_restarts_within_budget_then_pauses() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("a.rs", "fn a() {}\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let defaults = crate::tui::runner::InitialSessionDefaults::default();
+    let sandboxes = BTreeMap::new();
+    let env = crate::tui::runner::RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &defaults,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    app.view = crate::tui::index::AppView::Chat;
+    app.read_only = false;
+    app.repo = repo.clone();
+    mgr.set_active_agent(
+        "mock".into(),
+        crate::config::AgentPreset::host("echo", Vec::new()),
+    );
+
+    let make_ready = |mgr: &mut RuntimeManager, repo: &RepoContext| {
+        let tmp_script = tempfile::tempdir().unwrap();
+        let spec = crate::test_support::mock_acp_spec(tmp_script.path(), "idle.sh", "sleep 30\n");
+        let (client, event_rx) = crate::acp::client::AcpClient::spawn_spec(&spec).unwrap();
+        let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::unbounded_channel();
+        let rt = crate::tui::runner::runtime::RepoRuntime {
+            repo: repo.clone(),
+            agent_label: "mock".into(),
+            runtime_kind: crate::config::AgentRuntime::Host,
+            client,
+            event_rx,
+            mcp_approval_rx,
+            mcp_tool_rx,
+            init: crate::acp::types::InitializeResult {
+                protocol_version: 1,
+                agent_info: None,
+                agent_capabilities: crate::acp::types::AgentCapabilities::default(),
+                auth_methods: Vec::new(),
+            },
+            attached_servers: Vec::new(),
+            mcp_label: "off".into(),
+            mcp_server: None,
+            mcp_call_count: None,
+            checkpoints: Arc::new(tokio::sync::Mutex::new(
+                crate::checkpoint::CheckpointManager::new(Arc::new(repo.clone())),
+            )),
+            sandbox: crate::sandbox::new_shared_sandbox(None),
+            sandbox_state: None,
+            sandbox_platform: None,
+            approval_tx,
+            mcp_tool_tx,
+            mcp_policy: Arc::new(std::sync::RwLock::new(
+                crate::mcp::gate::McpPermissionPolicy::default(),
+            )),
+        };
+        mgr.state = RuntimeState::Ready(Box::new(rt));
+        tmp_script
+    };
+
+    // First two exits auto-restart (DEFAULT_MAX_AUTO_RESTARTS = 2).
+    let _g1 = make_ready(&mut mgr, &repo);
+    app.start_turn();
+    handle_agent_exited(
+        Some("killed by signal 9".into()),
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(!app.is_generating);
+    assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
+    assert!(matches!(
+        mgr.pending_action,
+        Some(crate::tui::runner::PendingChatAction::ContinueCurrentSession(_))
+    ));
+
+    let _g2 = make_ready(&mut mgr, &repo);
+    handle_agent_exited(
+        Some("code 1".into()),
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
+
+    // Third exit within the window hits the crash-loop budget and stays in Error.
+    let _g3 = make_ready(&mut mgr, &repo);
+    handle_agent_exited(
+        Some("code 1".into()),
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+    assert!(matches!(mgr.state, RuntimeState::Error { .. }));
+    assert_eq!(app.agent_status, "disconnected");
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("automatic restart paused")
+    )));
+
+    // Submitting a prompt while disconnected triggers reconnect preserving the prompt.
+    crate::tui::runner::keys_chat::forward_prompt_to_agent(
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+        "hello after reconnect".into(),
+    )
+    .await;
+    assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
+    match &mgr.pending_action {
+        Some(crate::tui::runner::PendingChatAction::ContinueCurrentSession(p)) => {
+            assert_eq!(
+                p.auto_send_prompt.as_deref(),
+                Some("hello after reconnect")
+            );
+        }
+        _ => panic!("expected ContinueCurrentSession with auto_send_prompt"),
+    }
+
+    // Submitting while Connecting restores app.input instead of losing it.
+    app.input.clear();
+    crate::tui::runner::keys_chat::forward_prompt_to_agent(
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+        "still typing".into(),
+    )
+    .await;
+    assert_eq!(app.input, "still typing");
+}
+
+#[tokio::test]
+async fn parse_reconnect_target_and_sandbox_reconnect_command() {
+    assert_eq!(parse_reconnect_target(&[]), Ok(ReconnectTarget::Agent));
+    assert_eq!(
+        parse_reconnect_target(&["agent".into()]),
+        Ok(ReconnectTarget::Agent)
+    );
+    assert_eq!(
+        parse_reconnect_target(&["SANDBOX".into()]),
+        Ok(ReconnectTarget::Sandbox)
+    );
+    assert_eq!(
+        parse_reconnect_target(&["All".into()]),
+        Ok(ReconnectTarget::All)
+    );
+    assert!(parse_reconnect_target(&["other".into()]).is_err());
+    assert!(parse_reconnect_target(&["agent".into(), "extra".into()]).is_err());
+
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("a.rs", "fn a() {}\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let defaults = crate::tui::runner::InitialSessionDefaults::default();
+    let sandboxes = BTreeMap::new();
+    let env = crate::tui::runner::RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &defaults,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    app.view = crate::tui::index::AppView::Chat;
+    app.repo = repo.clone();
+
+    // Invalid arg prints usage notice.
+    handle_reconnect_command(&["bogus".into()], &mut app, &mut mgr, &mut logger, env).await;
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Usage: :reconnect [agent|sandbox|all]")
+    )));
+
+    // Unconfigured sandbox prints clear notice.
+    handle_reconnect_command(&["sandbox".into()], &mut app, &mut mgr, &mut logger, env).await;
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("No active sandbox configured")
+    )));
+
+    // Generating blocks sandbox restart.
+    app.is_generating = true;
+    handle_reconnect_command(&["sandbox".into()], &mut app, &mut mgr, &mut logger, env).await;
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Wait for generation to finish")
+    )));
+    app.is_generating = false;
+
+    // Ready runtime with local sandbox restarts cleanly.
+    let tmp_script = tempfile::tempdir().unwrap();
+    let spec = crate::test_support::mock_acp_spec(tmp_script.path(), "idle.sh", "sleep 30\n");
+    let (client, event_rx) = crate::acp::client::AcpClient::spawn_spec(&spec).unwrap();
+    let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::unbounded_channel();
+    let local_cfg = Arc::new(SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    });
+    let active_sb = crate::sandbox::ActiveSandbox::new(
+        "local".into(),
+        Arc::clone(&local_cfg),
+        Arc::new(repo.clone()),
+        Arc::clone(&mgr.refs),
+        None,
+    );
+    mgr.sandbox_cfg = Some(("local".into(), local_cfg));
+    mgr.state = RuntimeState::Ready(Box::new(crate::tui::runner::runtime::RepoRuntime {
+        repo: repo.clone(),
+        agent_label: "mock".into(),
+        runtime_kind: crate::config::AgentRuntime::Host,
+        client,
+        event_rx,
+        mcp_approval_rx,
+        mcp_tool_rx,
+        init: crate::acp::types::InitializeResult {
+            protocol_version: 1,
+            agent_info: None,
+            agent_capabilities: crate::acp::types::AgentCapabilities::default(),
+            auth_methods: Vec::new(),
+        },
+        attached_servers: Vec::new(),
+        mcp_label: "off".into(),
+        mcp_server: None,
+        mcp_call_count: None,
+        checkpoints: Arc::new(tokio::sync::Mutex::new(
+            crate::checkpoint::CheckpointManager::new(Arc::new(repo.clone())),
+        )),
+        sandbox: crate::sandbox::new_shared_sandbox(Some(active_sb)),
+        sandbox_state: None,
+        sandbox_platform: None,
+        approval_tx,
+        mcp_tool_tx,
+        mcp_policy: Arc::new(std::sync::RwLock::new(
+            crate::mcp::gate::McpPermissionPolicy::default(),
+        )),
+    }));
+    handle_reconnect_command(&["sandbox".into()], &mut app, &mut mgr, &mut logger, env).await;
+    assert!(app.items.iter().any(|item| matches!(
+        item,
+        ChatItem::SystemNotice(msg) if msg.contains("Restarted sandbox 'local'")
+    )));
+    if let RuntimeState::Ready(rt) = std::mem::replace(&mut mgr.state, RuntimeState::Idle) {
+        rt.shutdown().await;
+    }
+}

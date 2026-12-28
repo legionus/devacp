@@ -257,3 +257,7 @@ impl RestartBudget {
         self.recent.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/lifecycle.rs"]
+mod tests;
