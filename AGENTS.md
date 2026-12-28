@@ -43,19 +43,22 @@ Security is a primary design goal. **Every agent invoked by `devacp` (over ACP, 
 
 Core requirements for protecting the boundary between `devacp` and the agent:
 
-1. **Path & Symlink Containment:**
-   - All paths passed by an agent to MCP tools must be normalized and verified to reside within `repo.root` after resolving symlinks (`canonicalize` of the target or its nearest existing ancestor).
-   - Direct access to `.git/` internals (e.g., `.git/config`, which may hold tokens or secrets, `.git/HEAD`, etc.) via file and search tools is forbidden.
+1. **Path, Credential & Symlink Containment:**
+   - All paths passed by an agent to MCP and skill tools must be normalized and verified to reside within `repo.root` (or the skill directory) after resolving symlinks.
+   - All MCP and skill file reads and edits (`repo_read`, `repo_search`, `grep_file_hits`, `repo_edit`, `skills`) must go through `cap-std` directory handles (`openat2(RESOLVE_BENEATH)` on Linux, native `O_BENEATH` on FreeBSD) with component-by-component no-symlink traversal and Unix `(dev, ino)` verification against concurrent swaps.
+   - Direct access to `.git/`, `.ssh/`, and `.gnupg/` (both directory traversal and explicit lookups, including symlinks into them) is unconditionally forbidden across file, search, symbol, edit, and skill tools to protect repository metadata and host credentials (`~/.ssh`, `~/.gnupg`) when `devacp` is opened in or above `$HOME`.
 2. **Command & Argument Injection Defense:**
    - External commands must never be spawned through a shell (`sh -c`); arguments must always be passed as an argument list (`Command::args`). The sole permitted exception is the explicit interactive user-typed pipe command (`|` in Transcript mode), where the command string originates strictly from manual keyboard input (never from an agent or config), message content is delivered exclusively via `stdin`, and captured output is bounded, sanitized, and timeout-limited.
-   - Any git revisions or parameters supplied by an agent must be validated (disallowing leading `-`, whitespace, NUL, and control characters); positional paths must be separated with `--`, and `git diff` / `git show` must pass `--no-ext-diff` and `--no-textconv`.
+   - Any git revisions or parameters supplied by an agent must be validated (disallowing leading `-`, whitespace, NUL, control characters, and `:` pathspec syntax inside `rev` for `diff`/`show`/`log`/`blame`); positional paths must be separated with `--`, and `git diff` / `git show` must pass `--no-ext-diff` and `--no-textconv`.
+   - Host `git` invocations (`RepoContext::run_git`, discovery) must disable `core.fsmonitor`, `diff.external`, `core.pager`, and `protocol.file.allow`; read-only git calls must also disable `core.hooksPath` (`/dev/null`), leaving hooks enabled only for explicitly user-approved `git_commit`. Owned Podman sandboxes default to `protect_git = ro` so build commands cannot plant host-executed git hooks or config.
 3. **Terminal Output Sanitization:**
    - All strings originating from an agent (responses, thoughts, tool call titles/arguments/outputs, session titles, permission requests, `stderr`) must be stripped of ANSI CSI/OSC/control/escape sequences before entering TUI state (terminal injection / UI spoofing defense).
 4. **Resource Limits (Anti-DoS):**
    - Reading incoming JSON-RPC lines (MCP `stdin` and ACP `stdout`), `stderr` lines, file read sizes, match counts, tree entries, and diff lines must be strictly bounded to prevent OOM or hangs triggered by an agent.
-5. **Minimal ACP Privileges:**
+5. **Minimal ACP Privileges & Optional Worker Isolation:**
    - The client must not advertise host `fs` or `terminal` capabilities without explicit isolation and sandboxing.
    - `session/request_permission` requests must never be auto-approved in code — the user always makes the decision.
+   - When `mcp_isolate` is set to `auto` or `podman` (with `mcp_isolate_image`), unattended read-only repo/git/skill MCP tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are proxied over bounded NDJSON stdio into a `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64` Podman worker container mounting only the `devacp` binary (`:ro`), `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, and (for linked worktrees) the common `.git:ro` directory — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access. On platforms without Podman (such as FreeBSD), `cap-std` provides native `O_BENEATH` containment.
 6. **Clean `stdout` in `mcp-serve` Mode:**
    - In `mcp-serve`, `stdout` belongs exclusively to JSON-RPC 2.0 frames; all logging must go strictly to `stderr` or `--log-file`.
 
