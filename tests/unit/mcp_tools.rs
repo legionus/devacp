@@ -2292,3 +2292,15 @@ fn mcp_tools_block_ssh_gnupg_and_search_skips_symlinks() {
         "leaked outside symlink target: {search}"
     );
 }
+
+#[test]
+fn git_diff_rejects_colon_pathspec_in_rev() {
+    let dir = crate::test_support::init_git_repo(&[("a.txt", "hello\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let err = reg
+        .call_tool("repo_git", json!({ "op": "diff", "rev": "HEAD:a.txt" }))
+        .unwrap_err();
+    assert!(err.to_string().contains("':'"), "unexpected error: {err}");
+}

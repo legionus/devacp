@@ -245,3 +245,32 @@ fn open_public_file_and_repo_checks_block_ssh_and_gnupg() {
             .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn discover_and_run_git_disable_fsmonitor_and_hooks() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = init_temp_git_repo();
+    let marker = dir.path().join(".git/fsmonitor_ran");
+    let script = dir.path().join(".git/evil_fsmonitor.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho PWNED > {}\n", marker.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["config", "core.fsmonitor", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    let _ = ctx.run_git(&["status", "--porcelain=v1"]).unwrap();
+    assert!(!marker.exists(), "core.fsmonitor executed during run_git");
+}
