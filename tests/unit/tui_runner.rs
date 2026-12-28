@@ -4749,3 +4749,49 @@ fn help_modal_paste_and_mouse_scroll_interact_with_search() {
     super::handle_mouse_event(&mut app, scroll_up, &store);
     assert!(!app.help_search.scroll_to_match);
 }
+
+#[tokio::test]
+async fn quit_or_cancel_cancels_active_agent_build_instead_of_quitting() {
+    use crate::config::{MemoryConfig, SessionsConfig};
+    use crate::tui::app::{ActiveModal, AgentBuildModalState, AgentBuildPhase};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::collections::BTreeMap;
+
+    let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+        recipe_id: "opencode",
+        preset_name: "opencode".into(),
+        image: "localhost/devacp-opencode:latest".into(),
+        containerfile_source: "generated".into(),
+        upgrade: false,
+        phase: AgentBuildPhase::Building,
+        log_path: std::path::PathBuf::from("/tmp/build.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = super::RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &crate::test_support::EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+
+    super::handle_key_event(
+        &mut app,
+        &mut runtime_mgr,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &mut logger,
+        env,
+    )
+    .await;
+
+    assert!(app.cancel_agent_build);
+    assert!(!app.should_quit);
+}

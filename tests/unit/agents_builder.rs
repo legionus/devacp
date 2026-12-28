@@ -157,3 +157,26 @@ async fn pump_build_stream_sanitizes_and_writes_raw_log() {
     let raw = std::fs::read_to_string(&log_path).unwrap();
     assert!(raw.contains("\x1b[32mStep 1"));
 }
+
+#[tokio::test]
+async fn pump_build_stream_continues_after_overlong_line() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut input = vec![b'a'; MAX_BUILD_LOG_LINE_BYTES + 128];
+    input.push(b'\n');
+    input.extend_from_slice(b"after-long\n");
+
+    pump_build_stream(&input[..], None, tx).await;
+
+    let mut got = Vec::new();
+    while let Ok(line) = rx.try_recv() {
+        got.push(line);
+    }
+    assert!(
+        got.iter().any(|l| l.contains("truncated")),
+        "expected truncation notice, got: {got:?}"
+    );
+    assert!(
+        got.iter().any(|l| l.trim() == "after-long"),
+        "expected trailing line after overlong line, got: {got:?}"
+    );
+}
