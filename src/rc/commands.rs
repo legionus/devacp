@@ -31,6 +31,7 @@ pub(crate) enum CommandId {
     FolderPopup,
     Login,
     Logout,
+    Reconnect,
     Set,
     Unset,
     Reset,
@@ -156,6 +157,7 @@ impl CommandId {
             "folder-popup" => Some(Self::FolderPopup),
             "login" => Some(Self::Login),
             "logout" => Some(Self::Logout),
+            "reconnect" => Some(Self::Reconnect),
             "set" => Some(Self::Set),
             "unset" => Some(Self::Unset),
             "reset" => Some(Self::Reset),
@@ -310,6 +312,11 @@ impl CommandId {
             ),
             (Self::Login, "%login", "Authenticate with active ACP agent"),
             (Self::Logout, "%logout", "Log out from active ACP v2 agent"),
+            (
+                Self::Reconnect,
+                "%reconnect",
+                "Reconnect or restart active runtime [agent|sandbox|all]",
+            ),
             (Self::Set, "%set", "Set a configuration option"),
             (Self::Unset, "%unset", "Unset a configuration option"),
             (

@@ -13,6 +13,7 @@ mod checkpoint;
 mod cli;
 mod config;
 mod keybindings;
+mod lifecycle;
 mod loop_guard;
 mod mcp;
 mod rc;

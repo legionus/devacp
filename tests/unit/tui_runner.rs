@@ -3054,11 +3054,17 @@ async fn new_and_continue_session_skip_other_agent_defaults() {
             sandboxes: &sandboxes,
         };
         let action = if is_continue {
-            PendingChatAction::ContinueCurrentSession {
-                was_persisted: false,
-                deferred_tags: vec![],
-                handoff_from_agent: Some("opencode".into()),
-            }
+            PendingChatAction::ContinueCurrentSession(Box::new(
+                crate::tui::runner::ContinueSessionParams {
+                    was_persisted: false,
+                    deferred_tags: vec![],
+                    handoff_from_agent: Some("opencode".into()),
+                    restore_mode: None,
+                    restore_model: None,
+                    resume_acp_session_id: None,
+                    auto_send_prompt: None,
+                },
+            ))
         } else {
             PendingChatAction::NewSession {
                 parent_session_id: None,

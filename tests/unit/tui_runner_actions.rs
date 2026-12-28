@@ -146,11 +146,17 @@ async fn pending_chat_actions_cover_new_attach_continue_fork_rebuild_mode_model_
 
     // 4. ContinueCurrentSession with handoff.
     run_pending_chat_action(
-        PendingChatAction::ContinueCurrentSession {
-            was_persisted: true,
-            deferred_tags: vec!["t1".into()],
-            handoff_from_agent: Some("prev-agent".into()),
-        },
+        PendingChatAction::ContinueCurrentSession(Box::new(
+            crate::tui::runner::ContinueSessionParams {
+                was_persisted: true,
+                deferred_tags: vec!["t1".into()],
+                handoff_from_agent: Some("prev-agent".into()),
+                restore_mode: None,
+                restore_model: None,
+                resume_acp_session_id: None,
+                auto_send_prompt: None,
+            },
+        )),
         &mut app,
         &mut mgr,
         &mut logger,

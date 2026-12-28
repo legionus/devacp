@@ -110,6 +110,7 @@ async fn spawn_and_initialize_spec(
     let (client, mut event_rx) = AcpClient::spawn_spec(spec)?;
     match client.initialize().await {
         Ok(init) => {
+            client.start_podman_watcher().await;
             tracing::debug!(
                 "Initialized ACP client '{}' (negotiated v{})",
                 spec.program,

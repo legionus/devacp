@@ -339,5 +339,5 @@ async fn rpc_event_request_preserves_stdout_order_and_fails_before_closed() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(ev5, TransportEvent::Closed));
+    assert!(matches!(ev5, TransportEvent::Closed { .. }));
 }

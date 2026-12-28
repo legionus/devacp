@@ -4,6 +4,7 @@
 //! ISOs, ephemeral loopback SSH, and thin `qcow2` prepare-layer caching.
 
 use crate::io_util::read_bounded_stream_to_log;
+use crate::lifecycle::{ProcessExit, ProcessWatcher};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::inspect::{self, RuntimeInfoGuard, SandboxEndpoint, SandboxRuntimeInfo};
@@ -23,10 +24,9 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::process::Command;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub(crate) const GUEST_WORKDIR: &str = "/work";
@@ -1497,13 +1497,12 @@ pub(crate) struct QemuInstance {
     root_identity_path: PathBuf,
     known_hosts_path: PathBuf,
     console_log_path: PathBuf,
-    exited: Arc<AtomicBool>,
-    child: Option<tokio::process::Child>,
+    process: Option<ProcessWatcher>,
     virtiofsd_children: Vec<tokio::process::Child>,
     runtime_guard: Option<RuntimeInfoGuard>,
-    /// Background task observing the QEMU child's exit (see
-    /// [`QemuInstance::spawn_exit_watcher`]); aborted on shutdown.
-    pub(crate) exit_watcher: Option<tokio::task::JoinHandle<()>>,
+    /// Observer subscribed to `process` exit notifications (updates TUI state
+    /// and notifies proactive-restart supervisors); aborted on shutdown.
+    state_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl QemuInstance {
@@ -1515,9 +1514,9 @@ impl QemuInstance {
         workdir: Option<&str>,
     ) {
         let pid = self
-            .child
+            .process
             .as_ref()
-            .and_then(|c| c.id())
+            .and_then(ProcessWatcher::pid)
             .unwrap_or_else(std::process::id);
         let info = SandboxRuntimeInfo {
             name: env_name.to_string(),
@@ -1542,50 +1541,39 @@ impl QemuInstance {
         }
     }
 
-    pub(crate) fn is_alive(&mut self) -> bool {
-        if self.exited.load(Ordering::Relaxed) {
-            return false;
-        }
-        if let Some(child) = self.child.as_mut()
-            && matches!(child.try_wait(), Ok(Some(_)) | Err(_))
-        {
-            self.exited.store(true, Ordering::Relaxed);
-            return false;
-        }
-        true
+    pub(crate) fn is_alive(&self) -> bool {
+        self.process.as_ref().is_some_and(ProcessWatcher::is_alive)
     }
 
-    /// Spawn a background task that observes the QEMU child's exit and flips
-    /// `exited` (and the shared live state) as soon as it happens, so the TUI
-    /// status bar reflects an externally-killed VM (crash, guest-initiated
-    /// poweroff) without waiting for the next exec or shutdown.
-    ///
-    /// The task never touches the `Child` handle: `shutdown()` and
-    /// `wait_clean_exit()` own it, so liveness is polled via `/proc/<pid>`
-    /// instead (mirroring [`inspect::pid_is_alive`]). On non-Linux hosts
-    /// `pid_is_alive` always reports true, so the watcher simply never fires
-    /// and the session is aborted explicitly on shutdown.
-    pub(crate) fn spawn_exit_watcher(
+    /// Subscribe a lightweight observer task to the QEMU [`ProcessWatcher`].
+    /// On unexpected exit (`Exited` or `WaitError`, never `KilledByCaller`),
+    /// flips `live_state` to `Idle` and notifies `on_unexpected_exit` if set.
+    pub(crate) fn attach_exit_observer(
         &mut self,
         live_state: AtomicSandboxState,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        let pid = self.child.as_ref().and_then(|c| c.id())?;
-        let exited = Arc::clone(&self.exited);
-        Some(tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if inspect::pid_is_alive(pid) {
-                    continue;
-                }
-                // Shutdown already observed the exit; do not race with it.
-                if exited.load(Ordering::Relaxed) {
-                    return;
-                }
-                exited.store(true, Ordering::Relaxed);
-                live_state.store(SandboxLiveState::Idle);
+        on_unexpected_exit: Option<mpsc::UnboundedSender<()>>,
+    ) {
+        if let Some(prev) = self.state_task.take() {
+            prev.abort();
+        }
+        let Some(process) = self.process.as_ref() else {
+            return;
+        };
+        let mut rx = process.subscribe();
+        self.state_task = Some(tokio::spawn(async move {
+            let Ok(guard) = rx.wait_for(Option::is_some).await else {
                 return;
+            };
+            if matches!(
+                *guard,
+                Some(ProcessExit::Exited(_) | ProcessExit::WaitError(_))
+            ) {
+                live_state.store(SandboxLiveState::Idle);
+                if let Some(tx) = on_unexpected_exit {
+                    let _ = tx.send(());
+                }
             }
-        }))
+        }));
     }
 
     pub(crate) async fn start_session(
@@ -1821,11 +1809,10 @@ impl QemuInstance {
             root_identity_path,
             known_hosts_path,
             console_log_path,
-            exited: Arc::new(AtomicBool::new(false)),
-            child: Some(child),
+            process: Some(ProcessWatcher::spawn(child)),
             virtiofsd_children,
             runtime_guard: None,
-            exit_watcher: None,
+            state_task: None,
         };
         dir_guard.disarm();
         disk_guard.disarm();
@@ -2020,16 +2007,15 @@ impl QemuInstance {
     }
 
     async fn wait_clean_exit(&mut self, timeout: Duration) -> Result<()> {
-        let Some(ref mut child) = self.child else {
+        let Some(process) = self.process.as_ref() else {
             return Ok(());
         };
-        match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(Ok(status)) if status.success() => {
-                self.exited.store(true, Ordering::Relaxed);
-                self.child = None;
+        match process.wait_exit(timeout).await {
+            Ok(ProcessExit::Exited(status)) if status.success() => {
+                self.process = None;
                 Ok(())
             }
-            Ok(Ok(status)) => {
+            Ok(ProcessExit::Exited(status)) => {
                 let tail = read_console_tail(&self.console_log_path, 2048);
                 if tail.is_empty() {
                     Err(anyhow!(
@@ -2043,7 +2029,11 @@ impl QemuInstance {
                     ))
                 }
             }
-            Ok(Err(e)) => Err(anyhow!("Failed waiting for QEMU exit: {e}")),
+            Ok(ProcessExit::WaitError(e)) => Err(anyhow!("Failed waiting for QEMU exit: {e}")),
+            Ok(ProcessExit::KilledByCaller) => {
+                self.process = None;
+                Ok(())
+            }
             Err(_) => {
                 let tail = read_console_tail(&self.console_log_path, 2048);
                 if tail.is_empty() {
@@ -2062,15 +2052,13 @@ impl QemuInstance {
     }
 
     pub(crate) async fn shutdown(&mut self) {
-        if let Some(task) = self.exit_watcher.take() {
+        if let Some(task) = self.state_task.take() {
             task.abort();
             let _ = task.await;
         }
-        self.exited.store(true, Ordering::Relaxed);
         self.runtime_guard = None;
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+        if let Some(mut process) = self.process.take() {
+            process.kill_and_wait().await;
         }
         for mut vfs in self.virtiofsd_children.drain(..) {
             let _ = vfs.kill().await;
@@ -2085,10 +2073,10 @@ impl QemuInstance {
 
 impl Drop for QemuInstance {
     fn drop(&mut self) {
-        self.exited.store(true, Ordering::Relaxed);
-        if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
+        if let Some(task) = self.state_task.take() {
+            task.abort();
         }
+        let _ = self.process.take();
         for mut vfs in self.virtiofsd_children.drain(..) {
             let _ = vfs.start_kill();
         }
@@ -2231,11 +2219,10 @@ async fn ensure_prepared_qcow2(
         root_identity_path,
         known_hosts_path,
         console_log_path,
-        exited: Arc::new(AtomicBool::new(false)),
-        child: Some(child),
+        process: Some(ProcessWatcher::spawn(child)),
         virtiofsd_children: Vec::new(),
         runtime_guard: None,
-        exit_watcher: None,
+        state_task: None,
     };
     inst.register_runtime(env_name, "preparing", repo_root, None);
 

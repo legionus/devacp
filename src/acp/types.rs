@@ -1402,7 +1402,9 @@ pub(crate) enum AcpEvent {
     QuotaExceeded(QuotaExceededInfo),
     RateLimitUpdate(Vec<RateLimitInfo>),
     StderrLine(String),
-    AgentExited,
+    AgentExited {
+        reason: Option<String>,
+    },
 }
 
 const MAX_RPC_ERROR_DATA_CHARS: usize = 240;

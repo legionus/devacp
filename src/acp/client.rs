@@ -95,7 +95,7 @@ impl AcpClient {
                     TransportEvent::StderrLine(line) => {
                         let _ = dispatch_ctx.event_tx.send(AcpEvent::StderrLine(line));
                     }
-                    TransportEvent::Closed => {
+                    TransportEvent::Closed { reason } => {
                         dispatch_ctx.active_v2_turns.clear();
                         dispatch_ctx
                             .pending_prompts
@@ -107,7 +107,7 @@ impl AcpClient {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
-                        let _ = dispatch_ctx.event_tx.send(AcpEvent::AgentExited);
+                        let _ = dispatch_ctx.event_tx.send(AcpEvent::AgentExited { reason });
                         break;
                     }
                 }
@@ -368,6 +368,10 @@ impl AcpClient {
                 result: mapped,
             });
         });
+    }
+
+    pub(crate) async fn start_podman_watcher(&self) {
+        self.transport.start_podman_watcher().await;
     }
 
     pub(crate) async fn shutdown(&self) {

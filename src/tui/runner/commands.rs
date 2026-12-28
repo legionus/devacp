@@ -236,6 +236,16 @@ async fn execute_command_call(
         CommandId::FolderPopup => app.open_folder_picker(),
         CommandId::Login => open_auth_dialog(app, runtime_mgr),
         CommandId::Logout => handle_logout(app, runtime_mgr).await,
+        CommandId::Reconnect => {
+            crate::tui::runner::events::handle_reconnect_command(
+                &call.args,
+                app,
+                runtime_mgr,
+                logger,
+                env,
+            )
+            .await;
+        }
         CommandId::Set
         | CommandId::Unset
         | CommandId::Reset

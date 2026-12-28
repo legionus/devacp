@@ -245,6 +245,18 @@ pub(crate) struct TuiSessionOptions {
     pub config_path: Option<PathBuf>,
 }
 
+/// Parameters for [`PendingChatAction::ContinueCurrentSession`], covering both
+/// cross-agent handoff and same-agent reconnect/crash recovery.
+pub(crate) struct ContinueSessionParams {
+    pub was_persisted: bool,
+    pub deferred_tags: Vec<String>,
+    pub handoff_from_agent: Option<String>,
+    pub restore_mode: Option<String>,
+    pub restore_model: Option<String>,
+    pub resume_acp_session_id: Option<String>,
+    pub auto_send_prompt: Option<String>,
+}
+
 pub(crate) enum PendingChatAction {
     NewSession {
         parent_session_id: Option<String>,
@@ -254,11 +266,7 @@ pub(crate) enum PendingChatAction {
     AttachExisting {
         loaded: Box<LoadedSession>,
     },
-    ContinueCurrentSession {
-        was_persisted: bool,
-        deferred_tags: Vec<String>,
-        handoff_from_agent: Option<String>,
-    },
+    ContinueCurrentSession(Box<ContinueSessionParams>),
 }
 
 #[derive(Clone, Copy)]
@@ -835,6 +843,11 @@ async fn event_loop(
                         }
                     }
                     RuntimeChannelEvent::Acp(Some(ev)) => {
+                        if let AcpEvent::AgentExited { reason } = ev {
+                            events::handle_agent_exited(reason, app, runtime_mgr, logger, env)
+                                .await;
+                            continue;
+                        }
                         if let AcpEvent::AuthFinished { method_id, result } = ev {
                             match result {
                                 Ok(()) => {
@@ -952,16 +965,14 @@ async fn event_loop(
                         app.record_mcp_tool_event(ev);
                     }
                     RuntimeChannelEvent::Acp(None) => {
-                        app.stop_turn();
-                        events::flush_unlogged_items(app, logger);
-                        app.items.push(ChatItem::SystemNotice("ACP agent channel closed.".to_string()));
-                        let old = std::mem::replace(&mut runtime_mgr.state, RuntimeState::Idle);
-                        if let RuntimeState::Ready(rt) = old {
-                            let root = rt.repo.root.clone();
-                            rt.shutdown().await;
-                            runtime_mgr.state = RuntimeState::Error { repo_root: root };
-                        }
-                        app.detach_agent_runtime("disconnected".to_string());
+                        events::handle_agent_exited(
+                            Some("ACP agent channel closed".to_string()),
+                            app,
+                            runtime_mgr,
+                            logger,
+                            env,
+                        )
+                        .await;
                     }
                 }
             }

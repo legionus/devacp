@@ -11,6 +11,7 @@ use crate::config::{
     resolve_refs_for_repo, resolve_sandbox_allow_commands_for_repo, resolve_sandbox_for_repo,
     resolve_skills_for_repo,
 };
+use crate::lifecycle::{DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, RestartBudget};
 use crate::mcp::gate::{ChannelPermissionGate, McpApprovalEnvelope, McpPermissionPolicy};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
@@ -66,6 +67,21 @@ pub(crate) struct PreservedRepoInfra {
     pub(crate) sandbox: SharedSandbox,
     pub(crate) sandbox_state: Option<AtomicSandboxState>,
     pub(crate) sandbox_platform: Option<SharedSandboxPlatform>,
+}
+
+impl PreservedRepoInfra {
+    pub(crate) async fn shutdown(self) {
+        if let Some(srv) = self.mcp_server {
+            srv.shutdown().await;
+        }
+        let active = {
+            let mut guard = self.sandbox.write().await;
+            guard.take()
+        };
+        if let Some(active) = active {
+            active.shutdown().await;
+        }
+    }
 }
 
 impl RepoRuntime {
@@ -162,6 +178,7 @@ pub(crate) struct RuntimeManager {
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
     pub(crate) project_defaults: ProjectRuntimeDefaults,
     pub(crate) config_path: Option<PathBuf>,
+    restart_budget: RestartBudget,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
     sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
@@ -212,6 +229,7 @@ impl RuntimeManager {
             sandbox_allow_commands,
             project_defaults: cfg.project_defaults,
             config_path: cfg.config_path,
+            restart_budget: RestartBudget::new(DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW),
             boot_tx: cfg.boot_tx,
             pipe_tx: cfg.pipe_tx,
             sandbox_err_tx: cfg.sandbox_err_tx,
@@ -225,6 +243,14 @@ impl RuntimeManager {
 
     pub(crate) fn active_preset(&self) -> Option<&AgentPreset> {
         self.preset.as_ref()
+    }
+
+    pub(crate) fn allow_auto_restart(&mut self) -> bool {
+        self.restart_budget.allow_now()
+    }
+
+    pub(crate) fn reset_restart_budget(&mut self) {
+        self.restart_budget.reset();
     }
 
     pub(crate) fn has_terminal_login(&self) -> bool {
@@ -663,7 +689,50 @@ impl RuntimeManager {
         self.spawn_repo_boot(repo, app, None);
     }
 
-    fn spawn_repo_boot(
+    /// Tear down an already-exited ACP agent client while preserving repo
+    /// infrastructure (`EmbeddedHttpMcp`, approval channel, checkpoints,
+    /// `SharedSandbox`) for reconnect. Does not send `session/close` or
+    /// `session/delete` because the agent transport is already dead.
+    pub(crate) async fn detach_dead_agent_preserving_infra(
+        &mut self,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        status: String,
+    ) -> Option<(RepoContext, PreservedRepoInfra)> {
+        crate::tui::runner::events::flush_unlogged_items(app, logger);
+        app.stop_turn();
+
+        let prev = std::mem::replace(&mut self.state, RuntimeState::Idle);
+        let RuntimeState::Ready(rt) = prev else {
+            self.state = prev;
+            app.detach_agent_runtime(status);
+            return None;
+        };
+        let repo = rt.repo.clone();
+        let root = repo.root.clone();
+        self.state = RuntimeState::Error { repo_root: root };
+        *logger = None;
+        rt.client.shutdown().await;
+        app.detach_agent_runtime(status);
+
+        Some((
+            repo,
+            PreservedRepoInfra {
+                mcp_server: rt.mcp_server,
+                mcp_approval_rx: rt.mcp_approval_rx,
+                approval_tx: rt.approval_tx,
+                mcp_tool_rx: rt.mcp_tool_rx,
+                mcp_tool_tx: rt.mcp_tool_tx,
+                mcp_policy: rt.mcp_policy,
+                checkpoints: rt.checkpoints,
+                sandbox: rt.sandbox,
+                sandbox_state: rt.sandbox_state,
+                sandbox_platform: rt.sandbox_platform,
+            },
+        ))
+    }
+
+    pub(crate) fn spawn_repo_boot(
         &mut self,
         repo: RepoContext,
         app: &mut AppState,
@@ -877,7 +946,7 @@ pub(crate) async fn boot_repo_runtime(
     tool_ctx.sandbox = Arc::clone(&sandbox);
     tool_ctx.tool_event_tx = Some(mcp_tool_tx.clone());
 
-    let booted = boot_agent_reusing_mcp(
+    let booted = match boot_agent_reusing_mcp(
         repo_arc,
         &agent_label,
         &preset,
@@ -892,7 +961,20 @@ pub(crate) async fn boot_repo_runtime(
         existing_mcp,
     )
     .await
-    .map_err(RuntimeBootError::from_error)?;
+    {
+        Ok(b) => b,
+        Err(err) => {
+            // Do not leak a live sandbox container/VM when agent boot fails.
+            let active = {
+                let mut guard = sandbox.write().await;
+                guard.take()
+            };
+            if let Some(active) = active {
+                active.shutdown().await;
+            }
+            return Err(RuntimeBootError::from_error(err));
+        }
+    };
 
     Ok(RepoRuntime {
         repo,

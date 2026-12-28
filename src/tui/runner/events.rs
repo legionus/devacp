@@ -204,21 +204,300 @@ pub(crate) fn handle_acp_event(
                     .push(ChatItem::SystemNotice(format!("[agent stderr] {clean}")));
             }
         }
-        AcpEvent::AgentExited => {
+        AcpEvent::AgentExited { reason } => {
             app.stop_turn();
             app.cancel_acp_interactions();
             app.reset_quota();
+            let msg = match reason
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+            {
+                Some(detail) => format!("ACP agent exited: {detail}."),
+                None => "ACP agent process exited.".to_string(),
+            };
             if let Some(ActiveModal::AuthDialog {
                 in_progress, error, ..
             }) = &mut app.modal
             {
                 *in_progress = None;
-                *error = Some("ACP agent process exited.".to_string());
+                *error = Some(msg.clone());
             }
             flush_unlogged_items(app, logger);
-            app.items.push(ChatItem::SystemNotice(
-                "ACP agent process exited.".to_string(),
-            ));
+            app.items.push(ChatItem::SystemNotice(msg));
+        }
+    }
+}
+
+/// Capture session metadata required to re-attach/recover the current chat
+/// session after a reconnect or agent crash.
+pub(crate) fn capture_continue_params(
+    app: &AppState,
+    logger: &Option<SessionLogger>,
+    store: &SessionStore,
+    handoff_from_agent: Option<String>,
+    auto_send_prompt: Option<String>,
+) -> crate::tui::runner::ContinueSessionParams {
+    let was_persisted = app
+        .devacp_session_id
+        .as_deref()
+        .is_some_and(|sid| store.session_exists(sid));
+    let deferred_tags = logger
+        .as_ref()
+        .map(|l| l.pending_tags().to_vec())
+        .unwrap_or_default();
+    let resume_acp_session_id = (!app.session_id.is_empty()).then(|| app.session_id.clone());
+    let restore_mode = (!app.current_mode.is_empty()).then(|| app.current_mode.clone());
+    let restore_model = (!app.current_model.is_empty()).then(|| app.current_model.clone());
+    crate::tui::runner::ContinueSessionParams {
+        was_persisted,
+        deferred_tags,
+        handoff_from_agent,
+        restore_mode,
+        restore_model,
+        resume_acp_session_id,
+        auto_send_prompt,
+    }
+}
+
+/// Dismiss any open MCP permission modal whose backing agent has died.
+fn dismiss_mcp_permission_modal(app: &mut AppState) {
+    if matches!(app.modal, Some(ActiveModal::Permission { is_acp: false, .. }))
+        && let Some(ActiveModal::Permission { mut reply, .. }) = app.modal.take()
+        && let Some(tx) = reply.take()
+    {
+        let _ = tx.send(crate::acp::types::PermissionOutcome::Cancelled);
+    }
+}
+
+/// Handle an unexpected ACP agent process or container exit: stop active turns,
+/// detach the dead client while preserving repo infrastructure, and either
+/// auto-restart under [`RuntimeManager`]'s crash-loop budget (in Chat) or
+/// transition cleanly to `disconnected` (`RuntimeState::Error`).
+pub(crate) async fn handle_agent_exited(
+    reason: Option<String>,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: crate::tui::runner::RunnerEnv<'_>,
+) {
+    use crate::tui::index::AppView;
+
+    let was_generating = app.is_generating;
+    let params = capture_continue_params(app, logger, env.store, None, None);
+
+    handle_acp_event(app, AcpEvent::AgentExited { reason }, logger);
+    dismiss_mcp_permission_modal(app);
+
+    let detached = runtime_mgr
+        .detach_dead_agent_preserving_infra(app, logger, "disconnected".to_string())
+        .await;
+
+    let can_auto_restart =
+        app.view == AppView::Chat && !app.read_only && runtime_mgr.active_preset().is_some();
+
+    if can_auto_restart && let Some((repo, preserved)) = detached {
+        if runtime_mgr.allow_auto_restart() {
+            let notice = if was_generating {
+                "ACP agent exited while generating; restarting agent... (resend your prompt once reconnected)"
+            } else {
+                "Restarting ACP agent..."
+            };
+            app.items.push(ChatItem::SystemNotice(notice.to_string()));
+            app.flushed_item_count = app.items.len();
+            runtime_mgr.pending_action =
+                Some(PendingChatAction::ContinueCurrentSession(Box::new(params)));
+            runtime_mgr.spawn_repo_boot(repo, app, Some(preserved));
+            return;
+        }
+        preserved.shutdown().await;
+        app.items.push(ChatItem::SystemNotice(
+            "ACP agent exited repeatedly; automatic restart paused. Send a message or run :reconnect to try again.".to_string(),
+        ));
+        app.flushed_item_count = app.items.len();
+        runtime_mgr.sync_cockpit_status(app).await;
+        return;
+    }
+
+    if let Some((_, preserved)) = detached {
+        preserved.shutdown().await;
+    }
+    runtime_mgr.sync_cockpit_status(app).await;
+}
+
+/// Manually reconnect/restart the active ACP agent (preserving MCP/sandbox/
+/// checkpoints when on the same repository and restoring the active session
+/// in Chat view).
+pub(crate) async fn reconnect_active_agent(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: crate::tui::runner::RunnerEnv<'_>,
+    auto_send_prompt: Option<String>,
+) {
+    use crate::tui::index::AppView;
+
+    if runtime_mgr.active_preset().is_none() {
+        app.push_notice("No active ACP agent preset configured.".to_string());
+        return;
+    }
+    if app.view == AppView::Chat && app.read_only {
+        app.push_notice("Session is read-only (repository directory missing on disk).".to_string());
+        return;
+    }
+
+    runtime_mgr.reset_restart_budget();
+
+    if app.view == AppView::Index {
+        let active_repo = runtime_mgr
+            .current_runtime_repo_root()
+            .and_then(|root| RepoContext::discover(Some(&root)).ok())
+            .or_else(|| runtime_mgr.pending_start_repo.take());
+        runtime_mgr
+            .close_active_session_and_shutdown(
+                app,
+                logger,
+                env.sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+        if let Some(repo) = active_repo {
+            runtime_mgr
+                .ensure_repo_connected(
+                    repo,
+                    app,
+                    logger,
+                    env.sess_cfg.delete_agent_session_on_exit,
+                )
+                .await;
+            app.index.status_flash = Some("Reconnecting ACP agent...".to_string());
+        } else {
+            app.index.status_flash = Some("No active repository to reconnect.".to_string());
+        }
+        return;
+    }
+
+    let params = capture_continue_params(app, logger, env.store, None, auto_send_prompt);
+    dismiss_mcp_permission_modal(app);
+    flush_unlogged_items(app, logger);
+    app.stop_turn();
+    app.items
+        .push(ChatItem::SystemNotice("Reconnecting ACP agent...".to_string()));
+    app.flushed_item_count = app.items.len();
+    runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession(Box::new(params)));
+
+    let repo = runtime_mgr
+        .pending_start_repo
+        .take()
+        .unwrap_or_else(|| app.repo.clone());
+    if matches!(&runtime_mgr.state, RuntimeState::Ready(rt) if rt.repo.root == repo.root) {
+        let preserved = runtime_mgr
+            .take_preserved_infra_closing_agent(
+                &repo.root,
+                app,
+                logger,
+                env.sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+        runtime_mgr.spawn_repo_boot(repo, app, preserved);
+    } else {
+        runtime_mgr
+            .close_active_session_and_shutdown(
+                app,
+                logger,
+                env.sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+        runtime_mgr.apply_project_for_repo(&repo, app).await;
+        runtime_mgr.spawn_repo_boot(repo, app, None);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReconnectTarget {
+    Agent,
+    Sandbox,
+    All,
+}
+
+pub(crate) fn parse_reconnect_target(
+    args: &[String],
+) -> std::result::Result<ReconnectTarget, String> {
+    match args {
+        [] => Ok(ReconnectTarget::Agent),
+        [target] => match target.trim().to_ascii_lowercase().as_str() {
+            "agent" => Ok(ReconnectTarget::Agent),
+            "sandbox" => Ok(ReconnectTarget::Sandbox),
+            "all" => Ok(ReconnectTarget::All),
+            _ => Err("Usage: :reconnect [agent|sandbox|all]".to_string()),
+        },
+        _ => Err("Usage: :reconnect [agent|sandbox|all]".to_string()),
+    }
+}
+
+/// Restart only the active sandbox (recreating its container/VM with a fresh
+/// [`crate::lifecycle::RestartBudget`]) without touching the ACP agent.
+pub(crate) async fn reconnect_active_sandbox(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
+    use crate::tui::index::AppView;
+
+    if app.view == AppView::Chat && app.is_generating {
+        app.push_notice(
+            "Wait for generation to finish or cancel before restarting sandbox.".to_string(),
+        );
+        return;
+    }
+    if matches!(runtime_mgr.state, RuntimeState::Connecting { .. }) {
+        app.push_notice("Wait for agent connection to finish before restarting sandbox.".to_string());
+        return;
+    }
+    let Some((name, cfg)) = runtime_mgr.sandbox_cfg.clone() else {
+        app.push_notice("No active sandbox configured.".to_string());
+        return;
+    };
+    if !matches!(runtime_mgr.state, RuntimeState::Ready(_)) {
+        app.push_notice(
+            "No active runtime; sandbox will start when agent connects.".to_string(),
+        );
+        return;
+    }
+    let eager = runtime_mgr.mcp_access_is_edit() && cfg.driver != SandboxDriverKind::Local;
+    runtime_mgr.hot_swap_sandbox(Some((name.clone(), cfg)), app).await;
+    let msg = if eager {
+        format!("Restarting sandbox '{name}' in background...")
+    } else {
+        format!("Restarted sandbox '{name}'.")
+    };
+    app.push_notice(msg);
+}
+
+/// Dispatch `:reconnect [agent|sandbox|all]`.
+pub(crate) async fn handle_reconnect_command(
+    args: &[String],
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: crate::tui::runner::RunnerEnv<'_>,
+) {
+    let target = match parse_reconnect_target(args) {
+        Ok(t) => t,
+        Err(msg) => {
+            app.push_notice(msg);
+            return;
+        }
+    };
+    match target {
+        ReconnectTarget::Agent => {
+            reconnect_active_agent(app, runtime_mgr, logger, env, None).await;
+        }
+        ReconnectTarget::Sandbox => {
+            reconnect_active_sandbox(app, runtime_mgr).await;
+        }
+        ReconnectTarget::All => {
+            if matches!(runtime_mgr.state, RuntimeState::Ready(_))
+                && let Some((name, cfg)) = runtime_mgr.sandbox_cfg.clone()
+            {
+                runtime_mgr.hot_swap_sandbox(Some((name, cfg)), app).await;
+            }
+            reconnect_active_agent(app, runtime_mgr, logger, env, None).await;
         }
     }
 }
@@ -244,10 +523,20 @@ pub(crate) async fn handle_runtime_boot_msg(
 
     match msg.result {
         Err(boot_err) => {
+            let restore_prompt = match runtime_mgr.pending_action.take() {
+                Some(PendingChatAction::ContinueCurrentSession(p)) => p.auto_send_prompt,
+                _ => None,
+            };
+            if let Some(prompt) = restore_prompt
+                && app.input.is_empty()
+            {
+                app.input = prompt;
+                app.cursor_chars = app.input.chars().count();
+                app.input_viewport.follow_cursor = true;
+            }
             runtime_mgr.state = RuntimeState::Error {
                 repo_root: msg.repo_root,
             };
-            runtime_mgr.pending_action = None;
             app.agent_status = format!("error: {}", truncate_chars(&boot_err.summary, 36));
             app.index.status_flash = Some(format!(
                 "Agent startup failed: {}",
@@ -455,6 +744,7 @@ pub(crate) async fn switch_agent_preset(
     let prev_agent = runtime_mgr.agent_label.clone();
 
     crate::tui::runner::actions::apply_agent_selection(target, new_preset, app, runtime_mgr);
+    runtime_mgr.reset_restart_budget();
     if prev_agent.is_empty() {
         app.items.push(ChatItem::SystemNotice(format!(
             "Starting ACP agent '{target}'..."
@@ -470,11 +760,17 @@ pub(crate) async fn switch_agent_preset(
         app.items.push(ChatItem::SystemNotice(format!(
             "Switching ACP agent from '{prev_agent}' to '{target}' (preserving MCP/env)..."
         )));
-        runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession {
-            was_persisted,
-            deferred_tags,
-            handoff_from_agent: Some(prev_agent),
-        });
+        runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession(Box::new(
+            crate::tui::runner::ContinueSessionParams {
+                was_persisted,
+                deferred_tags,
+                handoff_from_agent: Some(prev_agent),
+                restore_mode: None,
+                restore_model: None,
+                resume_acp_session_id: None,
+                auto_send_prompt: None,
+            },
+        )));
     }
     app.flushed_item_count = app.items.len();
 

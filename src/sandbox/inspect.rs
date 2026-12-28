@@ -180,13 +180,25 @@ impl Drop for RuntimeInfoGuard {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_proc_status_is_zombie(content: &str) -> bool {
+    content.lines().any(|line| {
+        line.strip_prefix("State:")
+            .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+    })
+}
+
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     #[cfg(target_os = "linux")]
     {
-        Path::new(&format!("/proc/{pid}")).exists()
+        let status_path = format!("/proc/{pid}/status");
+        match std::fs::read_to_string(status_path) {
+            Ok(content) => !parse_proc_status_is_zombie(&content),
+            Err(_) => false,
+        }
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {

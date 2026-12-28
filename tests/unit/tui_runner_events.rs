@@ -202,7 +202,7 @@ fn handle_acp_event_covers_updates_filtering_stderr_turn_finish_and_exit() {
     if let Some(ActiveModal::AuthDialog { in_progress, .. }) = &mut app.modal {
         *in_progress = Some("oauth".into());
     }
-    handle_acp_event(&mut app, AcpEvent::AgentExited, &mut logger);
+    handle_acp_event(&mut app, AcpEvent::AgentExited { reason: None }, &mut logger);
     assert!(matches!(
         app.modal,
         Some(ActiveModal::AuthDialog {

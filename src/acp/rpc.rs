@@ -3,6 +3,9 @@
 use crate::acp::launcher::AgentLaunchSpec;
 use crate::acp::types::{AcpRpcError, JsonRpcError};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
+use crate::lifecycle::{
+    ContainerExit, PodmanContainerWatcher, ProcessExit, ProcessWatcher, format_exit_status,
+};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -11,18 +14,26 @@ use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+const PROCESS_EXIT_STDOUT_GRACE: Duration = Duration::from_millis(250);
+const STDOUT_EOF_EXIT_WAIT: Duration = Duration::from_millis(50);
 
 enum PendingReply {
     Oneshot(oneshot::Sender<std::result::Result<Value, JsonRpcError>>),
     Event,
 }
 
-type PendingMap = Arc<std::sync::Mutex<HashMap<u64, PendingReply>>>;
+struct PendingState {
+    closed: bool,
+    map: HashMap<u64, PendingReply>,
+}
+
+type PendingMap = Arc<std::sync::Mutex<PendingState>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum RpcIdKey {
@@ -64,7 +75,60 @@ pub(crate) enum TransportEvent {
         result: std::result::Result<Value, JsonRpcError>,
     },
     StderrLine(String),
-    Closed,
+    Closed {
+        reason: Option<String>,
+    },
+}
+
+fn close_transport(
+    pending: &PendingMap,
+    active_incoming: &Arc<std::sync::Mutex<HashSet<RpcIdKey>>>,
+    event_tx: &mpsc::UnboundedSender<TransportEvent>,
+    reason: Option<String>,
+) {
+    let pending_entries: Vec<(u64, PendingReply)> = {
+        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed {
+            return;
+        }
+        guard.closed = true;
+        guard.map.drain().collect()
+    };
+    let err_msg = match reason.as_deref() {
+        Some(detail) => format!("ACP agent closed connection ({detail})"),
+        None => "ACP agent closed connection".to_string(),
+    };
+    for (req_id, reply) in pending_entries {
+        let err = JsonRpcError {
+            code: -32000,
+            message: err_msg.clone(),
+            data: None,
+        };
+        match reply {
+            PendingReply::Oneshot(tx) => {
+                let _ = tx.send(Err(err));
+            }
+            PendingReply::Event => {
+                let _ = event_tx.send(TransportEvent::Response {
+                    id: req_id,
+                    result: Err(err),
+                });
+            }
+        }
+    }
+    active_incoming
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let _ = event_tx.send(TransportEvent::Closed { reason });
+}
+
+fn process_exit_reason(exit: &ProcessExit) -> Option<String> {
+    match exit {
+        ProcessExit::Exited(status) => Some(format_exit_status("ACP agent", *status)),
+        ProcessExit::WaitError(err) => Some(format!("ACP agent wait failed: {err}")),
+        ProcessExit::KilledByCaller => None,
+    }
 }
 
 pub(crate) struct JsonRpcTransport {
@@ -72,7 +136,9 @@ pub(crate) struct JsonRpcTransport {
     writer_tx: mpsc::UnboundedSender<String>,
     pending: PendingMap,
     active_incoming: Arc<std::sync::Mutex<HashSet<RpcIdKey>>>,
-    child: Mutex<Child>,
+    event_tx: mpsc::UnboundedSender<TransportEvent>,
+    process: Mutex<Option<ProcessWatcher>>,
+    podman_watcher: Mutex<Option<PodmanContainerWatcher>>,
     podman_container_name: Option<String>,
 }
 
@@ -123,20 +189,32 @@ impl JsonRpcTransport {
 
         let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<String>();
         let (event_tx, event_rx) = mpsc::unbounded_channel::<TransportEvent>();
-        let pending: PendingMap = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(std::sync::Mutex::new(PendingState {
+            closed: false,
+            map: HashMap::new(),
+        }));
         let active_incoming = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let watcher = ProcessWatcher::spawn(child);
+        let mut proc_exit_rx_for_stdout = watcher.subscribe();
+        let mut proc_exit_rx_for_monitor = watcher.subscribe();
 
         // Dedicated writer task
+        let writer_pending = Arc::clone(&pending);
+        let writer_active = Arc::clone(&active_incoming);
+        let writer_event_tx = event_tx.clone();
         tokio::spawn(async move {
             let mut stdin = stdin;
             while let Some(line) = writer_rx.recv().await {
-                if stdin.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-                if stdin.write_all(b"\n").await.is_err() {
-                    break;
-                }
-                if stdin.flush().await.is_err() {
+                if stdin.write_all(line.as_bytes()).await.is_err()
+                    || stdin.write_all(b"\n").await.is_err()
+                    || stdin.flush().await.is_err()
+                {
+                    close_transport(
+                        &writer_pending,
+                        &writer_active,
+                        &writer_event_tx,
+                        Some("ACP agent stdin closed".to_string()),
+                    );
                     break;
                 }
             }
@@ -165,10 +243,33 @@ impl JsonRpcTransport {
             }
         });
 
+        // Process exit monitor task: catches exits where stdout stays open
+        // (e.g. lingering grandchild holding the pipe fd).
+        let monitor_pending = Arc::clone(&pending);
+        let monitor_active = Arc::clone(&active_incoming);
+        let monitor_event_tx = event_tx.clone();
+        tokio::spawn(async move {
+            let Some(reason) = ({
+                let Ok(guard) = proc_exit_rx_for_monitor.wait_for(Option::is_some).await else {
+                    return;
+                };
+                guard.as_ref().and_then(process_exit_reason)
+            }) else {
+                return;
+            };
+            tokio::time::sleep(PROCESS_EXIT_STDOUT_GRACE).await;
+            close_transport(
+                &monitor_pending,
+                &monitor_active,
+                &monitor_event_tx,
+                Some(reason),
+            );
+        });
+
         // Dedicated stdout reader task
         let stdout_pending = Arc::clone(&pending);
         let stdout_active_incoming = Arc::clone(&active_incoming);
-        let stdout_event_tx = event_tx;
+        let stdout_event_tx = event_tx.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -203,6 +304,7 @@ impl JsonRpcTransport {
                         let reply = stdout_pending
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
+                            .map
                             .remove(&req_id);
                         if let Some(reply) = reply {
                             let resp = if let Some(err) = msg.get("error") {
@@ -274,35 +376,23 @@ impl JsonRpcTransport {
                 }
             }
 
-            // Fail any in-flight pending requests on EOF
-            let pending_entries: Vec<(u64, PendingReply)> = stdout_pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .drain()
-                .collect();
-            for (req_id, reply) in pending_entries {
-                let err = JsonRpcError {
-                    code: -32000,
-                    message: "ACP agent closed connection".to_string(),
-                    data: None,
-                };
-                match reply {
-                    PendingReply::Oneshot(tx) => {
-                        let _ = tx.send(Err(err));
-                    }
-                    PendingReply::Event => {
-                        let _ = stdout_event_tx.send(TransportEvent::Response {
-                            id: req_id,
-                            result: Err(err),
-                        });
-                    }
-                }
-            }
-            stdout_active_incoming
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            let _ = stdout_event_tx.send(TransportEvent::Closed);
+            // Wait briefly for the exit watcher so stdout EOF can report the
+            // actual exit code/signal when the process terminates normally.
+            let reason = match tokio::time::timeout(
+                STDOUT_EOF_EXIT_WAIT,
+                proc_exit_rx_for_stdout.wait_for(Option::is_some),
+            )
+            .await
+            {
+                Ok(Ok(guard)) => guard.as_ref().and_then(process_exit_reason),
+                _ => None,
+            };
+            close_transport(
+                &stdout_pending,
+                &stdout_active_incoming,
+                &stdout_event_tx,
+                reason,
+            );
         });
 
         let transport = Arc::new(Self {
@@ -310,11 +400,64 @@ impl JsonRpcTransport {
             writer_tx,
             pending,
             active_incoming,
-            child: Mutex::new(child),
+            event_tx,
+            process: Mutex::new(Some(watcher)),
+            podman_watcher: Mutex::new(None),
             podman_container_name: spec.podman_container_name.clone(),
         });
 
         Ok((transport, event_rx))
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+    }
+
+    /// Start watching the Podman container backing this transport (called
+    /// after `initialize()` succeeds so the container already exists).
+    pub(crate) async fn start_podman_watcher(self: &Arc<Self>) {
+        let Some(container_name) = self.podman_container_name.clone() else {
+            return;
+        };
+        if self.is_closed() {
+            return;
+        }
+        let watcher = match PodmanContainerWatcher::spawn(container_name.clone()) {
+            Ok(w) => w,
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to spawn Podman container watcher for ACP agent '{container_name}': {err:#}"
+                );
+                return;
+            }
+        };
+        let mut container_rx = watcher.subscribe();
+        *self.podman_watcher.lock().await = Some(watcher);
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let reason = {
+                let Ok(guard) = container_rx.wait_for(Option::is_some).await else {
+                    return;
+                };
+                match guard.as_ref() {
+                    Some(ContainerExit::Stopped { reason }) => reason.clone(),
+                    _ => return,
+                }
+            };
+            close_transport(
+                &this.pending,
+                &this.active_incoming,
+                &this.event_tx,
+                Some(reason),
+            );
+            let proc_opt = this.process.lock().await.take();
+            if let Some(mut proc_watcher) = proc_opt {
+                proc_watcher.kill_and_wait().await;
+            }
+        });
     }
 
     pub(crate) fn next_request_id(&self) -> u64 {
@@ -335,15 +478,27 @@ impl JsonRpcTransport {
             "params": serde_json::to_value(params)?
         });
         let serialized = serde_json::to_string(&payload)?;
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, reply);
+        {
+            let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed {
+                return Err(anyhow!(
+                    "Failed to send '{method}' to ACP agent (connection closed)"
+                ));
+            }
+            state.map.insert(id, reply);
+        }
         if self.writer_tx.send(serialized).is_err() {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
+                .map
                 .remove(&id);
+            close_transport(
+                &self.pending,
+                &self.active_incoming,
+                &self.event_tx,
+                Some("ACP agent stdin closed".to_string()),
+            );
             return Err(anyhow!(
                 "Failed to send '{method}' to ACP agent (stdin closed)"
             ));
@@ -384,6 +539,11 @@ impl JsonRpcTransport {
     }
 
     pub(crate) fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<()> {
+        if self.is_closed() {
+            return Err(anyhow!(
+                "Failed to send notification '{method}' (connection closed)"
+            ));
+        }
         let payload = json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -433,15 +593,15 @@ impl JsonRpcTransport {
     }
 
     pub(crate) async fn shutdown(&self) {
-        let mut child = self.child.lock().await;
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        drop(child);
-
-        self.active_incoming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        let podman_watcher = self.podman_watcher.lock().await.take();
+        if let Some(mut watcher) = podman_watcher {
+            watcher.cancel().await;
+        }
+        let proc_watcher = self.process.lock().await.take();
+        if let Some(mut watcher) = proc_watcher {
+            watcher.kill_and_wait().await;
+        }
+        close_transport(&self.pending, &self.active_incoming, &self.event_tx, None);
 
         if let Some(container_name) = self.podman_container_name.as_deref() {
             crate::sandbox::podman::stop_container(container_name).await;
@@ -450,8 +610,12 @@ impl JsonRpcTransport {
 
     #[cfg(test)]
     pub(crate) async fn try_wait_exited(&self) -> Result<bool> {
-        let status = self.child.lock().await.try_wait()?;
-        Ok(status.is_some())
+        Ok(self
+            .process
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|p| !p.is_alive()))
     }
 
     #[cfg(test)]

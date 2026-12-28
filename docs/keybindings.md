@@ -228,6 +228,7 @@ The tables below are generated from [src/rc/default.rc](../src/rc/default.rc) an
 | `:folder-popup` | `%folder-popup` | Open repository folder picker |
 | `:login`, `:auth` | `%login` | Authenticate with the active ACP agent |
 | `:logout` | `%logout` | Log out from the active ACP v2 agent |
+| `:reconnect` | `%reconnect` | Reconnect or restart active runtime [agent\|sandbox\|all] |
 | `:set` | `%set` | Set a configuration option &lt;option&gt; = &lt;value&gt; |
 | `:unset` | `%unset` | Unset a boolean or optional configuration option |
 | `:reset` | `%reset` | Reset a configuration option to its default |
@@ -269,6 +270,7 @@ The tables below are generated from [src/rc/commands.rs](../src/rc/commands.rs) 
 | `%folder-popup` | Open repository folder picker |
 | `%login` | Authenticate with active ACP agent |
 | `%logout` | Log out from active ACP v2 agent |
+| `%reconnect` | Reconnect or restart active runtime [agent\|sandbox\|all] |
 | `%set` | Set a configuration option |
 | `%unset` | Unset a configuration option |
 | `%reset` | Reset a configuration option to default |

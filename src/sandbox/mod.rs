@@ -11,6 +11,10 @@ pub(crate) mod qemu;
 pub(crate) mod ssh;
 
 use crate::io_util::read_bounded_stream_to_log;
+use crate::lifecycle::{
+    ContainerExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher,
+    RestartBudget,
+};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::validate::{
@@ -27,7 +31,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc};
@@ -185,6 +189,9 @@ impl ActiveSandbox {
 
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
+    ///
+    /// Also supervises unexpected container/VM exits in the background and
+    /// proactively restarts owned sandboxes under a [`RestartBudget`].
     pub(crate) fn spawn_eager_start(
         &mut self,
         err_tx: Option<mpsc::UnboundedSender<SandboxStartError>>,
@@ -196,14 +203,50 @@ impl ActiveSandbox {
         let session = Arc::clone(&self.session);
         let live_state = self.live_state.clone();
         let name = self.name.clone();
+        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<()>();
         self.start_task = Some(tokio::spawn(async move {
-            if let Err(err) = session.lock().await.start().await {
+            let start_res = {
+                let mut guard = session.lock().await;
+                guard.set_unexpected_exit_tx(Some(exit_tx));
+                guard.start().await
+            };
+            if let Err(err) = start_res {
                 live_state.store(SandboxLiveState::Error);
                 if let Some(tx) = err_tx {
                     let _ = tx.send(SandboxStartError {
                         name,
                         message: format!("{err:#}"),
                     });
+                }
+                return;
+            }
+
+            let mut budget = RestartBudget::new(DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW);
+            while exit_rx.recv().await.is_some() {
+                while exit_rx.try_recv().is_ok() {}
+                if !budget.allow_now() {
+                    live_state.store(SandboxLiveState::Error);
+                    if let Some(ref tx) = err_tx {
+                        let _ = tx.send(SandboxStartError {
+                            name: name.clone(),
+                            message: "Sandbox exited repeatedly; automatic restart paused. Retry manually or run a command to restart.".to_string(),
+                        });
+                    }
+                    break;
+                }
+                tracing::warn!("Sandbox '{name}' exited unexpectedly; restarting in background...");
+                live_state.store(SandboxLiveState::Starting);
+                let restart_res = session.lock().await.start().await;
+                while exit_rx.try_recv().is_ok() {}
+                if let Err(err) = restart_res {
+                    live_state.store(SandboxLiveState::Error);
+                    if let Some(ref tx) = err_tx {
+                        let _ = tx.send(SandboxStartError {
+                            name: name.clone(),
+                            message: format!("{err:#}"),
+                        });
+                    }
+                    break;
                 }
             }
         }));
@@ -1060,20 +1103,6 @@ enum SandboxState {
     Ready,
 }
 
-/// Event-driven liveness tracking for an owned Podman container.
-///
-/// A detached `podman wait <name>` child exits as soon as the container stops
-/// or is removed (OOM, manual `podman rm`, podman restart, ...). The waiter
-/// task flips [`SandboxSession::running`] to false immediately, so the status bar
-/// never claims a dead container is active, and resets the session state to
-/// `Idle` so the next `exec` transparently recreates the container.
-struct ContainerWatcher {
-    /// Set once the waiter observed the container exit; prevents the shutdown
-    /// path from racing with the watcher on the same child handle.
-    exited: Arc<AtomicBool>,
-    task: tokio::task::JoinHandle<()>,
-}
-
 pub(crate) struct SandboxSession {
     name: String,
     config: Arc<SandboxConfig>,
@@ -1086,8 +1115,14 @@ pub(crate) struct SandboxSession {
     live_state: AtomicSandboxState,
     /// Shared resolved `(os, arch)` updated after runtime inspection (Podman).
     platform: SharedSandboxPlatform,
-    /// Liveness watcher for the currently running owned container, if any.
-    watcher: Option<ContainerWatcher>,
+    /// Liveness watcher for the currently running Podman container, if any.
+    watcher: Option<PodmanContainerWatcher>,
+    /// Observer forwarding unexpected container exits to `live_state` and
+    /// optional proactive-restart supervisor.
+    watcher_task: Option<tokio::task::JoinHandle<()>>,
+    /// Channel notified when an owned container/VM exits unexpectedly (only set
+    /// when eager supervision is active in edit mode).
+    unexpected_exit_tx: Option<mpsc::UnboundedSender<()>>,
     /// Live `runtime.json` guard for Podman / SSH sandboxes.
     runtime_guard: Option<inspect::RuntimeInfoGuard>,
 }
@@ -1111,8 +1146,14 @@ impl SandboxSession {
             live_state: AtomicSandboxState::new(SandboxLiveState::Idle),
             platform,
             watcher: None,
+            watcher_task: None,
+            unexpected_exit_tx: None,
             runtime_guard: None,
         }
+    }
+
+    pub(crate) fn set_unexpected_exit_tx(&mut self, tx: Option<mpsc::UnboundedSender<()>>) {
+        self.unexpected_exit_tx = tx;
     }
 
     pub(crate) fn platform_handle(&self) -> SharedSandboxPlatform {
@@ -1317,12 +1358,12 @@ impl SandboxSession {
         self.runtime_guard = None;
         let prev = std::mem::replace(&mut self.state, SandboxState::Idle);
         self.live_state.store(SandboxLiveState::Idle);
-        if let Some(watcher) = self.watcher.take() {
-            // Mark exited first so the watcher task does not race with us on
-            // state/flag updates, then stop waiting on it.
-            watcher.exited.store(true, Ordering::Relaxed);
-            watcher.task.abort();
-            let _ = watcher.task.await;
+        if let Some(task) = self.watcher_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(mut watcher) = self.watcher.take() {
+            watcher.cancel().await;
         }
         match prev {
             SandboxState::PodmanRunning {
@@ -1448,20 +1489,21 @@ impl SandboxSession {
     }
 
     async fn ensure_started(&mut self) -> Result<()> {
-        // A dead owned container (watcher already fired) must be recreated
-        // transparently instead of failing every exec with podman exit 125.
+        // A dead container (watcher already observed stop) must be recreated
+        // transparently (or cleared for external containers) instead of failing
+        // every exec with podman exit 125.
         if let SandboxState::PodmanRunning { .. } = &self.state {
             if self
                 .watcher
                 .as_ref()
-                .is_some_and(|w| w.exited.load(Ordering::Relaxed))
+                .is_some_and(PodmanContainerWatcher::is_stopped)
             {
                 self.mark_dead();
             } else {
                 return Ok(());
             }
         }
-        let qemu_alive = if let SandboxState::QemuRunning(inst) = &mut self.state {
+        let qemu_alive = if let SandboxState::QemuRunning(inst) = &self.state {
             Some(inst.is_alive())
         } else {
             None
@@ -1532,9 +1574,7 @@ impl SandboxSession {
                     self.live_state.store(SandboxLiveState::Error);
                     return Err(err);
                 }
-                if let Some(task) = inst.spawn_exit_watcher(self.live_state.clone()) {
-                    inst.exit_watcher = Some(task);
-                }
+                inst.attach_exit_observer(self.live_state.clone(), self.unexpected_exit_tx.clone());
                 self.state = SandboxState::QemuRunning(Box::new(inst));
                 self.live_state.store(SandboxLiveState::Active);
             }
@@ -1568,6 +1608,9 @@ impl SandboxSession {
                     if let Ok(inspected) = podman::inspect_container_platform(&existing).await {
                         self.merge_inspected_platform(inspected);
                     }
+                    // Observe external containers for live status bar accuracy
+                    // only — never notify proactive restart.
+                    let _ = self.spawn_watcher(&existing, false);
                     self.live_state.store(SandboxLiveState::Active);
                 } else {
                     self.live_state.store(SandboxLiveState::Starting);
@@ -1622,7 +1665,7 @@ impl SandboxSession {
                         container_name: container_name.clone(),
                         owned: true,
                     };
-                    let live = if self.spawn_watcher(&container_name) {
+                    let live = if self.spawn_watcher(&container_name, true) {
                         SandboxLiveState::Active
                     } else {
                         SandboxLiveState::Idle
@@ -1634,50 +1677,47 @@ impl SandboxSession {
         Ok(())
     }
 
-    /// Spawn the detached `podman wait` watcher for an owned container.
+    /// Spawn the detached `podman wait` watcher for a container.
     /// Returns `true` when the waiter spawned cleanly.
-    fn spawn_watcher(&mut self, container_name: &str) -> bool {
-        let exited = Arc::new(AtomicBool::new(false));
-        let live_state = self.live_state.clone();
-        let mut child = match podman::spawn_container_waiter(container_name) {
-            Ok(child) => child,
+    fn spawn_watcher(&mut self, container_name: &str, owned: bool) -> bool {
+        if let Some(prev_task) = self.watcher_task.take() {
+            prev_task.abort();
+        }
+        let watcher = match PodmanContainerWatcher::spawn(container_name.to_string()) {
+            Ok(watcher) => watcher,
             Err(err) => {
-                // Without a watcher the status bar could go stale again; keep
-                // the session honest by treating the sandbox as idle until
-                // the next exec re-checks liveness.
                 tracing::warn!(
                     "Failed to spawn Podman container waiter for '{container_name}': {err:#}"
                 );
                 return false;
             }
         };
-        let exited_for_task = Arc::clone(&exited);
-        // `kill_on_drop` is already set on the child, so aborting the task
-        // (shutdown path) also kills the lingering `podman wait` process.
-        let task = tokio::spawn(async move {
-            let _ = child.wait().await;
-            if exited_for_task.load(Ordering::Relaxed) {
-                // Shutdown already handled this container; do not touch state.
+        let mut rx = watcher.subscribe();
+        let live_state = self.live_state.clone();
+        let notify_tx = owned.then(|| self.unexpected_exit_tx.clone()).flatten();
+        self.watcher_task = Some(tokio::spawn(async move {
+            let Ok(guard) = rx.wait_for(Option::is_some).await else {
                 return;
+            };
+            if matches!(*guard, Some(ContainerExit::Stopped { .. })) {
+                live_state.store(SandboxLiveState::Idle);
+                if let Some(tx) = notify_tx {
+                    let _ = tx.send(());
+                }
             }
-            // Mark the watcher as fired so `ensure_started` recreates the
-            // container on the next exec, and reset the state so the status
-            // bar goes idle immediately.
-            exited_for_task.store(true, Ordering::Relaxed);
-            live_state.store(SandboxLiveState::Idle);
-        });
-        self.watcher = Some(ContainerWatcher { exited, task });
+        }));
+        self.watcher = Some(watcher);
         true
     }
 
-    /// Reset session state after the owned container was observed dead: drop
-    /// the watcher and clear the live state so the status bar goes idle.
+    /// Reset session state after the container was observed dead: drop the
+    /// watcher and clear the live state so the status bar goes idle.
     fn mark_dead(&mut self) {
         self.runtime_guard = None;
-        if let Some(watcher) = self.watcher.take() {
-            watcher.exited.store(true, Ordering::Relaxed);
-            watcher.task.abort();
+        if let Some(task) = self.watcher_task.take() {
+            task.abort();
         }
+        let _ = self.watcher.take();
         self.state = SandboxState::Idle;
         self.live_state.store(SandboxLiveState::Idle);
     }
