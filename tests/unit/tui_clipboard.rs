@@ -178,3 +178,20 @@ fn clipboard_image_command_times_out_when_helper_hangs() {
     );
     assert!(err.contains("timed out"), "unexpected error: {err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn clipboard_command_returns_promptly_for_resident_holder_and_hands_to_reaper() {
+    let started = Instant::now();
+    let res = run_clipboard_command(
+        "/bin/sh",
+        &["-c".to_string(), "cat >/dev/null; sleep 0.3".to_string()],
+        "hello",
+    );
+    assert!(res.is_ok(), "unexpected error: {res:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "expected resident clipboard command to return promptly, took {:?}",
+        started.elapsed()
+    );
+}

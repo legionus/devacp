@@ -201,3 +201,22 @@ fn parses_unified_diff_files_and_collects_repo_diff() {
     assert_eq!(dirty[0].additions, 1);
     assert_eq!(dirty[0].deletions, 0);
 }
+
+#[test]
+fn view_git_diff_in_pager_errors_cleanly_on_missing_pager_and_collect_truncates_large_diff() {
+    let (dir, repo) = crate::test_support::init_git_repo_ctx(&[("big.txt", "a\n")]);
+    let large = "x".repeat(MAX_INAPP_DIFF_BYTES + 64 * 1024);
+    std::fs::write(dir.path().join("big.txt"), format!("{large}\n")).unwrap();
+
+    let err = view_git_diff_in_pager_with_cmd(&repo, "definitely-nonexistent-pager-xyz", &[])
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Failed to launch pager"),
+        "unexpected error: {err:#}"
+    );
+
+    let (files, truncated) = collect_git_diff_files(&repo).unwrap();
+    assert!(truncated);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "big.txt");
+}

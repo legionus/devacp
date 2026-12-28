@@ -1160,3 +1160,25 @@ async fn ensure_started_fast_path_restores_active_and_tracks_is_running() {
     assert!(!sess.is_running());
     assert_eq!(live.load(), SandboxLiveState::Idle);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_command_bounded_preserves_partial_output_when_grandchild_holds_pipe() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "printf 'partial-ok\\n'; sleep 30 & exit 0"]);
+    let started = std::time::Instant::now();
+    let out = run_command_bounded(&mut cmd, Duration::from_secs(5), 1024)
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reader grace wait took too long: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out.exit_code, Some(0));
+    assert!(
+        out.stdout.contains("partial-ok"),
+        "expected preserved partial stdout, got: {:?}",
+        out.stdout
+    );
+}
