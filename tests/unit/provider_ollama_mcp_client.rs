@@ -261,3 +261,91 @@ async fn mcp_client_handles_errors_cancellation_and_header_validation() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sse_call_tool_completes_when_cancel_sender_is_dropped() {
+    let headers_sent = std::sync::Arc::new(tokio::sync::Notify::new());
+    let headers_sent_srv = std::sync::Arc::clone(&headers_sent);
+    let app = Router::new().route(
+        "/mcp",
+        post(move |body: String| {
+            let headers_sent_srv = std::sync::Arc::clone(&headers_sent_srv);
+            async move {
+                let req: Value = serde_json::from_str(&body).unwrap();
+                let id_val = req.get("id").cloned().unwrap_or(Value::Null);
+                let stream = futures_util::stream::unfold(0u8, move |step| {
+                    let id_val = id_val.clone();
+                    let headers_sent_srv = std::sync::Arc::clone(&headers_sent_srv);
+                    async move {
+                        match step {
+                            0 => {
+                                headers_sent_srv.notify_one();
+                                Some((
+                                    Ok::<Event, Infallible>(
+                                        Event::default().data(
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "method": "notifications/progress",
+                                                "params": { "progress": 1 }
+                                            })
+                                            .to_string(),
+                                        ),
+                                    ),
+                                    1,
+                                ))
+                            }
+                            1 => {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                                Some((
+                                    Ok(Event::default().data(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id_val,
+                                            "result": {
+                                                "content": [{ "type": "text", "text": "delayed sse ok" }],
+                                                "isError": false
+                                            }
+                                        })
+                                        .to_string(),
+                                    )),
+                                    2,
+                                ))
+                            }
+                            _ => None,
+                        }
+                    }
+                });
+                Sse::new(stream).into_response()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = McpHttpClient::new(
+        "dropped-cancel".to_string(),
+        format!("http://{addr}/mcp"),
+        Vec::new(),
+    )
+    .unwrap();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        headers_sent.notified().await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        drop(cancel_tx);
+    });
+
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.call_tool("slow_tool", json!({}), cancel_rx),
+    )
+    .await
+    .expect("SSE call_tool must not spin when cancel_tx is dropped")
+    .unwrap();
+
+    assert_eq!(out.text, "delayed sse ok");
+    assert!(!out.is_error);
+}

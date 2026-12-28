@@ -392,3 +392,72 @@ async fn client_handles_http_errors_stream_error_and_pre_cancel() {
             .contains("out of memory")
     );
 }
+
+#[tokio::test]
+async fn chat_stream_completes_when_cancel_sender_is_dropped() {
+    let app = Router::new().route(
+        "/api/chat",
+        post(|| async {
+            let stream = futures_util::stream::unfold(0u8, |step| async move {
+                match step {
+                    0 => Some((
+                        Ok::<_, std::convert::Infallible>(
+                            "{\"message\":{\"role\":\"assistant\",\"content\":\"hello \"},\"done\":false}\n",
+                        ),
+                        1,
+                    )),
+                    1 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        Some((
+                            Ok(
+                                "{\"message\":{\"role\":\"assistant\",\"content\":\"world\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+                            ),
+                            2,
+                        ))
+                    }
+                    _ => None,
+                }
+            });
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/x-ndjson")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = OllamaClient::new(format!("http://{addr}"), None).unwrap();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let mut cancel_tx = Some(cancel_tx);
+
+    let msgs = vec![OllamaMessage::user("hi".to_string())];
+    let turn = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.chat_stream(
+            OllamaChatRequest {
+                model: "m",
+                messages: &msgs,
+                tools: &[],
+                num_ctx: 32_768,
+                thinking: None,
+                keep_alive: None,
+                temperature: None,
+            },
+            cancel_rx,
+            |_| {
+                // Drop sender while the stream is actively waiting for the next chunk.
+                let _ = cancel_tx.take();
+            },
+        ),
+    )
+    .await
+    .expect("chat_stream must not spin when cancel_tx is dropped")
+    .unwrap();
+
+    assert!(!turn.cancelled);
+    assert_eq!(turn.content, "hello world");
+}
