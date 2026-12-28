@@ -216,6 +216,25 @@ impl fmt::Debug for McpRepoWorker {
 }
 
 impl McpRepoWorker {
+    #[cfg(test)]
+    pub(crate) fn from_io<R, W>(reader: R, writer: W) -> Self
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self {
+            transport: Mutex::new(WorkerTransport {
+                reader: Box::new(reader),
+                writer: Some(Box::new(writer)),
+                child: None,
+            }),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            stderr_task: None,
+            container_name: None,
+            next_id: AtomicU64::new(1),
+        }
+    }
+
     /// Spawn an isolated Podman MCP worker according to `mode`.
     ///
     /// - `Off`: always returns `Ok(None)`.
@@ -656,3 +675,7 @@ async fn write_worker_response<W: AsyncWrite + Unpin>(
         .context("Failed to flush MCP worker stdout")?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/mcp_worker.rs"]
+mod tests;

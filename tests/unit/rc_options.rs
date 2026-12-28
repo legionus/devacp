@@ -19,6 +19,8 @@ fn sets_unsets_and_resets_all_option_groups() {
     set_option(&mut cfg, "mcp_transport", "http", None).unwrap();
     set_option(&mut cfg, "mcp_access", "edit", None).unwrap();
     set_option(&mut cfg, "mcp_bind", "127.0.0.1:9999", None).unwrap();
+    set_option(&mut cfg, "mcp_isolate", "auto", None).unwrap();
+    set_option(&mut cfg, "mcp_isolate_image", "ubuntu:latest", None).unwrap();
     set_option(&mut cfg, "mcp_max_search_matches", "99", None).unwrap();
     set_option(&mut cfg, "mcp_max_tree_entries", "300", None).unwrap();
     set_option(&mut cfg, "loop_guard_mode", "cancel", None).unwrap();
@@ -52,6 +54,8 @@ fn sets_unsets_and_resets_all_option_groups() {
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
     assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
     assert_eq!(cfg.mcp.bind, "127.0.0.1:9999");
+    assert_eq!(cfg.mcp.isolate, McpIsolateMode::Auto);
+    assert_eq!(cfg.mcp.isolate_image.as_deref(), Some("ubuntu:latest"));
     assert_eq!(cfg.mcp.max_search_matches, 99);
     assert_eq!(cfg.mcp.max_tree_entries, 300);
     assert_eq!(cfg.loop_guard.mode, LoopGuardMode::Cancel);
@@ -113,6 +117,8 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
     assert!(unset_option(&mut cfg, "default_sandbox").is_ok());
     assert!(unset_option(&mut cfg, "interactive_shell").is_ok());
     assert!(unset_option(&mut cfg, "mcp_advertise_url").is_ok());
+    assert!(unset_option(&mut cfg, "mcp_isolate_image").is_ok());
+    assert_eq!(cfg.mcp.isolate_image, None);
     assert!(unset_option(&mut cfg, "sessions_db_path").is_ok());
     assert!(unset_option(&mut cfg, "container_extra_packages").is_ok());
     assert!(unset_option(&mut cfg, "containerfiles_dir").is_ok());
@@ -133,6 +139,8 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
         "mcp_access",
         "mcp_bind",
         "mcp_advertise_url",
+        "mcp_isolate",
+        "mcp_isolate_image",
         "mcp_max_search_matches",
         "mcp_max_tree_entries",
         "loop_guard_mode",
@@ -173,6 +181,8 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
     assert!(set_option(&mut cfg, "show_thoughts", "maybe", None).is_err());
     assert!(set_option(&mut cfg, "edit_preview_lines", "abc", None).is_err());
     assert!(set_option(&mut cfg, "mcp_transport", "grpc", None).is_err());
+    assert!(set_option(&mut cfg, "mcp_isolate", "landlock", None).is_err());
+    assert!(set_option(&mut cfg, "mcp_isolate_image", "--bad", None).is_err());
     assert!(set_option(&mut cfg, "mcp_access", "admin", None).is_err());
     assert!(set_option(&mut cfg, "loop_guard_mode", "bogus", None).is_err());
     assert!(set_option(&mut cfg, "message_format", "xml", None).is_err());

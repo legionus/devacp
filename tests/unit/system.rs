@@ -102,6 +102,9 @@ fn parses_podman_containers_and_images_json() {
     assert_eq!(images.len(), 2);
     assert!(is_agent_image(&images[0]));
     assert!(is_sandbox_image(&images[1]));
+    assert!(is_devacp_container("devacp-mcp-deadbeef"));
+    assert!(is_devacp_container("/devacp-mcp-deadbeef"));
+    assert!(!is_devacp_container("other-mcp-container"));
 }
 
 #[test]
