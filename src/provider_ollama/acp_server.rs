@@ -52,7 +52,31 @@ struct SessionEntry {
 struct ServerState {
     ollama: Arc<OllamaClient>,
     defaults: ProviderDefaults,
-    sessions: HashMap<String, Arc<SessionEntry>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<SessionEntry>>>>,
+}
+
+enum ConfigUpdateError {
+    Busy(String),
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ConfigUpdateError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(err)
+    }
+}
+
+fn send_config_update_error(
+    writer_tx: &mpsc::UnboundedSender<Value>,
+    id: Value,
+    err: ConfigUpdateError,
+) {
+    match err {
+        ConfigUpdateError::Busy(msg) => send_error(writer_tx, id, ERR_BUSY, msg),
+        ConfigUpdateError::Other(err) => {
+            send_error(writer_tx, id, ERR_INTERNAL, format!("{err:#}"));
+        }
+    }
 }
 
 pub(crate) async fn run_stdio_server(
@@ -102,7 +126,7 @@ where
             },
             ..defaults
         },
-        sessions: HashMap::new(),
+        sessions: Arc::new(Mutex::new(HashMap::new())),
     };
 
     loop {
@@ -145,7 +169,8 @@ where
     }
 
     // Cancel any running prompts on EOF.
-    for entry in server.sessions.values() {
+    let entries: Vec<Arc<SessionEntry>> = server.sessions.lock().await.values().cloned().collect();
+    for entry in entries {
         if let Some(cancel) = entry.active_cancel.lock().await.as_ref() {
             let _ = cancel.send(true);
         }
@@ -177,7 +202,7 @@ fn send_error(writer_tx: &mpsc::UnboundedSender<Value>, id: Value, code: i64, me
 async fn handle_notification(server: &mut ServerState, method: &str, params: Value) {
     if method == "session/cancel"
         && let Some(sid) = params.get("sessionId").and_then(Value::as_str)
-        && let Some(entry) = server.sessions.get(sid)
+        && let Some(entry) = server.sessions.lock().await.get(sid).cloned()
         && let Some(cancel) = entry.active_cancel.lock().await.as_ref()
     {
         let _ = cancel.send(true);
@@ -222,20 +247,32 @@ async fn handle_request(
                 }),
             );
         }
-        "session/new" => match create_session(server, params).await {
-            Ok((entry, response)) => {
-                let sid = entry.state.lock().await.session_id.clone();
-                server.sessions.insert(sid, entry);
-                send_result(writer_tx, id, response);
-            }
-            Err(err) => send_error(writer_tx, id, ERR_INTERNAL, format!("{err:#}")),
-        },
+        "session/new" => {
+            let ollama = Arc::clone(&server.ollama);
+            let defaults = server.defaults.clone();
+            let sessions = Arc::clone(&server.sessions);
+            let tx = writer_tx.clone();
+            tokio::spawn(async move {
+                match create_session(ollama, defaults, params).await {
+                    Ok((entry, response)) => {
+                        let sid = entry.state.lock().await.session_id.clone();
+                        sessions.lock().await.insert(sid, entry);
+                        send_result(&tx, id, response);
+                    }
+                    Err(err) => send_error(&tx, id, ERR_INTERNAL, format!("{err:#}")),
+                }
+            });
+        }
         "session/set_model" => {
             let sid = params
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let model_id = params.get("modelId").and_then(Value::as_str).unwrap_or("");
+            let model_id = params
+                .get("modelId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if sid.is_empty() || model_id.is_empty() {
                 send_error(
                     writer_tx,
@@ -245,7 +282,8 @@ async fn handle_request(
                 );
                 return;
             }
-            match server.sessions.get(sid).cloned() {
+            let entry = server.sessions.lock().await.get(sid).cloned();
+            match entry {
                 None => send_error(
                     writer_tx,
                     id,
@@ -253,10 +291,24 @@ async fn handle_request(
                     format!("Unknown session '{sid}'"),
                 ),
                 Some(entry) => {
-                    match apply_model_change(&server.ollama, &entry, model_id, writer_tx).await {
-                        Ok(_) => send_result(writer_tx, id, json!({})),
-                        Err(err) => send_error(writer_tx, id, ERR_INTERNAL, format!("{err:#}")),
+                    if entry.active_cancel.lock().await.is_some() {
+                        send_error(
+                            writer_tx,
+                            id,
+                            ERR_BUSY,
+                            "Cannot modify session configuration while a prompt is running"
+                                .to_string(),
+                        );
+                        return;
                     }
+                    let ollama = Arc::clone(&server.ollama);
+                    let tx = writer_tx.clone();
+                    tokio::spawn(async move {
+                        match apply_model_change(&ollama, &entry, &model_id, &tx).await {
+                            Ok(_) => send_result(&tx, id, json!({})),
+                            Err(err) => send_config_update_error(&tx, id, err),
+                        }
+                    });
                 }
             }
         }
@@ -265,7 +317,11 @@ async fn handle_request(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let config_id = params.get("configId").and_then(Value::as_str).unwrap_or("");
+            let config_id = params
+                .get("configId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let value = params.get("value").cloned().unwrap_or(Value::Null);
             if sid.is_empty() || config_id.is_empty() {
                 send_error(
@@ -276,7 +332,8 @@ async fn handle_request(
                 );
                 return;
             }
-            match server.sessions.get(sid).cloned() {
+            let entry = server.sessions.lock().await.get(sid).cloned();
+            match entry {
                 None => send_error(
                     writer_tx,
                     id,
@@ -284,12 +341,24 @@ async fn handle_request(
                     format!("Unknown session '{sid}'"),
                 ),
                 Some(entry) => {
-                    match apply_config_option(&server.ollama, &entry, config_id, value, writer_tx)
-                        .await
-                    {
-                        Ok(opts) => send_result(writer_tx, id, json!({ "configOptions": opts })),
-                        Err(err) => send_error(writer_tx, id, ERR_INTERNAL, format!("{err:#}")),
+                    if entry.active_cancel.lock().await.is_some() {
+                        send_error(
+                            writer_tx,
+                            id,
+                            ERR_BUSY,
+                            "Cannot modify session configuration while a prompt is running"
+                                .to_string(),
+                        );
+                        return;
                     }
+                    let ollama = Arc::clone(&server.ollama);
+                    let tx = writer_tx.clone();
+                    tokio::spawn(async move {
+                        match apply_config_option(&ollama, &entry, &config_id, value, &tx).await {
+                            Ok(opts) => send_result(&tx, id, json!({ "configOptions": opts })),
+                            Err(err) => send_config_update_error(&tx, id, err),
+                        }
+                    });
                 }
             }
         }
@@ -304,7 +373,7 @@ async fn handle_request(
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let Some(entry) = server.sessions.get(&sid).cloned() else {
+            let Some(entry) = server.sessions.lock().await.get(&sid).cloned() else {
                 send_error(
                     writer_tx,
                     id,
@@ -358,7 +427,7 @@ async fn handle_request(
         }
         "session/close" => {
             if let Some(sid) = params.get("sessionId").and_then(Value::as_str)
-                && let Some(entry) = server.sessions.remove(sid)
+                && let Some(entry) = server.sessions.lock().await.remove(sid)
                 && let Some(cancel) = entry.active_cancel.lock().await.as_ref()
             {
                 let _ = cancel.send(true);
@@ -559,21 +628,24 @@ fn build_config_options(
     Value::Array(options)
 }
 
-async fn create_session(server: &ServerState, params: Value) -> Result<(Arc<SessionEntry>, Value)> {
+async fn create_session(
+    ollama: Arc<OllamaClient>,
+    defaults: ProviderDefaults,
+    params: Value,
+) -> Result<(Arc<SessionEntry>, Value)> {
     let cwd = params
         .get("cwd")
         .and_then(Value::as_str)
         .unwrap_or(".")
         .to_string();
 
-    let available_models = server.ollama.list_models().await?;
-    let model = select_default_model(server.defaults.model.as_deref(), &available_models)?;
-    let model_info = server.ollama.show_model(&model).await?;
-    let num_ctx = resolve_effective_num_ctx(server.defaults.num_ctx, &model_info);
+    let available_models = ollama.list_models().await?;
+    let model = select_default_model(defaults.model.as_deref(), &available_models)?;
+    let model_info = ollama.show_model(&model).await?;
+    let num_ctx = resolve_effective_num_ctx(defaults.num_ctx, &model_info);
 
     let thinking = if model_info.supports_thinking() {
-        server
-            .defaults
+        defaults
             .thinking
             .clone()
             .or_else(|| default_thinking_choice_id(&model_info))
@@ -600,9 +672,9 @@ async fn create_session(server: &ServerState, params: Value) -> Result<(Arc<Sess
         available_models: available_models.clone(),
         num_ctx,
         thinking: thinking.clone(),
-        keep_alive: server.defaults.keep_alive.clone(),
-        temperature: server.defaults.temperature,
-        max_steps: server.defaults.max_steps,
+        keep_alive: defaults.keep_alive,
+        temperature: defaults.temperature,
+        max_steps: defaults.max_steps,
         mcp,
         tools,
         ollama_tools,
@@ -640,10 +712,14 @@ async fn apply_model_change(
     entry: &SessionEntry,
     model_id: &str,
     writer_tx: &mpsc::UnboundedSender<Value>,
-) -> Result<Value> {
+) -> std::result::Result<Value, ConfigUpdateError> {
     let info = ollama.show_model(model_id).await?;
     let (sid, config_options) = {
-        let mut st = entry.state.lock().await;
+        let mut st = entry.state.try_lock().map_err(|_| {
+            ConfigUpdateError::Busy(
+                "Cannot modify session configuration while a prompt is running".to_string(),
+            )
+        })?;
         st.model = model_id.to_string();
         st.model_info = info.clone();
         if let Some(max) = info.max_context_length
@@ -692,32 +768,40 @@ async fn apply_config_option(
     config_id: &str,
     value: Value,
     writer_tx: &mpsc::UnboundedSender<Value>,
-) -> Result<Value> {
+) -> std::result::Result<Value, ConfigUpdateError> {
     let val_str = match value {
         Value::String(s) => s,
         Value::Bool(true) => "on".to_string(),
         Value::Bool(false) => "off".to_string(),
         Value::Number(n) => n.to_string(),
-        other => return Err(anyhow!("Unsupported config option value: {other}")),
+        other => {
+            return Err(ConfigUpdateError::Other(anyhow!(
+                "Unsupported config option value: {other}"
+            )));
+        }
     };
 
     match config_id {
         "model" => apply_model_change(ollama, entry, &val_str, writer_tx).await,
         "thinking" => {
-            let mut st = entry.state.lock().await;
+            let mut st = entry.state.try_lock().map_err(|_| {
+                ConfigUpdateError::Busy(
+                    "Cannot modify session configuration while a prompt is running".to_string(),
+                )
+            })?;
             if !st.model_info.supports_thinking() {
-                return Err(anyhow!(
+                return Err(ConfigUpdateError::Other(anyhow!(
                     "Model '{}' does not support thinking levels",
                     st.model
-                ));
+                )));
             }
             let norm = val_str.trim().to_ascii_lowercase();
             let choices = build_thinking_choices(&st.model_info);
             if !choices.iter().any(|c| c.id == norm) {
-                return Err(anyhow!(
+                return Err(ConfigUpdateError::Other(anyhow!(
                     "Thinking level '{norm}' is not supported by '{}'",
                     st.model
-                ));
+                )));
             }
             st.thinking = Some(norm);
             Ok(build_config_options(
@@ -734,15 +818,21 @@ async fn apply_config_option(
                 .parse::<u32>()
                 .with_context(|| format!("Invalid num_ctx value '{val_str}'"))?;
             if parsed == 0 {
-                return Err(anyhow!("num_ctx must be greater than 0"));
+                return Err(ConfigUpdateError::Other(anyhow!(
+                    "num_ctx must be greater than 0"
+                )));
             }
-            let mut st = entry.state.lock().await;
+            let mut st = entry.state.try_lock().map_err(|_| {
+                ConfigUpdateError::Busy(
+                    "Cannot modify session configuration while a prompt is running".to_string(),
+                )
+            })?;
             if let Some(max) = st.model_info.max_context_length
                 && parsed > max
             {
-                return Err(anyhow!(
+                return Err(ConfigUpdateError::Other(anyhow!(
                     "num_ctx={parsed} exceeds model max context_length={max}"
-                ));
+                )));
             }
             st.num_ctx = parsed;
             Ok(build_config_options(
@@ -753,7 +843,9 @@ async fn apply_config_option(
                 st.num_ctx,
             ))
         }
-        other => Err(anyhow!("Unknown config option '{other}'")),
+        other => Err(ConfigUpdateError::Other(anyhow!(
+            "Unknown config option '{other}'"
+        ))),
     }
 }
 
