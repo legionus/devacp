@@ -927,6 +927,24 @@ impl ToolRegistry {
     }
 }
 
+fn try_record_public_ref(
+    repo: &RepoContext,
+    cand: &Path,
+    seen: &mut HashSet<String>,
+    found: &mut Vec<String>,
+) {
+    if cand.is_file()
+        && let Ok(canon) = std::fs::canonicalize(cand)
+        && canon.starts_with(&repo.root)
+        && !repo.is_git_internal_path(&canon)
+    {
+        let r = repo.relative_display(&canon);
+        if seen.insert(r.clone()) {
+            found.push(r);
+        }
+    }
+}
+
 fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
@@ -946,12 +964,7 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
                 parent.join(format!("{m}.rs")),
                 parent.join(m).join("mod.rs"),
             ] {
-                if cand.is_file() {
-                    let r = repo.relative_display(&cand);
-                    if seen.insert(r.clone()) {
-                        found.push(r);
-                    }
-                }
+                try_record_public_ref(repo, &cand, &mut seen, &mut found);
             }
         }
         if let Some(caps) = PY_REL_RE.captures(line) {
@@ -959,23 +972,27 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
             let dots = mod_spec.chars().take_while(|&c| c == '.').count();
             let rest = mod_spec.trim_start_matches('.');
             let mut base = parent.to_path_buf();
+            let mut escaped = false;
             for _ in 1..dots {
-                if let Some(p) = base.parent() {
-                    base = p.to_path_buf();
+                if base == repo.root {
+                    escaped = true;
+                    break;
+                }
+                match base.parent() {
+                    Some(p) if p.starts_with(&repo.root) => base = p.to_path_buf(),
+                    _ => {
+                        escaped = true;
+                        break;
+                    }
                 }
             }
-            if !rest.is_empty() {
+            if !escaped && !rest.is_empty() {
                 let rel_mod = rest.replace('.', "/");
                 for cand in [
                     base.join(format!("{rel_mod}.py")),
                     base.join(&rel_mod).join("__init__.py"),
                 ] {
-                    if cand.is_file() {
-                        let r = repo.relative_display(&cand);
-                        if seen.insert(r.clone()) {
-                            found.push(r);
-                        }
-                    }
+                    try_record_public_ref(repo, &cand, &mut seen, &mut found);
                 }
             }
         }
@@ -983,15 +1000,7 @@ fn find_outbound_references(repo: &RepoContext, target: &Path, content: &str) ->
             let spec = &caps[1];
             for base in [parent, &repo.root] {
                 for cand in resolve_candidate_variants(base, spec) {
-                    if cand.is_file()
-                        && let Ok(canon) = std::fs::canonicalize(&cand)
-                        && canon.starts_with(&repo.root)
-                    {
-                        let r = repo.relative_display(&canon);
-                        if seen.insert(r.clone()) {
-                            found.push(r);
-                        }
-                    }
+                    try_record_public_ref(repo, &cand, &mut seen, &mut found);
                 }
             }
         }
