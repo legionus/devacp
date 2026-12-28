@@ -197,12 +197,14 @@ fn apply_drained_attach_meta(app: &mut AppState, meta: DrainedAttachEvents) {
     }
 }
 
+struct NativeAttachedSession {
+    sess: SessionInitState,
+    meta: DrainedAttachEvents,
+    how: &'static str,
+}
+
 enum NativeAttachAttempt {
-    Attached {
-        sess: SessionInitState,
-        meta: DrainedAttachEvents,
-        how: &'static str,
-    },
+    Attached(Box<NativeAttachedSession>),
     AuthRequired(anyhow::Error),
     Fallback,
 }
@@ -226,11 +228,11 @@ async fn try_native_attach_acp_session(
         {
             Ok(sess) => {
                 let meta = drain_attach_meta_updates(&mut rt.event_rx, &sess.session_id);
-                return NativeAttachAttempt::Attached {
+                return NativeAttachAttempt::Attached(Box::new(NativeAttachedSession {
                     sess,
                     meta,
                     how: "native agent session/resume",
-                };
+                }));
             }
             Err(e)
                 if is_auth_required_error(&e)
@@ -264,11 +266,11 @@ async fn try_native_attach_acp_session(
         {
             Ok(sess) => {
                 let meta = drain_attach_meta_updates(&mut rt.event_rx, &sess.session_id);
-                return NativeAttachAttempt::Attached {
+                return NativeAttachAttempt::Attached(Box::new(NativeAttachedSession {
                     sess,
                     meta,
                     how: "native agent session/load",
-                };
+                }));
             }
             Err(e)
                 if is_auth_required_error(&e)
@@ -505,10 +507,10 @@ async fn run_pending_chat_action_inner(
 
             if can_native_attach && let Some(ref acp_sid) = loaded.last_acp_session_id {
                 match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
-                    NativeAttachAttempt::Attached { sess, meta, how } => {
-                        attached_sess = Some(sess);
-                        load_meta_updates = meta;
-                        native_how = Some(how);
+                    NativeAttachAttempt::Attached(attached) => {
+                        attached_sess = Some(attached.sess);
+                        load_meta_updates = attached.meta;
+                        native_how = Some(attached.how);
                     }
                     NativeAttachAttempt::AuthRequired(e) => {
                         handle_session_create_error(
@@ -635,10 +637,10 @@ async fn run_pending_chat_action_inner(
 
             if can_native_attach && let Some(ref acp_sid) = params.resume_acp_session_id {
                 match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
-                    NativeAttachAttempt::Attached { sess, meta, how } => {
-                        attached_sess = Some(sess);
-                        load_meta_updates = meta;
-                        native_how = Some(how);
+                    NativeAttachAttempt::Attached(attached) => {
+                        attached_sess = Some(attached.sess);
+                        load_meta_updates = attached.meta;
+                        native_how = Some(attached.how);
                     }
                     NativeAttachAttempt::AuthRequired(e) => {
                         handle_session_create_error(
