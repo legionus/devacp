@@ -563,7 +563,7 @@ pub(crate) fn build_embedded_mcp_descriptor(
         args.push("--mcp-access".to_string());
         args.push("edit".to_string());
     }
-    if isolate != McpIsolateMode::Off {
+    if isolate != McpIsolateMode::default() {
         args.push("--mcp-isolate".to_string());
         args.push(isolate.as_str().to_string());
     }

@@ -19,7 +19,7 @@ fn sets_unsets_and_resets_all_option_groups() {
     set_option(&mut cfg, "mcp_transport", "http", None).unwrap();
     set_option(&mut cfg, "mcp_access", "edit", None).unwrap();
     set_option(&mut cfg, "mcp_bind", "127.0.0.1:9999", None).unwrap();
-    set_option(&mut cfg, "mcp_isolate", "auto", None).unwrap();
+    set_option(&mut cfg, "mcp_isolate", "podman", None).unwrap();
     set_option(&mut cfg, "mcp_isolate_image", "ubuntu:latest", None).unwrap();
     set_option(&mut cfg, "mcp_max_search_matches", "99", None).unwrap();
     set_option(&mut cfg, "mcp_max_tree_entries", "300", None).unwrap();
@@ -54,7 +54,7 @@ fn sets_unsets_and_resets_all_option_groups() {
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
     assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
     assert_eq!(cfg.mcp.bind, "127.0.0.1:9999");
-    assert_eq!(cfg.mcp.isolate, McpIsolateMode::Auto);
+    assert_eq!(cfg.mcp.isolate, McpIsolateMode::Podman);
     assert_eq!(cfg.mcp.isolate_image.as_deref(), Some("ubuntu:latest"));
     assert_eq!(cfg.mcp.max_search_matches, 99);
     assert_eq!(cfg.mcp.max_tree_entries, 300);
@@ -177,6 +177,8 @@ fn covers_all_unset_reset_toggle_and_parse_errors() {
     set_option(&mut cfg, "skills_dir", "my-skills", Some(tmp.path())).unwrap();
     reset_option(&mut cfg, "skills_dir").unwrap();
     assert_eq!(cfg.skills_dir, None);
+    reset_option(&mut cfg, "mcp_isolate").unwrap();
+    assert_eq!(cfg.mcp.isolate, McpIsolateMode::Auto);
     assert!(reset_option(&mut cfg, "no_such_option").is_err());
     assert!(set_option(&mut cfg, "show_thoughts", "maybe", None).is_err());
     assert!(set_option(&mut cfg, "edit_preview_lines", "abc", None).is_err());

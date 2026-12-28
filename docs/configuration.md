@@ -85,7 +85,7 @@ Details and transport rules live in [MCP Server & Tools](mcp.md).
 | `mcp_access` | `"readonly"` | `"readonly"` or `"edit"` |
 | `mcp_bind` | `"127.0.0.1:0"` | Listener address for HTTP MCP |
 | `mcp_advertise_url` | unset | Advertised HTTP MCP URL template (supports `{port}`) |
-| `mcp_isolate` | `"off"` | Podman worker isolation for read-only repo/git/skill tools: `"off"`, `"auto"`, or `"podman"` |
+| `mcp_isolate` | `"auto"` | Podman worker isolation for read-only repo/git/skill tools: `"off"`, `"auto"`, or `"podman"` |
 | `mcp_isolate_image` | unset | Container image (must contain `git`) used when `mcp_isolate` is `"auto"` or `"podman"` |
 | `mcp_max_search_matches` | `50` | Default max matches returned by `repo_search` |
 | `mcp_max_tree_entries` | `200` | Default max entries returned by `repo_inspect(op="tree")` |

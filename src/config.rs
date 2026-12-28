@@ -610,8 +610,8 @@ impl McpAccessMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum McpIsolateMode {
-    #[default]
     Off,
+    #[default]
     Auto,
     Podman,
 }
@@ -741,7 +741,7 @@ impl Default for McpConfig {
             access: McpAccessMode::ReadOnly,
             bind: default_mcp_bind(),
             advertise_url: None,
-            isolate: McpIsolateMode::Off,
+            isolate: McpIsolateMode::Auto,
             isolate_image: None,
             max_search_matches: default_max_search_matches(),
             max_tree_entries: default_max_tree_entries(),
