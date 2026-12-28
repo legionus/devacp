@@ -619,3 +619,35 @@ fn start_args_applies_protect_git_ro_and_mask_modes() {
         "got: {wt_args:?}"
     );
 }
+
+#[test]
+fn start_args_defaults_owned_podman_protect_git_to_ro() {
+    let dir = crate::test_support::init_git_repo(&[("src/lib.rs", "pub fn x() {}\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let refs = RefRepoRegistry::default();
+
+    let default_cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/dev:latest".into()),
+        mount: SandboxMountMode::Rw,
+        ..Default::default()
+    };
+    assert_eq!(
+        default_cfg.effective_protect_git(),
+        SandboxGitProtection::Ro
+    );
+    let args = build_start_args("c-default", &default_cfg, &repo, &refs, None, None).unwrap();
+    let expected_ro = format!("{}:/work/.git:ro", repo.root.join(".git").display());
+    assert!(
+        args.windows(2).any(|w| w == ["-v", &expected_ro]),
+        "got: {args:?}"
+    );
+
+    let opt_out = SandboxConfig {
+        protect_git: Some(SandboxGitProtection::Off),
+        ..default_cfg
+    };
+    assert_eq!(opt_out.effective_protect_git(), SandboxGitProtection::Off);
+    let opt_out_args = build_start_args("c-optout", &opt_out, &repo, &refs, None, None).unwrap();
+    assert!(!opt_out_args.iter().any(|a| a.contains("/work/.git")));
+}

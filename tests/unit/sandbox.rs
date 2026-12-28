@@ -1130,6 +1130,48 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
     }
 }
 
+#[test]
+fn effective_protect_git_defaults_off_for_non_owned_drivers() {
+    let owned = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("alpine:latest".into()),
+        ..Default::default()
+    };
+    assert_eq!(owned.effective_protect_git(), SandboxGitProtection::Ro);
+    assert!(owned.validate("owned").is_ok());
+
+    let ext = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        container: Some("existing".into()),
+        ..Default::default()
+    };
+    assert_eq!(ext.effective_protect_git(), SandboxGitProtection::Off);
+    assert!(ext.validate("ext").is_ok());
+
+    let local = SandboxConfig {
+        driver: SandboxDriverKind::Local,
+        ..Default::default()
+    };
+    assert_eq!(local.effective_protect_git(), SandboxGitProtection::Off);
+    assert!(local.validate("local").is_ok());
+
+    let ssh = SandboxConfig {
+        driver: SandboxDriverKind::Ssh,
+        host: Some("devbox".into()),
+        ..Default::default()
+    };
+    assert_eq!(ssh.effective_protect_git(), SandboxGitProtection::Off);
+    assert!(ssh.validate("ssh").is_ok());
+
+    let qemu = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("/tmp/vm.qcow2".into()),
+        ..Default::default()
+    };
+    assert_eq!(qemu.effective_protect_git(), SandboxGitProtection::Off);
+    assert!(qemu.validate("qemu").is_ok());
+}
+
 #[tokio::test]
 async fn ensure_started_fast_path_restores_active_and_tracks_is_running() {
     let (_dir, repo) = crate::test_support::init_git_repo_arc(&[]);
