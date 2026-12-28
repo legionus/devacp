@@ -2138,3 +2138,29 @@ async fn write_blocks_dangling_symlinks_and_toctou_swaps() {
     );
     assert!(!outside_dir.join("sub/file.txt").exists());
 }
+
+#[test]
+fn prepare_edit_rejects_replace_all_size_explosion_before_allocating() {
+    assert_eq!(projected_replaced_len(10, 2, 1, 5), Some(18));
+    assert_eq!(projected_replaced_len(10, 2, 3, 1), Some(6));
+    assert_eq!(projected_replaced_len(10, usize::MAX, 1, 2), None);
+    assert_eq!(projected_replaced_len(5, 10, 1, 0), None);
+
+    let (_dir, repo) = init_git_dir();
+    std::fs::write(repo.root.join("spaces.txt"), " ".repeat(2048)).unwrap();
+
+    let err = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "edit",
+            "path": "spaces.txt",
+            "old_text": " ",
+            "new_text": "x".repeat(MAX_WRITE_FILE_BYTES),
+            "replace_all": true
+        }))
+        .unwrap(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err:?}");
+    assert!(err.to_string().contains("exceeds maximum limit"));
+}
