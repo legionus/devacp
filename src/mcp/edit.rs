@@ -10,10 +10,13 @@ use crate::tool_display::{
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const MAX_WRITE_FILE_BYTES: usize = 1024 * 1024;
 const MAX_PREVIEW_LINES: usize = 80;
@@ -551,27 +554,230 @@ fn prepare_move_file(repo: &RepoContext, args: MoveFileInput) -> Result<Prepared
     })
 }
 
-fn ensure_parent_inside_root(
-    root: &std::path::Path,
-    abs_path: &std::path::Path,
+fn verify_parent_inside_root(
+    repo: &RepoContext,
+    abs_path: &Path,
     rel_path: &str,
-) -> Result<(), ToolError> {
-    if let Some(parent) = abs_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            ToolError::Execution(format!(
-                "Failed to create parent directory for '{rel_path}': {e}"
-            ))
-        })?;
-        let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
-            ToolError::Execution(format!(
-                "Failed to verify parent directory for '{rel_path}': {e}"
-            ))
-        })?;
-        if !canon_parent.starts_with(root) {
+    create_missing: bool,
+) -> Result<PathBuf, ToolError> {
+    if !abs_path.starts_with(&repo.root) {
+        return Err(ToolError::Execution(format!(
+            "Target path '{rel_path}' escapes repository root"
+        )));
+    }
+    if repo.is_git_internal_path(abs_path) {
+        return Err(ToolError::Execution(format!(
+            "Refusing to access git internal path '{rel_path}'"
+        )));
+    }
+    let Some(parent) = abs_path.parent() else {
+        return Ok(repo.root.clone());
+    };
+    if parent == repo.root {
+        return Ok(repo.root.clone());
+    }
+    let rel_parent = parent.strip_prefix(&repo.root).map_err(|_| {
+        ToolError::Execution(format!(
+            "Parent directory for '{rel_path}' escapes repository root"
+        ))
+    })?;
+
+    let mut cur = repo.root.clone();
+    for comp in rel_parent.components() {
+        let Component::Normal(seg) = comp else {
             return Err(ToolError::Execution(format!(
-                "Parent directory for '{rel_path}' escapes repository root"
+                "Parent directory for '{rel_path}' contains disallowed component"
+            )));
+        };
+        if seg == ".git" {
+            return Err(ToolError::Execution(format!(
+                "Refusing to access git internal directory for '{rel_path}'"
             )));
         }
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(ToolError::Execution(format!(
+                    "Refusing to traverse symlink in parent directory for '{rel_path}'"
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(ToolError::Execution(format!(
+                    "Parent path component for '{rel_path}' is not a directory"
+                )));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound && create_missing => {
+                match std::fs::create_dir(&cur) {
+                    Ok(()) => {}
+                    Err(ce) if ce.kind() == ErrorKind::AlreadyExists => {
+                        let meta = std::fs::symlink_metadata(&cur).map_err(|me| {
+                            ToolError::Execution(format!(
+                                "Failed to verify parent directory for '{rel_path}': {me}"
+                            ))
+                        })?;
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            return Err(ToolError::Execution(format!(
+                                "Parent directory for '{rel_path}' is a symlink or non-directory"
+                            )));
+                        }
+                    }
+                    Err(ce) => {
+                        return Err(ToolError::Execution(format!(
+                            "Failed to create parent directory for '{rel_path}': {ce}"
+                        )));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(ToolError::Execution(format!(
+                    "Failed to verify parent directory for '{rel_path}': {e}"
+                )));
+            }
+        }
+    }
+
+    let canon_parent = std::fs::canonicalize(&cur).map_err(|e| {
+        ToolError::Execution(format!(
+            "Failed to verify parent directory for '{rel_path}': {e}"
+        ))
+    })?;
+    if !canon_parent.starts_with(&repo.root) {
+        return Err(ToolError::Execution(format!(
+            "Parent directory for '{rel_path}' escapes repository root"
+        )));
+    }
+    if repo.is_git_internal_path(&canon_parent) {
+        return Err(ToolError::Execution(format!(
+            "Parent directory for '{rel_path}' resolves inside .git/"
+        )));
+    }
+    Ok(canon_parent)
+}
+
+fn ensure_parent_inside_root(
+    repo: &RepoContext,
+    abs_path: &Path,
+    rel_path: &str,
+) -> Result<PathBuf, ToolError> {
+    verify_parent_inside_root(repo, abs_path, rel_path, true)
+}
+
+fn verify_existing_parent_inside_root(
+    repo: &RepoContext,
+    abs_path: &Path,
+    rel_path: &str,
+) -> Result<PathBuf, ToolError> {
+    verify_parent_inside_root(repo, abs_path, rel_path, false)
+}
+
+fn require_file_name<'a>(abs_path: &'a Path, rel_path: &str) -> Result<&'a OsStr, ToolError> {
+    let name = abs_path
+        .file_name()
+        .ok_or_else(|| ToolError::Execution(format!("Target '{rel_path}' has no file name")))?;
+    if name == ".git" {
+        return Err(ToolError::Execution(format!(
+            "Refusing to modify git internal path '{rel_path}'"
+        )));
+    }
+    Ok(name)
+}
+
+fn write_file_atomically_no_symlink(
+    parent: &Path,
+    file_name: &OsStr,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<(), ToolError> {
+    if file_name == ".git" {
+        return Err(ToolError::Execution(format!(
+            "Refusing to write git internal path '{rel_path}'"
+        )));
+    }
+    let target = parent.join(file_name);
+    let existing_perms = match std::fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ToolError::Execution(format!(
+                "Target '{rel_path}' is a symbolic link"
+            )));
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Err(ToolError::Execution(format!(
+                "Target '{rel_path}' is a directory"
+            )));
+        }
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(ToolError::Execution(format!(
+                "Failed to inspect '{rel_path}': {e}"
+            )));
+        }
+    };
+
+    let tmp_path = parent.join(format!(".devacp-tmp-{}", Uuid::new_v4()));
+    let write_res = (|| -> Result<(), ToolError> {
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| {
+                ToolError::Execution(format!("Failed to create temp file for '{rel_path}': {e}"))
+            })?;
+        tmp_file.write_all(bytes).map_err(|e| {
+            ToolError::Execution(format!("Failed to write temp file for '{rel_path}': {e}"))
+        })?;
+        drop(tmp_file);
+        if let Some(perms) = existing_perms {
+            let _ = std::fs::set_permissions(&tmp_path, perms);
+        }
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(ToolError::Execution(format!(
+                    "Target '{rel_path}' is a symbolic link"
+                )));
+            }
+            Ok(meta) if meta.is_dir() => {
+                return Err(ToolError::Execution(format!(
+                    "Target '{rel_path}' is a directory"
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(ToolError::Execution(format!(
+                    "Failed to inspect '{rel_path}': {e}"
+                )));
+            }
+        }
+        std::fs::rename(&tmp_path, &target)
+            .map_err(|e| ToolError::Execution(format!("Failed to write '{rel_path}': {e}")))?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn ensure_non_symlink_regular_file(
+    target: &Path,
+    label: &str,
+    rel_path: &str,
+) -> Result<(), ToolError> {
+    let meta = std::fs::symlink_metadata(target).map_err(|e| {
+        ToolError::Execution(format!("Failed to inspect {label} '{rel_path}': {e}"))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(ToolError::Execution(format!(
+            "{label} '{rel_path}' is a symbolic link"
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ToolError::Execution(format!(
+            "{label} '{rel_path}' is not a regular file"
+        )));
     }
     Ok(())
 }
@@ -599,7 +805,7 @@ pub(crate) async fn apply_prepared_write(
         None
     };
 
-    let root = repo.root.clone();
+    let repo_owned = repo.clone();
     let text = tokio::task::spawn_blocking(move || {
         let mut written = Vec::new();
         let mut deleted = Vec::new();
@@ -612,17 +818,26 @@ pub(crate) async fn apply_prepared_write(
                     content,
                     summary_note,
                 } => {
-                    ensure_parent_inside_root(&root, &abs_path, &rel_path)?;
-                    std::fs::write(&abs_path, content.as_bytes()).map_err(|e| {
-                        ToolError::Execution(format!("Failed to write '{rel_path}': {e}"))
-                    })?;
+                    let parent = ensure_parent_inside_root(&repo_owned, &abs_path, &rel_path)?;
+                    let file_name = require_file_name(&abs_path, &rel_path)?;
+                    write_file_atomically_no_symlink(
+                        &parent,
+                        file_name,
+                        &rel_path,
+                        content.as_bytes(),
+                    )?;
                     match summary_note {
                         Some(note) => written.push(format!("{rel_path} ({note})")),
                         None => written.push(rel_path),
                     }
                 }
                 PreparedFileOp::Delete { abs_path, rel_path } => {
-                    std::fs::remove_file(&abs_path).map_err(|e| {
+                    let parent =
+                        verify_existing_parent_inside_root(&repo_owned, &abs_path, &rel_path)?;
+                    let file_name = require_file_name(&abs_path, &rel_path)?;
+                    let target = parent.join(file_name);
+                    ensure_non_symlink_regular_file(&target, "Target", &rel_path)?;
+                    std::fs::remove_file(&target).map_err(|e| {
                         ToolError::Execution(format!("Failed to delete '{rel_path}': {e}"))
                     })?;
                     deleted.push(rel_path);
@@ -633,8 +848,35 @@ pub(crate) async fn apply_prepared_write(
                     to_abs,
                     to_rel,
                 } => {
-                    ensure_parent_inside_root(&root, &to_abs, &to_rel)?;
-                    std::fs::rename(&from_abs, &to_abs).map_err(|e| {
+                    let from_parent =
+                        verify_existing_parent_inside_root(&repo_owned, &from_abs, &from_rel)?;
+                    let from_name = require_file_name(&from_abs, &from_rel)?;
+                    let from_target = from_parent.join(from_name);
+                    ensure_non_symlink_regular_file(&from_target, "Source", &from_rel)?;
+
+                    let to_parent = ensure_parent_inside_root(&repo_owned, &to_abs, &to_rel)?;
+                    let to_name = require_file_name(&to_abs, &to_rel)?;
+                    let to_target = to_parent.join(to_name);
+                    match std::fs::symlink_metadata(&to_target) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            return Err(ToolError::Execution(format!(
+                                "Destination '{to_rel}' is a symbolic link"
+                            )));
+                        }
+                        Ok(meta) if meta.is_dir() => {
+                            return Err(ToolError::Execution(format!(
+                                "Destination '{to_rel}' is a directory"
+                            )));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::NotFound => {}
+                        Err(e) => {
+                            return Err(ToolError::Execution(format!(
+                                "Failed to inspect destination '{to_rel}': {e}"
+                            )));
+                        }
+                    }
+                    std::fs::rename(&from_target, &to_target).map_err(|e| {
                         ToolError::Execution(format!(
                             "Failed to move '{from_rel}' to '{to_rel}': {e}"
                         ))

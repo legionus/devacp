@@ -127,51 +127,99 @@ impl RepoContext {
             ));
         }
 
-        if normalized.exists() {
-            let canonical = std::fs::canonicalize(&normalized)
-                .with_context(|| format!("Failed to canonicalize '{}'", normalized.display()))?;
-            if !canonical.starts_with(&self.root) {
-                return Err(anyhow!(
-                    "Resolved path '{}' escapes repository root '{}'",
-                    raw,
-                    self.root.display()
-                ));
-            }
-            return Ok(canonical);
-        }
+        // Walk components from `self.root` using `symlink_metadata` so dangling
+        // symlinks, intermediate directory symlinks, chained symlinks, and loops
+        // are all resolved and validated against `self.root`.
+        const MAX_SYMLINK_HOPS: usize = 40;
+        let Ok(rel) = normalized.strip_prefix(&self.root) else {
+            return Err(anyhow!(
+                "Path '{}' escapes repository root '{}'",
+                raw,
+                self.root.display()
+            ));
+        };
+        let mut pending: std::collections::VecDeque<std::ffi::OsString> = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(seg) => Some(seg.to_os_string()),
+                _ => None,
+            })
+            .collect();
+        let mut current = self.root.clone();
+        let mut hops = 0usize;
 
-        // Canonicalize the nearest existing ancestor so symlinks pointing outside
-        // `self.root` cannot be used via non-existent child paths.
-        let mut ancestor = normalized.parent();
-        let mut tail: Vec<std::ffi::OsString> = normalized
-            .file_name()
-            .map(|n| vec![n.to_os_string()])
-            .unwrap_or_default();
-
-        while let Some(cur) = ancestor {
-            if cur.exists() {
-                let canon_anc = std::fs::canonicalize(cur)
-                    .with_context(|| format!("Failed to canonicalize '{}'", cur.display()))?;
-                if !canon_anc.starts_with(&self.root) {
+        while let Some(seg) = pending.pop_front() {
+            let next = current.join(&seg);
+            match std::fs::symlink_metadata(&next) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    hops += 1;
+                    if hops > MAX_SYMLINK_HOPS {
+                        return Err(anyhow!(
+                            "Too many levels of symbolic links resolving '{raw}'"
+                        ));
+                    }
+                    let link_target = std::fs::read_link(&next)
+                        .with_context(|| format!("Failed to read symlink '{}'", next.display()))?;
+                    let target_joined = if link_target.is_absolute() {
+                        link_target
+                    } else {
+                        current.join(link_target)
+                    };
+                    let target_norm = lexical_normalize(&target_joined);
+                    if !target_norm.starts_with(&self.root) {
+                        return Err(anyhow!(
+                            "Resolved path '{}' escapes repository root '{}'",
+                            raw,
+                            self.root.display()
+                        ));
+                    }
+                    let Ok(target_rel) = target_norm.strip_prefix(&self.root) else {
+                        return Err(anyhow!(
+                            "Resolved path '{}' escapes repository root '{}'",
+                            raw,
+                            self.root.display()
+                        ));
+                    };
+                    let target_segs: Vec<std::ffi::OsString> = target_rel
+                        .components()
+                        .filter_map(|c| match c {
+                            Component::Normal(s) => Some(s.to_os_string()),
+                            _ => None,
+                        })
+                        .collect();
+                    for s in target_segs.into_iter().rev() {
+                        pending.push_front(s);
+                    }
+                    current = self.root.clone();
+                }
+                Ok(_) => {
+                    current = next;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    current = next;
+                    while let Some(rest) = pending.pop_front() {
+                        current.push(rest);
+                    }
+                    break;
+                }
+                Err(e) => {
                     return Err(anyhow!(
-                        "Resolved path '{}' escapes repository root '{}'",
-                        raw,
-                        self.root.display()
+                        "Failed to inspect path '{}': {}",
+                        next.display(),
+                        e
                     ));
                 }
-                let mut rebuilt = canon_anc;
-                for seg in tail.iter().rev() {
-                    rebuilt.push(seg);
-                }
-                return Ok(rebuilt);
             }
-            if let Some(name) = cur.file_name() {
-                tail.push(name.to_os_string());
-            }
-            ancestor = cur.parent();
         }
 
-        Ok(normalized)
+        if !current.starts_with(&self.root) {
+            return Err(anyhow!(
+                "Resolved path '{}' escapes repository root '{}'",
+                raw,
+                self.root.display()
+            ));
+        }
+        Ok(current)
     }
 
     /// Returns true if `path` points to `.git` or anything inside `.git/`.
