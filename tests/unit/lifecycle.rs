@@ -82,3 +82,80 @@ fn format_exit_status_reports_exit_code_and_signal() {
         "ACP agent killed by signal 9"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn podman_watcher_cancel_interrupts_hung_is_running_check() {
+    let mut watcher = PodmanContainerWatcher::spawn_with(
+        "c-hung".to_string(),
+        |_| {
+            Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(Into::into)
+        },
+        |_| async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            false
+        },
+        Duration::from_millis(10),
+    )
+    .unwrap();
+
+    let rx = watcher.subscribe();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let started = Instant::now();
+    watcher.cancel().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancel blocked on hung is_running: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(*rx.borrow(), Some(ContainerExit::Cancelled));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn podman_watcher_respawns_after_transient_waiter_exit() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let spawns_cb = Arc::clone(&spawns);
+    let checks_cb = Arc::clone(&checks);
+
+    let watcher = PodmanContainerWatcher::spawn_with(
+        "c-flaky".to_string(),
+        move |_| {
+            spawns_cb.fetch_add(1, Ordering::SeqCst);
+            Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(Into::into)
+        },
+        move |_| {
+            let n = checks_cb.fetch_add(1, Ordering::SeqCst);
+            async move { n == 0 }
+        },
+        Duration::from_millis(15),
+    )
+    .unwrap();
+
+    let mut rx = watcher.subscribe();
+    tokio::time::timeout(Duration::from_secs(3), rx.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(watcher.is_stopped());
+    assert_eq!(spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+}

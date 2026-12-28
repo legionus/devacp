@@ -1472,3 +1472,44 @@ async fn quota_status_rpc_push_update_and_quota_exceeded_prompt_error() {
 
     client.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_permission_request_does_not_send_cancel_error_on_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("perm-close.jsonl");
+    let spec = crate::test_support::mock_acp_spec_with_version(
+        tmp.path(),
+        "mock-perm-close.sh",
+        &format!(
+            concat!(
+                "IFS= read -r _init\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}}}}}}'\n",
+                "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"s1\",\"toolCall\":{{\"title\":\"Check\"}},\"options\":[{{\"optionId\":\"allow\",\"name\":\"Allow\"}}]}}}}'\n",
+                "cat >> '{}' &\n",
+                "wait\n",
+            ),
+            log.display(),
+        ),
+        Some(AcpVersion::V2),
+    );
+    let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
+    client.initialize().await.unwrap();
+
+    let _reply = match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        AcpEvent::PermissionRequest { reply, .. } => reply,
+        other => panic!("expected PermissionRequest, got {other:?}"),
+    };
+
+    client.shutdown().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let recorded = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !recorded.contains("-32800"),
+        "transport close must not emit spurious -32800, got: {recorded}"
+    );
+}

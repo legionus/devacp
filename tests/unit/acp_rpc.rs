@@ -465,3 +465,66 @@ async fn rpc_request_with_timeout_cleans_up_pending_map() {
     assert_eq!(transport.pending_len(), 0);
     transport.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_treats_null_error_as_ok_and_rejects_duplicate_inflight_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("dup-and-null.jsonl");
+    let script = format!(
+        concat!(
+            "IFS= read -r _r1\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"ok\":true}},\"error\":null}}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ask/first\",\"params\":{{}}}}'\n",
+            "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ask/dup\",\"params\":{{}}}}'\n",
+            "IFS= read -r dup_rep\n",
+            "printf '%s\\n' \"$dup_rep\" >> '{}'\n",
+            "IFS= read -r orig_rep\n",
+            "printf '%s\\n' \"$orig_rep\" >> '{}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+        log.display(),
+        log.display(),
+    );
+    let spec = mock_spec(tmp.path(), "rpc-dup-null.sh", &script);
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let res: Value = transport.request("ping", json!({})).await.unwrap();
+    assert_eq!(res, json!({"ok": true}));
+
+    match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        TransportEvent::Incoming(IncomingRpc::Request { id, method, .. }) => {
+            assert_eq!(id, json!(7));
+            assert_eq!(method, "ask/first");
+            assert_eq!(transport.active_incoming_len(), 1);
+            assert!(transport.send_result(id, json!({"ans": "original"})));
+        }
+        other => panic!("expected first incoming request, got {other:?}"),
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(content) = std::fs::read_to_string(&log)
+            && content.lines().count() >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    transport.shutdown().await;
+
+    let lines: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["id"], 7);
+    assert_eq!(lines[0]["error"]["code"], -32600);
+    assert_eq!(lines[1]["id"], 7);
+    assert_eq!(lines[1]["result"], json!({"ans": "original"}));
+}
