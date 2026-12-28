@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp};
+use crate::acp::boot::{McpAttachOptions, boot_agent_reusing_mcp_cancellable};
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{InitializeResult, McpServerSpec};
 use crate::agents::build_config::AgentBuildConfig;
@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 pub(crate) struct RepoRuntime {
     pub(crate) repo: RepoContext,
@@ -158,9 +158,17 @@ pub(crate) struct ProjectRuntimeDefaults {
     pub base_sandbox_allow_commands: Vec<Vec<String>>,
 }
 
+struct ActiveBoot {
+    generation: u64,
+    cancel_tx: watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
 pub(crate) struct RuntimeManager {
     pub(crate) state: RuntimeState,
     generation: u64,
+    active_boot: Option<ActiveBoot>,
+    cleanup_tasks: Vec<tokio::task::JoinHandle<()>>,
     pub(crate) agent_label: String,
     preset: Option<AgentPreset>,
     pub(crate) presets: BTreeMap<String, AgentPreset>,
@@ -213,6 +221,8 @@ impl RuntimeManager {
         Self {
             state: RuntimeState::Idle,
             generation: 0,
+            active_boot: None,
+            cleanup_tasks: Vec::new(),
             agent_label: cfg.agent_label,
             preset: cfg.preset,
             presets: cfg.presets,
@@ -507,12 +517,67 @@ impl RuntimeManager {
         false
     }
 
+    fn prune_cleanup_tasks(&mut self) {
+        self.cleanup_tasks.retain(|h| !h.is_finished());
+    }
+
+    fn cancel_active_boot_background(&mut self) {
+        self.prune_cleanup_tasks();
+        if let Some(boot) = self.active_boot.take() {
+            let _ = boot.cancel_tx.send(true);
+            if !boot.handle.is_finished() {
+                self.cleanup_tasks.push(boot.handle);
+            }
+        }
+    }
+
+    pub(crate) fn clear_finished_boot(&mut self, generation: u64) {
+        if self
+            .active_boot
+            .as_ref()
+            .is_some_and(|b| b.generation == generation)
+        {
+            self.active_boot = None;
+        }
+    }
+
+    pub(crate) fn spawn_runtime_cleanup(&mut self, stale: RepoRuntime) {
+        self.prune_cleanup_tasks();
+        self.cleanup_tasks.push(tokio::spawn(stale.shutdown()));
+    }
+
+    pub(crate) async fn drain_background_shutdowns(&mut self) {
+        self.cancel_active_boot_background();
+        let tasks = std::mem::take(&mut self.cleanup_tasks);
+        if tasks.is_empty() {
+            return;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+            for task in tasks {
+                let _ = task.await;
+            }
+        })
+        .await;
+    }
+
+    pub(crate) async fn shutdown_on_exit(
+        &mut self,
+        app: &mut AppState,
+        logger: &mut Option<SessionLogger>,
+        delete_agent_session_on_exit: bool,
+    ) {
+        self.close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
+            .await;
+        self.drain_background_shutdowns().await;
+    }
+
     pub(crate) async fn close_active_session_and_shutdown(
         &mut self,
         app: &mut AppState,
         logger: &mut Option<SessionLogger>,
         delete_agent_session_on_exit: bool,
     ) {
+        self.cancel_active_boot_background();
         let _ = self.cancel_inline_cmd();
         crate::tui::runner::events::flush_unlogged_items(app, logger);
         app.stop_turn();
@@ -771,6 +836,7 @@ impl RuntimeManager {
             app.agent_status = "select agent".to_string();
             return;
         };
+        self.cancel_active_boot_background();
         self.generation += 1;
         let generation = self.generation;
         let repo_root = repo.root.clone();
@@ -782,6 +848,7 @@ impl RuntimeManager {
         };
         app.agent_status = "connecting...".to_string();
 
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         let mcp_opts = self.mcp_opts.clone();
         let tool_ctx = McpToolContext {
             store: self.store_ctx.clone(),
@@ -798,7 +865,7 @@ impl RuntimeManager {
         let tx = self.boot_tx.clone();
         let sandbox_err_tx = self.sandbox_err_tx.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let result = boot_repo_runtime(RepoBootParams {
                 repo,
                 agent_label,
@@ -811,6 +878,7 @@ impl RuntimeManager {
                 sandbox_err_tx,
                 config_path,
                 preserved,
+                cancel_rx,
             })
             .await;
             let _ = tx.send(RuntimeBootMsg {
@@ -818,6 +886,11 @@ impl RuntimeManager {
                 repo_root,
                 result,
             });
+        });
+        self.active_boot = Some(ActiveBoot {
+            generation,
+            cancel_tx,
+            handle,
         });
     }
 }
@@ -867,6 +940,7 @@ pub(crate) struct RepoBootParams {
     pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) preserved: Option<PreservedRepoInfra>,
+    pub(crate) cancel_rx: watch::Receiver<bool>,
 }
 
 struct BootInfra {
@@ -897,6 +971,7 @@ pub(crate) async fn boot_repo_runtime(
         sandbox_err_tx,
         config_path,
         preserved,
+        mut cancel_rx,
     } = params;
     let repo_arc = Arc::new(repo.clone());
     let infra = match preserved {
@@ -974,7 +1049,7 @@ pub(crate) async fn boot_repo_runtime(
     tool_ctx.sandbox = Arc::clone(&sandbox);
     tool_ctx.tool_event_tx = Some(mcp_tool_tx.clone());
 
-    let booted = match boot_agent_reusing_mcp(
+    let booted = match boot_agent_reusing_mcp_cancellable(
         repo_arc,
         &agent_label,
         &preset,
@@ -987,6 +1062,7 @@ pub(crate) async fn boot_repo_runtime(
             config_path: config_path.as_deref(),
         },
         existing_mcp,
+        Some(&mut cancel_rx),
     )
     .await
     {
@@ -1004,7 +1080,7 @@ pub(crate) async fn boot_repo_runtime(
         }
     };
 
-    Ok(RepoRuntime {
+    let rt = RepoRuntime {
         repo,
         agent_label,
         runtime_kind: preset.runtime,
@@ -1024,7 +1100,14 @@ pub(crate) async fn boot_repo_runtime(
         approval_tx,
         mcp_tool_tx,
         mcp_policy,
-    })
+    };
+    if *cancel_rx.borrow() {
+        rt.shutdown().await;
+        return Err(RuntimeBootError::from_error(anyhow::anyhow!(
+            "Agent startup cancelled"
+        )));
+    }
+    Ok(rt)
 }
 
 /// Resolve which agent preset a saved session should resume with.

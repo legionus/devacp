@@ -100,15 +100,45 @@ async fn shutdown_opt_server(srv: Option<EmbeddedHttpMcp>) {
     }
 }
 
-async fn spawn_and_initialize_spec(
+async fn spawn_and_initialize_spec_cancellable(
     spec: &AgentLaunchSpec,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
 ) -> Result<(
     Arc<AcpClient>,
     mpsc::UnboundedReceiver<AcpEvent>,
     InitializeResult,
 )> {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(anyhow!("Agent startup cancelled"));
+    }
     let (client, mut event_rx) = AcpClient::spawn_spec(spec)?;
-    match client.initialize().await {
+    let init_res = match cancel_rx {
+        Some(rx) => {
+            let init_fut = client.initialize();
+            tokio::pin!(init_fut);
+            let mut cancel_open = true;
+            let outcome = loop {
+                tokio::select! {
+                    res = &mut init_fut => break Some(res),
+                    wait_res = rx.wait_for(|&c| c), if cancel_open => {
+                        if wait_res.is_ok() {
+                            break None;
+                        }
+                        cancel_open = false;
+                    }
+                }
+            };
+            match outcome {
+                Some(res) => res,
+                None => {
+                    client.shutdown().await;
+                    return Err(anyhow!("Agent startup cancelled"));
+                }
+            }
+        }
+        None => client.initialize().await,
+    };
+    match init_res {
         Ok(init) => {
             client.start_podman_watcher().await;
             tracing::debug!(
@@ -142,12 +172,13 @@ pub(crate) async fn boot_agent_with_mcp(
     preset: &AgentPreset,
     mcp: McpAttachOptions<'_>,
 ) -> Result<BootedAgent> {
-    boot_agent_reusing_mcp(repo, agent_label, preset, mcp, None).await
+    boot_agent_reusing_mcp_cancellable(repo, agent_label, preset, mcp, None, None).await
 }
 
 /// Boot an ACP agent and reuse a compatible already-running embedded HTTP MCP
 /// server (when switching agents on the same repository) instead of tearing
 /// down and re-binding its listener.
+#[cfg(test)]
 pub(crate) async fn boot_agent_reusing_mcp(
     repo: Arc<RepoContext>,
     agent_label: &str,
@@ -155,6 +186,22 @@ pub(crate) async fn boot_agent_reusing_mcp(
     mcp: McpAttachOptions<'_>,
     existing_server: Option<EmbeddedHttpMcp>,
 ) -> Result<BootedAgent> {
+    boot_agent_reusing_mcp_cancellable(repo, agent_label, preset, mcp, existing_server, None).await
+}
+
+/// Cancellable variant of [`boot_agent_reusing_mcp`].
+pub(crate) async fn boot_agent_reusing_mcp_cancellable(
+    repo: Arc<RepoContext>,
+    agent_label: &str,
+    preset: &AgentPreset,
+    mcp: McpAttachOptions<'_>,
+    existing_server: Option<EmbeddedHttpMcp>,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Result<BootedAgent> {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        shutdown_opt_server(existing_server).await;
+        return Err(anyhow!("Agent startup cancelled"));
+    }
     if let Err(err) = ensure_agent_dirs_exist(preset) {
         shutdown_opt_server(existing_server).await;
         return Err(err);
@@ -181,13 +228,14 @@ pub(crate) async fn boot_agent_reusing_mcp(
                         return Err(err);
                     }
                 };
-                let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
-                    Ok(v) => v,
-                    Err(err) => {
-                        shutdown_opt_server(existing_server).await;
-                        return Err(err);
-                    }
-                };
+                let (client, event_rx, init) =
+                    match spawn_and_initialize_spec_cancellable(&spec, cancel_rx).await {
+                        Ok(v) => v,
+                        Err(err) => {
+                            shutdown_opt_server(existing_server).await;
+                            return Err(err);
+                        }
+                    };
                 if matches!(mcp.transport, McpTransportMode::Auto) && !init.supports_http_mcp() {
                     client.shutdown().await;
                     shutdown_opt_server(existing_server).await;
@@ -264,13 +312,14 @@ pub(crate) async fn boot_agent_reusing_mcp(
                             return Err(err);
                         }
                     };
-                let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
-                    Ok(v) => v,
-                    Err(err) => {
-                        srv.shutdown().await;
-                        return Err(err);
-                    }
-                };
+                let (client, event_rx, init) =
+                    match spawn_and_initialize_spec_cancellable(&spec, cancel_rx).await {
+                        Ok(v) => v,
+                        Err(err) => {
+                            srv.shutdown().await;
+                            return Err(err);
+                        }
+                    };
                 if matches!(mcp.transport, McpTransportMode::Auto) && !init.supports_http_mcp() {
                     client.shutdown().await;
                     srv.shutdown().await;
@@ -296,13 +345,14 @@ pub(crate) async fn boot_agent_reusing_mcp(
             return Err(err);
         }
     };
-    let (client, event_rx, init) = match spawn_and_initialize_spec(&spec).await {
-        Ok(v) => v,
-        Err(err) => {
-            shutdown_opt_server(existing_server).await;
-            return Err(err);
-        }
-    };
+    let (client, event_rx, init) =
+        match spawn_and_initialize_spec_cancellable(&spec, cancel_rx).await {
+            Ok(v) => v,
+            Err(err) => {
+                shutdown_opt_server(existing_server).await;
+                return Err(err);
+            }
+        };
     let attached = match reuse_or_attach_mcp(repo, &init, mcp, existing_server).await {
         Ok(v) => v,
         Err(err) => {

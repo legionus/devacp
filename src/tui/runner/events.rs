@@ -516,10 +516,11 @@ pub(crate) async fn handle_runtime_boot_msg(
     );
     if !is_current {
         if let Ok(stale) = msg.result {
-            stale.shutdown().await;
+            runtime_mgr.spawn_runtime_cleanup(stale);
         }
         return;
     }
+    runtime_mgr.clear_finished_boot(msg.generation);
 
     match msg.result {
         Err(boot_err) => {

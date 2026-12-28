@@ -108,6 +108,7 @@ async fn runtime_manager_status_project_apply_hot_swap_and_boot_error() {
         sandbox_err_tx: err_tx,
         config_path: None,
         preserved: None,
+        cancel_rx: watch::channel(false).1,
     })
     .await;
     assert!(res.is_err());
@@ -161,6 +162,7 @@ async fn boot_repo_runtime_succeeds_with_mock_agent_and_preserves_infra_on_switc
         sandbox_err_tx: err_tx,
         config_path: None,
         preserved: None,
+        cancel_rx: watch::channel(false).1,
     })
     .await
     .unwrap();

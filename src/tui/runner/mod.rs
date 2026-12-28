@@ -535,7 +535,7 @@ pub(crate) async fn run_tui(
 
     let _ = restore_terminal();
     runtime_mgr
-        .close_active_session_and_shutdown(
+        .shutdown_on_exit(
             &mut initial_app,
             &mut logger,
             sess_opts.config.delete_agent_session_on_exit,
