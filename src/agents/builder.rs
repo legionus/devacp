@@ -4,46 +4,23 @@
 
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::recipes::{AgentRecipe, InstallMethod, format_env_assignments};
-use crate::io_util::{BoundedReadError, read_bounded_line};
+pub(crate) use crate::container_image::{
+    ContainerfileSource, RenderedContainerfile, build_log_path,
+};
+#[cfg(test)]
+use crate::container_image::{
+    MAX_BUILD_LOG_LINE_BYTES, TempBuildDir, open_build_log, pump_build_stream,
+};
+use crate::container_image::{
+    PodmanBuildSpec, load_custom_containerfile, render_install_step, run_podman_build_streaming,
+};
 use crate::sandbox::ssh::posix_shell_quote;
-use crate::sanitize::sanitize_single_line;
-use crate::util::{sha256_hex, xdg_path};
-use crate::validate::{validate_env_map, validate_safe_token};
-use anyhow::{Context, Result, anyhow};
+use crate::util::sha256_hex;
+use crate::validate::validate_env_map;
+use anyhow::Result;
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::io::BufReader;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
-
-const MAX_CONTAINERFILE_BYTES: u64 = 256 * 1024;
-const MAX_BUILD_LOG_LINE_BYTES: usize = 16 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ContainerfileSource {
-    Generated,
-    Custom(PathBuf),
-}
-
-impl ContainerfileSource {
-    pub(crate) fn display_label(&self) -> String {
-        match self {
-            Self::Generated => "generated from recipe".to_string(),
-            Self::Custom(path) => format!("custom ({})", path.display()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RenderedContainerfile {
-    pub content: String,
-    pub source: ContainerfileSource,
-    pub hash: String,
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct BuildOptions {
@@ -58,29 +35,8 @@ pub(crate) struct BuildOutcome {
     pub source: ContainerfileSource,
 }
 
-/// Destination log file for streaming `podman build` output.
-pub(crate) fn build_log_path(recipe_id: &str) -> PathBuf {
-    xdg_path(
-        "XDG_STATE_HOME",
-        &[".local", "state"],
-        &["devacp", "agent-builds", &format!("{recipe_id}.log")],
-    )
-    .unwrap_or_else(|| PathBuf::from(format!("/tmp/devacp-agent-build-{recipe_id}.log")))
-}
-
 fn split_pkg_tokens(raw: &str) -> impl Iterator<Item = String> + '_ {
     raw.split_whitespace().map(str::to_string)
-}
-
-fn render_install_step(install_cmd: &str, packages: &BTreeSet<String>) -> Result<String> {
-    let mut pkg_list = Vec::with_capacity(packages.len());
-    for pkg in packages {
-        validate_safe_token(pkg, "container package")?;
-        pkg_list.push(pkg.as_str());
-    }
-    let joined = pkg_list.join(" ");
-    let cmd = install_cmd.replace("{packages}", &joined);
-    Ok(format!("RUN {cmd}\n"))
 }
 
 fn render_agent_install_run(recipe: &AgentRecipe, cfg: &AgentBuildConfig) -> Result<String> {
@@ -125,28 +81,10 @@ pub(crate) fn resolve_containerfile(
     config_dir: Option<&Path>,
 ) -> Result<RenderedContainerfile> {
     cfg.validate()?;
-    if let Some(dir) = cfg.effective_containerfiles_dir(config_dir) {
-        let custom = dir.join(format!("Containerfile.{}", recipe.id));
-        if custom.is_file() {
-            let meta = std::fs::metadata(&custom).with_context(|| {
-                format!("Failed to stat custom Containerfile '{}'", custom.display())
-            })?;
-            if meta.len() > MAX_CONTAINERFILE_BYTES {
-                return Err(anyhow!(
-                    "Custom Containerfile '{}' exceeds maximum size ({MAX_CONTAINERFILE_BYTES} bytes)",
-                    custom.display()
-                ));
-            }
-            let content = std::fs::read_to_string(&custom).with_context(|| {
-                format!("Failed to read custom Containerfile '{}'", custom.display())
-            })?;
-            let hash = sha256_hex(content.as_bytes());
-            return Ok(RenderedContainerfile {
-                content,
-                source: ContainerfileSource::Custom(custom),
-                hash,
-            });
-        }
+    if let Some(dir) = cfg.effective_containerfiles_dir(config_dir)
+        && let Some(custom) = load_custom_containerfile(&dir, recipe.id)?
+    {
+        return Ok(custom);
     }
 
     let core_pkgs: BTreeSet<String> = split_pkg_tokens(&cfg.packages).collect();
@@ -203,83 +141,6 @@ pub(crate) fn resolve_containerfile(
     })
 }
 
-struct TempBuildDir(PathBuf);
-
-impl TempBuildDir {
-    fn create(recipe_id: &str) -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!(
-            "devacp-build-{}-{}",
-            recipe_id,
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).with_context(|| {
-            format!(
-                "Failed to create temporary build context '{}'",
-                dir.display()
-            )
-        })?;
-        Ok(Self(dir))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempBuildDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn open_build_log(path: &Path) -> Option<Arc<Mutex<std::fs::File>>> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .ok()
-        .map(|f| Arc::new(Mutex::new(f)))
-}
-
-async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
-    reader: R,
-    log: Option<Arc<Mutex<std::fs::File>>>,
-    line_tx: mpsc::UnboundedSender<String>,
-) {
-    let mut buf = BufReader::new(reader);
-    loop {
-        match read_bounded_line(&mut buf, MAX_BUILD_LOG_LINE_BYTES).await {
-            Ok(Some(raw)) => {
-                if let Some(ref f) = log
-                    && let Ok(mut guard) = f.lock()
-                {
-                    let _ = guard.write_all(raw.as_bytes());
-                    let _ = guard.flush();
-                }
-                let clean = sanitize_single_line(&raw);
-                if !clean.is_empty() {
-                    let _ = line_tx.send(clean);
-                }
-            }
-            Ok(None) => break,
-            Err(BoundedReadError::TooLong { max_bytes }) => {
-                let _ = line_tx.send(format!(
-                    "[output line exceeded {max_bytes} bytes; truncated]"
-                ));
-                continue;
-            }
-            Err(BoundedReadError::Io(err)) => {
-                let _ = line_tx.send(format!("[output read error: {err}]"));
-                break;
-            }
-        }
-    }
-}
-
 /// Build the Podman image for `recipe` using an empty isolated context
 /// directory, streaming sanitized output lines to `line_tx` and writing raw
 /// output to [`build_log_path`].
@@ -292,109 +153,25 @@ pub(crate) async fn build_agent_image(
 ) -> Result<BuildOutcome> {
     let rendered = resolve_containerfile(recipe, cfg, opts.config_dir.as_deref())?;
     let image = recipe.image_name(cfg);
-    let temp = TempBuildDir::create(recipe.id)?;
-    let containerfile_path = temp.path().join("Containerfile");
-    std::fs::write(&containerfile_path, &rendered.content).with_context(|| {
-        format!(
-            "Failed to write Containerfile to '{}'",
-            containerfile_path.display()
-        )
-    })?;
-
     let log_path = build_log_path(recipe.id);
-    let log_file = open_build_log(&log_path);
-
-    let mut args = vec![
-        "build".to_string(),
-        "--tag".to_string(),
-        image.clone(),
-        "--label".to_string(),
-        format!("local.devacp.agent={}", recipe.id),
-        "--label".to_string(),
-        format!("local.devacp.recipe.hash={}", rendered.hash),
-        "--file".to_string(),
-        containerfile_path.to_string_lossy().into_owned(),
-        "--layers".to_string(),
-        "--force-rm".to_string(),
-        "--format=docker".to_string(),
-    ];
-    if opts.upgrade {
-        args.push("--pull=always".to_string());
-        args.push("--no-cache".to_string());
-    }
-    args.push(temp.path().to_string_lossy().into_owned());
-
-    let mut child = Command::new("podman")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("Failed to spawn 'podman build' (is podman installed?)")?;
-
-    let stdout_task = child
-        .stdout
-        .take()
-        .map(|s| tokio::spawn(pump_build_stream(s, log_file.clone(), line_tx.clone())));
-    let stderr_task = child
-        .stderr
-        .take()
-        .map(|s| tokio::spawn(pump_build_stream(s, log_file.clone(), line_tx.clone())));
-
-    let status = if let Some(cancel) = cancel_rx {
-        tokio::select! {
-            res = child.wait() => res.context("Failed waiting for podman build")?,
-            _ = cancel => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                if let Some(t) = stdout_task {
-                    t.abort();
-                }
-                if let Some(t) = stderr_task {
-                    t.abort();
-                }
-                return Err(anyhow!("Build cancelled by user"));
-            }
-        }
-    } else {
-        child
-            .wait()
-            .await
-            .context("Failed waiting for podman build")?
+    let spec = PodmanBuildSpec {
+        tag: &image,
+        containerfile_content: &rendered.content,
+        labels: vec![
+            ("local.devacp.agent".to_string(), recipe.id.to_string()),
+            ("local.devacp.recipe.hash".to_string(), rendered.hash),
+        ],
+        context_prefix: recipe.id,
+        log_path: &log_path,
+        pull_always: opts.upgrade,
+        pull_never: false,
+        no_cache: opts.upgrade,
+        layers: true,
+        force_rm: true,
+        format_docker: true,
+        platform: None,
     };
-
-    let drain = async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-        let out = async {
-            if let Some(mut t) = stdout_task
-                && tokio::time::timeout_at(deadline, &mut t).await.is_err()
-            {
-                t.abort();
-            }
-        };
-        let err = async {
-            if let Some(mut t) = stderr_task
-                && tokio::time::timeout_at(deadline, &mut t).await.is_err()
-            {
-                t.abort();
-            }
-        };
-        tokio::join!(out, err);
-    };
-    drain.await;
-
-    if !status.success() {
-        return Err(anyhow!(
-            "podman build for '{}' failed (exit {}). Log: {}",
-            recipe.id,
-            status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".to_string()),
-            log_path.display()
-        ));
-    }
+    run_podman_build_streaming(&spec, line_tx, cancel_rx).await?;
 
     Ok(BuildOutcome {
         image,

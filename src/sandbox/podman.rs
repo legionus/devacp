@@ -12,22 +12,13 @@ use crate::sandbox::{
 };
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
-use uuid::Uuid;
 
 const CONTAINER_WORKDIR: &str = "/work";
 const CONTAINER_BUILD_DIR: &str = "/build";
-
-struct TempPrepareDir(PathBuf);
-
-impl Drop for TempPrepareDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Compute a deterministic image tag `localhost/devacp-prepared:<hash16>` from
 /// the base image id, effective shell, and `sandbox_prepare` steps.
@@ -339,16 +330,9 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         return Ok(tag);
     }
 
-    let build_dir = std::env::temp_dir().join(format!("devacp-prepare-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&build_dir).with_context(|| {
-        format!(
-            "Failed to create temporary Containerfile directory '{}'",
-            build_dir.display()
-        )
-    })?;
-    let _guard = TempPrepareDir(build_dir.clone());
+    let temp_dir = crate::container_image::TempBuildDir::create("prepare")?;
     let base_user = inspect_image_user(base_image).await.unwrap_or(None);
-    let containerfile_path = build_dir.join("Containerfile");
+    let containerfile_path = temp_dir.path().join("Containerfile");
     let contents = render_prepare_containerfile(
         base_image,
         base_user.as_deref(),
@@ -374,7 +358,12 @@ pub(crate) async fn ensure_prepared_image(env_name: &str, cfg: &SandboxConfig) -
         .prepare_step_timeout()
         .map(|d| d.saturating_mul(cfg.sandbox_prepare.len().max(1) as u32));
     let mut cmd = Command::new("podman");
-    let build_args = build_prepare_args(&tag, &containerfile_path, &build_dir, platform.as_deref());
+    let build_args = build_prepare_args(
+        &tag,
+        &containerfile_path,
+        temp_dir.path(),
+        platform.as_deref(),
+    );
     cmd.args(&build_args);
     let out = run_command_with_options(
         &mut cmd,

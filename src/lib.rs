@@ -12,6 +12,7 @@ mod agents;
 mod checkpoint;
 mod cli;
 mod config;
+mod container_image;
 mod keybindings;
 mod lifecycle;
 mod loop_guard;
