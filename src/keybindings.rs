@@ -21,11 +21,17 @@ impl KeyCombo {
             modifiers.remove(KeyModifiers::SHIFT);
         } else if code == KeyCode::BackTab {
             modifiers.remove(KeyModifiers::SHIFT);
-        } else if let KeyCode::Char(c) = code
-            && modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
-            && c.is_ascii_alphabetic()
-        {
-            code = KeyCode::Char(c.to_ascii_lowercase());
+        } else if let KeyCode::Char(c) = code {
+            if modifiers == KeyModifiers::SHIFT && c != ' ' {
+                if c.is_ascii_alphabetic() {
+                    code = KeyCode::Char(c.to_ascii_uppercase());
+                }
+                modifiers.remove(KeyModifiers::SHIFT);
+            } else if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && c.is_ascii_alphabetic()
+            {
+                code = KeyCode::Char(c.to_ascii_lowercase());
+            }
         }
         Self { code, modifiers }
     }
