@@ -23,7 +23,14 @@ use anyhow::{Result, anyhow};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+
+const ACP_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACP_SESSION_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACP_CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const ACP_CLOSE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
+const ACP_QUOTA_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct PendingPrompt {
     session_id: String,
@@ -136,7 +143,11 @@ impl AcpClient {
     pub(crate) async fn initialize(&self) -> Result<InitializeResult> {
         let mut attempt_dialect = self.dialect();
         let (method, params) = attempt_dialect.encode_initialize();
-        let val: Value = match self.transport.request(method, params).await {
+        let val: Value = match self
+            .transport
+            .request_with_timeout(method, params, ACP_INITIALIZE_TIMEOUT)
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 let should_retry_v1 = self.forced_version.is_none()
@@ -148,7 +159,11 @@ impl AcpClient {
                     );
                     attempt_dialect = AcpDialect::V1;
                     let (v1_method, v1_params) = attempt_dialect.encode_initialize();
-                    match self.transport.request(v1_method, v1_params).await {
+                    match self
+                        .transport
+                        .request_with_timeout(v1_method, v1_params, ACP_INITIALIZE_TIMEOUT)
+                        .await
+                    {
                         Ok(v) => v,
                         Err(retry_err) => {
                             self.shutdown().await;
@@ -192,7 +207,10 @@ impl AcpClient {
         let dialect = self.dialect();
         let (method, params) =
             dialect.encode_session_new(repo.root.to_string_lossy().into_owned(), mcp_servers);
-        let val: Value = self.transport.request(method, params).await?;
+        let val: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_SESSION_LIFECYCLE_TIMEOUT)
+            .await?;
         dialect.decode_session_new(val)
     }
 
@@ -208,7 +226,10 @@ impl AcpClient {
             repo.root.to_string_lossy().into_owned(),
             mcp_servers,
         );
-        let val: Value = self.transport.request(method, params).await?;
+        let val: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_SESSION_LIFECYCLE_TIMEOUT)
+            .await?;
         dialect.decode_session_load(&session_id, val)
     }
 
@@ -226,31 +247,37 @@ impl AcpClient {
             mcp_servers,
             replay_from,
         );
-        let val: Value = self.transport.request(method, params).await?;
+        let val: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_SESSION_LIFECYCLE_TIMEOUT)
+            .await?;
         dialect.decode_session_resume(&session_id, val)
     }
 
     pub(crate) async fn session_delete(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_delete(session_id);
-        let fut = self.transport.request::<_, Value>(method, params);
-        let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
-            .await
-            .map_err(|_| anyhow!("Timed out waiting for ACP session/delete"))?;
-        res.map(|_| ())
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CLOSE_RPC_TIMEOUT)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn session_close(&self, session_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_close(session_id);
-        let fut = self.transport.request::<_, Value>(method, params);
-        let res = tokio::time::timeout(std::time::Duration::from_secs(3), fut)
-            .await
-            .map_err(|_| anyhow!("Timed out waiting for ACP session/close"))?;
-        res.map(|_| ())
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CLOSE_RPC_TIMEOUT)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn session_set_title(&self, session_id: String, title: String) -> Result<()> {
         let (method, params) = self.dialect().encode_session_set_title(session_id, title);
-        let _: Value = self.transport.request(method, params).await?;
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CONTROL_RPC_TIMEOUT)
+            .await?;
         Ok(())
     }
 
@@ -292,13 +319,19 @@ impl AcpClient {
 
     pub(crate) async fn set_mode(&self, session_id: String, mode_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_set_mode(session_id, mode_id);
-        let _: Value = self.transport.request(method, params).await?;
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CONTROL_RPC_TIMEOUT)
+            .await?;
         Ok(())
     }
 
     pub(crate) async fn set_model(&self, session_id: String, model_id: String) -> Result<()> {
         let (method, params) = self.dialect().encode_set_model(session_id, model_id);
-        let _: Value = self.transport.request(method, params).await?;
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CONTROL_RPC_TIMEOUT)
+            .await?;
         Ok(())
     }
 
@@ -310,7 +343,10 @@ impl AcpClient {
     ) -> Result<SetSessionConfigOptionResult> {
         let dialect = self.dialect();
         let (method, params) = dialect.encode_set_config_option(session_id, config_id, value);
-        let val: Value = self.transport.request(method, params).await?;
+        let val: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CONTROL_RPC_TIMEOUT)
+            .await?;
         dialect.decode_set_config_option(val)
     }
 
@@ -324,17 +360,20 @@ impl AcpClient {
         let Some((method, params)) = self.dialect().encode_logout() else {
             return Err(anyhow!("ACP logout is only supported on protocol v2"));
         };
-        let _: Value = self.transport.request(method, params).await?;
+        let _: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_CONTROL_RPC_TIMEOUT)
+            .await?;
         Ok(())
     }
 
     pub(crate) async fn quota_status(&self) -> Result<QuotaSnapshot> {
         let dialect = self.dialect();
         let (method, params) = dialect.encode_quota_status();
-        let fut = self.transport.request::<_, Value>(method, params);
-        let val = tokio::time::timeout(std::time::Duration::from_secs(5), fut)
-            .await
-            .map_err(|_| anyhow!("Timed out waiting for ACP quota/status"))??;
+        let val: Value = self
+            .transport
+            .request_with_timeout(method, params, ACP_QUOTA_RPC_TIMEOUT)
+            .await?;
         dialect.decode_quota_status(val)
     }
 

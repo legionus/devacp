@@ -35,6 +35,24 @@ struct PendingState {
 
 type PendingMap = Arc<std::sync::Mutex<PendingState>>;
 
+struct PendingRequestGuard<'a> {
+    pending: &'a PendingMap,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for PendingRequestGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map
+                .remove(&self.id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum RpcIdKey {
     Int(i64),
@@ -523,10 +541,47 @@ impl JsonRpcTransport {
         let id = self.next_request_id();
         let (tx, rx) = oneshot::channel();
         self.enqueue_request(id, method, params, PendingReply::Oneshot(tx))?;
+        let mut guard = PendingRequestGuard {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
 
         let resp = rx
             .await
             .map_err(|_| anyhow!("ACP agent disconnected while waiting for '{method}'"))?;
+        guard.armed = false;
+        let val = resp.map_err(|e| {
+            anyhow::Error::new(AcpRpcError {
+                method: method.to_string(),
+                error: e,
+            })
+        })?;
+        let decoded = serde_json::from_value::<R>(val)
+            .with_context(|| format!("Failed to decode response for '{method}'"))?;
+        Ok(decoded)
+    }
+
+    pub(crate) async fn request_with_timeout<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+        timeout: Duration,
+    ) -> Result<R> {
+        let id = self.next_request_id();
+        let (tx, rx) = oneshot::channel();
+        self.enqueue_request(id, method, params, PendingReply::Oneshot(tx))?;
+        let mut guard = PendingRequestGuard {
+            pending: &self.pending,
+            id,
+            armed: true,
+        };
+
+        let resp = tokio::time::timeout(timeout, rx)
+            .await
+            .map_err(|_| anyhow!("Timed out waiting for ACP {method}"))?
+            .map_err(|_| anyhow!("ACP agent disconnected while waiting for '{method}'"))?;
+        guard.armed = false;
         let val = resp.map_err(|e| {
             anyhow::Error::new(AcpRpcError {
                 method: method.to_string(),
