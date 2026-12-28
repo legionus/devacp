@@ -2164,3 +2164,100 @@ fn prepare_edit_rejects_replace_all_size_explosion_before_allocating() {
     assert!(matches!(err, ToolError::InvalidArgs(_)), "got: {err:?}");
     assert!(err.to_string().contains("exceeds maximum limit"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cap_std_delete_move_block_toctou_symlinks_and_write_preserves_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, repo) = init_git_dir();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("victim.txt");
+    std::fs::write(&outside_file, "keep\n").unwrap();
+
+    // Delete TOCTOU swap: target replaced with symlink after prepare.
+    let del_target = repo.root.join("src/del_me.txt");
+    std::fs::write(&del_target, "temp\n").unwrap();
+    let prepared_del = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({ "op": "delete", "path": "src/del_me.txt" })).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(&del_target).unwrap();
+    std::os::unix::fs::symlink(&outside_file, &del_target).unwrap();
+    assert!(
+        apply_prepared_write(&repo, prepared_del, None)
+            .await
+            .is_err()
+    );
+    assert!(outside_file.exists());
+
+    // Move TOCTOU swap: source and destination replaced with symlinks after prepare.
+    let mv_src = repo.root.join("src/mv_src.txt");
+    std::fs::write(&mv_src, "move me\n").unwrap();
+    let prepared_mv_src = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "move",
+            "path": "src/mv_src.txt",
+            "to": "src/mv_dst.txt"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(&mv_src).unwrap();
+    std::os::unix::fs::symlink(&outside_file, &mv_src).unwrap();
+    assert!(
+        apply_prepared_write(&repo, prepared_mv_src, None)
+            .await
+            .is_err()
+    );
+    assert!(outside_file.exists());
+
+    let mv_src2 = repo.root.join("src/mv_src2.txt");
+    let mv_dst2 = repo.root.join("src/mv_dst2.txt");
+    std::fs::write(&mv_src2, "move me 2\n").unwrap();
+    let prepared_mv_dst = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "move",
+            "path": "src/mv_src2.txt",
+            "to": "src/mv_dst2.txt"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside_file, &mv_dst2).unwrap();
+    assert!(
+        apply_prepared_write(&repo, prepared_mv_dst, None)
+            .await
+            .is_err()
+    );
+    assert!(mv_src2.exists());
+
+    // Atomic write preserves existing executable mode bits.
+    let script = repo.root.join("src/run.sh");
+    std::fs::write(&script, "#!/bin/sh\necho old\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let prepared_exec = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "write",
+            "path": "src/run.sh",
+            "content": "#!/bin/sh\necho new\n"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    apply_prepared_write(&repo, prepared_exec, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&script).unwrap(),
+        "#!/bin/sh\necho new\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}

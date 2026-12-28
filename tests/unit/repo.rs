@@ -173,3 +173,43 @@ fn handles_dangling_chained_and_looping_symlinks_safely() {
     std::os::unix::fs::symlink("loop_a", dir.path().join("loop_b")).unwrap();
     assert!(ctx.resolve_safe_path("loop_a").is_err());
 }
+
+#[test]
+fn read_public_file_bounded_enforces_bounds_and_rejects_git_and_symlinks() {
+    let dir = init_temp_git_repo();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("secret.txt");
+    std::fs::write(&outside_file, "top-secret\n").unwrap();
+    std::fs::write(dir.path().join("big.txt"), "x".repeat(64)).unwrap();
+
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    assert_eq!(
+        ctx.read_public_file_bounded(&ctx.root.join("src/lib.rs"), 1024)
+            .unwrap(),
+        "pub fn hi() {}\n"
+    );
+    assert!(
+        ctx.read_public_file_bounded(&ctx.root.join("big.txt"), 16)
+            .is_err()
+    );
+    assert!(
+        ctx.read_public_file_bounded(&ctx.root.join(".git/config"), 1024)
+            .is_err()
+    );
+    assert!(ctx.read_public_file_bounded(&outside_file, 1024).is_err());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(ctx.root.join(".git/config"), dir.path().join("dotgit_link"))
+            .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("src"), dir.path().join("src_link")).unwrap();
+        assert!(
+            ctx.read_public_file_bounded(&ctx.root.join("dotgit_link"), 1024)
+                .is_err()
+        );
+        assert!(
+            ctx.read_public_file_bounded(&ctx.root.join("src_link/lib.rs"), 1024)
+                .is_err()
+        );
+    }
+}
