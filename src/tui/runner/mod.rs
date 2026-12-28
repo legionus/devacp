@@ -52,8 +52,7 @@ use crate::tui::runner::runtime::{
     RuntimeState, recv_runtime_event,
 };
 use crate::tui::runner::terminal::{
-    ExternalActionOutcome, TerminalExternalAction, enter_tui_terminal, restore_terminal,
-    run_external_action,
+    ExternalActionOutcome, TerminalExternalAction, restore_terminal, run_external_action,
 };
 pub(crate) use actions::build_agent_catalog;
 use anyhow::Result;
@@ -508,32 +507,35 @@ pub(crate) async fn run_tui(
         orig_hook(info);
     }));
 
-    enter_tui_terminal(initial_app.mouse)?;
+    let mut term_guard = terminal::TerminalGuard::enter(initial_app.mouse)?;
     initial_app.last_mouse_capture = Some(initial_app.mouse);
-    let backend = CrosstermBackend::new(io::stdout());
-    let terminal = Terminal::new(backend)?;
-    let mut fixed_terminal = crate::tui::render_pipeline::FixedDiffTerminal::new(terminal);
-    fixed_terminal.clear()?;
+    let res = async {
+        let backend = CrosstermBackend::new(io::stdout());
+        let terminal = Terminal::new(backend)?;
+        let mut fixed_terminal = crate::tui::render_pipeline::FixedDiffTerminal::new(terminal);
+        fixed_terminal.clear()?;
 
-    let env = RunnerEnv {
-        store: &store,
-        sess_cfg: &sess_opts.config,
-        mem_cfg: &sess_opts.memory,
-        initial_defaults: &sess_opts.initial_defaults,
-        interactive_shell: ui_cfg.interactive_shell.as_deref(),
-        sandboxes: &ui_cfg.sandboxes,
-    };
-    let res = event_loop(
-        &mut fixed_terminal,
-        &mut initial_app,
-        &mut runtime_mgr,
-        (&mut boot_rx, &mut pipe_rx, &mut sandbox_err_rx),
-        &mut logger,
-        env,
-    )
+        let env = RunnerEnv {
+            store: &store,
+            sess_cfg: &sess_opts.config,
+            mem_cfg: &sess_opts.memory,
+            initial_defaults: &sess_opts.initial_defaults,
+            interactive_shell: ui_cfg.interactive_shell.as_deref(),
+            sandboxes: &ui_cfg.sandboxes,
+        };
+        event_loop(
+            &mut fixed_terminal,
+            &mut initial_app,
+            &mut runtime_mgr,
+            (&mut boot_rx, &mut pipe_rx, &mut sandbox_err_rx),
+            &mut logger,
+            env,
+        )
+        .await
+    }
     .await;
 
-    let _ = restore_terminal();
+    let _ = term_guard.restore();
     runtime_mgr
         .shutdown_on_exit(
             &mut initial_app,

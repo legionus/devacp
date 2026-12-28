@@ -367,27 +367,47 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-/// Reusable `SIGTERM` watcher that registers the OS signal handler once.
+/// Reusable `SIGTERM` / `SIGHUP` watcher that registers the OS signal handlers once.
 pub(crate) struct SigtermWatcher {
     #[cfg(unix)]
     inner: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sighup: Option<tokio::signal::unix::Signal>,
 }
 
 impl SigtermWatcher {
     pub(crate) fn new() -> Self {
         #[cfg(unix)]
         let inner = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        #[cfg(unix)]
+        let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
         Self {
             #[cfg(unix)]
             inner,
+            #[cfg(unix)]
+            sighup,
         }
     }
 
     pub(crate) async fn recv(&mut self) {
         #[cfg(unix)]
-        if let Some(sig) = self.inner.as_mut() {
-            sig.recv().await;
-            return;
+        match (self.inner.as_mut(), self.sighup.as_mut()) {
+            (Some(term), Some(hup)) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = hup.recv() => {}
+                }
+                return;
+            }
+            (Some(term), None) => {
+                term.recv().await;
+                return;
+            }
+            (None, Some(hup)) => {
+                hup.recv().await;
+                return;
+            }
+            (None, None) => {}
         }
         std::future::pending::<()>().await;
     }

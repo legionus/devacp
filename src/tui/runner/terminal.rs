@@ -147,44 +147,91 @@ pub(crate) fn sync_mouse_capture(app: &mut AppState) {
     }
 }
 
+pub(crate) struct TerminalGuard {
+    active: bool,
+}
+
+impl TerminalGuard {
+    pub(crate) fn enter(mouse: bool) -> Result<Self> {
+        enter_tui_terminal(mouse)?;
+        Ok(Self { active: true })
+    }
+
+    pub(crate) fn restore(&mut self) -> Result<()> {
+        if self.active {
+            self.active = false;
+            restore_terminal()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            let _ = restore_terminal();
+        }
+    }
+}
+
 pub(crate) fn enter_tui_terminal(mouse: bool) -> Result<()> {
     enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        EnableFocusChange
-    )?;
-    if mouse {
-        execute!(stdout, EnableMouseCapture)?;
-    }
-    if supports_keyboard_enhancement().unwrap_or(false)
-        && execute!(
+    let setup = (|| -> Result<()> {
+        let mut stdout = io::stdout();
+        execute!(
             stdout,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )
-        .is_ok()
-    {
-        KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::SeqCst);
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )?;
+        if mouse {
+            execute!(stdout, EnableMouseCapture)?;
+        }
+        if supports_keyboard_enhancement().unwrap_or(false)
+            && execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+            .is_ok()
+        {
+            KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    })();
+    if let Err(err) = setup {
+        let _ = restore_terminal();
+        return Err(err);
     }
     Ok(())
 }
 
 pub(crate) fn restore_terminal() -> Result<()> {
     let mut stdout = io::stdout();
+    let mut first_err: Option<anyhow::Error> = None;
+    let mut record = |res: std::io::Result<()>| {
+        if let Err(err) = res
+            && first_err.is_none()
+        {
+            first_err = Some(err.into());
+        }
+    };
     if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        record(execute!(stdout, PopKeyboardEnhancementFlags));
     }
-    disable_raw_mode()?;
-    execute!(
+    record(disable_raw_mode());
+    record(execute!(
         stdout,
         LeaveAlternateScreen,
         DisableMouseCapture,
         DisableBracketedPaste,
         DisableFocusChange
-    )?;
-    Ok(())
+    ));
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 pub(crate) async fn run_external_action(
