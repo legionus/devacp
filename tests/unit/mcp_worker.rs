@@ -46,6 +46,8 @@ fn build_worker_podman_args_enforces_isolation_and_ro_mounts() {
         "--security-opt=no-new-privileges",
         "--pids-limit=64",
         "HOME=/tmp",
+        "DEVACP_MCP_WORKER=1",
+        "GIT_OPTIONAL_LOCKS=0",
         "GIT_CONFIG_NOSYSTEM=1",
         "GIT_CONFIG_GLOBAL=/dev/null",
         "--worker",
@@ -228,4 +230,54 @@ async fn worker_duplex_roundtrip_proxies_tools_and_enforces_boundaries() {
     // Clean shutdown closes duplex and lets server task exit.
     worker.shutdown().await;
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_ping_checked_reports_git_error_when_expecting_git_repo() {
+    let (_git_dir, git_repo) =
+        crate::test_support::init_git_repo_ctx(&[("src/lib.rs", "pub fn ok() {}\n")]);
+    let (client_io, server_io) = duplex(64 * 1024);
+    let (client_r, client_w) = tokio::io::split(client_io);
+    let (server_r, server_w) = tokio::io::split(server_io);
+    let server_task = tokio::spawn(async move {
+        run_worker_stdio_io(
+            BufReader::new(server_r),
+            server_w,
+            Arc::new(git_repo),
+            McpToolContext::default(),
+        )
+        .await
+        .unwrap();
+    });
+    let worker = McpRepoWorker::from_io(BufReader::new(client_r), client_w);
+    worker.ping_checked(true).await.unwrap();
+    worker.shutdown().await;
+    server_task.await.unwrap();
+
+    let non_git_dir = tempfile::tempdir().unwrap();
+    let non_git_repo = RepoContext::discover(Some(non_git_dir.path())).unwrap();
+    assert!(!non_git_repo.is_git);
+    let (client_io2, server_io2) = duplex(64 * 1024);
+    let (client_r2, client_w2) = tokio::io::split(client_io2);
+    let (server_r2, server_w2) = tokio::io::split(server_io2);
+    let server_task2 = tokio::spawn(async move {
+        run_worker_stdio_io(
+            BufReader::new(server_r2),
+            server_w2,
+            Arc::new(non_git_repo),
+            McpToolContext::default(),
+        )
+        .await
+        .unwrap();
+    });
+    let worker2 = McpRepoWorker::from_io(BufReader::new(client_r2), client_w2);
+    let err = worker2.ping_checked(true).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("cannot inspect git repository") && msg.contains("mcp_isolate_image"),
+        "unexpected error: {msg}"
+    );
+    worker2.ping_checked(false).await.unwrap();
+    worker2.shutdown().await;
+    server_task2.await.unwrap();
 }

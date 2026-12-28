@@ -274,3 +274,13 @@ fn discover_and_run_git_disable_fsmonitor_and_hooks() {
     let _ = ctx.run_git(&["status", "--porcelain=v1"]).unwrap();
     assert!(!marker.exists(), "core.fsmonitor executed during run_git");
 }
+
+#[test]
+fn probe_git_error_reports_none_for_git_repo_and_some_for_non_git_dir() {
+    let git_dir = init_temp_git_repo();
+    assert!(probe_git_error(git_dir.path()).is_none());
+
+    let plain_dir = tempfile::tempdir().unwrap();
+    let err = probe_git_error(plain_dir.path()).expect("expected git error for non-git dir");
+    assert!(!err.is_empty());
+}
