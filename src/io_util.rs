@@ -145,6 +145,66 @@ pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
     max_bytes: usize,
     log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
+    read_bounded_stream_to_log_cancellable(reader, max_bytes, log, None).await
+}
+
+fn finalize_bounded_stream(
+    mut head: Vec<u8>,
+    mut tail: std::collections::VecDeque<u8>,
+    mut omitted: usize,
+    truncated: bool,
+    head_tail_enabled: bool,
+    max_bytes: usize,
+) -> (Vec<u8>, bool) {
+    if !truncated || !head_tail_enabled {
+        return (head, truncated);
+    }
+    // Snap head back to the last newline if doing so retains at least half of head.
+    if let Some(pos) = head.iter().rposition(|&b| b == b'\n')
+        && pos >= head.len() / 2
+    {
+        omitted += head.len() - pos;
+        head.truncate(pos);
+    }
+    // Snap tail forward past its first newline if doing so retains at least half of tail.
+    if let Some(pos) = tail.iter().position(|&b| b == b'\n')
+        && tail.len() - (pos + 1) >= tail.len() / 2
+    {
+        tail.drain(..=pos);
+        omitted += pos + 1;
+    }
+    let mut marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
+    let avail_for_marker = max_bytes.saturating_sub(head.len() + tail.len());
+    if marker.len() > avail_for_marker {
+        let excess = marker.len() - avail_for_marker;
+        let drop_n = excess.min(tail.len());
+        tail.drain(..drop_n);
+        omitted += drop_n;
+        marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
+        // Account for any extra digits added by the increased `omitted` count.
+        let still_over = (head.len() + marker.len() + tail.len()).saturating_sub(max_bytes);
+        if still_over > 0 {
+            let drop_more = still_over.min(tail.len());
+            tail.drain(..drop_more);
+        }
+    }
+    let mut out = Vec::with_capacity(head.len() + marker.len() + tail.len());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&marker);
+    let (s1, s2) = tail.as_slices();
+    out.extend_from_slice(s1);
+    out.extend_from_slice(s2);
+    (out, true)
+}
+
+/// Cancellable variant of [`read_bounded_stream_to_log`] that returns the
+/// finalized partial buffer collected so far when `stop_rx` fires.
+pub async fn read_bounded_stream_to_log_cancellable<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
+    mut stop_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> std::io::Result<(Vec<u8>, bool)> {
     use std::collections::VecDeque;
     use std::io::Write;
 
@@ -170,47 +230,34 @@ pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
     let mut chunk = [0u8; 4096];
 
     loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            if !truncated || !head_tail_enabled {
-                return Ok((head, truncated));
-            }
-            // Snap head back to the last newline if doing so retains at least half of head.
-            if let Some(pos) = head.iter().rposition(|&b| b == b'\n')
-                && pos >= head.len() / 2
-            {
-                omitted += head.len() - pos;
-                head.truncate(pos);
-            }
-            // Snap tail forward past its first newline if doing so retains at least half of tail.
-            if let Some(pos) = tail.iter().position(|&b| b == b'\n')
-                && tail.len() - (pos + 1) >= tail.len() / 2
-            {
-                tail.drain(..=pos);
-                omitted += pos + 1;
-            }
-            let mut marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
-            let avail_for_marker = max_bytes.saturating_sub(head.len() + tail.len());
-            if marker.len() > avail_for_marker {
-                let excess = marker.len() - avail_for_marker;
-                let drop_n = excess.min(tail.len());
-                tail.drain(..drop_n);
-                omitted += drop_n;
-                marker = format!("\n... [omitted {omitted} bytes] ...\n").into_bytes();
-                // Account for any extra digits added by the increased `omitted` count.
-                let still_over = (head.len() + marker.len() + tail.len()).saturating_sub(max_bytes);
-                if still_over > 0 {
-                    let drop_more = still_over.min(tail.len());
-                    tail.drain(..drop_more);
+        let n = match stop_rx.as_mut() {
+            Some(rx) => {
+                tokio::select! {
+                    biased;
+                    _ = rx => {
+                        return Ok(finalize_bounded_stream(
+                            head,
+                            tail,
+                            omitted,
+                            truncated,
+                            head_tail_enabled,
+                            max_bytes,
+                        ));
+                    }
+                    res = reader.read(&mut chunk) => res?,
                 }
             }
-            let mut out = Vec::with_capacity(head.len() + marker.len() + tail.len());
-            out.extend_from_slice(&head);
-            out.extend_from_slice(&marker);
-            let (s1, s2) = tail.as_slices();
-            out.extend_from_slice(s1);
-            out.extend_from_slice(s2);
-            return Ok((out, true));
+            None => reader.read(&mut chunk).await?,
+        };
+        if n == 0 {
+            return Ok(finalize_bounded_stream(
+                head,
+                tail,
+                omitted,
+                truncated,
+                head_tail_enabled,
+                max_bytes,
+            ));
         }
 
         let data = chunk.get(..n).unwrap_or(&chunk);

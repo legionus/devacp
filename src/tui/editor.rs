@@ -141,6 +141,17 @@ pub(crate) fn resolve_pager_command(
 ///
 /// Returns `Ok(false)` when there is no tracked diff to display.
 pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
+    let git_pager = std::env::var("GIT_PAGER").ok();
+    let pager = std::env::var("PAGER").ok();
+    let (program, args) = resolve_pager_command(git_pager.as_deref(), pager.as_deref())?;
+    view_git_diff_in_pager_with_cmd(repo, &program, &args)
+}
+
+pub(crate) fn view_git_diff_in_pager_with_cmd(
+    repo: &RepoContext,
+    program: &str,
+    args: &[String],
+) -> Result<bool> {
     if !repo.is_git {
         return Err(anyhow!(
             "Directory '{}' is not a git repository",
@@ -170,9 +181,6 @@ pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
         }
     }
 
-    let git_pager = std::env::var("GIT_PAGER").ok();
-    let pager = std::env::var("PAGER").ok();
-    let (program, args) = resolve_pager_command(git_pager.as_deref(), pager.as_deref())?;
     if program.trim().is_empty()
         || program.chars().any(char::is_control)
         || args.iter().any(|arg| arg.chars().any(char::is_control))
@@ -193,18 +201,33 @@ pub(crate) fn view_git_diff_in_pager(repo: &RepoContext) -> Result<bool> {
     diff_cmd.stdout(Stdio::piped());
 
     let mut git_child = diff_cmd.spawn().context("Failed to start git diff")?;
-    let git_stdout = git_child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow!("git diff stdout pipe unavailable"))?;
+    let Some(git_stdout) = git_child.stdout.take() else {
+        let _ = git_child.kill();
+        let _ = git_child.wait();
+        return Err(anyhow!("git diff stdout pipe unavailable"));
+    };
 
-    let mut pager_child = Command::new(&program)
-        .args(&args)
+    let mut pager_child = match Command::new(program)
+        .args(args)
         .stdin(Stdio::from(git_stdout))
         .spawn()
-        .with_context(|| format!("Failed to launch pager '{program}'"))?;
+    {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = git_child.kill();
+            let _ = git_child.wait();
+            return Err(err).with_context(|| format!("Failed to launch pager '{program}'"));
+        }
+    };
 
-    let pager_status = pager_child.wait().context("Failed waiting on pager")?;
+    let pager_status = match pager_child.wait() {
+        Ok(status) => status,
+        Err(err) => {
+            let _ = git_child.kill();
+            let _ = git_child.wait();
+            return Err(err).context("Failed waiting on pager");
+        }
+    };
     let git_status = git_child.wait().context("Failed waiting on git diff")?;
 
     if !pager_status.success() {
@@ -315,22 +338,42 @@ pub(crate) fn collect_git_diff_files(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("Failed to start git diff")?;
-    let mut buf = Vec::new();
-    let mut byte_truncated = false;
-    if let Some(stdout) = child.stdout.take() {
-        stdout
-            .take((MAX_INAPP_DIFF_BYTES + 1) as u64)
-            .read_to_end(&mut buf)
-            .context("Failed to read git diff output")?;
-        if buf.len() > MAX_INAPP_DIFF_BYTES {
-            buf.truncate(MAX_INAPP_DIFF_BYTES);
-            byte_truncated = true;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (buf, byte_truncated, stderr_buf) = std::thread::scope(|scope| {
+        let stderr_handle = stderr.map(|stderr| {
+            scope.spawn(move || {
+                let mut err_buf = Vec::new();
+                let mut limited = stderr.take(4096);
+                let _ = limited.read_to_end(&mut err_buf);
+                let mut rest = limited.into_inner();
+                let _ = std::io::copy(&mut rest, &mut std::io::sink());
+                err_buf
+            })
+        });
+        let mut buf = Vec::new();
+        let mut byte_truncated = false;
+        let read_res = if let Some(stdout) = stdout {
+            let res = stdout
+                .take((MAX_INAPP_DIFF_BYTES + 1) as u64)
+                .read_to_end(&mut buf);
+            if buf.len() > MAX_INAPP_DIFF_BYTES {
+                buf.truncate(MAX_INAPP_DIFF_BYTES);
+                byte_truncated = true;
+            }
+            res
+        } else {
+            Ok(0)
+        };
+        if byte_truncated || read_res.is_err() {
+            let _ = child.kill();
         }
-    }
-    let mut stderr_buf = Vec::new();
-    if let Some(stderr) = child.stderr.take() {
-        let _ = stderr.take(4096).read_to_end(&mut stderr_buf);
-    }
+        let err_buf = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        read_res.map(|_| (buf, byte_truncated, err_buf))
+    })
+    .context("Failed to read git diff output")?;
     let status = child.wait().context("Failed waiting on git diff")?;
     if !byte_truncated && !status.success() {
         let err = crate::sanitize::sanitize_single_line(&String::from_utf8_lossy(&stderr_buf));

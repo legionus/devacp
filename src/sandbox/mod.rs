@@ -10,7 +10,7 @@ pub(crate) mod podman;
 pub(crate) mod qemu;
 pub(crate) mod ssh;
 
-use crate::io_util::read_bounded_stream_to_log;
+use crate::io_util::read_bounded_stream_to_log_cancellable;
 use crate::lifecycle::{
     ContainerExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher,
     RestartBudget,
@@ -1874,17 +1874,19 @@ pub(crate) async fn run_command_with_options(
         .take()
         .ok_or_else(|| anyhow!("Command stderr pipe unavailable"))?;
 
+    let (out_stop_tx, out_stop_rx) = tokio::sync::oneshot::channel();
+    let (err_stop_tx, err_stop_rx) = tokio::sync::oneshot::channel();
     let out_log = log_sink.as_ref().map(Arc::clone);
     let err_log = log_sink;
     let max_bytes = opts.max_output_bytes;
-    let stdout_task =
-        tokio::spawn(
-            async move { read_bounded_stream_to_log(&mut stdout, max_bytes, out_log).await },
-        );
-    let stderr_task =
-        tokio::spawn(
-            async move { read_bounded_stream_to_log(&mut stderr, max_bytes, err_log).await },
-        );
+    let stdout_task = tokio::spawn(async move {
+        read_bounded_stream_to_log_cancellable(&mut stdout, max_bytes, out_log, Some(out_stop_rx))
+            .await
+    });
+    let stderr_task = tokio::spawn(async move {
+        read_bounded_stream_to_log_cancellable(&mut stderr, max_bytes, err_log, Some(err_stop_rx))
+            .await
+    });
 
     let (exit_code, timed_out) = match opts.timeout {
         Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
@@ -1907,15 +1909,11 @@ pub(crate) async fn run_command_with_options(
         }
     };
 
-    let grace = Duration::from_millis(500);
-    let (out_bytes, out_trunc) = match tokio::time::timeout(grace, stdout_task).await {
-        Ok(Ok(Ok(pair))) => pair,
-        _ => (Vec::new(), false),
-    };
-    let (err_bytes, err_trunc) = match tokio::time::timeout(grace, stderr_task).await {
-        Ok(Ok(Ok(pair))) => pair,
-        _ => (Vec::new(), false),
-    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let ((out_bytes, out_trunc), (err_bytes, err_trunc)) = tokio::join!(
+        finish_reader_task(stdout_task, out_stop_tx, deadline),
+        finish_reader_task(stderr_task, err_stop_tx, deadline),
+    );
 
     Ok(ExecOutput {
         exit_code,
@@ -1924,6 +1922,28 @@ pub(crate) async fn run_command_with_options(
         stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
         truncated: out_trunc || err_trunc,
     })
+}
+
+async fn finish_reader_task(
+    mut task: tokio::task::JoinHandle<std::io::Result<(Vec<u8>, bool)>>,
+    stop_tx: tokio::sync::oneshot::Sender<()>,
+    deadline: tokio::time::Instant,
+) -> (Vec<u8>, bool) {
+    match tokio::time::timeout_at(deadline, &mut task).await {
+        Ok(Ok(Ok(pair))) => pair,
+        Ok(_) => (Vec::new(), false),
+        Err(_) => {
+            let _ = stop_tx.send(());
+            match tokio::time::timeout(Duration::from_millis(100), &mut task).await {
+                Ok(Ok(Ok(pair))) => pair,
+                Ok(_) => (Vec::new(), false),
+                Err(_) => {
+                    task.abort();
+                    (Vec::new(), true)
+                }
+            }
+        }
+    }
 }
 
 /// Format an optional process exit code for user-facing error messages.

@@ -94,6 +94,41 @@ fn system_clipboard_candidates() -> Vec<(&'static str, &'static [&'static str])>
     out
 }
 
+const CLIPBOARD_STDIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+static CLIPBOARD_REAPER_TX: std::sync::LazyLock<std::sync::mpsc::Sender<std::process::Child>> =
+    std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<std::process::Child>();
+        let _ = std::thread::Builder::new()
+            .name("devacp-clip-reap".to_string())
+            .spawn(move || {
+                let mut children: Vec<std::process::Child> = Vec::new();
+                loop {
+                    let incoming = if children.is_empty() {
+                        match rx.recv() {
+                            Ok(child) => Some(child),
+                            Err(_) => break,
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_millis(500)) {
+                            Ok(child) => Some(child),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    };
+                    if let Some(child) = incoming {
+                        children.push(child);
+                    }
+                    children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                }
+            });
+        tx
+    });
+
+fn reap_resident_child(child: std::process::Child) {
+    let _ = CLIPBOARD_REAPER_TX.send(child);
+}
+
 fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(), String> {
     let mut child = Command::new(program)
         .args(args)
@@ -104,15 +139,39 @@ fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(
         .map_err(|e| format!("spawn failed: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin
-            .write_all(text.as_bytes())
-            .and_then(|()| stdin.flush())
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("stdin write failed: {e}"));
+        let payload = text.as_bytes().to_vec();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<()>>(1);
+        let writer = std::thread::spawn(move || {
+            let res = stdin.write_all(&payload).and_then(|()| stdin.flush());
+            drop(stdin);
+            let _ = tx.send(res);
+        });
+        match rx.recv_timeout(CLIPBOARD_STDIN_TIMEOUT) {
+            Ok(Ok(())) => {
+                let _ = writer.join();
+            }
+            Ok(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                return Err(format!("stdin write failed: {e}"));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                return Err(format!(
+                    "stdin write timed out after {}ms",
+                    CLIPBOARD_STDIN_TIMEOUT.as_millis()
+                ));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                return Err("stdin writer exited unexpectedly".to_string());
+            }
         }
-        drop(stdin);
     }
 
     let deadline = Instant::now() + Duration::from_millis(200);
@@ -126,7 +185,10 @@ fn run_clipboard_command(program: &str, args: &[String], text: &str) -> Result<(
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // Clipboard holders such as xclip fork/stay resident to serve X11 selections.
+                    // Clipboard holders such as xclip stay resident to serve X11
+                    // selections; hand the child to the background reaper so it
+                    // does not become a zombie once it exits.
+                    reap_resident_child(child);
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(5));
