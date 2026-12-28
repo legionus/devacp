@@ -689,6 +689,11 @@ impl OllamaClient {
         }
 
         let mut result = OllamaTurnResult::default();
+        if *cancel_rx.borrow() {
+            result.cancelled = true;
+            return Ok(result);
+        }
+        let mut cancel_open = true;
         let mut line_buf: Vec<u8> = Vec::new();
         let mut think_parser = ThinkTagParser::new();
         let mut stream = resp.bytes_stream();
@@ -697,12 +702,22 @@ impl OllamaClient {
         loop {
             let maybe_chunk = tokio::select! {
                 biased;
-                changed = cancel_rx.changed() => {
-                    if changed.is_ok() && *cancel_rx.borrow() {
-                        result.cancelled = true;
-                        break;
+                changed = cancel_rx.changed(), if cancel_open => {
+                    match changed {
+                        Ok(()) if *cancel_rx.borrow() => {
+                            result.cancelled = true;
+                            break;
+                        }
+                        Ok(()) => continue,
+                        Err(_) => {
+                            if *cancel_rx.borrow() {
+                                result.cancelled = true;
+                                break;
+                            }
+                            cancel_open = false;
+                            continue;
+                        }
                     }
-                    continue;
                 }
                 item = stream.next() => item,
             };

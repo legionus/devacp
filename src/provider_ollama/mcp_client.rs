@@ -374,14 +374,28 @@ async fn read_sse_jsonrpc_response(
             Ok(None)
         };
 
+    if *cancel_rx.borrow() {
+        return Err(McpCallError::Cancelled);
+    }
+    let mut cancel_open = true;
+
     loop {
         let maybe_chunk = tokio::select! {
             biased;
-            changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
-                    return Err(McpCallError::Cancelled);
+            changed = cancel_rx.changed(), if cancel_open => {
+                match changed {
+                    Ok(()) if *cancel_rx.borrow() => {
+                        return Err(McpCallError::Cancelled);
+                    }
+                    Ok(()) => continue,
+                    Err(_) => {
+                        if *cancel_rx.borrow() {
+                            return Err(McpCallError::Cancelled);
+                        }
+                        cancel_open = false;
+                        continue;
+                    }
                 }
-                continue;
             }
             item = stream.next() => item,
         };
