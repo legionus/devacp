@@ -1085,3 +1085,47 @@ async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
         );
     }
 }
+
+#[test]
+fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
+    for mode in [SandboxGitProtection::Ro, SandboxGitProtection::Mask] {
+        let podman_ok = SandboxConfig {
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
+            protect_git: mode,
+            ..Default::default()
+        };
+        assert!(podman_ok.validate("p_ok").is_ok());
+
+        let podman_ext = SandboxConfig {
+            driver: SandboxDriverKind::Podman,
+            container: Some("existing".into()),
+            protect_git: mode,
+            ..Default::default()
+        };
+        assert!(podman_ext.validate("p_ext").is_err());
+
+        let local = SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            protect_git: mode,
+            ..Default::default()
+        };
+        assert!(local.validate("l").is_err());
+
+        let ssh = SandboxConfig {
+            driver: SandboxDriverKind::Ssh,
+            host: Some("devbox".into()),
+            protect_git: mode,
+            ..Default::default()
+        };
+        assert!(ssh.validate("s").is_err());
+
+        let qemu = SandboxConfig {
+            driver: SandboxDriverKind::Qemu,
+            image: Some("/tmp/vm.qcow2".into()),
+            protect_git: mode,
+            ..Default::default()
+        };
+        assert!(qemu.validate("q").is_err());
+    }
+}

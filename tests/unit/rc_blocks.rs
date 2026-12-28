@@ -515,3 +515,54 @@ project p2 {
     );
     assert_eq!(cfg.projects["p2"].skills_dir, None);
 }
+
+#[test]
+fn parses_and_unsets_sandbox_protect_git() {
+    use crate::sandbox::SandboxGitProtection;
+
+    let cfg = eval(
+        r#"
+sandbox s_ro {
+    set driver = "podman"
+    set image = "alpine:latest"
+    set protect_git = "ro"
+}
+sandbox s_mask {
+    set driver = "podman"
+    set image = "alpine:latest"
+    set protect_git = "mask"
+}
+sandbox s_reset {
+    set driver = "podman"
+    set image = "alpine:latest"
+    set protect_git = "mask"
+    unset protect_git
+}
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.sandboxes["s_ro"].protect_git, SandboxGitProtection::Ro);
+    assert_eq!(
+        cfg.sandboxes["s_mask"].protect_git,
+        SandboxGitProtection::Mask
+    );
+    assert_eq!(
+        cfg.sandboxes["s_reset"].protect_git,
+        SandboxGitProtection::Off
+    );
+
+    assert!(
+        eval(
+            r#"
+sandbox s_bad {
+    set driver = "podman"
+    set image = "alpine:latest"
+    set protect_git = "bogus"
+}
+"#,
+            None,
+        )
+        .is_err()
+    );
+}

@@ -536,3 +536,86 @@ fn start_args_mounts_skills_dir_readonly_at_skills() {
     let expected = format!("{}:/skills:ro", skills.path().display());
     assert!(args.windows(2).any(|w| w == ["-v", &expected]));
 }
+
+#[test]
+fn start_args_applies_protect_git_ro_and_mask_modes() {
+    let dir = crate::test_support::init_git_repo(&[("src/lib.rs", "pub fn x() {}\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let refs = RefRepoRegistry::default();
+
+    // Off: no /work/.git overlay.
+    let off_cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/dev:latest".into()),
+        protect_git: SandboxGitProtection::Off,
+        ..Default::default()
+    };
+    let off_args = build_start_args("c-off", &off_cfg, &repo, &refs, None, None).unwrap();
+    assert!(!off_args.iter().any(|a| a.contains("/work/.git")));
+
+    // Ro with rw mount: bind-mounts .git read-only over /work/.git.
+    let ro_cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/dev:latest".into()),
+        mount: SandboxMountMode::Rw,
+        protect_git: SandboxGitProtection::Ro,
+        ..Default::default()
+    };
+    let ro_args = build_start_args("c-ro", &ro_cfg, &repo, &refs, None, None).unwrap();
+    let expected_ro = format!("{}:/work/.git:ro", repo.root.join(".git").display());
+    assert!(
+        ro_args.windows(2).any(|w| w == ["-v", &expected_ro]),
+        "got: {ro_args:?}"
+    );
+
+    // Ro with ro mount: skips redundant overlay.
+    let ro_on_ro_cfg = SandboxConfig {
+        mount: SandboxMountMode::Ro,
+        ..ro_cfg
+    };
+    let ro_on_ro_args =
+        build_start_args("c-ro-ro", &ro_on_ro_cfg, &repo, &refs, None, None).unwrap();
+    assert!(!ro_on_ro_args.iter().any(|a| a.contains("/work/.git")));
+
+    // Mask on normal git repo: empty read-only tmpfs over /work/.git even when mount=ro.
+    let mask_cfg = SandboxConfig {
+        driver: SandboxDriverKind::Podman,
+        image: Some("localhost/dev:latest".into()),
+        mount: SandboxMountMode::Ro,
+        protect_git: SandboxGitProtection::Mask,
+        ..Default::default()
+    };
+    let mask_args = build_start_args("c-mask", &mask_cfg, &repo, &refs, None, None).unwrap();
+    assert!(
+        mask_args.windows(2).any(|w| {
+            w == [
+                "--tmpfs",
+                "/work/.git:ro,noexec,nosuid,notmpcopyup,size=1m,mode=0555",
+            ]
+        }),
+        "got: {mask_args:?}"
+    );
+
+    // Mask on linked worktree (.git file): masks with /dev/null:ro.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_path = wt_parent.path().join("wt-mask");
+    crate::test_support::run_git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/mask-test",
+            "--",
+            wt_path.to_str().unwrap(),
+        ],
+    );
+    let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
+    let wt_args = build_start_args("c-wt-mask", &mask_cfg, &wt_repo, &refs, None, None).unwrap();
+    assert!(
+        wt_args
+            .windows(2)
+            .any(|w| w == ["-v", "/dev/null:/work/.git:ro"]),
+        "got: {wt_args:?}"
+    );
+}
