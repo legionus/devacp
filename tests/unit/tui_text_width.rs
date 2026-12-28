@@ -99,3 +99,29 @@ fn wrap_editor_text_handles_tabs_and_long_words_without_spaces() {
     assert_eq!(rows, vec!["abcd", "efgh", "ij"]);
     assert_eq!(long_layout.cursor_pos(8), (0, 2));
 }
+
+#[test]
+fn wrap_plain_lines_indexed_preserves_char_ranges() {
+    let cases = [
+        ("short line", 20),
+        ("abcdefghijklmno", 10),
+        ("first line\n\nsecond longer line here", 10),
+        ("⚠️⚠️⚠️⚠️⚠️⚠️\nabc⚠️def", 10),
+    ];
+
+    for (text, width) in cases {
+        let orig_chars: Vec<char> = text.chars().collect();
+        let indexed = wrap_plain_lines_indexed(text, width);
+        let plain = wrap_plain_lines(text, width);
+        let indexed_texts: Vec<String> = indexed.iter().map(|(s, _, _)| s.clone()).collect();
+        assert_eq!(indexed_texts, plain, "text={text:?} width={width}");
+
+        for (line_text, start, end) in indexed {
+            let recovered: String = orig_chars[start..end].iter().collect();
+            assert_eq!(
+                recovered, line_text,
+                "range {start}..{end} mismatch for text={text:?}"
+            );
+        }
+    }
+}

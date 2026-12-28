@@ -4701,3 +4701,51 @@ fn mouse_left_clicks_navigate_chat_and_index_and_respect_option() {
     handle_mouse_event(&mut app, click(4, 2), &store);
     assert_eq!(app.index.selected_row, 1);
 }
+
+#[test]
+fn help_modal_paste_and_mouse_scroll_interact_with_search() {
+    use crate::tui::app::ActiveModal;
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+    let (_tmp, store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    app.modal = Some(ActiveModal::Help);
+
+    // Paste is ignored while not editing help search.
+    super::handle_paste_event(&mut app, "quit");
+    assert_eq!(app.help_search.input.text, "");
+    assert_eq!(app.help_search.total_matches, 0);
+
+    // Paste while editing strips ANSI, turns newlines into spaces, and refreshes matches.
+    app.help_search.start_editing();
+    super::handle_paste_event(&mut app, "\x1b[31mqu\r\nit\x1b[0m");
+    assert_eq!(app.help_search.input.text, "qu it");
+    assert_eq!(app.help_search.total_matches, 0);
+
+    app.help_search.start_editing();
+    super::handle_paste_event(&mut app, "\x1b[31mquit\x1b[0m");
+    assert_eq!(app.help_search.input.text, "quit");
+    assert!(app.help_search.total_matches > 0);
+    assert_eq!(app.help_search.current_match, 0);
+    assert!(app.help_search.scroll_to_match);
+
+    // Mouse wheel scroll in Help clears scroll_to_match.
+    let scroll_down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    let scroll_up = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    super::handle_mouse_event(&mut app, scroll_down, &store);
+    assert!(!app.help_search.scroll_to_match);
+
+    app.help_search.scroll_to_match = true;
+    super::handle_mouse_event(&mut app, scroll_up, &store);
+    assert!(!app.help_search.scroll_to_match);
+}

@@ -2238,3 +2238,121 @@ async fn diff_viewer_modal_cycles_files_scrolls_refreshes_and_closes() {
     .await;
     assert!(app.modal.is_none());
 }
+
+#[tokio::test]
+async fn help_modal_search_lifecycle_and_navigation() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+    macro_rules! send {
+        ($code:expr) => {
+            handle_modal_key(&mut app, &mut mgr, key($code), &mut logger, env).await
+        };
+    }
+
+    app.modal = Some(ActiveModal::Help);
+
+    // `/` enters search editing without closing the help modal.
+    send!(KeyCode::Char('/'));
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(app.help_search.editing);
+
+    // Typing updates query, total_matches, current_match, and scroll_to_match.
+    for ch in "help".chars() {
+        send!(KeyCode::Char(ch));
+    }
+    let total = app.help_search.total_matches;
+    assert!(
+        total >= 2,
+        "expected multiple matches for 'help', got {total}"
+    );
+    assert_eq!(app.help_search.input.text, "help");
+    assert_eq!(app.help_search.current_match, 0);
+    assert!(app.help_search.scroll_to_match);
+
+    // Down/Up while editing step current_match with wrap-around.
+    send!(KeyCode::Up);
+    assert_eq!(app.help_search.current_match, total - 1);
+    assert!(app.help_search.scroll_to_match);
+    send!(KeyCode::Down);
+    assert_eq!(app.help_search.current_match, 0);
+
+    // Enter commits the query while preserving highlights and match state.
+    send!(KeyCode::Enter);
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(!app.help_search.editing);
+    assert_eq!(app.help_search.input.text, "help");
+    assert_eq!(app.help_search.total_matches, total);
+
+    // n/N step forward and backward with wrap-around.
+    send!(KeyCode::Char('n'));
+    assert_eq!(app.help_search.current_match, 1);
+    assert!(app.help_search.scroll_to_match);
+    send!(KeyCode::Char('N'));
+    assert_eq!(app.help_search.current_match, 0);
+    send!(KeyCode::Char('N'));
+    assert_eq!(app.help_search.current_match, total - 1);
+
+    // Manual scroll clears scroll_to_match.
+    for code in [
+        KeyCode::Char('j'),
+        KeyCode::Char('k'),
+        KeyCode::Down,
+        KeyCode::Up,
+    ] {
+        app.help_search.scroll_to_match = true;
+        send!(code);
+        assert!(
+            !app.help_search.scroll_to_match,
+            "key {code:?} did not clear scroll_to_match"
+        );
+    }
+
+    // First Esc clears committed search and keeps help open; second Esc closes help.
+    send!(KeyCode::Esc);
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(!app.help_search.is_bar_visible());
+    send!(KeyCode::Esc);
+    assert!(app.modal.is_none());
+
+    // Esc while editing clears search and stays in help; Backspace on empty exits editing.
+    app.modal = Some(ActiveModal::Help);
+    send!(KeyCode::Char('/'));
+    send!(KeyCode::Char('x'));
+    send!(KeyCode::Esc);
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(!app.help_search.is_bar_visible());
+
+    send!(KeyCode::Char('/'));
+    assert!(app.help_search.editing);
+    send!(KeyCode::Backspace);
+    assert!(matches!(app.modal, Some(ActiveModal::Help)));
+    assert!(!app.help_search.editing);
+
+    // `q` and global Help key (F1) close help and reset help_search.
+    send!(KeyCode::Char('/'));
+    send!(KeyCode::Char('q'));
+    send!(KeyCode::Enter);
+    assert!(app.help_search.has_active_query());
+    send!(KeyCode::Char('q'));
+    assert!(app.modal.is_none());
+    assert!(!app.help_search.is_bar_visible());
+
+    app.modal = Some(ActiveModal::Help);
+    send!(KeyCode::Char('/'));
+    send!(KeyCode::Char('h'));
+    send!(KeyCode::Enter);
+    send!(KeyCode::F(1));
+    assert!(app.modal.is_none());
+    assert!(!app.help_search.is_bar_visible());
+}

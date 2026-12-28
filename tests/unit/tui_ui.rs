@@ -5561,3 +5561,168 @@ fn renders_live_spinner_for_in_progress_and_pending_tools_preserving_badge_align
         "unexpected idle spinner on pending:\n{idle}"
     );
 }
+
+#[test]
+fn help_modal_highlights_matches_autoscrolls_and_renders_search_bar() {
+    let (_tmp, mut app) = make_test_app();
+    app.view = AppView::Chat;
+    app.modal = Some(ActiveModal::Help);
+
+    let match_fg = app.theme.ui_search_match_fg.color();
+    let match_bg = app.theme.ui_search_match.color();
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+
+    // Active editing search shows cursor on search bar row, counter, and highlights.
+    app.help_search.start_editing();
+    app.help_search.input.set_text("scroll".into());
+    app.refresh_help_search_matches(true);
+    assert!(app.help_search.total_matches >= 2);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let bottom = row_text(buf, 17);
+    assert!(bottom.contains("/scroll"), "got: {bottom:?}");
+    assert!(
+        bottom.contains(&format!("1/{}", app.help_search.total_matches)),
+        "got: {bottom:?}"
+    );
+    assert_eq!(app.cursor_pos, Some((9, 17)));
+    assert!(!app.help_search.scroll_to_match);
+
+    // At least one active match has UNDERLINED + BOLD + match colors and `▶` marker,
+    // and at least one non-active match has BOLD + match colors without UNDERLINED.
+    let mut found_active = false;
+    let mut found_inactive = false;
+    let mut found_marker = false;
+    for y in 1..16u16 {
+        let row = row_text(buf, y);
+        if row.contains('▶') {
+            found_marker = true;
+        }
+        for x in 0..80u16 {
+            let cell = &buf[(x, y)];
+            if cell.fg == match_fg && cell.bg == match_bg && cell.modifier.contains(Modifier::BOLD)
+            {
+                if cell.modifier.contains(Modifier::UNDERLINED) {
+                    found_active = true;
+                } else {
+                    found_inactive = true;
+                }
+            }
+        }
+    }
+    assert!(found_marker, "expected active match marker '▶'");
+    assert!(found_active, "expected underlined active match highlight");
+    assert!(
+        found_inactive,
+        "expected non-underlined secondary match highlight"
+    );
+
+    // Committing (editing = false) hides cursor while keeping highlights and counter.
+    app.help_search.editing = false;
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert_eq!(app.cursor_pos, None);
+
+    // Auto-scroll jumps to an off-screen match near the bottom (`:unset`).
+    app.help_scroll.offset = 0;
+    app.help_search.input.set_text(":unset".into());
+    app.refresh_help_search_matches(true);
+    assert_eq!(app.help_search.total_matches, 1);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.help_scroll.offset > 0, "expected auto-scroll to :unset");
+    assert!(!app.help_search.scroll_to_match);
+    let unset_view: String = (0..18)
+        .map(|y| row_text(terminal.backend().buffer(), y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(unset_view.contains(":unset"), "got:\n{unset_view}");
+
+    // Stepping between distant matches scrolls the viewport.
+    app.help_search.input.set_text("help".into());
+    app.refresh_help_search_matches(true);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let first_offset = app.help_scroll.offset;
+    app.step_help_search_match(false);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let last_offset = app.help_scroll.offset;
+    assert_ne!(
+        first_offset, last_offset,
+        "expected N to scroll to distant match"
+    );
+
+    // Zero-match query renders `no matches` and highlights no cells.
+    app.help_search
+        .input
+        .set_text("zzzz_no_such_help_entry".into());
+    app.refresh_help_search_matches(true);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    assert!(row_text(buf, 17).contains("no matches"));
+    for y in 1..16u16 {
+        for x in 0..80u16 {
+            let cell = &buf[(x, y)];
+            assert!(
+                !(cell.fg == match_fg && cell.bg == match_bg),
+                "unexpected match highlight at ({x}, {y})"
+            );
+        }
+    }
+
+    // Section title match highlights in the header and shows `▶` marker;
+    // wrapped description match highlights across both wrapped lines.
+    let cfg = crate::config::AppConfig::from_rc_str(
+        r#"
+bind global "F1" "%help" "Open overlay"
+command wrapcmd "%help" "xxxxxxxxxxxxxxxxxxxxSPLITNEEDLEyyyyyyyyyy"
+"#,
+        None,
+    )
+    .unwrap();
+    app.keymap = cfg.keymap;
+    app.set_commands(cfg.commands);
+    app.available_commands.clear();
+    let mut narrow = Terminal::new(TestBackend::new(36, 12)).unwrap();
+
+    app.help_scroll.offset = 0;
+    app.help_search.input.set_text("commands".into());
+    app.refresh_help_search_matches(true);
+    narrow.draw(|f| render(f, &mut app)).unwrap();
+    let nbuf = narrow.backend().buffer();
+    let hdr_y = (0..12)
+        .find(|&y| row_text(nbuf, y).contains("Commands (:):"))
+        .expect("missing Commands header");
+    assert!(row_text(nbuf, hdr_y).contains('▶'));
+    let hdr_hl = (0..36u16).any(|x| {
+        let cell = &nbuf[(x, hdr_y)];
+        cell.fg == match_fg
+            && cell.bg == match_bg
+            && cell.modifier.contains(Modifier::BOLD)
+            && cell.modifier.contains(Modifier::UNDERLINED)
+    });
+    assert!(hdr_hl, "expected highlighted section title match");
+
+    app.help_scroll.offset = 0;
+    app.help_search.input.set_text("splitneedle".into());
+    app.refresh_help_search_matches(true);
+    narrow.draw(|f| render(f, &mut app)).unwrap();
+    let nbuf = narrow.backend().buffer();
+    let highlighted_rows: Vec<u16> = (1..10u16)
+        .filter(|&y| {
+            (0..36u16).any(|x| {
+                let cell = &nbuf[(x, y)];
+                cell.fg == match_fg && cell.bg == match_bg
+            })
+        })
+        .collect();
+    assert_eq!(
+        highlighted_rows.len(),
+        2,
+        "expected wrapped match highlighted on 2 rows, got {highlighted_rows:?}"
+    );
+
+    // Tiny viewports render without panicking while search is active.
+    for (w, h) in [(20, 3), (20, 2)] {
+        let mut tiny = Terminal::new(TestBackend::new(w, h)).unwrap();
+        tiny.draw(|f| render(f, &mut app)).unwrap();
+    }
+}
