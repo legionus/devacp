@@ -28,7 +28,7 @@ This document defines the mandatory architectural and engineering rules for the 
 
 ## 2. `unsafe` Code Policy
 
-- **`#![forbid(unsafe_code)]` is enforced crate-wide by default** — configured both at the crate root (`src/main.rs`) and under `[lints.rust]` in `Cargo.toml`.
+- **`#![forbid(unsafe_code)]` is enforced crate-wide by default** — configured in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, and under `[lints.rust]` in `Cargo.toml`.
 - Introducing `unsafe` is permitted **only after prior discussion and explicit approval** from the project maintainer.
 - If `unsafe` is ever approved:
   - it must be strictly isolated in a dedicated minimal module with a clean, safe public API;

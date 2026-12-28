@@ -36,7 +36,7 @@ source "theme.rc" # relative paths resolve against the current rc file's directo
 ```
 
 See [`config/theme.rc`](../config/theme.rc) for a complete annotated example
-with all 65 color keys:
+with all theme keys:
 
 ```text
 # theme.rc (quote hex values so '#' does not start a comment)
@@ -45,8 +45,8 @@ color chat_agent_text "#c1c6d6"
 color chat_bg "#1e1e2e"
 ```
 
-You can also change colors live inside the TUI using `/color <key> "<value>"`
-or `/source "theme.rc"`.
+You can also change colors live inside the TUI using `:color <key> "<value>"`
+or `:source "theme.rc"`.
 
 ## Supported Color Formats
 
@@ -71,7 +71,7 @@ or `/source "theme.rc"`.
 | `ui_panel_bg` | `"#313244"` | Table header background in the index view |
 | `ui_selected_fg` | `"#1e1e2e"` | Foreground color of highlighted/selected rows in popups, modals, and index lists |
 | `ui_selected_bg` | `"#45475a"` | Background color of the selected message in chat and selected rows in index lists |
-| `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when `Tab` transcript mode is focused |
+| `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when transcript selection mode (`:focus-transcript`) is focused |
 | `ui_command_gutter` | `"#f5c2e7"` | Left gutter and prefix for the command and inline minibuffer inputs |
 | `ui_search_match` | `"#f9e2af"` | Highlight background for matching substrings during transcript `/` search |
 
@@ -123,7 +123,7 @@ Tool call status colors come from `status_*`; `tool_*` styles the block content 
 | `status_bar_mode` | `"#a6e3a1"` | `#{mode}`, `#{git_status}`, `#{checkpoints}`, and `#{limit}` |
 | `status_bar_repo` | `"#89b4fa"` | `#{repo}`, `#{branch}`, `#{git_branch}`, and `#{folder}` |
 | `status_bar_mcp` | `"#f5c2e7"` | `#{mcp}`, `#{mcp_mode}`, `#{mcp_calls}`, `#{refs}`, `#{refs_count}`, and `ro` `#{access}` |
-| `status_bar_ctx` | `"#9399b2"` | `#{ctx}`, `#{ctx_used}`, `#{ctx_size}`, `#{ctx_pct}`, `#{sandbox_name}`, `#{session}`, `#{thoughts}`, and `#{messages}` |
+| `status_bar_ctx` | `"#9399b2"` | `#{ctx}`, `#{ctx_used}`, `#{ctx_size}`, `#{ctx_pct}`, `#{ctx_bar}`, `#{cost}`, `#{sandbox_name}`, `#{sandbox_os}`, `#{sandbox_arch}`, `#{session}`, `#{thoughts}`, `#{messages}`, and `:context` modal border |
 | `status_bar_help` | `"#89d4fa"` | `#{help}` and `#{help_key}` |
 
 ### Modals & Floating Popups (`modal_*`)
@@ -131,11 +131,11 @@ Tool call status colors come from `status_*`; `tool_*` styles the block content 
 | Key | Default | Element |
 |---|---|---|
 | `modal_bg` | `"#313244"` | Floating modal, picker, and autocomplete popup background |
-| `modal_permission` | `"#f9e2af"` | Permission popup border and neutral selected row background |
+| `modal_permission` | `"#f9e2af"` | Permission, auth, elicitation, `:permissions-popup`, and `:rewind` modal borders and neutral selected row background |
 | `modal_permission_allow` | `"#a6e3a1"` | Permission allow option label and selected row highlight |
 | `modal_permission_reject` | `"#f38ba8"` | Permission reject option label and selected row highlight |
 | `modal_mode` | `"#a6e3a1"` | Mode and agent picker border and selected row background |
-| `modal_model` | `"#89b4fa"` | Model, sandbox, refs, folder, detail viewer, and memory editor border |
+| `modal_model` | `"#89b4fa"` | Model, sandbox, refs, detail viewer, and memory editor border |
 | `modal_help` | `"#89d4fa"` | Help popup border and section headers |
 
 ### Markdown Highlighting (`markdown_*`)
@@ -171,7 +171,7 @@ Shared by fenced ```` ```diff ```` blocks and inline `repo_edit` previews:
 | `diff_added` | `"#a6e3a1"` | Added lines (`+`) and addition counts in edit stats |
 | `diff_removed` | `"#f38ba8"` | Removed lines (`-`) and deletion counts in edit stats |
 | `diff_hunk` | `"#89b4fa"` | Hunk headers (`@@ ... @@`) |
-| `diff_header` | `"#f9e2af"` | Diff file headers (`diff --git`, `---`, `+++`) |
+| `diff_header` | `"#f9e2af"` | Diff file headers (`diff --git`, `---`, `+++`) and `:diff` modal border |
 | `diff_context` | `"#9399b2"` | Unchanged context lines around diff hunks |
 
 ## Example Override (Light Terminal)

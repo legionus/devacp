@@ -1,113 +1,63 @@
-# Contributing & Architecture Rules
+# Contributing
 
-Mandatory repository rules are codified in [`AGENTS.md`](../AGENTS.md). Please
-follow these engineering constraints for all pull requests and patches.
+All mandatory engineering, security, licensing, lint, and commit rules are defined in **[AGENTS.md](../AGENTS.md)**. This guide covers the repository layout and local verification workflow.
 
-## Repository Layout
+## Layout
 
 ```text
 src/            Application and library modules (no inline test bodies)
-tests/unit/     Unit test modules linked from src/ via #[path = "..."]
-tests/          Optional black-box integration tests
-docs/           User and contributor documentation
+tests/unit/     Unit tests linked from src/ via #[path = "..."]
+tests/          Black-box integration tests (e2e_cli.rs)
+contrib/        Doc generators (gen-docs.py, gen-keybindings-doc.py) and check-rules.py
+docs/           User and contributor guides (see docs/README.md)
+fuzz/           Out-of-tree cargo-fuzz targets
 ```
 
-The per-module responsibility table lives in [Module Map](module-map.md); the
-runtime topology and isolation model in [Architecture](architecture.md).
+Key security invariants enforced across the codebase (full checklist in [AGENTS.md](../AGENTS.md)):
 
-### Code & Test Separation
+- `#![forbid(unsafe_code)]` in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, and `Cargo.toml`.
+- HTTP `/mcp` uses an ephemeral UUID v4 (`122`-bit entropy) Bearer token with constant-time comparison, `Origin` rejection (`403`), `Host` allowlist (`403`), and `4 MiB` body cap.
 
-- Do not place inline `#[cfg(test)] mod tests { ... }` blocks inside `src/`.
-- Place unit tests in `tests/unit/<module>.rs` (or `tests/unit/<pkg>_<module>.rs`
-  for nested modules) and link them from the corresponding source file:
+## Regenerating Docs
 
-```rust
-#[cfg(test)]
-#[path = "../tests/unit/<module>.rs"]
-mod tests;
-```
-
-## Safety & Security Model
-
-- **`#![forbid(unsafe_code)]`** is enforced both at the crate root
-  (`src/main.rs`) and in `Cargo.toml`. Do not introduce `unsafe` without prior
-  discussion and explicit approval from the maintainer.
-- **Untrusted agent threat model:** Every ACP/MCP agent connected to `devacp`
-  must be treated as untrusted:
-  - **Path & symlink containment:** Canonicalize user/agent paths (or nearest
-    existing ancestor) against `repo.root` and block access to `.git/`
-    internals.
-  - **Command & argument injection defense:** Never spawn external tools via
-    `sh -c`; validate git revisions against leading `-`, control characters,
-    whitespace, and `:` object syntax; separate positional paths with `--` and
-    pass `--no-ext-diff --no-textconv`.
-  - **Terminal sanitization:** Strip CSI, OSC, DCS, SOS, PM, APC, 8-bit C1,
-    control characters, and Unicode BiDi override characters across streaming
-    boundaries via `TerminalSanitizer` / `sanitize_single_line`.
-  - **HTTP MCP hardening:** Protect the embedded `/mcp` endpoint with an
-    ephemeral 256-bit Bearer token (constant-time check), `Origin` rejection
-    (`403`), `Host` allowlist (`403`), and `4 MiB` request body limit. Never
-    log Bearer tokens.
-  - **Bounded I/O:** Enforce line/file/match/diff limits on JSON-RPC streams,
-    `stderr`, and MCP tool outputs.
-  - **Least privilege:** Keep host ACP `fs` and `terminal` capabilities disabled
-    and never auto-approve `session/request_permission`.
-  - **Clean `stdout` in `mcp-serve`:** Reserve `stdout` exclusively for
-    JSON-RPC 2.0 frames; direct all logging to `stderr` or `--log-file`.
-
-## No Code Duplication (DRY & Shared Modules)
-
-- Do not copy-paste non-trivial logic, parsers, validators, bounded I/O helpers,
-  CLI option groups, or TUI modal/widget logic across files.
-- Extract shared utilities into dedicated modules (`src/util.rs`, `src/io_util.rs`,
-  `src/sanitize.rs`) or shared package helpers, and audit modified code for
-  duplication before committing.
-- Keep abstractions pragmatic: avoid forcing unrelated trivial one-liners
-  (such as distinct `serde` field defaults) into artificial wrappers.
-
-## Running Checks & E2E Tests
-
-Run the repository rule checks (SPDX headers, test placement, forbidden
-lint suppressions, theme key sync, markdown links) before submitting:
+After changing `src/rc/default.rc`, `src/rc/commands.rs`, `src/agents/recipes.rs`, or `src/mcp/tools/mod.rs`:
 
 ```bash
-python3 contrib/check-rules.py
+python3 contrib/gen-docs.py
 ```
 
-Optionally, install the pre-commit hook that runs the same checks
-automatically before every commit:
+`contrib/gen-keybindings-doc.py` also works standalone for keybindings only.
+
+## Checks & CI Gates
+
+Matches `.github/workflows/ci.yml` and [AGENTS.md](../AGENTS.md):
+
+| Check | Command | Notes |
+| --- | --- | --- |
+| Rules & doc sync | `python3 contrib/check-rules.py` | SPDX, test layout, lints, theme/config/block/status-bar/preset/docs sync, generated blocks |
+| Formatting | `cargo fmt --all -- --check` | Must be clean |
+| Clippy | `cargo clippy --all-targets --locked -- -D warnings` | Zero warnings |
+| Unit + integration tests | `cargo test --locked` | Default features (`bundled-sqlite`, `provider-ollama`) |
+| System SQLite build | `cargo test --locked --no-default-features` | Requires `libsqlite3-dev` |
+| MSRV check | `cargo +1.96 check --locked --all-targets` | Minimum supported Rust `1.96` |
+| Supply chain | `cargo deny --locked check` | Advisories, licenses, bans, sources (`deny.toml`) |
+| Coverage gate | `cargo llvm-cov report --summary-only --fail-under-lines 80` | CI ratchet floor (`80%` lines, incl. Podman E2E) |
+| Infra lint | `hadolint contrib/agents/Containerfile.*` / `actionlint` | Containerfiles & workflows |
+| Fuzz smoke | `cargo +nightly fuzz run <target>` (in `fuzz/`) | CI runs 30s per target |
+
+Optional local pre-commit hook:
 
 ```bash
 pip install pre-commit && pre-commit install
 ```
 
-Run the unit suite, strict linter, and debug build before submitting changes:
+## Ignored E2E Tests
 
-```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo build
-```
-
-For manual or ignored E2E ACP checks, use **`--agent opencode`**
-(`opencode acp`) rather than `agy acp` so Antigravity quota is not spent:
+Use **`--agent opencode`** (never `agy acp` unless explicitly requested):
 
 ```bash
 ./target/debug/devacp check --config config/devacprc --agent opencode --repo .
-cargo test http_mcp_e2e_opencode -- --ignored --nocapture
+cargo test --locked http_mcp_e2e_opencode -- --ignored --nocapture
+cargo test --locked --lib podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
+cargo test --locked --test e2e_cli podman_opencode_http_e2e_check -- --ignored --nocapture
 ```
-
-## Licensing & Commit Style
-
-- The project is licensed under **`GPL-2.0-or-later`** (see [`LICENSE`](../LICENSE)).
-- Every Rust file in `src/` and `tests/` must begin with:
-
-```rust
-// SPDX-License-Identifier: GPL-2.0-or-later
-```
-
-- Write commit messages in English, Linux kernel style (`<scope>: <summary>`
-  subject, blank line, body wrapped at ~72 characters explaining *why* the
-  change is needed).
-- Sign off every commit per the Developer Certificate of Origin (DCO 1.1)
-  using `git commit -s` (`Signed-off-by: Full Name <email>`).

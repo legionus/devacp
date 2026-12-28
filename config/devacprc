@@ -39,6 +39,10 @@ set search_preview_lines = 6         # 0 = show all search match lines
 # set clipboard_command = "wl-copy"
 set chord_timeout_ms = 1000
 set show_thoughts = true
+set collapse_tools = false
+set notify_mode = "off"              # "off", "bel", "osc9", or "osc777"
+set window_title = true
+set mouse = true
 
 # ----------------------------------------------------------------------------
 # Status bar formats (tmux-style templates)

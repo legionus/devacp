@@ -29,6 +29,18 @@ Rules enforced (all checks are filesystem-based, no git required):
   8. Clean stdout in src/mcp/: no print!/println!/dbg! macros.
   9. No shell spawning outside src/tui/pipe.rs (Command::new("sh"|"bash"|...)).
   10. docs/keybindings.md default keybindings tables match src/rc/default.rc.
+  11. Generated doc blocks match sources (contrib/gen-docs.py --check):
+      keybindings, internal '%'-commands, ACP recipes, and MCP tools.
+  12. Top-level 'set' options in src/rc/options.rs match docs/configuration.md
+      and appear in config/devacprc.
+  13. Block scalar options in src/rc/blocks.rs match docs/agents.md,
+      docs/sandboxes.md, and docs/configuration.md.
+  14. Status bar variables and default format templates in src/status_bar.rs
+      match docs/status-bar.md and config/devacprc.
+  15. Stock presets in config/agents/*.rc and config/sandboxes/*.rc are
+      documented in docs/agents.md and docs/sandboxes.md.
+  16. Every docs/*.md guide (except docs/README.md) is linked from docs/README.md.
+  17. No keybinding mentions outside docs/keybindings.md (use ':' commands).
 """
 
 from __future__ import annotations
@@ -196,9 +208,297 @@ if gen_res.returncode != 0:
     detail = (gen_res.stderr or gen_res.stdout).strip() or "out of date"
     err("docs/keybindings.md", detail.removeprefix("ERROR: ").strip())
 
+
+def find_matching_brace(text: str, open_idx: int) -> int:
+    """Return index of matching '}' while skipping strings and // comments."""
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and text[i + 1] == "\\" and i + 3 < n and text[i + 3] == "'":
+                i += 4
+                continue
+            if i + 2 < n and text[i + 2] == "'":
+                i += 3
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError(f"unmatched '{{' at offset {open_idx}")
+
+
+def extract_depth1_match_keys(text: str, match_open: int) -> set[str]:
+    """Extract '\"key\" =>' string literal arms at depth 1 inside a Rust match block."""
+    match_close = find_matching_brace(text, match_open)
+    body = text[match_open + 1 : match_close]
+    keys: set[str] = set()
+    depth = 0
+    i = 0
+    n = len(body)
+    line_start = True
+    while i < n:
+        ch = body[i]
+        if ch == "/" and i + 1 < n and body[i + 1] == "/":
+            nl = body.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            line_start = True
+            continue
+        if ch == "\n":
+            i += 1
+            line_start = True
+            continue
+        if ch in (" ", "\t", "\r") and line_start:
+            i += 1
+            continue
+        if depth == 0 and line_start and ch == '"':
+            m = re.match(r'"([a-z0-9_]+)"\s*=>', body[i:])
+            if m:
+                keys.add(m.group(1))
+                i += m.end()
+                line_start = False
+                continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if body[i] == "\\":
+                    i += 2
+                    continue
+                if body[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            line_start = False
+            continue
+        if ch == "'":
+            if i + 2 < n and body[i + 1] == "\\" and i + 3 < n and body[i + 3] == "'":
+                i += 4
+                line_start = False
+                continue
+            if i + 2 < n and body[i + 2] == "'":
+                i += 3
+                line_start = False
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        line_start = False
+        i += 1
+    return keys
+
+
+def slice_md_section(md_text: str, heading: str, next_heading_prefix: str = "## ") -> str:
+    m = re.search(rf"^{re.escape(heading)}\s*$", md_text, re.M)
+    if not m:
+        return ""
+    start = m.end()
+    nxt = re.search(rf"^{re.escape(next_heading_prefix)}", md_text[start:], re.M)
+    return md_text[start:] if not nxt else md_text[start : start + nxt.start()]
+
+
+def extract_table_code_keys(md_text: str) -> set[str]:
+    return set(re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", md_text, re.M))
+
+
+# 11. Generated doc blocks match sources (contrib/gen-docs.py --check).
+gen_docs_res = subprocess.run(
+    [sys.executable, "-B", str(ROOT / "contrib" / "gen-docs.py"), "--check"],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if gen_docs_res.returncode != 0:
+    detail = (gen_docs_res.stderr or gen_docs_res.stdout).strip() or "out of date"
+    for line in detail.splitlines():
+        err("contrib/gen-docs.py", line.removeprefix("ERROR: ").strip())
+
+# 12. Top-level `set` options in src/rc/options.rs match docs/configuration.md and config/devacprc.
+options_rs = (ROOT / "src/rc/options.rs").read_text(encoding="utf-8")
+set_fn_split = options_rs.split("pub(crate) fn set_option", 1)[1]
+set_fn_body = set_fn_split.split("pub(crate) fn set_bool_shorthand", 1)[0]
+set_match_idx = set_fn_body.index("{", set_fn_body.index("match name.trim()"))
+rs_set_opts = extract_depth1_match_keys(set_fn_body, set_match_idx)
+
+cfg_doc_path = ROOT / "docs/configuration.md"
+cfg_doc = cfg_doc_path.read_text(encoding="utf-8")
+cfg_opts_section = slice_md_section(cfg_doc, "## Options Reference")
+if not cfg_opts_section:
+    err("docs/configuration.md", "missing '## Options Reference' section for rule 12")
+    md_set_opts: set[str] = set()
+else:
+    md_set_opts = extract_table_code_keys(cfg_opts_section)
+    if rs_set_opts != md_set_opts:
+        err(
+            "src/rc/options.rs vs docs/configuration.md",
+            f"set option mismatch: only_rs={sorted(rs_set_opts - md_set_opts)}, only_md={sorted(md_set_opts - rs_set_opts)}",
+        )
+
+devacprc_text = (ROOT / "config/devacprc").read_text(encoding="utf-8")
+rc_set_opts = set(re.findall(r"^\s*#?\s*set\s+([a-z0-9_]+)\b", devacprc_text, re.M))
+missing_in_rc = sorted(rs_set_opts - rc_set_opts)
+if missing_in_rc:
+    err(
+        "src/rc/options.rs vs config/devacprc",
+        f"missing set options in config/devacprc: {missing_in_rc}",
+    )
+
+# 13. Block scalar options in src/rc/blocks.rs match docs/agents.md, docs/sandboxes.md, docs/configuration.md.
+blocks_rs = (ROOT / "src/rc/blocks.rs").read_text(encoding="utf-8")
+
+
+def extract_block_assign_opts(fn_name: str) -> set[str]:
+    fn_m = re.search(rf"\bfn\s+{re.escape(fn_name)}\b", blocks_rs)
+    if not fn_m:
+        raise ValueError(f"src/rc/blocks.rs: missing {fn_name}")
+    assign_m = re.search(
+        r"SetArgs::Assign\([^)]*\)\s*=>\s*match\s+opt\.as_str\(\)\s*\{",
+        blocks_rs[fn_m.start() :],
+    )
+    if not assign_m:
+        raise ValueError(f"src/rc/blocks.rs: missing SetArgs::Assign match in {fn_name}")
+    open_idx = fn_m.start() + assign_m.end() - 1
+    return extract_depth1_match_keys(blocks_rs, open_idx)
+
+
+agents_doc = (ROOT / "docs/agents.md").read_text(encoding="utf-8")
+sandboxes_doc = (ROOT / "docs/sandboxes.md").read_text(encoding="utf-8")
+agent_table_opts = extract_table_code_keys(agents_doc)
+sandbox_table_opts = extract_table_code_keys(sandboxes_doc)
+project_section = slice_md_section(cfg_doc, "## Project Profiles")
+project_table_opts = extract_table_code_keys(project_section)
+
+for fn_name, doc_rel, doc_keys in [
+    ("eval_agent_stmt", "docs/agents.md", agent_table_opts),
+    ("eval_sandbox_stmt", "docs/sandboxes.md", sandbox_table_opts),
+    ("eval_project_stmt", "docs/configuration.md", project_table_opts),
+]:
+    rs_keys_blk = extract_block_assign_opts(fn_name)
+    missing_blk = sorted(rs_keys_blk - doc_keys)
+    if missing_blk:
+        err(
+            f"src/rc/blocks.rs ({fn_name}) vs {doc_rel}",
+            f"missing block options in {doc_rel}: {missing_blk}",
+        )
+
+# 14. Status bar variables and default format templates match docs/status-bar.md and config/devacprc.
+sb_rs = (ROOT / "src/status_bar.rs").read_text(encoding="utf-8")
+sb_doc = (ROOT / "docs/status-bar.md").read_text(encoding="utf-8")
+
+def extract_sb_vars(impl_name: str) -> set[str]:
+    m = re.search(rf"\bimpl\s+{re.escape(impl_name)}\s*\{{", sb_rs)
+    if not m:
+        raise ValueError(f"src/status_bar.rs: missing impl {impl_name}")
+    match_m = re.search(r"match\s+name\.trim\(\)\s*\{", sb_rs[m.start() :])
+    if not match_m:
+        raise ValueError(f"src/status_bar.rs: missing match in {impl_name}")
+    return extract_depth1_match_keys(sb_rs, m.start() + match_m.end() - 1)
+
+
+rs_chat_vars = extract_sb_vars("StatusVar")
+rs_index_vars = extract_sb_vars("IndexStatusVar")
+chat_sec = slice_md_section(sb_doc, "## Chat Variables (`chat_format`)")
+index_sec = slice_md_section(sb_doc, "## Index Variables (`index_format`)")
+md_chat_vars = set(re.findall(r"^\|\s*`#\{([a-z0-9_]+)\}`\s*\|", chat_sec, re.M))
+md_index_vars = set(re.findall(r"^\|\s*`#\{([a-z0-9_]+)\}`\s*\|", index_sec, re.M))
+
+if rs_chat_vars != md_chat_vars:
+    err(
+        "src/status_bar.rs (StatusVar) vs docs/status-bar.md",
+        f"chat var mismatch: only_rs={sorted(rs_chat_vars - md_chat_vars)}, only_md={sorted(md_chat_vars - rs_chat_vars)}",
+    )
+if rs_index_vars != md_index_vars:
+    err(
+        "src/status_bar.rs (IndexStatusVar) vs docs/status-bar.md",
+        f"index var mismatch: only_rs={sorted(rs_index_vars - md_index_vars)}, only_md={sorted(md_index_vars - rs_index_vars)}",
+    )
+
+for const_name in ("DEFAULT_CHAT_STATUS_BAR_FORMAT", "DEFAULT_INDEX_STATUS_BAR_FORMAT"):
+    cm = re.search(rf'const\s+{const_name}\s*:\s*&str\s*=\s*"((?:\\.|[^"\\])*)"\s*;', sb_rs)
+    if not cm:
+        err("src/status_bar.rs", f"could not parse {const_name}")
+        continue
+    val = cm.group(1)
+    if val not in sb_doc:
+        err("docs/status-bar.md", f"missing verbatim {const_name}")
+    if val not in devacprc_text:
+        err("config/devacprc", f"missing verbatim {const_name}")
+
+# 15. Stock presets in config/agents/*.rc and config/sandboxes/*.rc appear in docs.
+stock_agents: set[str] = set()
+for p in sorted((ROOT / "config/agents").glob("*.rc")):
+    stock_agents.update(re.findall(r"^agent\s+([a-zA-Z0-9_-]+)\s*\{", p.read_text(encoding="utf-8"), re.M))
+for name in sorted(stock_agents):
+    if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", agents_doc):
+        err("docs/agents.md", f"missing stock agent preset '{name}' from config/agents/*.rc")
+
+stock_sandboxes: set[str] = set()
+for p in sorted((ROOT / "config/sandboxes").glob("*.rc")):
+    stock_sandboxes.update(re.findall(r"^sandbox\s+([a-zA-Z0-9_-]+)\s*\{", p.read_text(encoding="utf-8"), re.M))
+for name in sorted(stock_sandboxes):
+    if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", sandboxes_doc):
+        err("docs/sandboxes.md", f"missing stock sandbox preset '{name}' from config/sandboxes/*.rc")
+
+# 16. Every docs/*.md guide (except docs/README.md) is linked from docs/README.md.
+docs_readme_path = ROOT / "docs/README.md"
+if not docs_readme_path.is_file():
+    err("docs/README.md", "missing docs index file")
+else:
+    docs_readme = docs_readme_path.read_text(encoding="utf-8")
+    linked_docs = {
+        target
+        for target in link_re.findall(docs_readme)
+        if not target.startswith(("http://", "https://"))
+    }
+    for doc_file in sorted((ROOT / "docs").glob("*.md")):
+        if doc_file.name == "README.md":
+            continue
+        if doc_file.name not in linked_docs:
+            err("docs/README.md", f"docs/{doc_file.name} is not linked from docs/README.md")
+
+# 17. No keybinding mentions outside docs/keybindings.md (use ':' commands instead).
+keybinding_outside_doc_re = re.compile(
+    r"(?:(?i:ctrl|alt|shift|meta|option)\+[A-Za-z0-9_+]+|\bF(?:[1-9]|1[0-9]|2[0-4])\b|`(?:Tab|BackTab|PgUp|PgDn|PageUp|PageDown|Home|End|Insert|Backspace|Delete)`)"
+)
+for f in md_files:
+    if f == ROOT / "docs/keybindings.md":
+        continue
+    for lineno, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        m = keybinding_outside_doc_re.search(line)
+        if m:
+            err(
+                f"{f.relative_to(ROOT)}:{lineno}",
+                f"keybinding mention outside docs/keybindings.md (use ':' command instead): {m.group(0)}",
+            )
+
 if errors:
     for message in errors:
         print(message, file=sys.stderr)
     print(f"{len(errors)} repository rule violation(s)", file=sys.stderr)
     sys.exit(1)
-print(f"All repository rule checks passed ({len(rs_keys)} theme keys synced).")
+print(
+    f"All repository rule checks passed "
+    f"({len(rs_keys)} theme keys, {len(rs_set_opts)} set options, "
+    f"{len(rs_chat_vars)}+{len(rs_index_vars)} status vars, "
+    f"{len(stock_agents)} agents, {len(stock_sandboxes)} sandboxes)."
+)

@@ -1,134 +1,67 @@
 # Architecture
 
-`devacp` is a single foreground process that acts as a cockpit for ACP coding
-agents. This document describes the runtime topology; the per-module layout is
-tabulated in the [Module Map](module-map.md), the mandatory engineering rules
-(tests, `unsafe`, DCO) live in [Contributing](contributing.md), and the
-user-facing surface in [Configuration](configuration.md),
-[Status Bar](status-bar.md), and [Theme](theme.md).
+`devacp` is a single foreground process acting as a TUI cockpit for ACP coding agents. Per-module ownership lives in [Module Map](module-map.md); mandatory rules live in [AGENTS.md](../AGENTS.md) and [Contributing](contributing.md).
 
 ## Isolation Model
 
-The working formula is three orthogonal layers that never leak into each other:
+Three orthogonal layers never leak into each other:
 
-> **Primary repository (`repo`) + read-only reference trees (`refs`)**
-> × **Reproducible build environment (`env`)**
-> × **Any isolated ACP agent (`agent`)**
+> **Primary repository (`repo`) + read-only reference trees (`refs`)** × **Build sandbox (`env`)** × **Isolated ACP agent (`agent`)**
 
 ```text
-  HOST (vim, git diff, GPG/SSH keys; agents have no access to them)
+  HOST (editor, git diff, GPG/SSH keys; agents have no access)
   ┌─────────────────────────────────────────────────────────────────────────┐
   │  devacp (foreground TUI — lives while open; closed = everything down)   │
-  │   • Single chat + embedded Markdown + permissions + git checkpoints     │
-  │   • SQLite history, FTS5 search, and repo memories (src/sessions/)      │
-  │   • Embedded MCP server (repo + refs + gated edits + sandbox_exec jobs) │
+  │   • Chat, Markdown renderer, permissions, git checkpoints               │
+  │   • SQLite history, FTS5 search, repo memories (src/sessions/)          │
+  │   • Embedded MCP server (repo + refs + gated edits + sandbox jobs)      │
   └──────────────────┬───────────────────────────────────┬──────────────────┘
-                     │ ACP (stdio)                       │ podman / qemu / ssh
+                     │ ACP (stdio)                       │ local / podman / qemu / ssh
                      ▼                                   ▼
   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-  │ Agent container (`podman --rm`)  │   │ Build sandboxes (preset files)   │
-  │ • One generic image per agent    │   │ • Clean toolchain                │
-  │   (agy, opencode, codex, ...)    │   │ • Repo/worktree bind-mounted     │
-  │ • Only the agent's auth dirs     │   │ • Optional refs (RO: /refs)      │
-  │   (skill-dirs masked via tmpfs)  │   │ • Optional skills (RO: /skills)  │
-  │ • NO sources and NO keys         │   │ • NO agents and NO auth tokens   │
-  │ • Network only to LLM APIs       │   │ • Can run --network=none         │
+  │ Agent container (`podman --rm`)  │   │ Build sandbox                    │
+  │ • Generic image per agent        │   │ • Clean toolchain                │
+  │ • Only agent auth dirs mounted   │   │ • Repo/worktree at /work         │
+  │   (skill-dirs masked via tmpfs)  │   │ • Optional refs at /refs (RO)    │
+  │ • NO source tree, NO host keys   │   │ • Optional skills at /skills (RO)│
+  │ • Network: host (default) or     │   │ • NO agents, NO auth tokens      │
+  │   bridge (isolated)              │   │ • network=none by default        │
   └──────────────────────────────────┘   └──────────────────────────────────┘
 ```
 
 Key invariants:
 
-- **No background daemon:** the lifecycle of the embedded MCP server, the agent
-  process/container, and the build environment is bound to the foreground
-  `devacp` process and shuts down cleanly on exit or `SIGINT`/`SIGTERM`.
-- **Agents never see the source tree directly:** containerized and remote
-  agents get an empty `--tmpfs` over their working directory and reach the
-  repository exclusively through token-efficient MCP tools (`repo_inspect`,
-  `repo_symbols`, `repo_read`, `repo_search`, ...), so they cannot burn
-  tokens on `grep | sed | head` loops against a mounted tree.
-- **Untrusted-agent threat model:** every agent is treated as an untrusted
-  client — path/symlink containment via `canonicalize`, `.git/` isolation,
-  argument-injection defense (no `sh -c`, validated revisions), terminal
-  escape/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`),
-  `#![forbid(unsafe_code)]`, and never auto-approving permissions in code. See
-  [Contributing](contributing.md) for the full checklist.
+- **No background daemon:** MCP server, agent process/container, and build sandbox live and shut down with the foreground `devacp` process (`SIGINT`/`SIGTERM`).
+- **No source tree in agent runtime:** Podman and SSH agents get an empty `--tmpfs` over their working directory (Podman) and access files exclusively through token-efficient MCP tools.
+- **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`), `#![forbid(unsafe_code)]`, and no auto-approved permissions in code.
 
-## MCP transports
+## MCP Transports
 
-The embedded `devacp-repo` MCP server is attached to every agent session:
+| Transport | When Used | Endpoint & Hardening |
+| --- | --- | --- |
+| Streamable HTTP (`src/mcp/http.rs`) | Agent advertises `mcpCapabilities.http == true` | Ephemeral port, UUID v4 (`122`-bit entropy) Bearer token (constant-time check), `Host` allowlist, `Origin` rejected (`403`), `4 MiB` body cap. Default `network = "host"` binds `127.0.0.1`; `network = "bridge"` binds `0.0.0.0:0` and advertises `host.containers.internal:{port}/mcp`; SSH uses `ssh -R` loopback forwarding. |
+| `stdio` (`devacp mcp-serve`) | Host agent without HTTP MCP support | `stdout` reserved strictly for JSON-RPC 2.0 frames; logs go to `stderr` or `--log-file`. |
 
-- **Streamable HTTP** (`src/mcp/http.rs`) — used when the agent advertises
-  `mcpCapabilities.http == true`. The listener binds an ephemeral port and is
-  protected by an ephemeral 256-bit Bearer token (constant-time check), a
-  `Host` allowlist, `Origin` rejection, and a request body size limit. Podman
-  agents reach it via `host.containers.internal`, SSH agents via automatic
-  `ssh -R` loopback forwarding; no fixed TCP ports are opened on the host.
-- **stdio** (`devacp mcp-serve`) — fallback for host agents without HTTP MCP
-  support (such as `agy`). `stdout` is reserved strictly for JSON-RPC 2.0
-  frames; all logging goes to `stderr` or `--log-file`.
+Full protocol, output format, tool table, and loop-guard details: [MCP Server & Tools](mcp.md).
 
-## Message flow
-
-Every agent turn follows the same pipeline:
+## Message & Tool Flow
 
 ```text
-agent ── ACP ──────────────> src/acp/ (client, wire framing)
-                          ─> src/tui/runner/ (agent event loop: permission
-                             prompts, loop-guard accounting)
-                          ─> src/tui/ (transcript cache, Markdown renderer,
-                             render pipeline → terminal frames)
-agent ── MCP tool call ────> src/mcp/tools/ (dispatcher) → src/sessions/
-                             (persist + FTS5 index) → src/tool_display.rs →
-                             src/tui/ structured rendering
+  agent ── ACP ──────────► src/acp/ (client, v1/v2 wire, elicitation)
+                        ─► src/tui/runner/ (event loop, approvals, loop guard)
+                        ─► src/tui/ (transcript cache, Markdown, render pipeline)
+
+  agent ── MCP call ─────► src/mcp/tools/ (dispatcher)
+                        ─► src/sessions/ (persist + FTS5 + job outputs)
+                        ─► src/tool_display.rs ──► src/tui/ structured rendering
 ```
 
-`src/tool_display.rs` is the seam between the MCP tool results and the TUI:
-tools emit structured display payloads (diff previews, tables, truncation
-metadata) that the TUI renders uniformly instead of reverse-parsing LLM text.
+`src/tool_display.rs` decouples MCP tool results from the TUI: tools emit structured display payloads (diffs, tables, truncation badges) rather than forcing the UI to parse LLM text.
 
-## Build environments and background jobs
+## Build Sandboxes & Background Jobs
 
-Sandbox presets are defined with `sandbox <name> { ... }` blocks (typically
-sourced via `source "sandboxes/*.rc"`) driven by `local`, `podman`, `qemu`, or
-`ssh` drivers (`src/sandbox/`). When MCP runs in `edit` mode, the configured
-sandbox starts eagerly in the background on repo attach or hot-swap (`Ctrl+S`),
-executing any configured `prepare <root|user>` steps (or building/reusing a cached
-`localhost/devacp-prepared:<hash>` Podman image or
-`~/.cache/devacp/qemu/prepared-<hash>.qcow2` backing file when `commit_changes =
-true`) while showing `starting` in the status bar; in `readonly` mode it stays
-`idle`. Podman sandbox containers run with `--entrypoint ""` so images with
-their own `ENTRYPOINT` still receive `sleep infinity` as the container command,
-and are watched by a detached `podman wait` child: when the container dies (OOM,
-manual removal, podman restart), the watcher flips the shared running flag
-immediately — the status bar goes idle at once — and the next exec transparently
-recreates the container. External (`container = "..."`) containers are not owned
-by devacp; their liveness is checked with a cheap `podman inspect` before each
-exec.  QEMU sandboxes support Linux (`cloud-init`) and FreeBSD 15+
-(`BASIC-CLOUDINIT` / `nuageinit`) guests on Linux (`kvm`/`tcg`) and macOS
-(`hvf`/`tcg`) hosts. Host shares use `virtiofsd` (`--sandbox namespace
---seccomp kill`, adding `--readonly` when read-only) on Linux host + Linux
-guest, or QEMU's built-in `9p` (`virtio-9p-pci`, `security_model=none`,
-`readonly=on` when read-only) on macOS hosts and FreeBSD guests (`p9fs`). They
-provision a pure-Rust ISO 9660 `NoCloud` seed (`src/sandbox/iso9660.rs`,
-lowercase `cidata`) with separate ephemeral `ssh_user` and `root` SSH keys
-(`allow_root` gates agent `run_as="root"` calls, never user `/shell --root` or
-`devacp sandbox shell --root`), and execute commands over ephemeral loopback SSH
-against a copy-on-write `qcow2` overlay.
+Sandbox presets (`local`, `podman`, `qemu`, `ssh`) start eagerly in the background in `edit` mode on repo attach or `:sandbox-popup` hot-swap (`starting` → `active` → `idle`/`error`). Approved executions run as detached background jobs (`src/sandbox/jobs.rs`, max 4 concurrent) so long builds never block polling or TUI updates; large outputs spill to `$XDG_STATE_HOME/devacp/job-outputs/` for paged/regex reads.
 
-Approved `sandbox_exec` calls (requiring explicit `run_as: "user" | "root"`,
-displayed as `sandbox[user]` / `sandbox[root]`, with `root` never
-auto-approved) run as detached background jobs
-(`src/sandbox/jobs.rs`, at most 4 concurrent) and return a `job` id immediately;
-the agent polls `sandbox_job(op="status")` for state, exit code, and sanitized output
-(up to 2 MiB captured per stream; small outputs return inline while large
-outputs return a compact head/tail preview with a UUID `output_id` stored under
-`$XDG_STATE_HOME/devacp/job-outputs/` and tracked in SQLite for
-`sandbox_job(op="output")`), or aborts a running job via `sandbox_job(op="cancel")` (which also
-recreates owned Podman containers and QEMU VMs so orphaned child processes are
-cleaned up).
-This keeps long compilations from holding the sandbox session mutex and lets
-the TUI show live sandbox state while a build runs.
+User `:shell --root` / `devacp sandbox shell --root` is always available independently of `allow_root`, which only gates agent root commands.
 
-## Module map
-
-The per-module responsibility table lives in [Module Map](module-map.md).
+See [Sandboxes](sandboxes.md) for drivers, `prepare` caching, QEMU Linux/FreeBSD/cross-arch details, and `sandbox-allow` rules, and [Agents](agents.md) for agent runtimes and image builds.

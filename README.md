@@ -1,19 +1,42 @@
 # devacp
 
 A security-focused **Ratatui TUI cockpit** for **Agent Client Protocol (ACP)**
-coding agents, combining isolated agent runtimes, an embedded git-aware **Model
-Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
+coding agents, pairing isolated agent runtimes with an embedded git-aware **MCP**
+server and reproducible build sandboxes.
+
+```text
+  Host (editor, git diff, GPG/SSH keys)
+  ┌─────────────────────────────────────────────────────────┐
+  │  devacp (foreground TUI, SQLite history, checkpoints)   │
+  └───────────────┬─────────────────────────┬───────────────┘
+                  │ ACP                     │ podman / qemu / ssh / local
+                  ▼                         ▼
+  ┌───────────────────────────┐   ┌───────────────────────────┐
+  │  Isolated Agent Runtime   │   │  Build Sandbox            │
+  │  (host/podman/ssh/ollama) │   │  (repo + optional refs    │
+  │  • No source tree mount   │   │   and skills mounted)     │
+  │  • No host keys           │   │  • Network off by default │
+  │  • Repo via MCP only      │   │  • No agent auth tokens   │
+  └───────────────────────────┘   └───────────────────────────┘
+```
 
 ## Features
 
-- **Zero-config startup & container provisioning:** Start `devacp` without a pre-existing config — the Agent Picker (`Ctrl+G` / `:agent-popup`) shows configured presets alongside built-in ACP recipes with `available`/`missing` status, builds isolated Ubuntu-based Podman agent images on demand, and persists `<name>-<runtime>.rc` presets without overwriting user edits.
-- **Isolation:** ACP agents (`opencode`, `agy`, `claude`, `codex`, `gemini`, `goose`, `qwen`, `kimi`, `copilot`, `vibe`) run locally or inside project-agnostic Podman containers / SSH hosts and reach the repository only through the embedded MCP server — your source tree is never mounted into the agent runtime, while host tools (`vim`, `git diff`, GPG/SSH keys) stay on the host where agents cannot touch them.
-- **Repo-first TUI cockpit:** Launching `devacp` inside a git repository opens its active workspace directly (resuming the latest session or starting a new one); browse and search all past sessions and memory notes in the built-in Sessions & Memories Index (`Ctrl+B` or `--index`).
-- **Reproducible build sandboxes (`sandbox { ... }`):** Route optional `sandbox_exec` build/test commands into separate `podman` (`--network=none`), `qemu`, `ssh`, or `local` sandboxes as background jobs with `sandbox_job(op="status")` polling, live status-bar state, automatic dead-container recovery, per-`git worktree` `build_dir` isolation, and `devacp ws new/list`.
-- **Read-only reference repositories (`ref add` / `--ref`):** Expose secondary source trees (e.g. Linux kernel headers alongside `strace`) strictly read-only, listed in `repo_inspect(op="overview")` and selectable via the `repo` argument across MCP search/navigation tools.
-- **Controlled edits & git checkpoints:** Default `readonly` MCP mode allows inspection only; `--mcp-access edit` unlocks approval-gated `repo_edit` (`edit`/`write`/`delete`/`move`), `git_commit`, and `sandbox_exec`/`sandbox_job` with automatic `git write-tree` working-tree checkpoints and conflict-aware rollback (`Ctrl+x Ctrl+z` / `/rollback`).
-- **Seamless agent handoff:** Switch agents mid-task (`Ctrl+G` / `:agent-popup`) with a compact structured handoff brief while keeping the running sandbox, `refs`, checkpoints, and compatible embedded HTTP MCP server alive.
-- **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, stateful terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
+- **Zero-config startup & agent runtimes:** Launch without a pre-existing config; inspect built-in ACP recipes, build isolated Podman agent images on demand, or run agents locally, over SSH, or via native Ollama.
+- **Repo-first TUI cockpit:** Opening `devacp` inside a git repository jumps straight into that workspace, backed by persistent SQLite history, full-text search, and repo-scoped memory notes.
+- **Reproducible build sandboxes:** Run build and test commands inside isolated Podman containers, Linux/FreeBSD cross-arch QEMU VMs, SSH hosts, or locally, with per-worktree build directory isolation and live status tracking.
+- **Read-only reference trees & curated skills:** Attach secondary repositories (e.g. kernel headers) strictly read-only and expose reusable skill directories to both the agent and sandboxes.
+- **Controlled edits & git checkpoints:** Default mode is read-only inspection; edit mode unlocks approval-gated changes with automatic working-tree checkpoints and conflict-aware rollback.
+- **Mid-task agent switching:** Switch coding agents without tearing down active sandboxes, checkpoints, reference trees, or session history, carrying over a compact handoff summary.
+- **Untrusted-agent threat model:** Path and symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
+
+## Requirements
+
+| Category | Requirement |
+| --- | --- |
+| Build | Rust 1.96+ (MSRV) |
+| Optional runtimes | Podman (agent/sandbox containers), QEMU + `virtiofsd` (Linux/FreeBSD VMs), OpenSSH (remote hosts & VM access) |
+| System SQLite | `libsqlite3-dev` only when building with `--no-default-features` (bundled by default) |
 
 ## Quick Start
 
@@ -21,52 +44,23 @@ Context Protocol (MCP)** server (`devacp-repo`), and clean build environments.
 # Build
 cargo build --release --locked
 
+# Open the TUI cockpit inside a git repository
+./target/release/devacp
+
 # Inspect built-in ACP recipes and optionally build a Podman agent image
 ./target/release/devacp agent list
 ./target/release/devacp agent build opencode
 
-# Verify ACP handshake, MCP attachment, refs, and optional build environment
-./target/release/devacp check --agent opencode --repo . --ref linux=/usr/src/linux
-
-# Open the repo-first TUI cockpit (inside a git repo)
-./target/release/devacp
-./target/release/devacp --repo /path/to/repo --sandbox linux-clang --mcp-access edit
-
-# Browse all past sessions and memory notes (or toggle via Ctrl+B)
-./target/release/devacp --index
-
-# Start a fresh chat session or resume a specific session ID
-./target/release/devacp new --agent opencode --repo /path/to/repo
-./target/release/devacp --resume
-
-# Manage linked git worktrees for parallel patchsets
-./target/release/devacp ws new feat/fix-1
-./target/release/devacp ws list
-
-# Non-interactive CLI session & memory inspection
-./target/release/devacp sessions --query "~b io_uring"
-./target/release/devacp memory set task-brief --title "Task Brief" --content "Track syscall decoding." --tag brief
-./target/release/devacp memory list
-./target/release/devacp memory list --format '{key}\t{last_update}'
-
-# Inspect disk usage and prune stale logs, containers, and optional VM/image caches
-./target/release/devacp system df
-./target/release/devacp system prune --dry-run
+# Verify ACP handshake, MCP attachment, and optional sandbox
+./target/release/devacp check --agent opencode --repo .
 ```
 
 ## Documentation
 
-| Guide | Contents |
-|---|---|
-| [Architecture](docs/architecture.md) | Isolation model (repo × env × agent), MCP transports, module map |
-| [Configuration & CLI](docs/configuration.md) | Unified `devacprc` syntax, `agent`/`sandbox`/`project` blocks, glob `source`, Podman/SSH/HTTP MCP, CLI & MCP tools |
-| [Keybindings & Commands](docs/keybindings.md) | Context-aware `bind`, `command <name>`, `:` command minibuffer, `%`-commands, dynamic `F1` help |
-| [Theme & Colors](docs/theme.md) | `color` directives, `source "theme.rc"`, ANSI/`#RRGGBB`/`256`-color formats, all 64 color keys |
-| [Status Bar Format](docs/status-bar.md) | `chat_format` / `index_format` cockpit variables, conditionals, `%=` alignment |
-| [Contributing & Architecture](docs/contributing.md) | `tests/unit/` layout, `#![forbid(unsafe_code)]`, security model, checks |
-| [config/devacprc](config/devacprc) | Ready-to-run example configuration loading `agents/*.rc`, `sandboxes/*.rc`, and `theme.rc` |
+Full guides and reference documentation live in **[docs/README.md](docs/README.md)**.
+
+See [config/devacprc](config/devacprc) for a ready-to-run example configuration and [AGENTS.md](AGENTS.md) for mandatory contributor rules.
 
 ## License
 
-Licensed under the **GNU General Public License v2.0 or later**
-(`GPL-2.0-or-later`). See [`LICENSE`](LICENSE).
+Licensed under the **GNU General Public License v2.0 or later** (`GPL-2.0-or-later`). See [`LICENSE`](LICENSE).

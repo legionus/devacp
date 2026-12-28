@@ -5,37 +5,19 @@ TUI shortcuts and `:` command-line aliases are configured in
 `uncommand` directives layered on top of the built-in `src/rc/default.rc`
 (see also [Configuration](configuration.md)).
 
-## Command Minibuffer (`:`) & Unified Layout
+## Command Minibuffer (`:`) & Views
 
-Every view (`chat`, `transcript`, `index`, `memories`) shares the same 4-band
-layout:
+For the 4-band layout diagram, chat input behaviors, minibuffer modes, filter modifiers (`~a..~s`), and modal controls, see [TUI Guide](tui.md).
 
-1. **Content:** transcript (+ floating pickers/modals) or Sessions/Memories table
-2. **Divider:** contextual mode hints, turn spinner, or search match counter
-3. **Input / Minibuffer:** soft-wrapping editor with full cursor navigation
-   - In `chat`, this is the agent prompt (plain text, `@path`, and remote ACP
-     agent `/slash` commands — never intercepted by local `devacp` commands).
-   - Pressing `Ctrl+x Ctrl+p` (globally) or `:` (in `transcript`, `index`, or
-     `memories`) switches this band to the `:` command minibuffer with a
-     distinct `ui_command_gutter` color and keeps any unsent chat draft intact.
-   - Inline prompts (`/` transcript search, `|` pipe, `Limit:`, and `Tags:`)
-     use the same minibuffer widget; when idle in `index`/`memories`, this row
-     serves as the echo bar for status and error messages.
-4. **Status Bar:** permanently visible at the bottom row.
+In `chat`, input starting with `/<skill>` expands a matching skill from `skills_dir` locally; all other `/slash` commands are forwarded verbatim to the remote ACP agent without `//` escaping.
 
-Inside the `:` command minibuffer you can run:
+Opening the `:` command minibuffer (`:command-line`; see default bindings below) keeps any unsent chat draft intact. Inside `:` you can run:
 
 - Registered command aliases (`:memories`, `:agent-popup`, `:q`, `:title Fix a; b`)
-- Internal `%`-commands and `;`-separated chains (`:%mark-delete; %expunge`)
+- Internal `%`-commands directly without `%` (e.g. `:focus-transcript`) or with `%` in `;`-separated chains (`:%mark-delete; %expunge`)
 - Direct `devacprc` directives (`:set show_thoughts = false`, `:color ui_accent cyan`, `:source "theme.rc"`)
 
-`Esc` strictly cancels or closes the current layer (closing an autocomplete
-popup, minibuffer, or modal; cancelling active generation in `chat`; returning
-from `transcript` or `index`/`memories` to `chat`). It never opens a new screen.
-
-`F2` (`%sessions`) and `F3` (`%memories`) toggle the Sessions and Memories
-index views globally; pressing the active view's hotkey again returns to `chat`
-when a session is open.
+`:cancel` closes or cancels only the topmost layer; `:sessions` and `:memories` toggle the Sessions and Memories index views globally.
 
 ## Syntax
 
@@ -55,7 +37,7 @@ uncommand <name>
   compiled and validated at config load time. No separate `macro` directive is
   needed.
 - `[description]` is optional; when omitted, `"without description"` is shown
-  in the dynamically generated `F1` help modal.
+  in the dynamically generated `:help` overlay.
 - Command names in `command` / `uncommand` omit any leading `/`, `:`, or `%`.
 - Trailing arguments typed after a `:` command alias (e.g.
   `:title Fix a; b`) are appended directly to the last command call without
@@ -87,8 +69,7 @@ popup.
 
 ## Default Keybindings & Command Aliases
 
-The tables below are generated from [src/rc/default.rc](../src/rc/default.rc)
-via `python3 contrib/gen-keybindings-doc.py`.
+The tables below are generated from [src/rc/default.rc](../src/rc/default.rc) and [src/rc/commands.rs](../src/rc/commands.rs) via `python3 contrib/gen-docs.py` (keybindings alone can also be regenerated with `python3 contrib/gen-keybindings-doc.py`).
 
 <!-- BEGIN GENERATED KEYBINDINGS (contrib/gen-keybindings-doc.py) -->
 
@@ -262,45 +243,148 @@ via `python3 contrib/gen-keybindings-doc.py`.
 
 ## Internal `%`-Commands
 
-- **Global, pickers & runtime configuration:**
-  `%quit`, `%quit-or-cancel`, `%cancel`, `%help`, `%command-line`, `%sessions`,
-  `%memories`, `%toggle-index-mode`, `%return-to-chat`, `%agent-popup`,
-  `%model-popup`, `%mode-popup`, `%sandbox-popup`, `%refs-popup`,
-  `%config-popup`, `%folder-popup`, `%plan-popup`, `%plan-toggle`,
-  `%context-popup`, `%permissions-popup`, `%login`,
-  `%set`,
-  `%unset`, `%reset`, `%toggle`, `%bind`, `%unbind`, `%command`, `%uncommand`,
-  `%color`, `%source`, `%logout`
-- **Chat & session:**
-  `%submit`, `%newline`, `%external-editor`, `%focus-transcript`,
-  `%scroll-up [N]`, `%scroll-down [N]`, `%history-prev`, `%history-next`,
-  `%history-search`,
-  `%clear`, `%new-chat`, `%copy [code]`, `%fork`, `%title [text]`, `%tag [mods...]`,
-  `%repo`, `%diff`, `%shell`, `%brief`, `%rollback [force]`, `%rewind-popup`,
-  `%permissions [list|reset|remove <N>]`, `%attach [path|clear]`,
-  `%paste-attachment`, `%thoughts`,
-  `%message-format [markdown|raw]`, `%send <text>`, `%cycle-mode`,
-  `%stash-prompt`
-- **Prompt / text editing** (also active in minibuffer and modal text inputs):
-  `%move-left`, `%move-right`, `%move-word-left`, `%move-word-right`,
-  `%move-line-start`, `%move-line-end`, `%move-input-start`, `%move-input-end`,
-  `%backspace`, `%delete-char`, `%delete-word-backward`,
-  `%delete-subword-backward`, `%delete-word-forward`, `%kill-line-end`,
-  `%kill-line-start`, `%clear-input`, `%transpose-chars`, `%yank`
-- **Transcript selection mode:**
-  `%exit-transcript`, `%select-prev`, `%select-next`, `%select-first`,
-  `%select-last`, `%open-item`, `%search-transcript`, `%search-next`,
-  `%search-prev`, `%copy-selected`, `%copy-code-selected`, `%pipe-selected`,
-  `%fork-selected`,
-  `%toggle-exclude-selected`, `%delete-selected`
-- **Sessions & Memories Index:**
-  `%index-up`, `%index-down`, `%index-page-up [N]`, `%index-page-down [N]`,
-  `%index-top`, `%index-bottom`, `%index-open`, `%index-new`, `%index-edit`,
-  `%index-fork`, `%index-tag`, `%index-limit`, `%index-sort`, `%mark-delete`,
-  `%unmark-delete`, `%expunge`
+The tables below are generated from [src/rc/commands.rs](../src/rc/commands.rs) via `python3 contrib/gen-docs.py`.
 
-Press `F1` (or `?` in Index) to view the live, scrollable list of active
-bindings and registered `:` commands.
+<!-- BEGIN GENERATED COMMANDS (contrib/gen-docs.py) -->
+
+### Global / pickers / runtime configuration
+
+| Command | Description |
+| --- | --- |
+| `%quit` | Exit devacp |
+| `%quit-or-cancel` | Cancel active turn or quit |
+| `%cancel` | Cancel active turn or exit transcript |
+| `%help` | Toggle keybindings & help overlay |
+| `%command-line` | Open command input |
+| `%sessions` | Open sessions index |
+| `%memories` | Open memories index |
+| `%toggle-index-mode` | Toggle sessions / memories view |
+| `%return-to-chat` | Return to active chat session |
+| `%agent-popup` | Open ACP agent selector |
+| `%model-popup` | Open ACP model selector |
+| `%mode-popup` | Open ACP mode selector |
+| `%sandbox-popup` | Open sandbox preset selector |
+| `%refs-popup` | Show reference repositories popup |
+| `%config-popup` | Inspect or change session config options |
+| `%folder-popup` | Open repository folder picker |
+| `%login` | Authenticate with active ACP agent |
+| `%logout` | Log out from active ACP v2 agent |
+| `%set` | Set a configuration option |
+| `%unset` | Unset a configuration option |
+| `%reset` | Reset a configuration option to default |
+| `%toggle` | Toggle a boolean configuration option |
+| `%bind` | Bind a key or chord |
+| `%unbind` | Unbind a key, chord, or '*' |
+| `%command` | Register a command alias |
+| `%uncommand` | Remove a registered command alias |
+| `%color` | Set a theme color |
+| `%source` | Source a devacprc configuration file |
+
+### Chat / session
+
+| Command | Description |
+| --- | --- |
+| `%submit` | Submit chat prompt |
+| `%newline` | Insert newline in chat prompt |
+| `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
+| `%focus-transcript` | Focus transcript for selection |
+| `%scroll-up` | Scroll transcript up |
+| `%scroll-down` | Scroll transcript down |
+| `%history-prev` | Previous input line or history entry |
+| `%history-next` | Next input line or history entry |
+| `%history-search` | Reverse search prompt history |
+| `%clear` | Clear the transcript |
+| `%copy` | Copy last message or code block |
+| `%fork` | Fork the current session |
+| `%title` | Get or set session title |
+| `%tag` | List or modify session tags |
+| `%repo` | Show repository info |
+| `%diff` | View working tree git diff in $PAGER |
+| `%shell` | Open interactive shell in active sandbox |
+| `%brief` | Edit task brief note in $VISUAL / $EDITOR |
+| `%rollback` | Roll back last agent checkpoint |
+| `%rewind-popup` | Open interactive checkpoint rewind picker |
+| `%permissions` | List or revoke MCP permission rules |
+| `%permissions-popup` | Open interactive MCP permissions picker |
+| `%attach` | Attach repository file/image to prompt |
+| `%paste-attachment` | Paste clipboard image as attachment |
+| `%thoughts` | Toggle reasoning visibility |
+| `%plan-popup` | Open session plans viewer |
+| `%plan-toggle` | Cycle plan banner mode |
+| `%context-popup` | Open context window usage breakdown |
+| `%message-format` | Get or set message format markdown\|raw |
+| `%send` | Send prompt text to active agent |
+| `%new-chat` | Open a new empty chat session |
+| `%cycle-mode` | Cycle to next ACP mode |
+| `%stash-prompt` | Stash or restore chat prompt draft |
+
+### Prompt / text editing
+
+| Command | Description |
+| --- | --- |
+| `%move-left` | Move cursor one character left |
+| `%move-right` | Move cursor one character right |
+| `%move-word-left` | Move cursor one word left |
+| `%move-word-right` | Move cursor one word right |
+| `%move-line-start` | Move cursor to start of line |
+| `%move-line-end` | Move cursor to end of line |
+| `%move-input-start` | Move cursor to start of input |
+| `%move-input-end` | Move cursor to end of input |
+| `%backspace` | Delete character before cursor |
+| `%delete-char` | Delete character at cursor |
+| `%delete-word-backward` | Kill whitespace-delimited word before cursor |
+| `%delete-subword-backward` | Kill word segment before cursor |
+| `%delete-word-forward` | Kill word after cursor |
+| `%kill-line-end` | Kill from cursor to end of line |
+| `%kill-line-start` | Kill from start of line to cursor |
+| `%clear-input` | Kill entire input buffer |
+| `%transpose-chars` | Transpose characters around cursor |
+| `%yank` | Paste text from kill buffer |
+
+### Transcript selection mode
+
+| Command | Description |
+| --- | --- |
+| `%exit-transcript` | Return focus to chat input |
+| `%select-prev` | Select previous transcript message |
+| `%select-next` | Select next transcript message |
+| `%select-first` | Select first transcript message |
+| `%select-last` | Select last transcript message |
+| `%open-item` | View selected message details |
+| `%search-transcript` | Search transcript messages |
+| `%search-next` | Jump to next search match |
+| `%search-prev` | Jump to previous search match |
+| `%copy-selected` | Copy selected message to clipboard |
+| `%copy-code-selected` | Copy code block from selected message |
+| `%pipe-selected` | Pipe selected message to shell command |
+| `%fork-selected` | Fork session up to selected message |
+| `%toggle-exclude-selected` | Exclude/include message in context |
+| `%delete-selected` | Delete selected message |
+
+### Index & Memories
+
+| Command | Description |
+| --- | --- |
+| `%index-up` | Move index cursor up |
+| `%index-down` | Move index cursor down |
+| `%index-page-up` | Move index cursor one page up |
+| `%index-page-down` | Move index cursor one page down |
+| `%index-top` | Jump to first index row |
+| `%index-bottom` | Jump to last index row |
+| `%index-open` | Open selected session or memory |
+| `%index-new` | Create new session or memory note |
+| `%index-edit` | Edit selected memory note |
+| `%index-fork` | Fork selected session |
+| `%index-tag` | Edit tags on selected item |
+| `%index-limit` | Filter index rows |
+| `%index-sort` | Cycle index sort order |
+| `%mark-delete` | Mark selected item for deletion |
+| `%unmark-delete` | Unmark selected item |
+| `%expunge` | Expunge marked items from SQLite |
+
+<!-- END GENERATED COMMANDS -->
+
+Run `:help` (see default bindings above) to view the live, scrollable list of active bindings and registered `:` commands.
 
 ## Supported Modifiers & Key Names
 
