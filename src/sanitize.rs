@@ -126,7 +126,7 @@ impl TerminalSanitizer {
     }
 }
 
-fn is_stripped_control_or_bidi(ch: char) -> bool {
+pub fn is_stripped_control_or_bidi(ch: char) -> bool {
     let code = ch as u32;
     if code <= 0x1F || code == 0x7F || (0x80..=0x9F).contains(&code) {
         return true;

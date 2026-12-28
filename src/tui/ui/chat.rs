@@ -679,7 +679,7 @@ fn render_file_popup(frame: &mut Frame, area: Rect, anchor_y: u16, app: &AppStat
         .skip(scroll)
         .take(popup.height as usize)
         .map(|(i, &idx)| {
-            let path = app.file_matcher.path(idx).unwrap_or("");
+            let path = sanitize_single_line(app.file_matcher.path(idx).unwrap_or(""));
             let style = if i == state.selected {
                 fg_style(app.theme.modal_selected_fg.color())
                     .bg(app.theme.ui_accent.color())

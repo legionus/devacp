@@ -2086,7 +2086,10 @@ fn render_elicitation_url_modal(
             fg_style(theme.status_warning.color()).add_modifier(Modifier::BOLD),
         ),
     ]));
-    for line in wrap_plain_lines(&format!("URL: {}", url_state.url), wrap_w) {
+    for line in wrap_plain_lines(
+        &format!("URL: {}", sanitize_single_line(&url_state.url)),
+        wrap_w,
+    ) {
         lines.push(Line::from(Span::styled(
             line,
             fg_style(theme.status_running.color())

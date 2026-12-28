@@ -239,7 +239,7 @@ pub(crate) fn parse_elicitation_request(params: Value) -> Result<ElicitationRequ
             let host_display = validate_elicitation_url(raw_url)?;
             ElicitationMode::Url {
                 elicitation_id,
-                url: raw_url.to_string(),
+                url: sanitize_single_line(raw_url),
                 host_display,
             }
         }
@@ -269,10 +269,9 @@ pub(crate) fn validate_elicitation_url(raw: &str) -> Result<String, String> {
             "'url' exceeds max length of {MAX_ELICITATION_URL_CHARS} characters"
         ));
     }
-    if raw
-        .chars()
-        .any(|c| c.is_control() || c.is_ascii_whitespace())
-    {
+    if raw.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || crate::sanitize::is_stripped_control_or_bidi(c)
+    }) {
         return Err("'url' must not contain whitespace or control characters".to_string());
     }
 
@@ -297,6 +296,9 @@ pub(crate) fn validate_elicitation_url(raw: &str) -> Result<String, String> {
     }
     if authority.contains('@') {
         return Err("'url' must not contain userinfo (@) in authority".to_string());
+    }
+    if authority.contains('\\') {
+        return Err("'url' must not contain backslash ('\\') in authority".to_string());
     }
 
     let host_display = parse_authority_host_display(authority)?;

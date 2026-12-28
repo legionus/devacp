@@ -70,7 +70,11 @@ pub(crate) fn collect_repo_files(repo_root: &Path, max_files: usize) -> Vec<Stri
             continue;
         };
         let norm = rel.to_string_lossy().replace('\\', "/");
-        if norm.is_empty() {
+        if norm.is_empty()
+            || norm
+                .chars()
+                .any(|c| c.is_control() || crate::sanitize::is_stripped_control_or_bidi(c))
+        {
             continue;
         }
         files.push(norm);
