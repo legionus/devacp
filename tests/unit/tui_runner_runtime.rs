@@ -245,3 +245,87 @@ async fn apply_project_for_repo_and_ensure_repo_connected_cover_branches() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn boot_repo_runtime_cancels_hung_initialize_and_drains_cleanup() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[]);
+    let (_tmp, _store, _app, mut mgr) = setup_runner_harness();
+    let hang_script = _tmp.path().join("boot-hang.sh");
+    std::fs::write(&hang_script, "IFS= read -r _req\nsleep 30\n").unwrap();
+    let preset = AgentPreset::host("/bin/sh", vec![hang_script.to_string_lossy().into_owned()]);
+    let (err_tx, _err_rx) = mpsc::unbounded_channel();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _ = cancel_tx.send(true);
+    });
+
+    let started = std::time::Instant::now();
+    let res = boot_repo_runtime(RepoBootParams {
+        repo: repo.clone(),
+        agent_label: "hang".into(),
+        preset,
+        mcp_opts: mgr.mcp_opts.clone(),
+        tool_ctx: McpToolContext {
+            refs: Arc::new(RefRepoRegistry::default()),
+            ..Default::default()
+        },
+        sandbox_cfg: None,
+        skills_dir: None,
+        sandbox_allow_commands: Vec::new(),
+        sandbox_err_tx: err_tx,
+        config_path: None,
+        preserved: None,
+        cancel_rx,
+    })
+    .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "cancel took too long: {:?}",
+        started.elapsed()
+    );
+    let err = res.err().expect("cancelled boot must return Err");
+    assert!(
+        err.summary.contains("cancelled"),
+        "unexpected error summary: {}",
+        err.summary
+    );
+
+    // Also verify spawn_runtime_cleanup + drain_background_shutdowns completes cleanly.
+    let ok_script = _tmp.path().join("boot-stale.sh");
+    std::fs::write(
+        &ok_script,
+        concat!(
+            "IFS= read -r _req\n",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}'\n",
+            "IFS= read -r _hold || true\n",
+        ),
+    )
+    .unwrap();
+    let ok_preset = AgentPreset::host("/bin/sh", vec![ok_script.to_string_lossy().into_owned()]);
+    let (err_tx2, _err_rx2) = mpsc::unbounded_channel();
+    let (_cancel_tx2, cancel_rx2) = watch::channel(false);
+    let stale_rt = boot_repo_runtime(RepoBootParams {
+        repo,
+        agent_label: "stale".into(),
+        preset: ok_preset,
+        mcp_opts: mgr.mcp_opts.clone(),
+        tool_ctx: McpToolContext {
+            refs: Arc::new(RefRepoRegistry::default()),
+            ..Default::default()
+        },
+        sandbox_cfg: None,
+        skills_dir: None,
+        sandbox_allow_commands: Vec::new(),
+        sandbox_err_tx: err_tx2,
+        config_path: None,
+        preserved: None,
+        cancel_rx: cancel_rx2,
+    })
+    .await
+    .unwrap();
+    mgr.spawn_runtime_cleanup(stale_rt);
+    mgr.drain_background_shutdowns().await;
+}
