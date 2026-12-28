@@ -6,7 +6,8 @@ use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::repo::RepoContext;
 use anyhow::{Context, Result};
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -24,10 +25,29 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
 
 const DEFAULT_SSE_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
+const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 32;
+const REQUEST_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(crate) struct HttpMcpOptions {
+    pub sse_progress_interval: Duration,
+    pub max_concurrent_requests: usize,
+    pub body_read_timeout: Duration,
+}
+
+impl Default for HttpMcpOptions {
+    fn default() -> Self {
+        Self {
+            sse_progress_interval: DEFAULT_SSE_PROGRESS_INTERVAL,
+            max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
+            body_read_timeout: REQUEST_BODY_READ_TIMEOUT,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct HttpMcpState {
@@ -35,6 +55,9 @@ struct HttpMcpState {
     expected_auth: String,
     allowed_hosts: HashSet<String>,
     sse_progress_interval: Duration,
+    body_read_timeout: Duration,
+    in_flight: Arc<Semaphore>,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
 pub(crate) struct EmbeddedHttpMcp {
@@ -42,7 +65,7 @@ pub(crate) struct EmbeddedHttpMcp {
     pub url: String,
     bearer_token: String,
     call_count: Arc<AtomicU64>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -73,7 +96,7 @@ impl EmbeddedHttpMcp {
             bind_addr,
             advertise_url,
             tool_ctx,
-            DEFAULT_SSE_PROGRESS_INTERVAL,
+            HttpMcpOptions::default(),
         )
         .await
     }
@@ -91,17 +114,20 @@ impl EmbeddedHttpMcp {
             bind_addr,
             advertise_url,
             tool_ctx,
-            sse_progress_interval,
+            HttpMcpOptions {
+                sse_progress_interval,
+                ..HttpMcpOptions::default()
+            },
         )
         .await
     }
 
-    async fn start_inner(
+    pub(crate) async fn start_inner(
         repo: Arc<RepoContext>,
         bind_addr: &str,
         advertise_url: Option<&str>,
         tool_ctx: McpToolContext,
-        sse_progress_interval: Duration,
+        opts: HttpMcpOptions,
     ) -> Result<Self> {
         let listener = TcpListener::bind(bind_addr)
             .await
@@ -128,11 +154,15 @@ impl EmbeddedHttpMcp {
 
         let registry = Arc::new(ToolRegistry::with_tool_context(repo, tool_ctx));
         let call_count = registry.call_count_handle();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = HttpMcpState {
             registry,
             expected_auth,
             allowed_hosts,
-            sse_progress_interval,
+            sse_progress_interval: opts.sse_progress_interval,
+            body_read_timeout: opts.body_read_timeout,
+            in_flight: Arc::new(Semaphore::new(opts.max_concurrent_requests.max(1))),
+            shutdown_rx: shutdown_rx.clone(),
         };
 
         let app = Router::new()
@@ -142,13 +172,12 @@ impl EmbeddedHttpMcp {
                     .get(handle_mcp_get)
                     .delete(handle_mcp_delete),
             )
-            .layer(DefaultBodyLimit::max(MAX_LINE_BYTES))
             .with_state(state);
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let mut server_shutdown_rx = shutdown_rx;
         let task = tokio::spawn(async move {
-            let server = axum::serve(listener, app).with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
+            let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+                let _ = server_shutdown_rx.wait_for(|&stopped| stopped).await;
             });
             if let Err(err) = server.await {
                 tracing::warn!("Embedded HTTP MCP server exited with error: {err}");
@@ -160,7 +189,7 @@ impl EmbeddedHttpMcp {
             url,
             bearer_token,
             call_count,
-            shutdown_tx: Some(shutdown_tx),
+            shutdown_tx,
             task: Some(task),
         })
     }
@@ -179,10 +208,13 @@ impl EmbeddedHttpMcp {
     }
 
     pub(crate) async fn shutdown(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(task) = self.task.take() {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(mut task) = self.task.take()
+            && tokio::time::timeout(SHUTDOWN_GRACE_TIMEOUT, &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
             let _ = task.await;
         }
     }
@@ -190,9 +222,7 @@ impl EmbeddedHttpMcp {
 
 impl Drop for EmbeddedHttpMcp {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
+        let _ = self.shutdown_tx.send(true);
     }
 }
 
@@ -280,6 +310,8 @@ struct ProgressSseState {
     token: Value,
     progress: u64,
     interval: tokio::time::Interval,
+    shutdown_rx: watch::Receiver<bool>,
+    _permit: OwnedSemaphorePermit,
 }
 
 fn build_progress_notification(token: &Value, progress: u64) -> String {
@@ -299,6 +331,8 @@ fn build_progress_sse_stream(
     rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>>,
     token: Value,
     interval_dur: Duration,
+    shutdown_rx: watch::Receiver<bool>,
+    permit: OwnedSemaphorePermit,
 ) -> impl futures_util::Stream<Item = std::result::Result<Event, Infallible>> + Send {
     let mut interval =
         tokio::time::interval_at(tokio::time::Instant::now() + interval_dur, interval_dur);
@@ -309,25 +343,42 @@ fn build_progress_sse_stream(
         token,
         progress: 0,
         interval,
+        shutdown_rx,
+        _permit: permit,
     };
 
     futures_util::stream::unfold(state, |mut st| async move {
+        if *st.shutdown_rx.borrow() {
+            return None;
+        }
         if st.progress == 0 {
             st.progress = 1;
             let ev = Event::default().data(build_progress_notification(&st.token, st.progress));
             return Some((Ok(ev), st));
         }
 
+        enum SseStep {
+            Shutdown,
+            Response(Option<Value>),
+            Tick,
+        }
+
         let fut = st.rpc_fut.as_mut()?;
-        tokio::select! {
+        let step = tokio::select! {
             biased;
-            resp = fut => {
+            _ = st.shutdown_rx.wait_for(|&stopped| stopped) => SseStep::Shutdown,
+            resp = fut => SseStep::Response(resp),
+            _ = st.interval.tick() => SseStep::Tick,
+        };
+        match step {
+            SseStep::Shutdown => None,
+            SseStep::Response(resp) => {
                 st.rpc_fut = None;
                 let value = resp?;
                 let serialized = serde_json::to_string(&value).ok()?;
                 Some((Ok(Event::default().data(serialized)), st))
             }
-            _ = st.interval.tick() => {
+            SseStep::Tick => {
                 st.progress = st.progress.saturating_add(1);
                 let ev = Event::default().data(build_progress_notification(&st.token, st.progress));
                 Some((Ok(ev), st))
@@ -339,13 +390,46 @@ fn build_progress_sse_stream(
 async fn handle_mcp_post(
     State(state): State<HttpMcpState>,
     headers: HeaderMap,
-    body: String,
+    body: Body,
 ) -> Response {
     if let Err(code) = verify_request_security(&headers, &state) {
         return code.into_response();
     }
 
-    let trimmed = body.trim();
+    let Ok(permit) = Arc::clone(&state.in_flight).try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .is_some_and(|len| len > MAX_LINE_BYTES)
+    {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+
+    let raw_bytes =
+        match tokio::time::timeout(state.body_read_timeout, to_bytes(body, MAX_LINE_BYTES)).await {
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+            Ok(Err(err)) => {
+                if err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("length limit")
+                {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            Ok(Ok(bytes)) => bytes,
+        };
+
+    let Ok(body_str) = String::from_utf8(raw_bytes.to_vec()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    let trimmed = body_str.trim();
     if trimmed.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -355,16 +439,31 @@ async fn handle_mcp_post(
     {
         let registry = Arc::clone(&state.registry);
         let body_owned = trimmed.to_string();
+        let mut shutdown_rx = state.shutdown_rx.clone();
         let mut rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>> =
             Box::pin(async move { process_jsonrpc_message(registry, &body_owned).await });
 
-        tokio::select! {
-            res = &mut rpc_fut => return json_rpc_response(res),
-            _ = tokio::time::sleep(state.sse_progress_interval) => {
+        enum PreSseOutcome {
+            Shutdown,
+            Done(Option<Value>),
+            Escalate,
+        }
+
+        let pre_outcome = tokio::select! {
+            _ = shutdown_rx.wait_for(|&stopped| stopped) => PreSseOutcome::Shutdown,
+            res = &mut rpc_fut => PreSseOutcome::Done(res),
+            _ = tokio::time::sleep(state.sse_progress_interval) => PreSseOutcome::Escalate,
+        };
+        match pre_outcome {
+            PreSseOutcome::Shutdown => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            PreSseOutcome::Done(res) => return json_rpc_response(res),
+            PreSseOutcome::Escalate => {
                 let stream = build_progress_sse_stream(
                     rpc_fut,
                     progress_token,
                     state.sse_progress_interval,
+                    shutdown_rx,
+                    permit,
                 );
                 return Sse::new(stream).into_response();
             }
@@ -372,6 +471,7 @@ async fn handle_mcp_post(
     }
 
     let res = process_jsonrpc_message(Arc::clone(&state.registry), trimmed).await;
+    drop(permit);
     json_rpc_response(res)
 }
 
