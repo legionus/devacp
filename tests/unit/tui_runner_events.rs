@@ -202,7 +202,11 @@ fn handle_acp_event_covers_updates_filtering_stderr_turn_finish_and_exit() {
     if let Some(ActiveModal::AuthDialog { in_progress, .. }) = &mut app.modal {
         *in_progress = Some("oauth".into());
     }
-    handle_acp_event(&mut app, AcpEvent::AgentExited { reason: None }, &mut logger);
+    handle_acp_event(
+        &mut app,
+        AcpEvent::AgentExited { reason: None },
+        &mut logger,
+    );
     assert!(matches!(
         app.modal,
         Some(ActiveModal::AuthDialog {
@@ -439,26 +443,12 @@ async fn handle_agent_exited_restarts_within_budget_then_pauses() {
     ));
 
     let _g2 = make_ready(&mut mgr, &repo);
-    handle_agent_exited(
-        Some("code 1".into()),
-        &mut app,
-        &mut mgr,
-        &mut logger,
-        env,
-    )
-    .await;
+    handle_agent_exited(Some("code 1".into()), &mut app, &mut mgr, &mut logger, env).await;
     assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
 
     // Third exit within the window hits the crash-loop budget and stays in Error.
     let _g3 = make_ready(&mut mgr, &repo);
-    handle_agent_exited(
-        Some("code 1".into()),
-        &mut app,
-        &mut mgr,
-        &mut logger,
-        env,
-    )
-    .await;
+    handle_agent_exited(Some("code 1".into()), &mut app, &mut mgr, &mut logger, env).await;
     assert!(matches!(mgr.state, RuntimeState::Error { .. }));
     assert_eq!(app.agent_status, "disconnected");
     assert!(app.items.iter().any(|item| matches!(
@@ -478,10 +468,7 @@ async fn handle_agent_exited_restarts_within_budget_then_pauses() {
     assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
     match &mgr.pending_action {
         Some(crate::tui::runner::PendingChatAction::ContinueCurrentSession(p)) => {
-            assert_eq!(
-                p.auto_send_prompt.as_deref(),
-                Some("hello after reconnect")
-            );
+            assert_eq!(p.auto_send_prompt.as_deref(), Some("hello after reconnect"));
         }
         _ => panic!("expected ContinueCurrentSession with auto_send_prompt"),
     }

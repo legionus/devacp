@@ -262,8 +262,10 @@ pub(crate) fn capture_continue_params(
 
 /// Dismiss any open MCP permission modal whose backing agent has died.
 fn dismiss_mcp_permission_modal(app: &mut AppState) {
-    if matches!(app.modal, Some(ActiveModal::Permission { is_acp: false, .. }))
-        && let Some(ActiveModal::Permission { mut reply, .. }) = app.modal.take()
+    if matches!(
+        app.modal,
+        Some(ActiveModal::Permission { is_acp: false, .. })
+    ) && let Some(ActiveModal::Permission { mut reply, .. }) = app.modal.take()
         && let Some(tx) = reply.take()
     {
         let _ = tx.send(crate::acp::types::PermissionOutcome::Cancelled);
@@ -362,12 +364,7 @@ pub(crate) async fn reconnect_active_agent(
             .await;
         if let Some(repo) = active_repo {
             runtime_mgr
-                .ensure_repo_connected(
-                    repo,
-                    app,
-                    logger,
-                    env.sess_cfg.delete_agent_session_on_exit,
-                )
+                .ensure_repo_connected(repo, app, logger, env.sess_cfg.delete_agent_session_on_exit)
                 .await;
             app.index.status_flash = Some("Reconnecting ACP agent...".to_string());
         } else {
@@ -380,8 +377,9 @@ pub(crate) async fn reconnect_active_agent(
     dismiss_mcp_permission_modal(app);
     flush_unlogged_items(app, logger);
     app.stop_turn();
-    app.items
-        .push(ChatItem::SystemNotice("Reconnecting ACP agent...".to_string()));
+    app.items.push(ChatItem::SystemNotice(
+        "Reconnecting ACP agent...".to_string(),
+    ));
     app.flushed_item_count = app.items.len();
     runtime_mgr.pending_action = Some(PendingChatAction::ContinueCurrentSession(Box::new(params)));
 
@@ -446,7 +444,9 @@ pub(crate) async fn reconnect_active_sandbox(app: &mut AppState, runtime_mgr: &m
         return;
     }
     if matches!(runtime_mgr.state, RuntimeState::Connecting { .. }) {
-        app.push_notice("Wait for agent connection to finish before restarting sandbox.".to_string());
+        app.push_notice(
+            "Wait for agent connection to finish before restarting sandbox.".to_string(),
+        );
         return;
     }
     let Some((name, cfg)) = runtime_mgr.sandbox_cfg.clone() else {
@@ -454,13 +454,13 @@ pub(crate) async fn reconnect_active_sandbox(app: &mut AppState, runtime_mgr: &m
         return;
     };
     if !matches!(runtime_mgr.state, RuntimeState::Ready(_)) {
-        app.push_notice(
-            "No active runtime; sandbox will start when agent connects.".to_string(),
-        );
+        app.push_notice("No active runtime; sandbox will start when agent connects.".to_string());
         return;
     }
     let eager = runtime_mgr.mcp_access_is_edit() && cfg.driver != SandboxDriverKind::Local;
-    runtime_mgr.hot_swap_sandbox(Some((name.clone(), cfg)), app).await;
+    runtime_mgr
+        .hot_swap_sandbox(Some((name.clone(), cfg)), app)
+        .await;
     let msg = if eager {
         format!("Restarting sandbox '{name}' in background...")
     } else {

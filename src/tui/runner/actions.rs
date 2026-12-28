@@ -346,8 +346,7 @@ pub(crate) async fn run_pending_chat_action(
     logger: &mut Option<SessionLogger>,
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
-    if let Some(prompt) =
-        run_pending_chat_action_inner(action, app, runtime_mgr, logger, env).await
+    if let Some(prompt) = run_pending_chat_action_inner(action, app, runtime_mgr, logger, env).await
     {
         crate::tui::runner::keys_chat::forward_prompt_to_agent(
             app,
@@ -630,7 +629,8 @@ async fn run_pending_chat_action_inner(
         }
         PendingChatAction::ContinueCurrentSession(params) => {
             let is_same_agent_reconnect = params.handoff_from_agent.is_none();
-            let can_native_attach = is_same_agent_reconnect && !sess_cfg.delete_agent_session_on_exit;
+            let can_native_attach =
+                is_same_agent_reconnect && !sess_cfg.delete_agent_session_on_exit;
             let mut load_meta_updates = DrainedAttachEvents::default();
             let mut native_how: Option<&'static str> = None;
             let mut attached_sess: Option<SessionInitState> = None;

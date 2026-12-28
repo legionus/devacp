@@ -189,7 +189,10 @@ async fn rpc_fails_pending_requests_on_eof_and_emits_closed() {
         "got: {err:#}"
     );
 
-    assert!(matches!(rx.recv().await, Some(TransportEvent::Closed { .. })));
+    assert!(matches!(
+        rx.recv().await,
+        Some(TransportEvent::Closed { .. })
+    ));
     assert_eq!(transport.active_incoming_len(), 0);
 }
 
