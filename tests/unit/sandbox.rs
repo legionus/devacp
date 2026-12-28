@@ -1092,7 +1092,7 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         let podman_ok = SandboxConfig {
             driver: SandboxDriverKind::Podman,
             image: Some("alpine:latest".into()),
-            protect_git: mode,
+            protect_git: Some(mode),
             ..Default::default()
         };
         assert!(podman_ok.validate("p_ok").is_ok());
@@ -1100,14 +1100,14 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         let podman_ext = SandboxConfig {
             driver: SandboxDriverKind::Podman,
             container: Some("existing".into()),
-            protect_git: mode,
+            protect_git: Some(mode),
             ..Default::default()
         };
         assert!(podman_ext.validate("p_ext").is_err());
 
         let local = SandboxConfig {
             driver: SandboxDriverKind::Local,
-            protect_git: mode,
+            protect_git: Some(mode),
             ..Default::default()
         };
         assert!(local.validate("l").is_err());
@@ -1115,7 +1115,7 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         let ssh = SandboxConfig {
             driver: SandboxDriverKind::Ssh,
             host: Some("devbox".into()),
-            protect_git: mode,
+            protect_git: Some(mode),
             ..Default::default()
         };
         assert!(ssh.validate("s").is_err());
@@ -1123,7 +1123,7 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         let qemu = SandboxConfig {
             driver: SandboxDriverKind::Qemu,
             image: Some("/tmp/vm.qcow2".into()),
-            protect_git: mode,
+            protect_git: Some(mode),
             ..Default::default()
         };
         assert!(qemu.validate("q").is_err());

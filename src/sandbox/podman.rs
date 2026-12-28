@@ -520,7 +520,8 @@ fn append_git_protection_args(
     cfg: &SandboxConfig,
     repo: &RepoContext,
 ) -> Result<()> {
-    if cfg.protect_git == SandboxGitProtection::Off || !repo.is_git {
+    let mode = cfg.effective_protect_git();
+    if mode == SandboxGitProtection::Off || !repo.is_git {
         return Ok(());
     }
     let dot_git = repo.root.join(".git");
@@ -540,7 +541,7 @@ fn append_git_protection_args(
         ));
     }
 
-    match cfg.protect_git {
+    match mode {
         SandboxGitProtection::Off => {}
         SandboxGitProtection::Ro => {
             if cfg.mount == SandboxMountMode::Rw {

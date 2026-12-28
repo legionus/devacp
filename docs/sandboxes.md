@@ -34,7 +34,7 @@ Scalar options inside `sandbox <name> { ... }` use `set <option> = <value>`, `se
 | `image` | `podman`, `qemu` | required (or `container`/`image_url`) | Container image or local `qcow2` path (mutually exclusive with `container` on `podman`) |
 | `container` | `podman` | unset | Attach to an existing external container (not owned or stopped by `devacp`) |
 | `mount` | all | `"rw"` | Repo mount mode (`"rw"` or `"ro"`) |
-| `protect_git` | `podman` | `"off"` | `.git` protection inside owned Podman containers (`"off"`, `"ro"` bind-mounts `/work/.git` read-only, `"mask"` hides `/work/.git` behind an empty read-only `tmpfs` or `/dev/null` for linked worktrees) |
+| `protect_git` | `podman` | `"ro"` (owned) / `"off"` (other) | `.git` protection inside owned Podman containers (`"ro"` default bind-mounts `/work/.git` read-only when `/work` is `rw`, `"mask"` hides `/work/.git` behind an empty read-only `tmpfs` or `/dev/null` for linked worktrees, `"off"` opts out) |
 | `build_dir` | `local`, `podman`, `qemu` | unset | Host build output dir; linked worktrees automatically isolate under `<build_dir>/<worktree_slug>` |
 | `network` | `podman`, `qemu` | `"none"` | Podman `--network` value; QEMU accepts `"none"` (`restrict=on`) or `"user"` |
 | `host` | `ssh` | required | SSH host target |

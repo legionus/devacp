@@ -661,7 +661,7 @@ pub(crate) struct SandboxConfig {
     #[serde(default)]
     pub mount: SandboxMountMode,
     #[serde(default)]
-    pub protect_git: SandboxGitProtection,
+    pub protect_git: Option<SandboxGitProtection>,
     #[serde(default)]
     pub build_dir: Option<PathBuf>,
     #[serde(default)]
@@ -720,7 +720,7 @@ impl Default for SandboxConfig {
             image: None,
             container: None,
             mount: SandboxMountMode::Rw,
-            protect_git: SandboxGitProtection::Off,
+            protect_git: None,
             build_dir: None,
             cache_dirs: Vec::new(),
             network: None,
@@ -793,6 +793,18 @@ impl SandboxConfig {
     /// Formatted effective platform (`os/arch`, `os`, or `arch`).
     pub(crate) fn effective_platform(&self) -> Option<String> {
         format_platform(self.effective_os(), self.effective_arch())
+    }
+
+    /// Effective `.git` protection mode: defaults to `Ro` for owned Podman
+    /// sandboxes (`driver == Podman && container.is_none()`) and `Off` otherwise.
+    pub(crate) fn effective_protect_git(&self) -> SandboxGitProtection {
+        match self.protect_git {
+            Some(mode) => mode,
+            None if self.driver == SandboxDriverKind::Podman && self.container.is_none() => {
+                SandboxGitProtection::Ro
+            }
+            None => SandboxGitProtection::Off,
+        }
     }
 
     /// Shell used to run `sandbox_prepare` commands (`["/bin/sh", "-c"]` by default).
@@ -903,7 +915,10 @@ impl SandboxConfig {
                     }
                     (None, Some(cont)) => {
                         validate_safe_token(cont, &format!("container of environment '{name}'"))?;
-                        if self.protect_git != SandboxGitProtection::Off {
+                        if self
+                            .protect_git
+                            .is_some_and(|m| m != SandboxGitProtection::Off)
+                        {
                             return Err(anyhow!(
                                 "Podman environment '{name}' cannot set 'protect_git' with external 'container'"
                             ));
@@ -916,7 +931,10 @@ impl SandboxConfig {
                 self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Qemu => {
-                if self.protect_git != SandboxGitProtection::Off {
+                if self
+                    .protect_git
+                    .is_some_and(|m| m != SandboxGitProtection::Off)
+                {
                     return Err(anyhow!(
                         "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
                     ));
@@ -1025,7 +1043,10 @@ impl SandboxConfig {
                 self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Ssh => {
-                if self.protect_git != SandboxGitProtection::Off {
+                if self
+                    .protect_git
+                    .is_some_and(|m| m != SandboxGitProtection::Off)
+                {
                     return Err(anyhow!(
                         "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
                     ));
@@ -1062,7 +1083,10 @@ impl SandboxConfig {
                 }
             }
             SandboxDriverKind::Local => {
-                if self.protect_git != SandboxGitProtection::Off {
+                if self
+                    .protect_git
+                    .is_some_and(|m| m != SandboxGitProtection::Off)
+                {
                     return Err(anyhow!(
                         "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
                     ));

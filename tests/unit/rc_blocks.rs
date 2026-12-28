@@ -542,15 +542,15 @@ sandbox s_reset {
         None,
     )
     .unwrap();
-    assert_eq!(cfg.sandboxes["s_ro"].protect_git, SandboxGitProtection::Ro);
+    assert_eq!(
+        cfg.sandboxes["s_ro"].protect_git,
+        Some(SandboxGitProtection::Ro)
+    );
     assert_eq!(
         cfg.sandboxes["s_mask"].protect_git,
-        SandboxGitProtection::Mask
+        Some(SandboxGitProtection::Mask)
     );
-    assert_eq!(
-        cfg.sandboxes["s_reset"].protect_git,
-        SandboxGitProtection::Off
-    );
+    assert_eq!(cfg.sandboxes["s_reset"].protect_git, None);
 
     assert!(
         eval(

@@ -547,7 +547,7 @@ fn start_args_applies_protect_git_ro_and_mask_modes() {
     let off_cfg = SandboxConfig {
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/dev:latest".into()),
-        protect_git: SandboxGitProtection::Off,
+        protect_git: Some(SandboxGitProtection::Off),
         ..Default::default()
     };
     let off_args = build_start_args("c-off", &off_cfg, &repo, &refs, None, None).unwrap();
@@ -558,7 +558,7 @@ fn start_args_applies_protect_git_ro_and_mask_modes() {
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/dev:latest".into()),
         mount: SandboxMountMode::Rw,
-        protect_git: SandboxGitProtection::Ro,
+        protect_git: Some(SandboxGitProtection::Ro),
         ..Default::default()
     };
     let ro_args = build_start_args("c-ro", &ro_cfg, &repo, &refs, None, None).unwrap();
@@ -582,7 +582,7 @@ fn start_args_applies_protect_git_ro_and_mask_modes() {
         driver: SandboxDriverKind::Podman,
         image: Some("localhost/dev:latest".into()),
         mount: SandboxMountMode::Ro,
-        protect_git: SandboxGitProtection::Mask,
+        protect_git: Some(SandboxGitProtection::Mask),
         ..Default::default()
     };
     let mask_args = build_start_args("c-mask", &mask_cfg, &repo, &refs, None, None).unwrap();
