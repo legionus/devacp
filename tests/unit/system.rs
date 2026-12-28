@@ -102,6 +102,25 @@ fn parses_podman_containers_and_images_json() {
     assert_eq!(images.len(), 2);
     assert!(is_agent_image(&images[0]));
     assert!(is_sandbox_image(&images[1]));
+    let mcp_by_tag = PodmanImageEntry {
+        id: "img-mcp-tag".into(),
+        repo_tags: vec!["localhost/devacp-mcp-worker:0123456789abcdef".into()],
+        labels: HashMap::new(),
+        size_bytes: 1024,
+        created_ts: 1_700_000_000,
+    };
+    let mcp_by_label = PodmanImageEntry {
+        id: "img-mcp-label".into(),
+        repo_tags: Vec::new(),
+        labels: HashMap::from([(
+            crate::container_image::MCP_WORKER_LABEL_KEY.into(),
+            "true".into(),
+        )]),
+        size_bytes: 1024,
+        created_ts: 1_700_000_000,
+    };
+    assert!(is_sandbox_image(&mcp_by_tag));
+    assert!(is_sandbox_image(&mcp_by_label));
     assert!(is_devacp_container("devacp-mcp-deadbeef"));
     assert!(is_devacp_container("/devacp-mcp-deadbeef"));
     assert!(!is_devacp_container("other-mcp-container"));

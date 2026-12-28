@@ -456,3 +456,7 @@ pub(crate) async fn ensure_mcp_worker_image(
     ensure_cached_podman_image(&spec, Some(MCP_WORKER_BUILD_TIMEOUT)).await?;
     Ok(tag)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/container_image.rs"]
+mod tests;
