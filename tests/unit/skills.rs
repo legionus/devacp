@@ -248,3 +248,27 @@ fn expand_slash_prompt_wraps_skill_md_and_handles_drivers_and_non_skills() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn list_skill_files_blocks_git_symlinks_and_survives_symlink_cycles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("skills");
+    let skill = root.join("cycled");
+    std::fs::create_dir_all(skill.join(".git")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: Cycle test\n---\nBody",
+    )
+    .unwrap();
+    std::fs::write(skill.join(".git/config"), "secret").unwrap();
+    std::fs::write(skill.join("keep.txt"), "ok").unwrap();
+    symlink(".git", skill.join("git_dir_link")).unwrap();
+    symlink(".git/config", skill.join("git_cfg_link")).unwrap();
+    symlink(".", skill.join("loop_a")).unwrap();
+    symlink(".", skill.join("loop_b")).unwrap();
+
+    let reg = SkillRegistry::discover(Some(&root)).unwrap();
+    let files = reg.list_skill_files("cycled").unwrap();
+    assert_eq!(files, vec!["keep.txt".to_string()]);
+}
