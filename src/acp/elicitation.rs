@@ -713,9 +713,10 @@ fn parse_array_field(
         .get("default")
         .and_then(Value::as_array)
         .map(|arr| {
+            let mut seen = HashSet::new();
             arr.iter()
                 .filter_map(Value::as_str)
-                .filter(|v| valid_vals.contains(*v))
+                .filter(|v| valid_vals.contains(*v) && seen.insert(*v))
                 .map(ToOwned::to_owned)
                 .collect()
         })

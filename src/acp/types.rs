@@ -698,6 +698,7 @@ pub(crate) const MAX_PLAN_MARKDOWN_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SESSION_PLANS: usize = 64;
 const MAX_PLAN_ID_CHARS: usize = 128;
 const MAX_PLAN_ENTRY_CHARS: usize = 1024;
+const MAX_PLAN_STATUS_CHARS: usize = 64;
 const MAX_PLAN_PATH_CHARS: usize = 512;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -789,7 +790,10 @@ pub(crate) fn sanitize_plan_content(content: PlanContent) -> PlanContent {
                         &sanitize_single_line(&e.content),
                         MAX_PLAN_ENTRY_CHARS,
                     ),
-                    status: e.status.as_deref().map(sanitize_single_line),
+                    status: e
+                        .status
+                        .as_deref()
+                        .map(|s| truncate_chars(&sanitize_single_line(s), MAX_PLAN_STATUS_CHARS)),
                     priority: e.priority,
                 })
                 .collect(),
