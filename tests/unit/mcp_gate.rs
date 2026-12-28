@@ -39,7 +39,7 @@ fn suggests_safe_prefixes_only_for_direct_commands() {
     );
     assert_eq!(
         suggest_safe_command_prefix(&["cargo".into(), "--version".into()]),
-        Some(vec!["cargo".into()])
+        None
     );
     assert_eq!(
         suggest_safe_command_prefix(&["make".into(), "-j8".into()]),

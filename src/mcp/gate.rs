@@ -181,12 +181,13 @@ pub(crate) fn suggest_safe_command_prefix(argv: &[String]) -> Option<Vec<String>
             | "kubectl"
             | "helm"
     );
-    if is_multi_subcommand
-        && let Some(sub) = argv.get(1)
-        && !sub.trim().is_empty()
-        && !sub.starts_with('-')
-    {
-        return Some(vec![first.clone(), sub.clone()]);
+    if is_multi_subcommand {
+        return match argv.get(1) {
+            Some(sub) if !sub.trim().is_empty() && !sub.starts_with('-') => {
+                Some(vec![first.clone(), sub.clone()])
+            }
+            _ => None,
+        };
     }
     Some(vec![first.clone()])
 }
