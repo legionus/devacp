@@ -315,6 +315,17 @@ fn compute_edit_line_summary(original: &str, updated: &str) -> String {
     format!("L{start_1}-L{end_1}, +{added}/-{removed}, total {total} lines")
 }
 
+fn projected_replaced_len(
+    current_len: usize,
+    matches: usize,
+    old_len: usize,
+    new_len: usize,
+) -> Option<usize> {
+    let removed = matches.checked_mul(old_len)?;
+    let added = matches.checked_mul(new_len)?;
+    current_len.checked_sub(removed)?.checked_add(added)
+}
+
 fn prepare_edit(repo: &RepoContext, args: EditFileInput) -> Result<PreparedWrite, ToolError> {
     const MAX_BATCH_EDITS: usize = 50;
     let has_single = args.old_text.is_some() || args.new_text.is_some();
@@ -385,28 +396,61 @@ fn prepare_edit(repo: &RepoContext, args: EditFileInput) -> Result<PreparedWrite
         validate_write_text(&op.old_text, MAX_WRITE_FILE_BYTES, "old_text")?;
         validate_write_text(&op.new_text, MAX_WRITE_FILE_BYTES, "new_text")?;
 
-        let match_offsets: Vec<usize> = updated
-            .match_indices(&op.old_text)
-            .map(|(off, _)| off)
-            .collect();
-        let matches = match_offsets.len();
-        if matches == 0 {
-            let hint = format_no_match_hint(&updated, &op.old_text);
-            return Err(ToolError::Execution(label(format!(
-                "old_text not found in '{rel_path}'{hint}"
-            ))));
-        }
-        if matches > 1 && !op.replace_all {
-            let line_list: Vec<String> = match_offsets
-                .iter()
-                .take(10)
-                .map(|&off| line_number_at_offset(&updated, off).to_string())
+        let matches = if op.replace_all {
+            let count = updated.match_indices(&op.old_text).count();
+            if count == 0 {
+                let hint = format_no_match_hint(&updated, &op.old_text);
+                return Err(ToolError::Execution(label(format!(
+                    "old_text not found in '{rel_path}'{hint}"
+                ))));
+            }
+            count
+        } else {
+            let first_offsets: Vec<usize> = updated
+                .match_indices(&op.old_text)
+                .map(|(off, _)| off)
+                .take(11)
                 .collect();
-            let suffix = if matches > 10 { ", ..." } else { "" };
-            return Err(ToolError::Execution(label(format!(
-                "Found {matches} matches of old_text in '{rel_path}' at lines {}{suffix}; provide more context or set replace_all=true",
-                line_list.join(", ")
-            ))));
+            if first_offsets.is_empty() {
+                let hint = format_no_match_hint(&updated, &op.old_text);
+                return Err(ToolError::Execution(label(format!(
+                    "old_text not found in '{rel_path}'{hint}"
+                ))));
+            }
+            if first_offsets.len() > 1 {
+                let total_matches = if first_offsets.len() > 10 {
+                    updated.match_indices(&op.old_text).count()
+                } else {
+                    first_offsets.len()
+                };
+                let line_list: Vec<String> = first_offsets
+                    .iter()
+                    .take(10)
+                    .map(|&off| line_number_at_offset(&updated, off).to_string())
+                    .collect();
+                let suffix = if total_matches > 10 { ", ..." } else { "" };
+                return Err(ToolError::Execution(label(format!(
+                    "Found {total_matches} matches of old_text in '{rel_path}' at lines {}{suffix}; provide more context or set replace_all=true",
+                    line_list.join(", ")
+                ))));
+            }
+            1
+        };
+
+        let projected =
+            projected_replaced_len(updated.len(), matches, op.old_text.len(), op.new_text.len());
+        match projected {
+            Some(len) if len <= MAX_WRITE_FILE_BYTES => {}
+            Some(len) => {
+                return Err(ToolError::InvalidArgs(label(format!(
+                    "updated file ({len} bytes) exceeds maximum limit of {MAX_WRITE_FILE_BYTES} bytes"
+                ))));
+            }
+            None => {
+                return Err(ToolError::InvalidArgs(label(format!(
+                    "updated file exceeds maximum limit of {MAX_WRITE_FILE_BYTES} bytes"
+                ))));
+            }
         }
 
         updated = if op.replace_all {
