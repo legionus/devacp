@@ -543,3 +543,41 @@ fn rejects_bidi_zero_width_unicode_whitespace_and_backslash_urls() {
         );
     }
 }
+
+#[test]
+fn deduplicates_multiselect_default_values_in_order() {
+    let mut repeated = Vec::new();
+    for _ in 0..500 {
+        repeated.push(json!("b"));
+        repeated.push(json!("a"));
+        repeated.push(json!("invalid"));
+    }
+    let req = json!({
+        "mode": "form",
+        "message": "Pick items",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "enum": ["a", "b", "c"]
+                    },
+                    "default": repeated
+                }
+            }
+        }
+    });
+    let parsed = parse_elicitation_request(req).unwrap();
+    let ElicitationMode::Form { fields } = parsed.mode else {
+        panic!("expected form mode");
+    };
+    let ElicitationFieldKind::MultiSelect {
+        options, default, ..
+    } = &fields[0].kind
+    else {
+        panic!("expected multiselect");
+    };
+    assert_eq!(default, &vec!["b".to_string(), "a".to_string()]);
+    assert!(default.len() <= options.len());
+}

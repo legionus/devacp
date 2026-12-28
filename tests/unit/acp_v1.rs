@@ -2003,3 +2003,20 @@ fn quota_capability_wire_parsing_sanitization_and_bounds() {
     assert_eq!(limits2.len(), 1);
     assert_eq!(limits2[0].kind, "five_hour");
 }
+
+#[test]
+fn sanitize_plan_content_truncates_oversized_entry_status() {
+    let cleaned = sanitize_plan_content(PlanContent::Items {
+        entries: vec![PlanEntry {
+            content: "step".into(),
+            status: Some("x".repeat(500)),
+            priority: None,
+        }],
+    });
+    let PlanContent::Items { entries } = cleaned else {
+        panic!("expected items plan");
+    };
+    let status = entries[0].status.as_deref().unwrap();
+    assert!(status.chars().count() <= 64 + 3, "got len={}", status.len());
+    assert!(status.ends_with("..."), "got: {status}");
+}
