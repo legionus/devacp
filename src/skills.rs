@@ -9,7 +9,7 @@ use crate::validate::{
     expand_tilde_path, validate_host_bind_path, validate_identifier, validate_no_control_chars,
 };
 use anyhow::{Context, Result, anyhow};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -188,6 +188,9 @@ impl SkillRegistry {
             .get(name)
             .ok_or_else(|| anyhow!("Unknown skill '{name}'"))?;
         let mut files = Vec::new();
+        let mut seen_files: HashSet<String> = HashSet::new();
+        let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+        visited_dirs.insert(entry.dir.clone());
         let mut stack: Vec<(PathBuf, usize)> = vec![(entry.dir.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
             if files.len() >= MAX_SKILL_LIST_FILES {
@@ -208,18 +211,25 @@ impl SkillRegistry {
                 let Ok(canon) = std::fs::canonicalize(&child) else {
                     continue;
                 };
-                if !canon.starts_with(&entry.dir) {
+                let Ok(rel) = canon.strip_prefix(&entry.dir) else {
+                    continue;
+                };
+                if rel
+                    .components()
+                    .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+                {
                     continue;
                 }
                 if canon.is_dir() {
-                    if depth + 1 < MAX_SKILL_WALK_DEPTH {
+                    if depth + 1 < MAX_SKILL_WALK_DEPTH && visited_dirs.insert(canon.clone()) {
                         stack.push((canon, depth + 1));
                     }
-                } else if canon.is_file()
-                    && let Ok(rel) = canon.strip_prefix(&entry.dir)
-                {
+                } else if canon.is_file() {
                     let rel_posix = format_posix_rel(rel);
-                    if !rel_posix.is_empty() && rel_posix != "SKILL.md" {
+                    if !rel_posix.is_empty()
+                        && rel_posix != "SKILL.md"
+                        && seen_files.insert(rel_posix.clone())
+                    {
                         files.push(rel_posix);
                         if files.len() >= MAX_SKILL_LIST_FILES {
                             break;
@@ -229,7 +239,6 @@ impl SkillRegistry {
             }
         }
         files.sort();
-        files.dedup();
         Ok(files)
     }
 
