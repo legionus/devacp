@@ -534,3 +534,119 @@ fn select_default_model_covers_fallback_and_empty() {
     );
     assert!(select_default_model(None, &[]).is_err());
 }
+
+#[tokio::test]
+async fn acp_server_returns_busy_and_cancels_prompt_without_deadlock() {
+    use axum::body::Body;
+    use axum::response::Response;
+
+    let app = Router::new()
+        .route(
+            "/api/tags",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "models": [{
+                            "name": "qwen4:35b-a3b",
+                            "capabilities": ["completion", "tools", "thinking"]
+                        }]
+                    })
+                    .to_string(),
+                )
+            }),
+        )
+        .route(
+            "/api/show",
+            post(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({
+                        "capabilities": ["completion", "tools", "thinking"],
+                        "serving_context_length": 65536,
+                        "model_info": { "qwen.context_length": 131072 }
+                    })
+                    .to_string(),
+                )
+            }),
+        )
+        .route(
+            "/api/chat",
+            post(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "application/x-ndjson")
+                    .body(Body::from("{\"done\":true,\"done_reason\":\"stop\"}\n"))
+                    .unwrap()
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ollama = Arc::new(OllamaClient::new(format!("http://{addr}"), None).unwrap());
+    let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+    let srv_task = tokio::spawn(run_io_server(
+        BufReader::new(server_in),
+        server_out,
+        ollama,
+        ProviderDefaults::default(),
+    ));
+
+    let mut w = client_in;
+    let mut r = BufReader::new(client_out);
+
+    send_line(
+        &mut w,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": { "cwd": "/tmp", "mcpServers": [] } }),
+    )
+    .await;
+    let created = recv_json(&mut r).await;
+    let sid = created["result"]["sessionId"].as_str().unwrap().to_string();
+
+    send_line(
+        &mut w,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "wait" }] } }),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    send_line(
+        &mut w,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/set_config_option",
+            "params": { "sessionId": sid, "configId": "num_ctx", "value": "32768" }
+        }),
+    )
+    .await;
+    send_line(
+        &mut w,
+        json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": sid } }),
+    )
+    .await;
+
+    let mut saw_busy = false;
+    let mut saw_cancelled = false;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !saw_busy || !saw_cancelled {
+            let msg = recv_json(&mut r).await;
+            if msg.get("id") == Some(&json!(3)) {
+                assert_eq!(msg["error"]["code"], ERR_BUSY);
+                saw_busy = true;
+            } else if msg.get("id") == Some(&json!(2)) {
+                assert_eq!(msg["result"]["stopReason"], "cancelled");
+                saw_cancelled = true;
+            }
+        }
+    })
+    .await
+    .expect("expected immediate ERR_BUSY and cancelled prompt without deadlock");
+
+    drop(w);
+    srv_task.await.unwrap().unwrap();
+}
