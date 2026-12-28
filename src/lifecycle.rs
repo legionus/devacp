@@ -148,37 +148,94 @@ pub(crate) struct PodmanContainerWatcher {
     task: JoinHandle<()>,
 }
 
+const MAX_WAITER_RESPAWNS: usize = 3;
+
 impl PodmanContainerWatcher {
     /// Spawn a `podman wait` watcher for `container_name`.
     pub(crate) fn spawn(container_name: String) -> Result<Self> {
-        let mut wait_child = crate::sandbox::podman::spawn_container_waiter(&container_name)?;
+        Self::spawn_with(
+            container_name,
+            crate::sandbox::podman::spawn_container_waiter,
+            |name| async move { crate::sandbox::podman::container_running(&name).await },
+            Duration::from_secs(1),
+        )
+    }
+
+    fn spawn_with<FSpawn, FCheck, FFut>(
+        container_name: String,
+        spawn_waiter: FSpawn,
+        is_running: FCheck,
+        retry_delay: Duration,
+    ) -> Result<Self>
+    where
+        FSpawn: Fn(&str) -> Result<Child> + Send + 'static,
+        FCheck: Fn(String) -> FFut + Send + 'static,
+        FFut: std::future::Future<Output = bool> + Send,
+    {
+        let mut wait_child = spawn_waiter(&container_name)?;
         let (exit_tx, exit_rx) = watch::channel(None);
-        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
-            tokio::select! {
-                res = wait_child.wait() => {
-                    if crate::sandbox::podman::container_running(&container_name).await {
-                        tracing::warn!(
-                            "Podman waiter for '{container_name}' exited while container is still running: {res:?}"
-                        );
+            let mut respawns = 0usize;
+            loop {
+                let res = tokio::select! {
+                    res = wait_child.wait() => res,
+                    _ = &mut cancel_rx => {
+                        let _ = wait_child.kill().await;
+                        let _ = wait_child.wait().await;
+                        let _ = exit_tx.send(Some(ContainerExit::Cancelled));
                         return;
                     }
-                    let reason = match res {
-                        Ok(status) => format!(
-                            "Podman container '{container_name}' stopped ({})",
-                            format_exit_status("podman wait", status)
-                        ),
-                        Err(err) => {
-                            format!("Podman container '{container_name}' stopped (wait error: {err})")
+                };
+                let running = tokio::select! {
+                    r = is_running(container_name.clone()) => r,
+                    _ = &mut cancel_rx => {
+                        let _ = exit_tx.send(Some(ContainerExit::Cancelled));
+                        return;
+                    }
+                };
+                if running {
+                    if respawns < MAX_WAITER_RESPAWNS {
+                        respawns += 1;
+                        tracing::warn!(
+                            "Podman waiter for '{container_name}' exited while container is still running ({res:?}); respawning ({respawns}/{MAX_WAITER_RESPAWNS})"
+                        );
+                        tokio::select! {
+                            () = tokio::time::sleep(retry_delay) => {}
+                            _ = &mut cancel_rx => {
+                                let _ = exit_tx.send(Some(ContainerExit::Cancelled));
+                                return;
+                            }
                         }
-                    };
-                    let _ = exit_tx.send(Some(ContainerExit::Stopped { reason }));
+                        match spawn_waiter(&container_name) {
+                            Ok(next) => {
+                                wait_child = next;
+                                continue;
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Failed to respawn Podman waiter for '{container_name}': {err:#}"
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    tracing::warn!(
+                        "Podman waiter for '{container_name}' exited repeatedly while container is still running: {res:?}"
+                    );
+                    return;
                 }
-                _ = cancel_rx => {
-                    let _ = wait_child.kill().await;
-                    let _ = wait_child.wait().await;
-                    let _ = exit_tx.send(Some(ContainerExit::Cancelled));
-                }
+                let reason = match res {
+                    Ok(status) => format!(
+                        "Podman container '{container_name}' stopped ({})",
+                        format_exit_status("podman wait", status)
+                    ),
+                    Err(err) => {
+                        format!("Podman container '{container_name}' stopped (wait error: {err})")
+                    }
+                };
+                let _ = exit_tx.send(Some(ContainerExit::Stopped { reason }));
+                return;
             }
         });
         Ok(Self {

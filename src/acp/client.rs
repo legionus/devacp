@@ -158,6 +158,7 @@ impl AcpClient {
                         "ACP v2 initialize rejected ({err}); retrying with protocolVersion 1"
                     );
                     attempt_dialect = AcpDialect::V1;
+                    *self.dialect.write().unwrap_or_else(|e| e.into_inner()) = AcpDialect::V1;
                     let (v1_method, v1_params) = attempt_dialect.encode_initialize();
                     match self
                         .transport
@@ -554,15 +555,17 @@ fn dispatch_interactive_request<T: Send + 'static>(
                 let outcome = res.unwrap_or(default_outcome);
                 reply_transport.send_result(rpc_id, encode_outcome(&outcome));
             }
-            _ = cancel_rx => {
+            res = cancel_rx => {
                 if let Some(ref key) = rpc_key {
                     cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
                 }
-                reply_transport.send_error(
-                    rpc_id,
-                    JSON_RPC_REQUEST_CANCELLED,
-                    "Request cancelled".to_string(),
-                );
+                if res.is_ok() {
+                    reply_transport.send_error(
+                        rpc_id,
+                        JSON_RPC_REQUEST_CANCELLED,
+                        "Request cancelled".to_string(),
+                    );
+                }
             }
         }
     });

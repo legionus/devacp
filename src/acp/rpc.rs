@@ -288,6 +288,7 @@ impl JsonRpcTransport {
         let stdout_pending = Arc::clone(&pending);
         let stdout_active_incoming = Arc::clone(&active_incoming);
         let stdout_event_tx = event_tx.clone();
+        let stdout_writer_tx = writer_tx.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -325,7 +326,8 @@ impl JsonRpcTransport {
                             .map
                             .remove(&req_id);
                         if let Some(reply) = reply {
-                            let resp = if let Some(err) = msg.get("error") {
+                            let resp = if let Some(err) = msg.get("error").filter(|v| !v.is_null())
+                            {
                                 let code =
                                     err.get("code").and_then(|c| c.as_i64()).unwrap_or(-32000);
                                 let message = err
@@ -376,10 +378,24 @@ impl JsonRpcTransport {
                             );
                             continue;
                         };
-                        stdout_active_incoming
+                        let inserted = stdout_active_incoming
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(key);
+                        if !inserted {
+                            let dup_err = json!({
+                                "jsonrpc": "2.0",
+                                "id": rpc_id,
+                                "error": {
+                                    "code": -32600,
+                                    "message": "Duplicate in-flight request id",
+                                }
+                            });
+                            if let Ok(serialized) = serde_json::to_string(&dup_err) {
+                                let _ = stdout_writer_tx.send(serialized);
+                            }
+                            continue;
+                        }
                         let _ =
                             stdout_event_tx.send(TransportEvent::Incoming(IncomingRpc::Request {
                                 id: rpc_id,
@@ -454,7 +470,7 @@ impl JsonRpcTransport {
         };
         let mut container_rx = watcher.subscribe();
         *self.podman_watcher.lock().await = Some(watcher);
-        let this = Arc::clone(self);
+        let weak_this = Arc::downgrade(self);
         tokio::spawn(async move {
             let reason = {
                 let Ok(guard) = container_rx.wait_for(Option::is_some).await else {
@@ -464,6 +480,9 @@ impl JsonRpcTransport {
                     Some(ContainerExit::Stopped { reason }) => reason.clone(),
                     _ => return,
                 }
+            };
+            let Some(this) = weak_this.upgrade() else {
+                return;
             };
             close_transport(
                 &this.pending,
