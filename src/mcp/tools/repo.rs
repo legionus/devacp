@@ -267,7 +267,7 @@ impl ToolRegistry {
 
         for entry in WalkBuilder::new(&repo.root)
             .hidden(false)
-            .filter_entry(|e| e.file_name() != ".git")
+            .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()))
             .build()
             .flatten()
         {
@@ -404,7 +404,7 @@ impl ToolRegistry {
         walker
             .hidden(false)
             .sort_by_file_name(|a, b| a.cmp(b))
-            .filter_entry(|e| e.file_name() != ".git");
+            .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()));
 
         let glob_opt = args
             .glob
@@ -497,7 +497,14 @@ impl ToolRegistry {
                 lines: Vec::new(),
                 display_hits: Vec::new(),
             };
-            if let Err(err) = searcher.search_path(&matcher, entry.path(), &mut collector) {
+            let file = match repo.open_public_file(entry.path(), None) {
+                Ok(f) => f,
+                Err(err) => {
+                    tracing::debug!("Skipping {}: {}", rel, err);
+                    continue;
+                }
+            };
+            if let Err(err) = searcher.search_reader(&matcher, file, &mut collector) {
                 tracing::debug!("Skipping {}: {}", rel, err);
                 continue;
             }
@@ -679,7 +686,7 @@ impl ToolRegistry {
         walker
             .hidden(false)
             .sort_by_file_name(|a, b| a.cmp(b))
-            .filter_entry(|e| e.file_name() != ".git");
+            .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()));
         if let Some(g) = args
             .glob
             .as_deref()
@@ -936,7 +943,7 @@ fn try_record_public_ref(
     if cand.is_file()
         && let Ok(canon) = std::fs::canonicalize(cand)
         && canon.starts_with(&repo.root)
-        && !repo.is_git_internal_path(&canon)
+        && !repo.is_forbidden_repo_path(&canon)
     {
         let r = repo.relative_display(&canon);
         if seen.insert(r.clone()) {
@@ -1062,7 +1069,7 @@ fn grep_file_hits(
     let mut counts: Vec<(String, usize)> = Vec::new();
     for entry in WalkBuilder::new(&repo.root)
         .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()))
         .build()
         .flatten()
     {
@@ -1073,12 +1080,11 @@ fn grep_file_hits(
         if rel == exclude_rel {
             continue;
         }
+        let Ok(file) = repo.open_public_file(entry.path(), None) else {
+            continue;
+        };
         let mut sink = CountSink(0);
-        if searcher
-            .search_path(&matcher, entry.path(), &mut sink)
-            .is_ok()
-            && sink.0 > 0
-        {
+        if searcher.search_reader(&matcher, file, &mut sink).is_ok() && sink.0 > 0 {
             counts.push((rel, sink.0));
         }
     }
@@ -1472,7 +1478,7 @@ pub(super) fn build_tree(
         .max_depth(Some(max_depth))
         .hidden(false)
         .sort_by_file_name(|a, b| a.cmp(b))
-        .filter_entry(|e| e.file_name() != ".git");
+        .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()));
 
     if let Some(g) = glob {
         let mut ov = OverrideBuilder::new(base);

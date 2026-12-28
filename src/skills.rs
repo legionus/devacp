@@ -2,6 +2,7 @@
 
 //! Validated discovery and metadata parsing for Agent Skills in `skills_dir`.
 
+use crate::repo::{RepoContext, is_forbidden_component};
 use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::sanitize_single_line;
 use crate::util::truncate_chars;
@@ -90,6 +91,13 @@ impl SkillRegistry {
                 continue;
             }
 
+            let Ok(child_meta) = std::fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if child_meta.file_type().is_symlink() {
+                tracing::warn!("Skipping symlinked skill directory '{}'", child.display());
+                continue;
+            }
             let Ok(canon_dir) = std::fs::canonicalize(&child) else {
                 tracing::warn!("Skipping unreadable skill directory '{}'", child.display());
                 continue;
@@ -102,16 +110,18 @@ impl SkillRegistry {
                 continue;
             }
 
-            let md_path = canon_dir.join("SKILL.md");
-            let Ok(canon_md) = std::fs::canonicalize(&md_path) else {
+            let Ok(skill_cap_dir) =
+                cap_std::fs::Dir::open_ambient_dir(&canon_dir, cap_std::ambient_authority())
+            else {
                 continue;
             };
-            if !canon_md.starts_with(&canon_dir) || !canon_md.is_file() {
-                tracing::warn!(
-                    "Skipping skill '{raw_name}': SKILL.md escapes skill directory or is not a file"
-                );
+            let Ok(md_file) = RepoContext::open_file_no_symlink_in_dir(
+                &skill_cap_dir,
+                Path::new("SKILL.md"),
+                None,
+            ) else {
                 continue;
-            }
+            };
 
             if entries.len() >= MAX_SKILLS {
                 tracing::warn!(
@@ -121,7 +131,8 @@ impl SkillRegistry {
                 break;
             }
 
-            let (content, _) = match read_bounded_utf8_with_flag(&canon_md, MAX_SKILL_MD_BYTES) {
+            let (content, _) = match read_bounded_utf8_file(md_file, "SKILL.md", MAX_SKILL_MD_BYTES)
+            {
                 Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!("Skipping skill '{raw_name}': {err}");
@@ -202,10 +213,10 @@ impl SkillRegistry {
             let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
             children.sort();
             for child in children {
-                let Some(fname) = child.file_name().and_then(|n| n.to_str()) else {
+                let Some(fname) = child.file_name() else {
                     continue;
                 };
-                if fname == ".git" {
+                if is_forbidden_component(fname) {
                     continue;
                 }
                 let Ok(canon) = std::fs::canonicalize(&child) else {
@@ -216,7 +227,7 @@ impl SkillRegistry {
                 };
                 if rel
                     .components()
-                    .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+                    .any(|c| matches!(c, Component::Normal(s) if is_forbidden_component(s)))
                 {
                     continue;
                 }
@@ -267,6 +278,11 @@ impl SkillRegistry {
                 Component::Normal(seg) if seg == ".git" => {
                     return Err(anyhow!("Access to .git internals is not permitted"));
                 }
+                Component::Normal(seg) if is_forbidden_component(seg) => {
+                    return Err(anyhow!(
+                        "Access to sensitive directory (.ssh/.gnupg) is not permitted"
+                    ));
+                }
                 Component::Normal(_) | Component::CurDir => {}
                 Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                     return Err(anyhow!(
@@ -276,27 +292,16 @@ impl SkillRegistry {
             }
         }
 
-        let joined = entry.dir.join(rel);
-        let canon = std::fs::canonicalize(&joined)
-            .with_context(|| format!("File '{raw_rel}' not found in skill '{name}'"))?;
-        if !canon.starts_with(&entry.dir) {
-            return Err(anyhow!(
-                "Skill file path '{raw_rel}' escapes skill '{name}' directory"
-            ));
+        let skill_dir =
+            cap_std::fs::Dir::open_ambient_dir(&entry.dir, cap_std::ambient_authority())
+                .with_context(|| format!("Failed to open skill '{name}' directory"))?;
+        let file = RepoContext::open_file_no_symlink_in_dir(&skill_dir, rel, None)
+            .with_context(|| format!("Failed to open '{raw_rel}' in skill '{name}'"))?;
+        let clean_rel = format_posix_rel(rel);
+        if clean_rel.is_empty() {
+            return Err(anyhow!("Skill file path '{raw_rel}' is not a regular file"));
         }
-        if !canon.is_file() {
-            return Err(anyhow!(
-                "Skill path '{raw_rel}' in skill '{name}' is not a regular file"
-            ));
-        }
-        let clean_rel = canon
-            .strip_prefix(&entry.dir)
-            .map(format_posix_rel)
-            .unwrap_or_else(|_| raw_rel.to_string());
-        if clean_rel.split('/').any(|seg| seg == ".git") {
-            return Err(anyhow!("Access to .git internals is not permitted"));
-        }
-        let (content, truncated) = read_bounded_utf8_with_flag(&canon, MAX_SKILL_FILE_BYTES)?;
+        let (content, truncated) = read_bounded_utf8_file(file, &clean_rel, MAX_SKILL_FILE_BYTES)?;
         Ok((clean_rel, content, truncated))
     }
 
@@ -358,19 +363,21 @@ fn format_posix_rel(rel: &Path) -> String {
         .join("/")
 }
 
-fn read_bounded_utf8_with_flag(path: &Path, max_bytes: usize) -> Result<(String, bool)> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("Failed to open '{}'", path.display()))?;
+fn read_bounded_utf8_file(
+    file: std::fs::File,
+    label: &str,
+    max_bytes: usize,
+) -> Result<(String, bool)> {
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1) as u64)
         .read_to_end(&mut buf)
-        .with_context(|| format!("Failed to read '{}'", path.display()))?;
+        .with_context(|| format!("Failed to read '{label}'"))?;
     let truncated = buf.len() > max_bytes;
     if truncated {
         buf.truncate(max_bytes);
     }
     if buf.contains(&0) {
-        return Err(anyhow!("file '{}' appears to be binary", path.display()));
+        return Err(anyhow!("file '{label}' appears to be binary"));
     }
     Ok((String::from_utf8_lossy(&buf).into_owned(), truncated))
 }

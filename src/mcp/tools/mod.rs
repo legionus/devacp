@@ -941,6 +941,11 @@ pub(crate) fn resolve_public_repo_path(
             "Access to .git internals is not permitted".to_string(),
         ));
     }
+    if repo.is_forbidden_repo_path(&resolved) {
+        return Err(ToolError::Execution(
+            "Access to sensitive directory (.ssh/.gnupg) is not permitted".to_string(),
+        ));
+    }
     Ok(resolved)
 }
 

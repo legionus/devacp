@@ -229,6 +229,14 @@ impl RepoContext {
             .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
     }
 
+    /// Returns true if `path` touches any unconditionally forbidden directory
+    /// (`.git`, `.ssh`, `.gnupg`) relative to `self.root`.
+    pub(crate) fn is_forbidden_repo_path(&self, path: &Path) -> bool {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path);
+        rel.components()
+            .any(|c| matches!(c, Component::Normal(s) if is_forbidden_component(s)))
+    }
+
     /// Open `self.root` as a `cap-std` capability directory handle so subsequent
     /// file operations stay bounded beneath `repo.root` at the kernel level
     /// (`openat2(RESOLVE_BENEATH)` on Linux).
@@ -238,7 +246,7 @@ impl RepoContext {
     }
 
     /// Validate that `abs_path` lies strictly beneath `self.root`, contains only
-    /// normal relative components, and does not touch `.git` or anything inside `.git/`.
+    /// normal relative components, and does not touch `.git`, `.ssh`, or `.gnupg`.
     pub(crate) fn relative_public_path(&self, abs_path: &Path) -> Result<PathBuf> {
         let rel = abs_path.strip_prefix(&self.root).map_err(|_| {
             anyhow!(
@@ -252,9 +260,9 @@ impl RepoContext {
         }
         for comp in rel.components() {
             match comp {
-                Component::Normal(seg) if seg == ".git" => {
+                Component::Normal(seg) if is_forbidden_component(seg) => {
                     return Err(anyhow!(
-                        "Refusing to access git internal path '{}'",
+                        "Refusing to access forbidden directory in path '{}'",
                         rel.display()
                     ));
                 }
@@ -271,7 +279,8 @@ impl RepoContext {
     }
 
     /// Walk `rel_parent` component-by-component beneath `root_dir`, rejecting any
-    /// symlink or `.git` component and optionally creating missing directories.
+    /// symlink or forbidden component (`.git`, `.ssh`, `.gnupg`) and optionally
+    /// creating missing directories.
     pub(crate) fn open_dir_no_symlink(
         root_dir: &cap_std::fs::Dir,
         rel_parent: &Path,
@@ -287,9 +296,9 @@ impl RepoContext {
                     rel_parent.display()
                 ));
             };
-            if seg == ".git" {
+            if is_forbidden_component(seg) {
                 return Err(anyhow!(
-                    "Refusing to access git internal directory '{}'",
+                    "Refusing to access forbidden directory '{}'",
                     rel_parent.display()
                 ));
             }
@@ -301,12 +310,23 @@ impl RepoContext {
                     ));
                 }
                 Ok(meta) if meta.is_dir() => {
-                    cur = cur.open_dir(seg).with_context(|| {
+                    let next = cur.open_dir(seg).with_context(|| {
                         format!(
                             "Failed to open directory component '{}'",
                             Path::new(seg).display()
                         )
                     })?;
+                    #[cfg(unix)]
+                    {
+                        let opened_meta = next.dir_metadata().with_context(|| {
+                            format!(
+                                "Failed to verify directory component '{}'",
+                                Path::new(seg).display()
+                            )
+                        })?;
+                        verify_same_inode(&meta, &opened_meta, &Path::new(seg).to_string_lossy())?;
+                    }
+                    cur = next;
                 }
                 Ok(_) => {
                     return Err(anyhow!(
@@ -315,8 +335,8 @@ impl RepoContext {
                     ));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && create_missing => {
-                    match cur.create_dir(seg) {
-                        Ok(()) => {}
+                    let expected_meta = match cur.create_dir(seg) {
+                        Ok(()) => None,
                         Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
                             let meta = cur.symlink_metadata(seg).with_context(|| {
                                 format!(
@@ -330,6 +350,7 @@ impl RepoContext {
                                     Path::new(seg).display()
                                 ));
                             }
+                            Some(meta)
                         }
                         Err(ce) => {
                             return Err(anyhow!(
@@ -337,13 +358,26 @@ impl RepoContext {
                                 Path::new(seg).display()
                             ));
                         }
-                    }
-                    cur = cur.open_dir(seg).with_context(|| {
+                    };
+                    let next = cur.open_dir(seg).with_context(|| {
                         format!(
                             "Failed to open created directory component '{}'",
                             Path::new(seg).display()
                         )
                     })?;
+                    #[cfg(unix)]
+                    if let Some(meta) = expected_meta {
+                        let opened_meta = next.dir_metadata().with_context(|| {
+                            format!(
+                                "Failed to verify created directory component '{}'",
+                                Path::new(seg).display()
+                            )
+                        })?;
+                        verify_same_inode(&meta, &opened_meta, &Path::new(seg).to_string_lossy())?;
+                    }
+                    #[cfg(not(unix))]
+                    let _ = expected_meta;
+                    cur = next;
                 }
                 Err(e) => {
                     return Err(anyhow!(
@@ -356,8 +390,95 @@ impl RepoContext {
         Ok(cur)
     }
 
-    /// Read a regular non-symlink file inside `self.root` (and outside `.git/`)
-    /// via `cap-std` directory handles, strictly bounded to `max_bytes`.
+    /// Open a regular non-symlink file strictly inside `root_dir` via `cap-std`,
+    /// rejecting `.git`, `.ssh`, `.gnupg`, symlinks, non-regular files, and
+    /// concurrent `(dev, ino)` swaps on Unix.
+    pub(crate) fn open_file_no_symlink_in_dir(
+        root_dir: &cap_std::fs::Dir,
+        rel: &Path,
+        max_bytes: Option<u64>,
+    ) -> Result<std::fs::File> {
+        if rel.as_os_str().is_empty() {
+            return Err(anyhow!("File path cannot be empty"));
+        }
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) if is_forbidden_component(seg) => {
+                    return Err(anyhow!(
+                        "Refusing to access forbidden directory in path '{}'",
+                        rel.display()
+                    ));
+                }
+                Component::Normal(_) => {}
+                Component::CurDir => {}
+                _ => {
+                    return Err(anyhow!(
+                        "Path '{}' contains disallowed component",
+                        rel.display()
+                    ));
+                }
+            }
+        }
+        let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+        let file_name = rel
+            .file_name()
+            .ok_or_else(|| anyhow!("Path '{}' has no file name", rel.display()))?;
+        if is_forbidden_component(file_name) {
+            return Err(anyhow!(
+                "Refusing to access forbidden path '{}'",
+                rel.display()
+            ));
+        }
+        let parent_dir = Self::open_dir_no_symlink(root_dir, rel_parent, false)?;
+        let lstat = parent_dir
+            .symlink_metadata(file_name)
+            .with_context(|| format!("Failed to stat file '{}'", rel.display()))?;
+        if lstat.file_type().is_symlink() {
+            return Err(anyhow!(
+                "Refusing to read symbolic link '{}'",
+                rel.display()
+            ));
+        }
+        if !lstat.is_file() {
+            return Err(anyhow!("Target '{}' is not a regular file", rel.display()));
+        }
+        if let Some(limit) = max_bytes
+            && lstat.len() > limit
+        {
+            return Err(anyhow!(
+                "File '{}' ({} bytes) exceeds maximum read limit of {} bytes",
+                rel.display(),
+                lstat.len(),
+                limit
+            ));
+        }
+        let file = parent_dir
+            .open(file_name)
+            .with_context(|| format!("Failed to open file '{}'", rel.display()))?;
+        #[cfg(unix)]
+        {
+            let opened_meta = file
+                .metadata()
+                .with_context(|| format!("Failed to verify opened file '{}'", rel.display()))?;
+            verify_same_inode(&lstat, &opened_meta, &rel.to_string_lossy())?;
+        }
+        Ok(file.into_std())
+    }
+
+    /// Open a regular non-symlink file inside `self.root` (and outside forbidden
+    /// directories) via `cap-std` directory handles.
+    pub(crate) fn open_public_file(
+        &self,
+        abs_path: &Path,
+        max_bytes: Option<u64>,
+    ) -> Result<std::fs::File> {
+        let rel = self.relative_public_path(abs_path)?;
+        let root_dir = self.open_root_dir()?;
+        Self::open_file_no_symlink_in_dir(&root_dir, &rel, max_bytes)
+    }
+
+    /// Read a regular non-symlink file inside `self.root` (and outside forbidden
+    /// directories) via `cap-std` directory handles, strictly bounded to `max_bytes`.
     pub(crate) fn read_public_file_bounded(
         &self,
         abs_path: &Path,
@@ -366,35 +487,7 @@ impl RepoContext {
         use std::io::Read as _;
 
         let rel = self.relative_public_path(abs_path)?;
-        let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
-        let file_name = rel
-            .file_name()
-            .ok_or_else(|| anyhow!("Path '{}' has no file name", rel.display()))?;
-        let root_dir = self.open_root_dir()?;
-        let parent_dir = Self::open_dir_no_symlink(&root_dir, rel_parent, false)?;
-        let meta = parent_dir
-            .symlink_metadata(file_name)
-            .with_context(|| format!("Failed to stat file '{}'", rel.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(anyhow!(
-                "Refusing to read symbolic link '{}'",
-                rel.display()
-            ));
-        }
-        if !meta.is_file() {
-            return Err(anyhow!("Target '{}' is not a regular file", rel.display()));
-        }
-        if meta.len() > max_bytes {
-            return Err(anyhow!(
-                "File '{}' ({} bytes) exceeds maximum read limit of {} bytes",
-                rel.display(),
-                meta.len(),
-                max_bytes
-            ));
-        }
-        let file = parent_dir
-            .open(file_name)
-            .with_context(|| format!("Failed to open file '{}'", rel.display()))?;
+        let file = self.open_public_file(abs_path, Some(max_bytes))?;
         let mut buf = Vec::new();
         file.take(max_bytes.saturating_add(1))
             .read_to_end(&mut buf)
@@ -581,6 +674,30 @@ impl RepoContext {
             Some(trimmed.to_string())
         }
     }
+}
+
+const FORBIDDEN_REPO_COMPONENTS: &[&str] = &[".git", ".ssh", ".gnupg"];
+
+/// Returns true if a single path component is a sensitive directory whose direct
+/// access is unconditionally forbidden across MCP and skill tools (`.git`, `.ssh`, `.gnupg`).
+pub(crate) fn is_forbidden_component(name: &std::ffi::OsStr) -> bool {
+    FORBIDDEN_REPO_COMPONENTS
+        .iter()
+        .any(|&forbidden| name == std::ffi::OsStr::new(forbidden))
+}
+
+#[cfg(unix)]
+fn verify_same_inode(
+    lstat: &cap_std::fs::Metadata,
+    opened: &cap_std::fs::Metadata,
+    label: &str,
+) -> Result<()> {
+    use cap_std::fs::MetadataExt as _;
+
+    if lstat.dev() != opened.dev() || lstat.ino() != opened.ino() {
+        return Err(anyhow!("Target '{label}' changed concurrently during open"));
+    }
+    Ok(())
 }
 
 fn detect_worktree(root: &Path) -> (bool, Option<PathBuf>) {

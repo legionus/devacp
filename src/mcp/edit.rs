@@ -614,9 +614,9 @@ fn verify_parent_inside_root(
         .file_name()
         .ok_or_else(|| ToolError::Execution(format!("Target '{rel_path}' has no file name")))?
         .to_os_string();
-    if file_name == ".git" {
+    if crate::repo::is_forbidden_component(&file_name) {
         return Err(ToolError::Execution(format!(
-            "Refusing to modify git internal path '{rel_path}'"
+            "Refusing to modify forbidden path '{rel_path}'"
         )));
     }
     let parent_dir = RepoContext::open_dir_no_symlink(root_dir, rel_parent, create_missing)
@@ -648,9 +648,9 @@ fn write_file_atomically_no_symlink(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<(), ToolError> {
-    if file_name == ".git" {
+    if crate::repo::is_forbidden_component(file_name) {
         return Err(ToolError::Execution(format!(
-            "Refusing to write git internal path '{rel_path}'"
+            "Refusing to write forbidden path '{rel_path}'"
         )));
     }
     let existing_perms = match parent_dir.symlink_metadata(file_name) {
