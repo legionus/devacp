@@ -453,9 +453,14 @@ fn is_devacp_container(name: &str) -> bool {
 fn is_sandbox_image(img: &PodmanImageEntry) -> bool {
     img.labels.get("devacp.prepared").map(String::as_str) == Some("true")
         || img
-            .repo_tags
-            .iter()
-            .any(|t| t.starts_with("localhost/devacp-prepared:"))
+            .labels
+            .get(crate::container_image::MCP_WORKER_LABEL_KEY)
+            .map(String::as_str)
+            == Some("true")
+        || img.repo_tags.iter().any(|t| {
+            t.starts_with("localhost/devacp-prepared:")
+                || t.starts_with("localhost/devacp-mcp-worker:")
+        })
 }
 
 fn is_agent_image(img: &PodmanImageEntry) -> bool {

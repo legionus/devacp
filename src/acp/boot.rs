@@ -5,10 +5,11 @@ use crate::acp::launcher::{
     AgentLaunchSpec, build_agent_launch_spec, effective_podman_network, ensure_agent_dirs_exist,
 };
 use crate::acp::types::{AcpEvent, InitializeResult, McpHttpHeader, McpServerSpec};
+use crate::agents::build_config::AgentBuildConfig;
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpIsolateMode, McpTransportMode};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
-use crate::mcp::worker::McpRepoWorker;
+use crate::mcp::worker::{McpRepoWorker, McpWorkerSpawnSpec};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use anyhow::{Context, Result, anyhow};
@@ -165,30 +166,46 @@ pub(crate) struct McpAttachOptions<'a> {
     pub advertise_url: Option<&'a str>,
     pub isolate: McpIsolateMode,
     pub isolate_image: Option<&'a str>,
+    pub container_build: Option<&'a AgentBuildConfig>,
     pub tool_ctx: McpToolContext,
     pub config_path: Option<&'a std::path::Path>,
 }
 
-async fn start_http_with_worker(
+struct StartHttpWorkerArgs<'a> {
     repo: Arc<RepoContext>,
-    bind: &str,
-    advertise_url: Option<&str>,
+    bind: &'a str,
+    advertise_url: Option<&'a str>,
     isolate: McpIsolateMode,
-    isolate_image: Option<&str>,
-    mut tool_ctx: McpToolContext,
-) -> Result<EmbeddedHttpMcp> {
-    if tool_ctx.worker.is_none() {
-        tool_ctx.worker = McpRepoWorker::maybe_spawn(
-            isolate,
-            isolate_image,
-            &repo,
-            &tool_ctx.refs,
-            tool_ctx.skills.root(),
-        )
+    isolate_image: Option<&'a str>,
+    container_build: Option<&'a AgentBuildConfig>,
+    config_dir: Option<&'a std::path::Path>,
+    tool_ctx: McpToolContext,
+}
+
+async fn start_http_with_worker(mut args: StartHttpWorkerArgs<'_>) -> Result<EmbeddedHttpMcp> {
+    if args.tool_ctx.worker.is_none() {
+        let default_build = AgentBuildConfig::default();
+        let build_cfg = args.container_build.unwrap_or(&default_build);
+        args.tool_ctx.worker = McpRepoWorker::maybe_spawn(&McpWorkerSpawnSpec {
+            mode: args.isolate,
+            image: args.isolate_image,
+            container_build: build_cfg,
+            config_dir: args.config_dir,
+            repo: &args.repo,
+            refs: &args.tool_ctx.refs,
+            skills_dir: args.tool_ctx.skills.root(),
+        })
         .await?;
     }
-    let spawned_worker = tool_ctx.worker.as_ref().map(Arc::clone);
-    match EmbeddedHttpMcp::start_with_context(repo, bind, advertise_url, tool_ctx).await {
+    let spawned_worker = args.tool_ctx.worker.as_ref().map(Arc::clone);
+    match EmbeddedHttpMcp::start_with_context(
+        args.repo,
+        args.bind,
+        args.advertise_url,
+        args.tool_ctx,
+    )
+    .await
+    {
         Ok(srv) => Ok(srv),
         Err(err) => {
             if let Some(w) = spawned_worker {
@@ -289,14 +306,16 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                             mcp.bind,
                             mcp.advertise_url,
                         );
-                        match start_http_with_worker(
+                        match start_http_with_worker(StartHttpWorkerArgs {
                             repo,
-                            eff_bind,
-                            eff_adv,
-                            mcp.isolate,
-                            mcp.isolate_image,
-                            mcp.tool_ctx,
-                        )
+                            bind: eff_bind,
+                            advertise_url: eff_adv,
+                            isolate: mcp.isolate,
+                            isolate_image: mcp.isolate_image,
+                            container_build: mcp.container_build,
+                            config_dir: mcp.config_path.and_then(std::path::Path::parent),
+                            tool_ctx: mcp.tool_ctx,
+                        })
                         .await
                         {
                             Ok(s) => s,
@@ -325,14 +344,16 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                     Some(srv) if http_server_compatible_for_ssh(&srv, mcp.advertise_url) => srv,
                     old => {
                         shutdown_opt_server(old).await;
-                        start_http_with_worker(
-                            Arc::clone(&repo),
-                            mcp.bind,
-                            mcp.advertise_url,
-                            mcp.isolate,
-                            mcp.isolate_image,
-                            mcp.tool_ctx,
-                        )
+                        start_http_with_worker(StartHttpWorkerArgs {
+                            repo: Arc::clone(&repo),
+                            bind: mcp.bind,
+                            advertise_url: mcp.advertise_url,
+                            isolate: mcp.isolate,
+                            isolate_image: mcp.isolate_image,
+                            container_build: mcp.container_build,
+                            config_dir: mcp.config_path.and_then(std::path::Path::parent),
+                            tool_ctx: mcp.tool_ctx,
+                        })
                         .await?
                     }
                 };
@@ -497,14 +518,16 @@ async fn reuse_or_attach_mcp(
             Some(srv) if http_server_compatible_for_host(&srv, mcp.advertise_url) => srv,
             old => {
                 shutdown_opt_server(old).await;
-                start_http_with_worker(
+                start_http_with_worker(StartHttpWorkerArgs {
                     repo,
-                    mcp.bind,
-                    mcp.advertise_url,
-                    mcp.isolate,
-                    mcp.isolate_image,
-                    mcp.tool_ctx,
-                )
+                    bind: mcp.bind,
+                    advertise_url: mcp.advertise_url,
+                    isolate: mcp.isolate,
+                    isolate_image: mcp.isolate_image,
+                    container_build: mcp.container_build,
+                    config_dir: mcp.config_path.and_then(std::path::Path::parent),
+                    tool_ctx: mcp.tool_ctx,
+                })
                 .await?
             }
         };

@@ -276,6 +276,7 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
             advertise_url: None,
             isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
+            container_build: None,
             tool_ctx: McpToolContext::default(),
             config_path: None,
         },

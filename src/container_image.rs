@@ -4,7 +4,11 @@
 //! image-build execution helpers reused across agent builds, sandbox prepare,
 //! and isolated MCP worker images.
 
+use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, read_bounded_line};
+use crate::sandbox::{
+    CommandRunOptions, format_command_failure, format_exit_code, inspect, run_command_with_options,
+};
 use crate::sanitize::sanitize_single_line;
 use crate::util::{sha256_hex, xdg_path};
 use crate::validate::validate_safe_token;
@@ -21,6 +25,9 @@ use tokio::sync::{mpsc, oneshot};
 
 pub(crate) const MAX_CONTAINERFILE_BYTES: u64 = 256 * 1024;
 pub(crate) const MAX_BUILD_LOG_LINE_BYTES: usize = 16 * 1024;
+pub(crate) const MCP_WORKER_IMAGE_REPO: &str = "localhost/devacp-mcp-worker";
+pub(crate) const MCP_WORKER_LABEL_KEY: &str = "local.devacp.mcp_worker";
+const MCP_WORKER_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContainerfileSource {
@@ -322,4 +329,130 @@ pub(crate) async fn run_podman_build_streaming(
         ));
     }
     Ok(())
+}
+
+/// Ensure a cached Podman image tagged `spec.tag` exists locally, building it
+/// with bounded output and logging to `spec.log_path` on a cache miss.
+pub(crate) async fn ensure_cached_podman_image(
+    spec: &PodmanBuildSpec<'_>,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    if crate::sandbox::podman::image_exists(spec.tag).await {
+        return Ok(());
+    }
+
+    let temp = TempBuildDir::create(spec.context_prefix)?;
+    let containerfile_path = temp.path().join("Containerfile");
+    std::fs::write(&containerfile_path, spec.containerfile_content).with_context(|| {
+        format!(
+            "Failed to write temporary Containerfile '{}'",
+            containerfile_path.display()
+        )
+    })?;
+
+    if let Some(parent) = spec.log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = inspect::reset_log_file(spec.log_path);
+    inspect::append_log_header(spec.log_path, &format!("=== podman build {} ===", spec.tag));
+
+    let args = build_podman_build_args(spec, &containerfile_path, temp.path());
+    let mut cmd = Command::new("podman");
+    cmd.args(&args);
+    let out = run_command_with_options(
+        &mut cmd,
+        CommandRunOptions {
+            timeout,
+            max_output_bytes: 64 * 1024,
+            log_file: Some(spec.log_path),
+        },
+    )
+    .await?;
+    if out.timed_out {
+        return Err(anyhow!(
+            "Timed out after {}s building Podman image '{}' (log: {})",
+            timeout.map_or(0, |d| d.as_secs()),
+            spec.tag,
+            spec.log_path.display()
+        ));
+    }
+    if out.exit_code != Some(0) {
+        let code = format_exit_code(out.exit_code);
+        return Err(anyhow!(
+            "{}",
+            format_command_failure(
+                &format!(
+                    "Failed to build Podman image '{}' (exit {code}, log: {})",
+                    spec.tag,
+                    spec.log_path.display()
+                ),
+                &out
+            )
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve either a user-provided `<containerfiles_dir>/Containerfile.mcp-worker`
+/// or render a minimal `Containerfile` with `git` from `cfg`.
+pub(crate) fn resolve_mcp_worker_containerfile(
+    cfg: &AgentBuildConfig,
+    config_dir: Option<&Path>,
+) -> Result<RenderedContainerfile> {
+    cfg.validate()?;
+    if let Some(dir) = cfg.effective_containerfiles_dir(config_dir)
+        && let Some(custom) = load_custom_containerfile(&dir, "mcp-worker")?
+    {
+        return Ok(custom);
+    }
+
+    let mut pkgs = BTreeSet::new();
+    pkgs.insert("git".to_string());
+    let install_run = render_install_step(&cfg.install_cmd, &pkgs)?;
+    let content = format!(
+        "FROM {}\n\nENV DEBIAN_FRONTEND=noninteractive\n{install_run}",
+        cfg.base_image
+    );
+    let hash = sha256_hex(content.as_bytes());
+    Ok(RenderedContainerfile {
+        content,
+        source: ContainerfileSource::Generated,
+        hash,
+    })
+}
+
+/// Compute a deterministic image tag `localhost/devacp-mcp-worker:<hash16>`.
+pub(crate) fn mcp_worker_image_tag(rendered: &RenderedContainerfile) -> String {
+    let short: String = rendered.hash.chars().take(16).collect();
+    format!("{MCP_WORKER_IMAGE_REPO}:{short}")
+}
+
+/// Ensure the cached `localhost/devacp-mcp-worker:<hash16>` image exists locally,
+/// building it on first use from `cfg` (or custom `Containerfile.mcp-worker`).
+pub(crate) async fn ensure_mcp_worker_image(
+    cfg: &AgentBuildConfig,
+    config_dir: Option<&Path>,
+) -> Result<String> {
+    let rendered = resolve_mcp_worker_containerfile(cfg, config_dir)?;
+    let tag = mcp_worker_image_tag(&rendered);
+    let log_path = build_log_path("mcp-worker");
+    let spec = PodmanBuildSpec {
+        tag: &tag,
+        containerfile_content: &rendered.content,
+        labels: vec![
+            (MCP_WORKER_LABEL_KEY.to_string(), "true".to_string()),
+            ("local.devacp.recipe.hash".to_string(), rendered.hash),
+        ],
+        context_prefix: "mcp-worker",
+        log_path: &log_path,
+        pull_always: false,
+        pull_never: false,
+        no_cache: false,
+        layers: true,
+        force_rm: true,
+        format_docker: true,
+        platform: None,
+    };
+    ensure_cached_podman_image(&spec, Some(MCP_WORKER_BUILD_TIMEOUT)).await?;
+    Ok(tag)
 }

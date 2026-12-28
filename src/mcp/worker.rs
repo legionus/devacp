@@ -7,6 +7,7 @@
 //! Podman container mounting only the host `devacp` binary, `/work:ro`, `/refs/<name>:ro`,
 //! and `/skills:ro` (with zero `$HOME`, `~/.ssh`, `~/.gnupg`, or network access).
 
+use crate::agents::build_config::AgentBuildConfig;
 use crate::config::McpIsolateMode;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::mcp::tools::{McpToolContext, ToolError, ToolExecOutput, ToolRegistry};
@@ -223,6 +224,18 @@ impl fmt::Debug for McpRepoWorker {
     }
 }
 
+/// Parameters controlling whether and how [`McpRepoWorker::maybe_spawn`]
+/// starts an isolated Podman MCP worker container.
+pub(crate) struct McpWorkerSpawnSpec<'a> {
+    pub mode: McpIsolateMode,
+    pub image: Option<&'a str>,
+    pub container_build: &'a AgentBuildConfig,
+    pub config_dir: Option<&'a Path>,
+    pub repo: &'a RepoContext,
+    pub refs: &'a RefRepoRegistry,
+    pub skills_dir: Option<&'a Path>,
+}
+
 impl McpRepoWorker {
     #[cfg(test)]
     pub(crate) fn from_io<R, W>(reader: R, writer: W) -> Self
@@ -243,20 +256,17 @@ impl McpRepoWorker {
         }
     }
 
-    /// Spawn an isolated Podman MCP worker according to `mode`.
+    /// Spawn an isolated Podman MCP worker according to `spec.mode`.
     ///
     /// - `Off`: always returns `Ok(None)`.
-    /// - `Auto`: uses Podman if `podman` is in `PATH` and `image` exists locally;
-    ///   otherwise falls back cleanly to in-process `cap-std` containment.
-    /// - `Podman`: requires `podman`, `image`, and a healthy worker handshake.
-    pub(crate) async fn maybe_spawn(
-        mode: McpIsolateMode,
-        image: Option<&str>,
-        repo: &RepoContext,
-        refs: &RefRepoRegistry,
-        skills_dir: Option<&Path>,
-    ) -> Result<Option<Arc<Self>>> {
-        match mode {
+    /// - `Auto`: uses Podman if `podman` is in `PATH`; uses explicit
+    ///   `spec.image` when already present locally or auto-builds
+    ///   `localhost/devacp-mcp-worker:<hash16>` when unset, falling back
+    ///   cleanly to in-process `cap-std` containment on any failure.
+    /// - `Podman`: requires `podman`, resolves/builds the image when unset,
+    ///   and fails loudly on any error.
+    pub(crate) async fn maybe_spawn(spec: &McpWorkerSpawnSpec<'_>) -> Result<Option<Arc<Self>>> {
+        match spec.mode {
             McpIsolateMode::Off => Ok(None),
             McpIsolateMode::Auto => {
                 if crate::agents::probe::find_in_path("podman").is_none() {
@@ -265,19 +275,34 @@ impl McpRepoWorker {
                     );
                     return Ok(None);
                 }
-                let Some(img) = image.map(str::trim).filter(|s| !s.is_empty()) else {
-                    tracing::debug!(
-                        "mcp_isolate=auto: mcp_isolate_image unset; using in-process cap-std containment"
-                    );
-                    return Ok(None);
+                let target_image = if let Some(img) =
+                    spec.image.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if !crate::sandbox::podman::image_exists(img).await {
+                        tracing::debug!(
+                            "mcp_isolate=auto: image '{img}' not present locally; using in-process cap-std containment"
+                        );
+                        return Ok(None);
+                    }
+                    img.to_string()
+                } else {
+                    match crate::container_image::ensure_mcp_worker_image(
+                        spec.container_build,
+                        spec.config_dir,
+                    )
+                    .await
+                    {
+                        Ok(tag) => tag,
+                        Err(err) => {
+                            tracing::warn!(
+                                "mcp_isolate=auto: failed to auto-build MCP worker image ({err:#}); falling back to in-process cap-std containment"
+                            );
+                            return Ok(None);
+                        }
+                    }
                 };
-                if !crate::sandbox::podman::image_exists(img).await {
-                    tracing::debug!(
-                        "mcp_isolate=auto: image '{img}' not present locally; using in-process cap-std containment"
-                    );
-                    return Ok(None);
-                }
-                match Self::spawn_podman(img, repo, refs, skills_dir).await {
+                match Self::spawn_podman(&target_image, spec.repo, spec.refs, spec.skills_dir).await
+                {
                     Ok(worker) => Ok(Some(Arc::new(worker))),
                     Err(err) => {
                         tracing::warn!(
@@ -291,15 +316,19 @@ impl McpRepoWorker {
                 if crate::agents::probe::find_in_path("podman").is_none() {
                     return Err(anyhow!("mcp_isolate=podman requires 'podman' in PATH"));
                 }
-                let img = image
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "mcp_isolate=podman requires 'mcp_isolate_image' to be configured (or --mcp-isolate-image)"
+                let target_image =
+                    if let Some(img) = spec.image.map(str::trim).filter(|s| !s.is_empty()) {
+                        img.to_string()
+                    } else {
+                        crate::container_image::ensure_mcp_worker_image(
+                            spec.container_build,
+                            spec.config_dir,
                         )
-                    })?;
-                let worker = Self::spawn_podman(img, repo, refs, skills_dir).await?;
+                        .await?
+                    };
+                let worker =
+                    Self::spawn_podman(&target_image, spec.repo, spec.refs, spec.skills_dir)
+                        .await?;
                 Ok(Some(Arc::new(worker)))
             }
         }

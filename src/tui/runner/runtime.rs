@@ -861,6 +861,7 @@ impl RuntimeManager {
         let sandbox_cfg = self.sandbox_cfg.clone();
         let skills_dir = self.skills.root().map(std::path::Path::to_path_buf);
         let sandbox_allow_commands = self.sandbox_allow_commands.clone();
+        let container_build = self.container_build.clone();
         let config_path = self.config_path.clone();
         let tx = self.boot_tx.clone();
         let sandbox_err_tx = self.sandbox_err_tx.clone();
@@ -875,6 +876,7 @@ impl RuntimeManager {
                 sandbox_cfg,
                 skills_dir,
                 sandbox_allow_commands,
+                container_build,
                 sandbox_err_tx,
                 config_path,
                 preserved,
@@ -937,6 +939,7 @@ pub(crate) struct RepoBootParams {
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     pub(crate) skills_dir: Option<PathBuf>,
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
+    pub(crate) container_build: AgentBuildConfig,
     pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) preserved: Option<PreservedRepoInfra>,
@@ -968,6 +971,7 @@ pub(crate) async fn boot_repo_runtime(
         sandbox_cfg,
         skills_dir,
         sandbox_allow_commands,
+        container_build,
         sandbox_err_tx,
         config_path,
         preserved,
@@ -1060,6 +1064,7 @@ pub(crate) async fn boot_repo_runtime(
             advertise_url: mcp_opts.advertise_url.as_deref(),
             isolate: mcp_opts.isolate,
             isolate_image: mcp_opts.isolate_image.as_deref(),
+            container_build: Some(&container_build),
             tool_ctx,
             config_path: config_path.as_deref(),
         },

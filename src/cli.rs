@@ -620,14 +620,17 @@ pub(crate) async fn run() -> Result<()> {
             let skill_registry = Arc::new(cfg.resolve_effective_skills(Some(repo_ctx.as_ref()))?);
             let isolate = mcp_isolate.unwrap_or(cfg.mcp.isolate);
             let isolate_image = mcp_isolate_image.or_else(|| cfg.mcp.isolate_image.clone());
-            let worker_handle = mcp::worker::McpRepoWorker::maybe_spawn(
-                isolate,
-                isolate_image.as_deref(),
-                &repo_ctx,
-                &ref_registry,
-                skill_registry.root(),
-            )
-            .await?;
+            let worker_handle =
+                mcp::worker::McpRepoWorker::maybe_spawn(&mcp::worker::McpWorkerSpawnSpec {
+                    mode: isolate,
+                    image: isolate_image.as_deref(),
+                    container_build: &cfg.container_build,
+                    config_dir: config.as_deref().and_then(std::path::Path::parent),
+                    repo: &repo_ctx,
+                    refs: &ref_registry,
+                    skills_dir: skill_registry.root(),
+                })
+                .await?;
             let store_ctx = build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
             let tool_ctx = McpToolContext {
                 store: store_ctx,
@@ -989,6 +992,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                 advertise_url: mcp_opts.advertise_url.as_deref(),
                 isolate: mcp_opts.isolate,
                 isolate_image: mcp_opts.isolate_image.as_deref(),
+                container_build: Some(&cfg.container_build),
                 tool_ctx,
                 config_path: common.config.as_deref(),
             },
