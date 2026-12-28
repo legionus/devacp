@@ -293,7 +293,7 @@ fn append_podman_agent_dirs(
             }
             args.push("--tmpfs".to_string());
             args.push(format!(
-                "{}:ro,noexec,nosuid,size=1m,mode=0555",
+                "{}:ro,noexec,nosuid,notmpcopyup,size=1m,mode=0555",
                 target.display()
             ));
         }
@@ -350,7 +350,7 @@ pub(crate) fn build_podman_launch_spec(
         container_name.clone(),
         "--tmpfs".to_string(),
         format!(
-            "{}:rw,noexec,nosuid,size=16m,mode=1777",
+            "{}:rw,noexec,nosuid,notmpcopyup,size=16m,mode=1777",
             repo_root.display()
         ),
         "--network".to_string(),

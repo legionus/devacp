@@ -70,7 +70,7 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
             .any(|w| w == ["--name", &container_name])
     );
     assert!(spec.args.windows(2).any(|w| {
-        w[0] == "--tmpfs" && w[1] == "/srv/linux:rw,noexec,nosuid,size=16m,mode=1777"
+        w[0] == "--tmpfs" && w[1] == "/srv/linux:rw,noexec,nosuid,notmpcopyup,size=16m,mode=1777"
     }));
     assert!(spec.args.windows(2).any(|w| w == ["--network", "bridge"]));
     assert!(
@@ -413,7 +413,7 @@ fn podman_launcher_masks_skill_dirs_with_ro_tmpfs_and_skips_missing_under_ro_par
     .unwrap();
     let has_tmpfs = |rel: &str| {
         let expected = format!(
-            "{}:ro,noexec,nosuid,size=1m,mode=0555",
+            "{}:ro,noexec,nosuid,notmpcopyup,size=1m,mode=0555",
             home.join(rel).display()
         );
         spec.args
