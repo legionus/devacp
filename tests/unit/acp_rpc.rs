@@ -436,3 +436,32 @@ async fn rpc_writer_epipe_fails_pending_request() {
     assert!(matches!(ev, TransportEvent::Closed { .. }));
     transport.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_request_with_timeout_cleans_up_pending_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = mock_spec(tmp.path(), "rpc-hang.sh", "IFS= read -r _req\nsleep 30\n");
+    let (transport, _rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let started = std::time::Instant::now();
+    let err = transport
+        .request_with_timeout::<_, Value>(
+            "session/new",
+            json!({}),
+            std::time::Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "timeout took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        err.to_string().contains("Timed out"),
+        "unexpected error: {err:#}"
+    );
+    assert_eq!(transport.pending_len(), 0);
+    transport.shutdown().await;
+}

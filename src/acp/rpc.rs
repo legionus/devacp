@@ -680,6 +680,15 @@ impl JsonRpcTransport {
             .unwrap_or_else(|e| e.into_inner())
             .len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .len()
+    }
 }
 
 #[cfg(test)]
