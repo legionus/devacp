@@ -268,7 +268,17 @@ fn clipboard_image_candidates() -> Vec<(&'static str, &'static [&'static str])> 
     out
 }
 
+const CLIPBOARD_IMAGE_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn run_clipboard_image_command(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    run_clipboard_image_command_with_timeout(program, args, CLIPBOARD_IMAGE_TIMEOUT)
+}
+
+fn run_clipboard_image_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -277,15 +287,46 @@ fn run_clipboard_image_command(program: &str, args: &[&str]) -> Result<Vec<u8>, 
         .spawn()
         .map_err(|e| format!("spawn failed: {e}"))?;
 
-    let mut bytes = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        let cap = (MAX_CLIPBOARD_IMAGE_BYTES as u64).saturating_add(1);
-        if let Err(e) = stdout.take(cap).read_to_end(&mut bytes) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("read failed: {e}"));
+    let deadline = Instant::now() + timeout;
+    let bytes = if let Some(stdout) = child.stdout.take() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(1);
+        let reader_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let cap = (MAX_CLIPBOARD_IMAGE_BYTES as u64).saturating_add(1);
+            let res = stdout.take(cap).read_to_end(&mut buf).map(|_| buf);
+            let _ = tx.send(res);
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(buf)) => {
+                let _ = reader_thread.join();
+                buf
+            }
+            Ok(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_thread.join();
+                return Err(format!("read failed: {e}"));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_thread.join();
+                return Err(format!(
+                    "timed out after {}ms reading clipboard image",
+                    timeout.as_millis()
+                ));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_thread.join();
+                return Err("clipboard image reader exited unexpectedly".to_string());
+            }
         }
-    }
+    } else {
+        Vec::new()
+    };
+
     if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
         let _ = child.kill();
         let _ = child.wait();
@@ -293,10 +334,24 @@ fn run_clipboard_image_command(program: &str, args: &[&str]) -> Result<Vec<u8>, 
             "clipboard image exceeds {MAX_CLIPBOARD_IMAGE_BYTES} byte limit"
         ));
     }
-    match child.wait() {
-        Ok(status) if status.success() => Ok(bytes),
-        Ok(status) => Err(format!("exited with status {status}")),
-        Err(e) => Err(format!("wait failed: {e}")),
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(bytes),
+            Ok(Some(status)) => return Err(format!("exited with status {status}")),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "timed out after {}ms waiting for clipboard image command",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(format!("wait failed: {e}")),
+        }
     }
 }
 

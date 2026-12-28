@@ -251,7 +251,7 @@ pub(crate) fn format_inline_sandbox_notice(
 
 async fn handle_inline_sandbox_command(
     app: &mut AppState,
-    runtime_mgr: &RuntimeManager,
+    runtime_mgr: &mut RuntimeManager,
     logger: &mut Option<SessionLogger>,
     raw_cmd: &str,
 ) {
@@ -271,6 +271,12 @@ async fn handle_inline_sandbox_command(
     if app.is_generating {
         app.items.push(ChatItem::SystemNotice(
             "Wait for generation to finish or cancel before running !<cmd>.".to_string(),
+        ));
+        return;
+    }
+    if runtime_mgr.has_running_inline_cmd() {
+        app.items.push(ChatItem::SystemNotice(
+            "An inline !<cmd> is already running; press Ctrl+c to cancel.".to_string(),
         ));
         return;
     }
@@ -306,23 +312,36 @@ async fn handle_inline_sandbox_command(
         ));
         return;
     };
-    let req = crate::sandbox::ExecRequest {
-        argv: &argv,
-        rel_cwd: None,
-        run_as: crate::sandbox::SandboxExecUser::User,
-        timeout: std::time::Duration::from_secs(30),
-        max_output_bytes: 32 * 1024,
-    };
-    let notice = match session.lock().await.exec(req).await {
-        Ok(out) => format_inline_sandbox_notice(&argv, &sandbox_name, &out),
-        Err(e) => format!(
-            "$ {} [sandbox:{sandbox_name}] failed: {}",
-            crate::sanitize::sanitize_single_line(&format_argv_inline(&argv)),
-            crate::sanitize::sanitize_single_line(&e.to_string())
-        ),
-    };
-    app.items.push(ChatItem::SystemNotice(notice));
+    app.items.push(ChatItem::SystemNotice(format!(
+        "Running !{} in sandbox '{sandbox_name}'...",
+        crate::sanitize::sanitize_single_line(&format_argv_inline(&argv))
+    )));
     flush_unlogged_items(app, logger);
+
+    let pipe_tx = runtime_mgr.pipe_tx.clone();
+    let session_id = app.devacp_session_id.clone();
+    let handle = tokio::spawn(async move {
+        let req = crate::sandbox::ExecRequest {
+            argv: &argv,
+            rel_cwd: None,
+            run_as: crate::sandbox::SandboxExecUser::User,
+            timeout: std::time::Duration::from_secs(30),
+            max_output_bytes: 32 * 1024,
+        };
+        let summary = match session.lock().await.exec(req).await {
+            Ok(out) => format_inline_sandbox_notice(&argv, &sandbox_name, &out),
+            Err(e) => format!(
+                "$ {} [sandbox:{sandbox_name}] failed: {}",
+                crate::sanitize::sanitize_single_line(&format_argv_inline(&argv)),
+                crate::sanitize::sanitize_single_line(&e.to_string())
+            ),
+        };
+        let _ = pipe_tx.send(crate::tui::runner::runtime::PipeDoneMsg {
+            session_id,
+            summary,
+        });
+    });
+    runtime_mgr.set_inline_cmd_task(handle);
 }
 
 /// Submit the current chat input buffer directly to the active ACP agent.

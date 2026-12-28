@@ -181,6 +181,7 @@ pub(crate) struct RuntimeManager {
     restart_budget: RestartBudget,
     boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
     pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    inline_cmd_task: Option<tokio::task::JoinHandle<()>>,
     sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
     pub(crate) pending_action: Option<PendingChatAction>,
 }
@@ -232,6 +233,7 @@ impl RuntimeManager {
             restart_budget: RestartBudget::new(DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW),
             boot_tx: cfg.boot_tx,
             pipe_tx: cfg.pipe_tx,
+            inline_cmd_task: None,
             sandbox_err_tx: cfg.sandbox_err_tx,
             pending_action: None,
         }
@@ -480,12 +482,38 @@ impl RuntimeManager {
         }
     }
 
+    pub(crate) fn has_running_inline_cmd(&mut self) -> bool {
+        if let Some(ref handle) = self.inline_cmd_task
+            && handle.is_finished()
+        {
+            self.inline_cmd_task = None;
+        }
+        self.inline_cmd_task.is_some()
+    }
+
+    pub(crate) fn set_inline_cmd_task(&mut self, handle: tokio::task::JoinHandle<()>) {
+        if let Some(prev) = self.inline_cmd_task.replace(handle) {
+            prev.abort();
+        }
+    }
+
+    pub(crate) fn cancel_inline_cmd(&mut self) -> bool {
+        if let Some(handle) = self.inline_cmd_task.take()
+            && !handle.is_finished()
+        {
+            handle.abort();
+            return true;
+        }
+        false
+    }
+
     pub(crate) async fn close_active_session_and_shutdown(
         &mut self,
         app: &mut AppState,
         logger: &mut Option<SessionLogger>,
         delete_agent_session_on_exit: bool,
     ) {
+        let _ = self.cancel_inline_cmd();
         crate::tui::runner::events::flush_unlogged_items(app, logger);
         app.stop_turn();
 

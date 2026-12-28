@@ -798,6 +798,7 @@ async fn event_loop(
                     && (msg.session_id.is_none() || msg.session_id == app.devacp_session_id)
                 {
                     app.items.push(ChatItem::SystemNotice(msg.summary));
+                    events::flush_unlogged_items(app, logger);
                 }
             }
             maybe_err = sandbox_err_rx.recv() => {
@@ -1298,6 +1299,11 @@ async fn handle_key_event(
                 logger,
                 "Generation cancelled.".to_string(),
             );
+        } else if runtime_mgr.cancel_inline_cmd() {
+            app.items.push(ChatItem::SystemNotice(
+                "Inline sandbox command cancelled.".to_string(),
+            ));
+            events::flush_unlogged_items(app, logger);
         } else {
             app.should_quit = true;
         }

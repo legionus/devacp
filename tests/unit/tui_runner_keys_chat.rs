@@ -291,15 +291,22 @@ async fn inline_sandbox_command_guards_and_runs_in_local_sandbox() {
         *rt.sandbox.write().await = Some(sb);
     }
 
+    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::unbounded_channel();
+    mgr.pipe_tx = pipe_tx;
     app.input = "!echo hello-sandbox".into();
     submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
     assert!(!app.is_generating);
-    assert!(matches!(
-        app.items.last(),
-        Some(ChatItem::SystemNotice(m))
-            if m.contains("$ echo hello-sandbox [sandbox:local] (exit 0)")
-                && m.contains("hello-sandbox")
-    ));
+    let done = tokio::time::timeout(std::time::Duration::from_secs(3), pipe_rx.recv())
+        .await
+        .expect("inline sandbox command must complete via pipe_rx")
+        .expect("pipe_rx must not close");
+    assert!(
+        done.summary
+            .contains("$ echo hello-sandbox [sandbox:local] (exit 0)")
+            && done.summary.contains("hello-sandbox"),
+        "unexpected summary: {}",
+        done.summary
+    );
 
     mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
         .await;
