@@ -607,6 +607,36 @@ impl McpAccessMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum McpIsolateMode {
+    #[default]
+    Off,
+    Auto,
+    Podman,
+}
+
+impl McpIsolateMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Podman => "podman",
+        }
+    }
+
+    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" => Ok(Self::Off),
+            "auto" => Ok(Self::Auto),
+            "podman" => Ok(Self::Podman),
+            other => Err(anyhow!(
+                "Invalid value '{other}' for option 'mcp_isolate': expected 'off', 'auto', or 'podman'"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct McpConfig {
     #[serde(default = "default_true")]
@@ -619,6 +649,10 @@ pub(crate) struct McpConfig {
     pub bind: String,
     #[serde(default)]
     pub advertise_url: Option<String>,
+    #[serde(default)]
+    pub isolate: McpIsolateMode,
+    #[serde(default)]
+    pub isolate_image: Option<String>,
     #[serde(default = "default_max_search_matches")]
     pub max_search_matches: usize,
     #[serde(default = "default_max_tree_entries")]
@@ -707,6 +741,8 @@ impl Default for McpConfig {
             access: McpAccessMode::ReadOnly,
             bind: default_mcp_bind(),
             advertise_url: None,
+            isolate: McpIsolateMode::Off,
+            isolate_image: None,
             max_search_matches: default_max_search_matches(),
             max_tree_entries: default_max_tree_entries(),
         }
@@ -935,6 +971,9 @@ impl AppConfig {
         }
         if let Some(skills_dir) = self.skills_dir.as_deref() {
             validate_host_bind_path(skills_dir, "skills_dir")?;
+        }
+        if let Some(img) = self.mcp.isolate_image.as_deref() {
+            crate::validate::validate_safe_token(img, "mcp_isolate_image")?;
         }
         if let Some(shell) = self.interactive_shell.as_deref() {
             parse_command_words(shell, "interactive_shell")?;

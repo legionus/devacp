@@ -26,6 +26,7 @@ impl GitWorktreeStatus {
 #[derive(Debug, Clone)]
 pub(crate) struct RepoContext {
     pub root: PathBuf,
+    pub display_root: Option<PathBuf>,
     pub is_git: bool,
     pub branch: Option<String>,
     pub head_short: Option<String>,
@@ -34,6 +35,12 @@ pub(crate) struct RepoContext {
 }
 
 impl RepoContext {
+    /// Returns the path displayed in `repo_inspect(op="overview")` (the host
+    /// repository path when running inside a containerized MCP worker).
+    pub(crate) fn display_root_path(&self) -> &Path {
+        self.display_root.as_deref().unwrap_or(&self.root)
+    }
+
     /// Discover the repository root starting at `path` (or current working directory).
     /// If inside a git repository, resolves the git toplevel and reads branch/HEAD metadata.
     /// Otherwise falls back to the canonicalized target directory with `is_git = false`.
@@ -64,6 +71,7 @@ impl RepoContext {
             let (is_worktree, common_root) = detect_worktree(&root);
             let mut ctx = Self {
                 root,
+                display_root: None,
                 is_git: true,
                 branch: None,
                 head_short: None,
@@ -76,6 +84,7 @@ impl RepoContext {
 
         Ok(Self {
             root: canonical_start,
+            display_root: None,
             is_git: false,
             branch: None,
             head_short: None,

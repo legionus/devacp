@@ -1156,6 +1156,7 @@ impl AppState {
             .or_else(|| cwd_repo.clone())
             .unwrap_or_else(|| RepoContext {
                 root: PathBuf::from("."),
+                display_root: None,
                 is_git: false,
                 branch: None,
                 head_short: None,

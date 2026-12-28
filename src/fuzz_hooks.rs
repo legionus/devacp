@@ -290,6 +290,7 @@ pub fn format_argv_inline(argv: &[String]) -> String {
 fn synthetic_repo_context(root: &Path) -> RepoContext {
     RepoContext {
         root: root.to_path_buf(),
+        display_root: None,
         is_git: true,
         branch: None,
         head_short: None,

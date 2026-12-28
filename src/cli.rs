@@ -4,7 +4,7 @@ use crate::{acp, agents, cli_format, config, mcp, sandbox, sanitize, system, tui
 
 use crate::acp::boot::{McpAttachOptions, boot_agent_with_mcp};
 use crate::acp::client::AcpEvent;
-use crate::config::{AppConfig, McpAccessMode, McpConfig, McpTransportMode};
+use crate::config::{AppConfig, McpAccessMode, McpConfig, McpIsolateMode, McpTransportMode};
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::refs::{RefRepoRegistry, parse_ref_cli_arg};
 use crate::repo::RepoContext;
@@ -73,6 +73,14 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "URL")]
     mcp_advertise_url: Option<String>,
 
+    /// Isolate read-only repo/git/skill MCP tools inside a Podman worker container
+    #[arg(long, value_enum, value_name = "MODE")]
+    mcp_isolate: Option<McpIsolateMode>,
+
+    /// Container image (with `git`) used for the isolated MCP worker
+    #[arg(long, value_name = "IMAGE")]
+    mcp_isolate_image: Option<String>,
+
     /// Attach read-only reference repository (repeatable, format: NAME=PATH)
     #[arg(long = "ref", value_name = "NAME=PATH")]
     refs: Vec<String>,
@@ -97,6 +105,11 @@ impl CommonAgentArgs {
                 .mcp_advertise_url
                 .clone()
                 .or_else(|| cfg.advertise_url.clone()),
+            isolate: self.mcp_isolate.unwrap_or(cfg.isolate),
+            isolate_image: self
+                .mcp_isolate_image
+                .clone()
+                .or_else(|| cfg.isolate_image.clone()),
             loop_guard: loop_guard.clone(),
         }
     }
@@ -153,6 +166,26 @@ enum Commands {
         /// Access mode for the embedded devacp-repo MCP server (readonly or edit)
         #[arg(long, value_enum, value_name = "ACCESS")]
         mcp_access: Option<McpAccessMode>,
+
+        /// Isolate read-only repo/git/skill MCP tools inside a Podman worker container
+        #[arg(long, value_enum, value_name = "MODE")]
+        mcp_isolate: Option<McpIsolateMode>,
+
+        /// Container image (with `git`) used for the isolated MCP worker
+        #[arg(long, value_name = "IMAGE")]
+        mcp_isolate_image: Option<String>,
+
+        /// Internal mode for the containerized read-only MCP worker process
+        #[arg(long, hide = true)]
+        worker: bool,
+
+        /// Internal skills directory path for worker mode
+        #[arg(long, hide = true, value_name = "PATH")]
+        skills_dir: Option<PathBuf>,
+
+        /// Internal host repository path displayed in repo_inspect(overview)
+        #[arg(long, hide = true, value_name = "PATH")]
+        display_root: Option<PathBuf>,
     },
     /// Verify repository discovery, ACP agent handshake, and embedded MCP attachment
     Check {
@@ -554,13 +587,47 @@ pub(crate) async fn run() -> Result<()> {
             log_file,
             refs,
             mcp_access,
+            mcp_isolate,
+            mcp_isolate_image,
+            worker,
+            skills_dir,
+            display_root,
         }) => {
             init_logging(log_file.as_deref(), true)?;
-            let cfg = AppConfig::load(config.as_deref())?;
             let cli_refs = parse_cli_refs(&refs)?;
+            if worker {
+                let ref_registry = Arc::new(RefRepoRegistry::build(
+                    &std::collections::BTreeMap::new(),
+                    &cli_refs,
+                )?);
+                let mut discovered = RepoContext::discover(repo.as_deref())?;
+                discovered.display_root = display_root;
+                let repo_ctx = Arc::new(discovered);
+                let skill_registry = Arc::new(crate::skills::SkillRegistry::discover(
+                    skills_dir.as_deref(),
+                )?);
+                let tool_ctx = McpToolContext {
+                    refs: ref_registry,
+                    skills: skill_registry,
+                    access_mode: McpAccessMode::ReadOnly,
+                    ..Default::default()
+                };
+                return mcp::worker::run_worker_stdio(repo_ctx, tool_ctx).await;
+            }
+            let cfg = AppConfig::load(config.as_deref())?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
             let skill_registry = Arc::new(cfg.resolve_effective_skills(Some(repo_ctx.as_ref()))?);
+            let isolate = mcp_isolate.unwrap_or(cfg.mcp.isolate);
+            let isolate_image = mcp_isolate_image.or_else(|| cfg.mcp.isolate_image.clone());
+            let worker_handle = mcp::worker::McpRepoWorker::maybe_spawn(
+                isolate,
+                isolate_image.as_deref(),
+                &repo_ctx,
+                &ref_registry,
+                skill_registry.root(),
+            )
+            .await?;
             let store_ctx = build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
             let tool_ctx = McpToolContext {
                 store: store_ctx,
@@ -568,9 +635,14 @@ pub(crate) async fn run() -> Result<()> {
                 skills: skill_registry,
                 access_mode: cfg.resolve_effective_mcp_access(mcp_access, Some(repo_ctx.as_ref())),
                 loop_guard: cfg.loop_guard.clone(),
+                worker: worker_handle.as_ref().map(Arc::clone),
                 ..Default::default()
             };
-            mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await
+            let res = mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await;
+            if let Some(w) = worker_handle {
+                w.shutdown().await;
+            }
+            res
         }
         Some(Commands::Check {
             common,
@@ -915,6 +987,8 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                 transport: mcp_opts.transport,
                 bind: &mcp_opts.bind,
                 advertise_url: mcp_opts.advertise_url.as_deref(),
+                isolate: mcp_opts.isolate,
+                isolate_image: mcp_opts.isolate_image.as_deref(),
                 tool_ctx,
                 config_path: common.config.as_deref(),
             },

@@ -223,7 +223,7 @@ impl ToolRegistry {
             .is_none_or(|s| s.eq_ignore_ascii_case("primary"));
         let repo = self.resolve_read_repo(repo_sel)?;
         let mut header_parts = vec![
-            format!("root={}", repo.root.display()),
+            format!("root={}", repo.display_root_path().display()),
             format!("git={}", repo.is_git),
         ];
         if repo.is_git {

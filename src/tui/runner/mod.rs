@@ -18,8 +18,8 @@ use crate::agents::builder::{BuildOptions, build_agent_image};
 use crate::agents::probe::{ProbeSnapshot, probe_podman_images};
 use crate::agents::recipes::AgentRecipe;
 use crate::config::{
-    AgentPreset, McpAccessMode, McpTransportMode, MemoryConfig, MessageFormat, PlanBannerMode,
-    SessionsConfig,
+    AgentPreset, McpAccessMode, McpIsolateMode, McpTransportMode, MemoryConfig, MessageFormat,
+    PlanBannerMode, SessionsConfig,
 };
 use crate::keybindings::{BindContext, ChordFeedResult};
 use crate::mcp::gate::{
@@ -75,6 +75,8 @@ pub(crate) struct TuiMcpOptions {
     pub access: McpAccessMode,
     pub bind: String,
     pub advertise_url: Option<String>,
+    pub isolate: McpIsolateMode,
+    pub isolate_image: Option<String>,
     pub loop_guard: crate::loop_guard::LoopGuardConfig,
 }
 

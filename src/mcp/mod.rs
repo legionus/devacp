@@ -6,6 +6,7 @@ pub(crate) mod http;
 pub(crate) mod protocol;
 pub(crate) mod symbols;
 pub(crate) mod tools;
+pub(crate) mod worker;
 
 use regex::Regex;
 

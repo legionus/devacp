@@ -274,6 +274,8 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
             transport: McpTransportMode::Auto,
             bind: "127.0.0.1:0",
             advertise_url: None,
+            isolate: crate::config::McpIsolateMode::Off,
+            isolate_image: None,
             tool_ctx: McpToolContext::default(),
             config_path: None,
         },

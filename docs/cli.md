@@ -17,6 +17,8 @@ Applies to `devacp` and `devacp new` (common agent/MCP flags also apply to `deva
 | `--mcp-access <readonly\|edit>` | TUI, `check`, `mcp-serve` | Override `mcp_access` |
 | `--mcp-bind <ADDR>` | TUI, `check` | Override `mcp_bind` (default `127.0.0.1:0`) |
 | `--mcp-advertise-url <URL>` | TUI, `check` | Override `mcp_advertise_url` (supports `{port}`) |
+| `--mcp-isolate <off\|auto\|podman>` | TUI, `check`, `mcp-serve` | Override `mcp_isolate` |
+| `--mcp-isolate-image <IMAGE>` | TUI, `check`, `mcp-serve` | Override `mcp_isolate_image` |
 | `--mode <MODE>` | TUI | Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`) |
 | `--resume [ID]` | TUI | Resume saved session (latest matching session if `ID` omitted) |
 | `--index` | TUI | Start in the Sessions & Memories Index |
@@ -29,7 +31,7 @@ Applies to `devacp` and `devacp new` (common agent/MCP flags also apply to `deva
 | `devacp new [TUI_ARGS]` | Start a fresh interactive chat session directly |
 | `devacp check [COMMON_ARGS] [--authenticate [METHOD_ID]]` | Verify repo discovery, ACP handshake, optional auth, MCP attachment, `refs`, and sandbox |
 | `devacp login --agent <NAME> [--repo <PATH>] [--config <PATH>]` | Run preset's `login-args` interactively (`podman run -it` with `dirs` `:rw`, or host) |
-| `devacp mcp-serve [--repo <PATH>] [--agent <NAME>] [--ref NAME=PATH...] [--mcp-access readonly\|edit] [--config <PATH>] [--log-file <PATH>]` | Standalone `stdio` JSON-RPC 2.0 MCP server (`stdout` reserved for frames) |
+| `devacp mcp-serve [--repo <PATH>] [--agent <NAME>] [--ref NAME=PATH...] [--mcp-access readonly\|edit] [--mcp-isolate off\|auto\|podman] [--mcp-isolate-image <IMAGE>] [--config <PATH>] [--log-file <PATH>]` | Standalone `stdio` JSON-RPC 2.0 MCP server (`stdout` reserved for frames) |
 | `devacp agent list [--config <PATH>] [--format <FORMAT>]` | List configured presets and built-in ACP recipes with availability status |
 | `devacp agent show <NAME> [--config <PATH>]` | Inspect a built-in recipe, its `dirs`, target image, `Containerfile`, and host install hint |
 | `devacp agent build <NAME> [--upgrade] [--no-save] [--print-containerfile] [--config <PATH>]` | Build or upgrade a recipe's Podman image and write `agents/<name>-podman.rc` (unless `--no-save`) |

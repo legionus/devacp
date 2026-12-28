@@ -194,6 +194,7 @@ pub(crate) struct McpToolContext {
     pub sandbox_job_status_wait: Duration,
     pub loop_guard: LoopGuardConfig,
     pub tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
+    pub worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
 }
 
 impl Default for McpToolContext {
@@ -212,6 +213,7 @@ impl Default for McpToolContext {
             sandbox_job_status_wait: DEFAULT_SANDBOX_JOB_STATUS_WAIT,
             loop_guard: LoopGuardConfig::default(),
             tool_event_tx: None,
+            worker: None,
         }
     }
 }
@@ -426,7 +428,7 @@ pub(crate) fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
     ALL_MCP_TOOLS.iter().copied().find(|&t| t == normalized)
 }
 
-pub(super) struct ToolExecOutput {
+pub(crate) struct ToolExecOutput {
     pub text: String,
     pub display: ToolDisplay,
     pub status_override: Option<String>,
@@ -466,6 +468,7 @@ pub(crate) struct ToolRegistry {
     call_count: Arc<AtomicU64>,
     loop_tracker: Mutex<ReadOnlyLoopTracker>,
     tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
+    worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
 }
 
 struct ActiveSandboxHandle {
@@ -513,7 +516,12 @@ impl ToolRegistry {
             call_count: Arc::new(AtomicU64::new(0)),
             loop_tracker: Mutex::new(ReadOnlyLoopTracker::new(ctx.loop_guard)),
             tool_event_tx: ctx.tool_event_tx,
+            worker: ctx.worker,
         }
+    }
+
+    pub(crate) fn worker_handle(&self) -> Option<Arc<crate::mcp::worker::McpRepoWorker>> {
+        self.worker.as_ref().map(Arc::clone)
     }
 
     fn emit_tool_event(&self, ev: McpToolEvent) {
@@ -877,11 +885,48 @@ impl ToolRegistry {
             _ => {}
         }
 
+        if let Some(worker) = self.worker.as_ref()
+            && crate::mcp::worker::is_worker_tool(name)
+            && (name != "skill" || !self.skills.is_empty())
+        {
+            self.call_count.fetch_add(1, Ordering::Relaxed);
+            let res = worker.call_tool(name, normalized.clone()).await;
+            let res = self.apply_read_only_loop_guard(name, &normalized, res);
+            return self.emit_result(name, &normalized, res);
+        }
+
         let reg = Arc::clone(self);
         let name_owned = name.to_string();
         tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, normalized))
             .await
             .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
+    }
+
+    /// Execute one of the isolated read-only worker tools locally and return
+    /// both text output and structured `ToolDisplay`.
+    pub(crate) fn call_local_tool_exec(
+        &self,
+        name: &str,
+        normalized_args: Value,
+    ) -> Result<ToolExecOutput, ToolError> {
+        let known_skill = !self.skills.is_empty() && name == "skill";
+        if !known_skill
+            && !matches!(
+                name,
+                "repo_inspect" | "repo_search" | "repo_symbols" | "repo_read" | "repo_git"
+            )
+        {
+            return Err(ToolError::UnknownTool(name.to_string()));
+        }
+        match name {
+            "repo_inspect" => parse_args(normalized_args).and_then(|p| self.repo_inspect(p)),
+            "repo_search" => parse_args(normalized_args).and_then(|p| self.repo_search(p)),
+            "repo_symbols" => parse_args(normalized_args).and_then(|p| self.repo_symbols(p)),
+            "repo_read" => parse_args(normalized_args).and_then(|p| self.repo_read(p)),
+            "repo_git" => parse_args(normalized_args).and_then(|p| self.repo_git(p)),
+            "skill" => parse_args(normalized_args).and_then(|p| self.skill(p)),
+            _ => Err(ToolError::UnknownTool(name.to_string())),
+        }
     }
 
     pub(crate) fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
@@ -903,15 +948,9 @@ impl ToolRegistry {
         let args_for_emit = normalized_args.clone();
         let effect = classify_mcp_call(name, &normalized_args);
         let result = match name {
-            "repo_inspect" => parse_args(normalized_args).and_then(|p| self.repo_inspect(p)),
-            "repo_search" => parse_args(normalized_args).and_then(|p| self.repo_search(p)),
-            "repo_symbols" => parse_args(normalized_args).and_then(|p| self.repo_symbols(p)),
-            "repo_read" => parse_args(normalized_args).and_then(|p| self.repo_read(p)),
-            "repo_git" => parse_args(normalized_args).and_then(|p| self.repo_git(p)),
-            "skill" => parse_args(normalized_args).and_then(|p| self.skill(p)),
             "session" => parse_args(normalized_args).and_then(|p| self.session(p)),
             "memory" => parse_args(normalized_args).and_then(|p| self.memory(p)),
-            _ => Err(ToolError::UnknownTool(name.to_string())),
+            _ => self.call_local_tool_exec(name, normalized_args),
         };
 
         if result.is_ok() && effect == McpCallEffect::Mutating {

@@ -100,6 +100,8 @@ fn test_runtime_and_app(
             access: McpAccessMode::ReadOnly,
             bind: "127.0.0.1:0".into(),
             advertise_url: None,
+            isolate: crate::config::McpIsolateMode::Off,
+            isolate_image: None,
             loop_guard: crate::loop_guard::LoopGuardConfig::default(),
         },
         store_ctx,
@@ -362,6 +364,7 @@ async fn switch_agent_preset_handles_index_guards_and_errors() {
 fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
     let git_repo = RepoContext {
         root: std::path::PathBuf::from("/tmp/project"),
+        display_root: None,
         is_git: true,
         branch: Some("main".into()),
         head_short: Some("deadbeef".into()),
@@ -370,6 +373,7 @@ fn resolve_tui_start_mode_prefers_repo_first_and_honors_index_flag() {
     };
     let non_git_dir = RepoContext {
         root: std::path::PathBuf::from("/tmp/plain"),
+        display_root: None,
         is_git: false,
         branch: None,
         head_short: None,
@@ -432,6 +436,7 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
 
     let repo = Arc::new(RepoContext {
         root: store_dir.path().to_path_buf(),
+        display_root: None,
         is_git: false,
         branch: None,
         head_short: None,
@@ -580,6 +585,8 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
             access: McpAccessMode::Edit,
             bind: "127.0.0.1:0".into(),
             advertise_url: None,
+            isolate: crate::config::McpIsolateMode::Off,
+            isolate_image: None,
             loop_guard: crate::loop_guard::LoopGuardConfig::default(),
         },
         store_ctx: None,

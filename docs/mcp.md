@@ -27,6 +27,10 @@ HTTP `/mcp` hardening invariants:
 - Request body capped at `4 MiB`.
 - Streamable SSE progress keepalive notifications sent every `15s` when client accepts `text/event-stream` and provides a `progressToken`.
 
+### Isolated Read-Only Worker (`mcp_isolate`)
+
+When `mcp_isolate` is `"auto"` (uses Podman when installed and `mcp_isolate_image` is available locally, otherwise falls back to in-process `cap-std` containment) or `"podman"` (required), all unattended read-only repo/git/skill tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are proxied over bounded NDJSON stdio into a `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64` Podman container. Only the host `devacp` binary (`:ro`), `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, and (for linked worktrees) the common `.git:ro` directory are mounted — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access. Interactive approvals, checkpoints, SQLite (`memory`/`session`), and `sandbox_exec`/`sandbox_job` stay on the host. On platforms without Podman (such as FreeBSD), `cap-std` provides native `O_BENEATH` containment.
+
 ## Access Modes & Approvals
 
 | Mode (`mcp_access`) | Exposed Tools | Approval & Safety |

@@ -445,7 +445,9 @@ fn image_id_matches(a: &str, b: &str) -> bool {
 
 fn is_devacp_container(name: &str) -> bool {
     let trimmed = name.trim_start_matches('/');
-    trimmed.starts_with("devacp-agent-") || trimmed.starts_with("devacp-sandbox-")
+    trimmed.starts_with("devacp-agent-")
+        || trimmed.starts_with("devacp-sandbox-")
+        || trimmed.starts_with("devacp-mcp-")
 }
 
 fn is_sandbox_image(img: &PodmanImageEntry) -> bool {
