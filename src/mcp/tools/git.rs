@@ -536,6 +536,8 @@ impl ToolRegistry {
         let limit_str = format!("-n{limit}");
         let mut cmd_args: Vec<String> = vec![
             "log".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
             limit_str,
             "--date=short".into(),
             "--pretty=format:%h %ad %an | %s".into(),
@@ -687,8 +689,13 @@ impl ToolRegistry {
         }
 
         let range = format!("{start},{end}");
-        let mut cmd_args: Vec<String> =
-            vec!["blame".into(), "--porcelain".into(), "-L".into(), range];
+        let mut cmd_args: Vec<String> = vec![
+            "blame".into(),
+            "--no-textconv".into(),
+            "--porcelain".into(),
+            "-L".into(),
+            range,
+        ];
         if let Some(rev) = rev_opt {
             cmd_args.push(rev.to_string());
         }
