@@ -2175,3 +2175,59 @@ fn git_log_and_git_blame_disable_textconv_drivers() {
     assert!(blame_out.contains("hello world"));
     assert!(!marker.exists(), "git_blame executed textconv driver");
 }
+
+#[test]
+fn find_outbound_references_blocks_escapes_and_git_internals() {
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(outer.path().join("outside_mod.py"), "secret = 1\n").unwrap();
+    let repo_dir = outer.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    crate::test_support::run_git(&repo_dir, &["init", "-q"]);
+    crate::test_support::run_git(&repo_dir, &["config", "user.email", "test@example.com"]);
+    crate::test_support::run_git(&repo_dir, &["config", "user.name", "Test"]);
+    std::fs::write(repo_dir.join("src/ok.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(
+        repo_dir.join("src/main.py"),
+        "from ..outside_mod import secret\n# \".git/config\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("src/lib.rs"),
+        "mod ok;\nmod escape;\nmod gitcfg;\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            outer.path().join("outside_mod.py"),
+            repo_dir.join("src/escape.rs"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(repo_dir.join(".git/config"), repo_dir.join("src/gitcfg.rs"))
+            .unwrap();
+    }
+
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let py_rel = reg
+        .call_tool(
+            "repo_inspect",
+            json!({ "op": "related", "path": "src/main.py" }),
+        )
+        .unwrap();
+    assert!(!py_rel.contains("outside_mod"), "got: {py_rel}");
+    assert!(!py_rel.contains(".git/config"), "got: {py_rel}");
+
+    let rs_rel = reg
+        .call_tool(
+            "repo_inspect",
+            json!({ "op": "related", "path": "src/lib.rs" }),
+        )
+        .unwrap();
+    assert!(rs_rel.contains("src/ok.rs"), "got: {rs_rel}");
+    assert!(!rs_rel.contains("escape.rs"), "got: {rs_rel}");
+    assert!(!rs_rel.contains("gitcfg.rs"), "got: {rs_rel}");
+    assert!(!rs_rel.contains(".git/config"), "got: {rs_rel}");
+    assert!(!rs_rel.contains("outside_mod"), "got: {rs_rel}");
+}
