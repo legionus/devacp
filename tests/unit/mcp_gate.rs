@@ -301,3 +301,31 @@ fn policy_never_auto_approves_root_sandbox_exec() {
             .is_none()
     );
 }
+
+#[test]
+fn rejects_multi_subcommand_prefix_suggestions_without_plain_subcommand() {
+    for argv in [
+        vec!["git", "-C", "sub", "status"],
+        vec!["git", "--no-pager", "diff"],
+        vec!["docker", "-H", "unix:///tmp/sock", "ps"],
+        vec!["kubectl", "-n", "ns", "get", "pods"],
+        vec!["podman", "--root", "/tmp", "ps"],
+        vec!["git"],
+    ] {
+        let owned: Vec<String> = argv.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            suggest_safe_command_prefix(&owned),
+            None,
+            "expected None for {owned:?}"
+        );
+    }
+
+    assert_eq!(
+        suggest_safe_command_prefix(&["git".into(), "status".into()]),
+        Some(vec!["git".into(), "status".into()])
+    );
+    assert_eq!(
+        suggest_safe_command_prefix(&["make".into(), "-j8".into()]),
+        Some(vec!["make".into()])
+    );
+}
