@@ -272,3 +272,38 @@ fn list_skill_files_blocks_git_symlinks_and_survives_symlink_cycles() {
     let files = reg.list_skill_files("cycled").unwrap();
     assert_eq!(files, vec!["keep.txt".to_string()]);
 }
+
+#[cfg(unix)]
+#[test]
+fn skill_reads_block_ssh_gnupg_and_symlinks_via_cap_std() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, "secret-outside").unwrap();
+
+    let root = tmp.path().join("skills");
+    let skill = root.join("sec");
+    std::fs::create_dir_all(skill.join(".ssh")).unwrap();
+    std::fs::create_dir_all(skill.join(".gnupg")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\ndescription: Security test\n---\nBody",
+    )
+    .unwrap();
+    std::fs::write(skill.join(".ssh/id_rsa"), "ssh-secret").unwrap();
+    std::fs::write(skill.join(".gnupg/secring.gpg"), "gpg-secret").unwrap();
+    symlink(&outside, skill.join("link.txt")).unwrap();
+    symlink(skill.join(".ssh/id_rsa"), skill.join("ssh_link.txt")).unwrap();
+
+    let reg = SkillRegistry::discover(Some(&root)).unwrap();
+    assert_eq!(reg.list_skill_files("sec").unwrap(), Vec::<String>::new());
+    assert!(reg.read_skill_file("sec", Some(".ssh/id_rsa")).is_err());
+    assert!(
+        reg.read_skill_file("sec", Some(".gnupg/secring.gpg"))
+            .is_err()
+    );
+    assert!(reg.read_skill_file("sec", Some("link.txt")).is_err());
+    assert!(reg.read_skill_file("sec", Some("ssh_link.txt")).is_err());
+    let (rel, body, _) = reg.read_skill_file("sec", None).unwrap();
+    assert_eq!(rel, "SKILL.md");
+    assert!(body.contains("Body"));
+}

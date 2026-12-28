@@ -213,3 +213,35 @@ fn read_public_file_bounded_enforces_bounds_and_rejects_git_and_symlinks() {
         );
     }
 }
+
+#[test]
+fn open_public_file_and_repo_checks_block_ssh_and_gnupg() {
+    let dir = init_temp_git_repo();
+    std::fs::create_dir_all(dir.path().join(".ssh")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".gnupg")).unwrap();
+    std::fs::write(dir.path().join(".ssh/id_rsa"), "PRIVATE KEY").unwrap();
+    std::fs::write(dir.path().join(".gnupg/secring.gpg"), "SECRET RING").unwrap();
+
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    assert!(ctx.is_forbidden_repo_path(&ctx.root.join(".ssh/id_rsa")));
+    assert!(ctx.is_forbidden_repo_path(&ctx.root.join(".gnupg/secring.gpg")));
+    assert!(ctx.is_forbidden_repo_path(&ctx.root.join(".git/config")));
+    assert!(!ctx.is_forbidden_repo_path(&ctx.root.join("src/lib.rs")));
+
+    assert!(
+        ctx.open_public_file(&ctx.root.join(".ssh/id_rsa"), None)
+            .is_err()
+    );
+    assert!(
+        ctx.open_public_file(&ctx.root.join(".gnupg/secring.gpg"), None)
+            .is_err()
+    );
+    assert!(
+        ctx.read_public_file_bounded(&ctx.root.join(".ssh/id_rsa"), 1024)
+            .is_err()
+    );
+    assert!(
+        ctx.read_public_file_bounded(&ctx.root.join(".gnupg/secring.gpg"), 1024)
+            .is_err()
+    );
+}

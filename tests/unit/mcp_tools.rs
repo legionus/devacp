@@ -2231,3 +2231,64 @@ fn find_outbound_references_blocks_escapes_and_git_internals() {
     assert!(!rs_rel.contains(".git/config"), "got: {rs_rel}");
     assert!(!rs_rel.contains("outside_mod"), "got: {rs_rel}");
 }
+
+#[test]
+fn mcp_tools_block_ssh_gnupg_and_search_skips_symlinks() {
+    let outer = tempfile::tempdir().unwrap();
+    let outside_secret = outer.path().join("outside_secret.txt");
+    std::fs::write(&outside_secret, "NEEDLE_OUTSIDE_SECRET\n").unwrap();
+
+    let repo_dir = outer.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".ssh")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".gnupg")).unwrap();
+    crate::test_support::run_git(&repo_dir, &["init", "-q"]);
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn needle_ok() {}\n").unwrap();
+    std::fs::write(repo_dir.join(".ssh/id_rsa"), "NEEDLE_SSH_KEY\n").unwrap();
+    std::fs::write(repo_dir.join(".gnupg/secring.gpg"), "NEEDLE_GPG_KEY\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_secret, repo_dir.join("src/escape_link.txt")).unwrap();
+
+    let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // Direct reads and symbol lookups must reject .ssh and .gnupg.
+    assert!(
+        reg.call_tool("repo_read", json!({ "items": [{ "path": ".ssh/id_rsa" }] }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool(
+            "repo_read",
+            json!({ "items": [{ "path": ".gnupg/secring.gpg" }] })
+        )
+        .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_symbols", json!({ "path": ".ssh/id_rsa" }))
+            .is_err()
+    );
+    assert!(
+        reg.call_tool("repo_symbols", json!({ "path": ".gnupg/secring.gpg" }))
+            .is_err()
+    );
+
+    // Tree and symbols directory walks must omit .ssh and .gnupg.
+    let tree = reg
+        .call_tool("repo_inspect", json!({ "op": "tree", "max_depth": 3 }))
+        .unwrap();
+    assert!(!tree.contains(".ssh"), "tree leaked .ssh: {tree}");
+    assert!(!tree.contains(".gnupg"), "tree leaked .gnupg: {tree}");
+    assert!(!tree.contains("id_rsa"), "tree leaked id_rsa: {tree}");
+
+    // Search must not return matches from .ssh, .gnupg, or outside symlink targets.
+    let search = reg
+        .call_tool("repo_search", json!({ "query": "NEEDLE_" }))
+        .unwrap();
+    assert!(!search.contains("NEEDLE_SSH_KEY"), "leaked ssh: {search}");
+    assert!(!search.contains("NEEDLE_GPG_KEY"), "leaked gpg: {search}");
+    assert!(
+        !search.contains("NEEDLE_OUTSIDE_SECRET"),
+        "leaked outside symlink target: {search}"
+    );
+}
