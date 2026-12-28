@@ -70,6 +70,10 @@ struct WorkerResponse {
     #[serde(default)]
     pong: bool,
     #[serde(default)]
+    is_git: Option<bool>,
+    #[serde(default)]
+    git_error: Option<String>,
+    #[serde(default)]
     text: Option<String>,
     #[serde(default)]
     display: Option<ToolDisplay>,
@@ -112,6 +116,10 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
         "/tmp:rw,noexec,nosuid,size=16m".to_string(),
         "-e".to_string(),
         "HOME=/tmp".to_string(),
+        "-e".to_string(),
+        "DEVACP_MCP_WORKER=1".to_string(),
+        "-e".to_string(),
+        "GIT_OPTIONAL_LOCKS=0".to_string(),
         "-e".to_string(),
         "GIT_CONFIG_NOSYSTEM=1".to_string(),
         "-e".to_string(),
@@ -373,7 +381,11 @@ impl McpRepoWorker {
             next_id: AtomicU64::new(1),
         };
 
-        if let Err(err) = worker.ping().await {
+        if let Err(err) = worker
+            .ping_checked(repo.is_git)
+            .await
+            .with_context(|| format!("MCP worker image '{image}' failed startup readiness check"))
+        {
             let stderr_msg = worker.format_stderr_tail().await;
             worker.shutdown().await;
             return Err(if stderr_msg.is_empty() {
@@ -454,7 +466,12 @@ impl McpRepoWorker {
         Ok(resp)
     }
 
+    #[cfg(test)]
     pub(crate) async fn ping(&self) -> Result<()> {
+        self.ping_checked(false).await
+    }
+
+    pub(crate) async fn ping_checked(&self, expect_git: bool) -> Result<()> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = WorkerRequest {
             id,
@@ -468,6 +485,16 @@ impl McpRepoWorker {
             .map_err(|e| anyhow!("MCP worker handshake failed: {e}"))?;
         if !resp.ok || !resp.pong {
             return Err(anyhow!("MCP worker handshake returned unexpected response"));
+        }
+        if expect_git && resp.is_git == Some(false) {
+            let detail = resp
+                .git_error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("unknown git error");
+            return Err(anyhow!(
+                "MCP worker container cannot inspect git repository at '{WORKER_WORKDIR}': {detail}. Ensure mcp_isolate_image has 'git' installed and read access to the repository."
+            ));
         }
         Ok(())
     }
@@ -548,6 +575,8 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let repo_is_git = repo.is_git;
+    let repo_root = repo.root.clone();
     let registry = Arc::new(ToolRegistry::with_tool_context(repo, tool_ctx));
     loop {
         let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
@@ -558,6 +587,8 @@ where
                     id: 0,
                     ok: false,
                     pong: false,
+                    is_git: None,
+                    git_error: None,
                     text: None,
                     display: None,
                     error_kind: Some("invalid_args".to_string()),
@@ -583,6 +614,8 @@ where
                     id: 0,
                     ok: false,
                     pong: false,
+                    is_git: None,
+                    git_error: None,
                     text: None,
                     display: None,
                     error_kind: Some("invalid_args".to_string()),
@@ -594,10 +627,15 @@ where
         };
 
         let resp = if req.ping {
+            let git_error = (!repo_is_git)
+                .then(|| crate::repo::probe_git_error(&repo_root))
+                .flatten();
             WorkerResponse {
                 id: req.id,
                 ok: true,
                 pong: true,
+                is_git: Some(repo_is_git),
+                git_error,
                 text: None,
                 display: None,
                 error_kind: None,
@@ -608,6 +646,8 @@ where
                 id: req.id,
                 ok: false,
                 pong: false,
+                is_git: None,
+                git_error: None,
                 text: None,
                 display: None,
                 error_kind: Some("unknown".to_string()),
@@ -630,6 +670,8 @@ where
                     id: req.id,
                     ok: true,
                     pong: false,
+                    is_git: None,
+                    git_error: None,
                     text: Some(exec.text),
                     display: Some(exec.display),
                     error_kind: None,
@@ -645,6 +687,8 @@ where
                         id: req.id,
                         ok: false,
                         pong: false,
+                        is_git: None,
+                        git_error: None,
                         text: None,
                         display: None,
                         error_kind: Some(kind.to_string()),

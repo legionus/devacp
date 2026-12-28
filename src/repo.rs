@@ -594,7 +594,7 @@ impl RepoContext {
         if !self.is_git {
             return Err(anyhow!(
                 "Directory '{}' is not a git repository",
-                self.root.display()
+                self.display_root_path().display()
             ));
         }
         let mut cmd = Command::new("git");
@@ -602,6 +602,7 @@ impl RepoContext {
         if !allow_hooks {
             cmd.args(SAFE_GIT_NO_HOOKS);
         }
+        apply_worker_git_config(&mut cmd);
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")
@@ -737,12 +738,50 @@ const SAFE_GIT_BASE_CONFIG: &[&str] = &[
 ];
 const SAFE_GIT_NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
 
+fn apply_worker_git_config(cmd: &mut Command) {
+    if std::env::var_os("DEVACP_MCP_WORKER").is_some() {
+        cmd.args(["-c", "safe.directory=*"]);
+    }
+}
+
+/// Probe why `git rev-parse --show-toplevel` fails for `dir`.
+/// Returns `None` when `dir` is a usable git repository.
+pub(crate) fn probe_git_error(dir: &Path) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(SAFE_GIT_BASE_CONFIG)
+        .args(SAFE_GIT_NO_HOOKS);
+    apply_worker_git_config(&mut cmd);
+    cmd.args(["rev-parse", "--show-toplevel"])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    match cmd.output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let detail = match (stderr.is_empty(), stdout.is_empty()) {
+                (false, _) => stderr,
+                (true, false) => stdout,
+                (true, true) => format!("git exited with status {:?}", out.status.code()),
+            };
+            Some(crate::sanitize::sanitize_single_line(&detail))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Some("'git' binary not found in PATH".to_string())
+        }
+        Err(e) => Some(format!("failed to execute 'git': {e}")),
+    }
+}
+
 fn detect_worktree(root: &Path) -> (bool, Option<PathBuf>) {
-    let out = match Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(root)
         .args(SAFE_GIT_BASE_CONFIG)
-        .args(SAFE_GIT_NO_HOOKS)
+        .args(SAFE_GIT_NO_HOOKS);
+    apply_worker_git_config(&mut cmd);
+    let out = match cmd
         .args(["rev-parse", "--git-dir", "--git-common-dir"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
@@ -777,11 +816,13 @@ fn detect_worktree(root: &Path) -> (bool, Option<PathBuf>) {
 }
 
 fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(SAFE_GIT_BASE_CONFIG)
-        .args(SAFE_GIT_NO_HOOKS)
+        .args(SAFE_GIT_NO_HOOKS);
+    apply_worker_git_config(&mut cmd);
+    let out = cmd
         .args(["rev-parse", "--show-toplevel"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
