@@ -335,6 +335,11 @@ impl ToolRegistry {
         if let Some(base) = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             RepoContext::validate_git_rev(base)
                 .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
+            if base.contains(':') {
+                return Err(ToolError::InvalidArgs(
+                    "Pathspec ':' inside `rev` is not allowed; pass `path` separately".to_string(),
+                ));
+            }
             filter_args.push(base.to_string());
         }
         push_optional_repo_path(repo, &mut filter_args, args.path.as_deref(), true)?;

@@ -556,17 +556,31 @@ impl RepoContext {
         )
     }
 
-    /// Execute `git -C <root> <args...>` and return stdout on success.
+    /// Execute `git -C <root> <args...>` read-only (disabling fsmonitor,
+    /// external diff/textconv, pager, file protocol, and hooks) and return
+    /// stdout on success.
     pub(crate) fn run_git(&self, args: &[&str]) -> Result<String> {
-        self.run_git_with_stdin(args, None)
+        self.run_git_inner(args, None, false)
     }
 
     /// Execute `git -C <root> <args...>` non-interactively, optionally piping
-    /// `stdin_data` to `stdin`, and return stdout on success.
+    /// `stdin_data` to `stdin`, and return stdout on success. Intended only for
+    /// explicitly user-approved mutating commands (`git_commit`) that may run
+    /// repository hooks; fsmonitor, external diff, pager, and file protocol
+    /// remain disabled.
     pub(crate) fn run_git_with_stdin(
         &self,
         args: &[&str],
         stdin_data: Option<&[u8]>,
+    ) -> Result<String> {
+        self.run_git_inner(args, stdin_data, true)
+    }
+
+    fn run_git_inner(
+        &self,
+        args: &[&str],
+        stdin_data: Option<&[u8]>,
+        allow_hooks: bool,
     ) -> Result<String> {
         if !self.is_git {
             return Err(anyhow!(
@@ -575,9 +589,11 @@ impl RepoContext {
             ));
         }
         let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(&self.root)
-            .args(args)
+        cmd.arg("-C").arg(&self.root).args(SAFE_GIT_BASE_CONFIG);
+        if !allow_hooks {
+            cmd.args(SAFE_GIT_NO_HOOKS);
+        }
+        cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")
             .stdout(Stdio::piped())
@@ -700,11 +716,26 @@ fn verify_same_inode(
     Ok(())
 }
 
+const SAFE_GIT_BASE_CONFIG: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "protocol.file.allow=never",
+];
+const SAFE_GIT_NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
+
 fn detect_worktree(root: &Path) -> (bool, Option<PathBuf>) {
     let out = match Command::new("git")
         .arg("-C")
         .arg(root)
+        .args(SAFE_GIT_BASE_CONFIG)
+        .args(SAFE_GIT_NO_HOOKS)
         .args(["rev-parse", "--git-dir", "--git-common-dir"])
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
     {
         Ok(o) if o.status.success() => o,
@@ -740,7 +771,10 @@ fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(SAFE_GIT_BASE_CONFIG)
+        .args(SAFE_GIT_NO_HOOKS)
         .args(["rev-parse", "--show-toplevel"])
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()?;
     if !out.status.success() {
