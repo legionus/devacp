@@ -2219,9 +2219,8 @@ pub(crate) fn highlight_search_matches_in_lines(
     needle: &str,
     theme: &Theme,
 ) {
-    let needle_folded: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
-    let nlen = needle_folded.len();
-    if nlen == 0 {
+    let needle_folded = fold_search_needle(needle);
+    if needle_folded.is_empty() {
         return;
     }
     let match_style = Style::default()
@@ -2242,75 +2241,20 @@ pub(crate) fn highlight_search_matches_in_lines(
                 new_spans.push(span);
                 continue;
             }
-            let text = span.content.as_ref();
-            let orig_chars: Vec<char> = text.chars().collect();
-            let mut folded: Vec<(usize, char)> = Vec::with_capacity(orig_chars.len());
-            for (idx, &ch) in orig_chars.iter().enumerate() {
-                for lc in ch.to_lowercase() {
-                    folded.push((idx, lc));
-                }
-            }
-            if folded.len() < nlen {
-                new_spans.push(span);
-                continue;
-            }
-
-            let mut ranges: Vec<(usize, usize)> = Vec::new();
-            let mut pos = 0usize;
-            let mut min_orig = 0usize;
-            while pos + nlen <= folded.len() {
-                let Some(start_orig) = folded.get(pos).map(|(i, _)| *i) else {
-                    break;
-                };
-                if start_orig < min_orig {
-                    pos += 1;
-                    continue;
-                }
-                let matched = folded.get(pos..pos + nlen).is_some_and(|slice| {
-                    slice
-                        .iter()
-                        .zip(needle_folded.iter())
-                        .all(|((_, a), b)| a == b)
-                });
-                if matched {
-                    let end_orig = folded
-                        .get(pos + nlen - 1)
-                        .map(|(i, _)| i.saturating_add(1))
-                        .unwrap_or(orig_chars.len());
-                    ranges.push((start_orig, end_orig));
-                    min_orig = end_orig;
-                    pos += nlen;
-                } else {
-                    pos += 1;
-                }
-            }
-
+            let orig_chars: Vec<char> = span.content.as_ref().chars().collect();
+            let ranges = find_case_insensitive_matches(&orig_chars, &needle_folded);
             if ranges.is_empty() {
                 new_spans.push(span);
                 continue;
             }
-
-            let base_style = span.style;
-            let mut cursor = 0usize;
-            for (start, end) in ranges {
-                if start > cursor
-                    && let Some(slice) = orig_chars.get(cursor..start)
-                {
-                    let seg: String = slice.iter().collect();
-                    new_spans.push(Span::styled(seg, base_style));
-                }
-                if let Some(slice) = orig_chars.get(start..end) {
-                    let seg: String = slice.iter().collect();
-                    new_spans.push(Span::styled(seg, match_style));
-                }
-                cursor = end;
-            }
-            if cursor < orig_chars.len()
-                && let Some(slice) = orig_chars.get(cursor..)
-            {
-                let seg: String = slice.iter().collect();
-                new_spans.push(Span::styled(seg, base_style));
-            }
+            append_highlighted_char_slice(
+                &mut new_spans,
+                &orig_chars,
+                0..orig_chars.len(),
+                &ranges,
+                span.style,
+                match_style,
+            );
         }
         line.spans = new_spans;
     }

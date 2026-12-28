@@ -1014,6 +1014,13 @@ fn render_config_picker_modal(
 }
 
 pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
+    if matches!(app.modal, Some(ActiveModal::Help)) {
+        if let Some(pos) = render_help_modal(frame, area, app) {
+            frame.set_cursor_position(pos);
+            app.cursor_pos = Some(pos);
+        }
+        return;
+    }
     let theme = &app.theme;
     let Some(modal) = &app.modal else { return };
     let mut modal_cursor: Option<(u16, u16)> = None;
@@ -1512,9 +1519,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         ActiveModal::RewindPicker(state) => {
             render_rewind_picker_modal(frame, area, app, state);
         }
-        ActiveModal::Help => {
-            render_help_modal(frame, area, app, theme);
-        }
+        ActiveModal::Help => {}
     }
     if let Some(pos) = modal_cursor {
         frame.set_cursor_position(pos);
@@ -3207,15 +3212,61 @@ fn push_quota_section(lines: &mut Vec<Line<'static>>, app: &AppState, wrap_w: us
     }
 }
 
-/// Prefix every line of a multi-line table cell with a single space so the
-/// cell text is padded away from the cell edge. With `column_spacing(0)`
-/// that leading space is the one-space separator between columns.
-fn pad_cell_lines<S: AsRef<str>>(lines: &[S]) -> String {
-    lines
+fn char_col_width(ch: char) -> usize {
+    let mut buf = [0u8; 4];
+    display_width(ch.encode_utf8(&mut buf))
+}
+
+struct HelpCellRenderSpec<'a> {
+    orig_chars: &'a [char],
+    wrapped_lines: &'a [(String, usize, usize)],
+    skip_top: usize,
+    take_len: usize,
+    matches: &'a [(usize, usize)],
+    base_style: Style,
+    match_style: Style,
+    marker_color: Option<Color>,
+}
+
+/// Build a multi-line help table cell with a one-column leading spacer (or `▶`
+/// on the first line of the active search match) and inline match highlights.
+/// With `column_spacing(0)` that leading column separates columns.
+fn build_help_cell_text(spec: HelpCellRenderSpec<'_>) -> Text<'static> {
+    let mut lines = Vec::with_capacity(spec.take_len);
+    let end = spec
+        .skip_top
+        .saturating_add(spec.take_len)
+        .min(spec.wrapped_lines.len());
+    for (rel_idx, entry) in spec
+        .wrapped_lines
+        .get(spec.skip_top..end)
+        .unwrap_or(&[])
         .iter()
-        .map(|line| format!(" {}", line.as_ref()))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .enumerate()
+    {
+        let mut spans = Vec::new();
+        if let Some(color) = spec.marker_color
+            && spec.skip_top == 0
+            && rel_idx == 0
+        {
+            spans.push(Span::styled(
+                "▶",
+                fg_style(color).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::raw(" "));
+        }
+        append_highlighted_char_slice(
+            &mut spans,
+            spec.orig_chars,
+            entry.1..entry.2,
+            spec.matches,
+            spec.base_style,
+            spec.match_style,
+        );
+        lines.push(Line::from(spans));
+    }
+    Text::from(lines)
 }
 
 fn render_rewind_picker_modal(
@@ -3386,24 +3437,14 @@ fn render_rewind_picker_modal(
     );
 }
 
-fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Theme) {
+fn render_help_modal(frame: &mut Frame, area: Rect, app: &mut AppState) -> Option<(u16, u16)> {
     // Full-screen help: cover the whole screen to present the complete
     // keybinding reference.
     let popup = area;
-    let help_color = theme.modal_help.color();
-    use crate::keybindings::BindContext;
+    let help_color = app.theme.modal_help.color();
     use crate::rc::commands::CommandId as cmd;
 
-    let active_ctx = match app.view {
-        AppView::Index => match app.index.mode {
-            crate::tui::index::IndexMode::Sessions => BindContext::Index,
-            crate::tui::index::IndexMode::Memories => BindContext::Memories,
-        },
-        AppView::Chat => match app.chat_focus {
-            ChatFocus::Input => BindContext::Chat,
-            ChatFocus::Transcript => BindContext::Transcript,
-        },
-    };
+    let (active_ctx, sections) = app.build_help_sections();
     let help_key = app
         .keymap
         .primary_key_for(active_ctx, cmd::Help)
@@ -3412,166 +3453,241 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         .keymap
         .primary_key_for(active_ctx, cmd::Cancel)
         .unwrap_or_else(|| "Esc".to_string());
-    let title = format!(" devacp Keybindings & Help ({help_key} / {cancel_key} / q to close) ");
-    let inner = render_panel(frame, popup, theme, &title, help_color);
+    let has_active_query = app.help_search.has_active_query();
+    let title = if app.help_search.editing {
+        " devacp Keybindings & Help (Enter=apply, Up/Down=match, Esc=clear) ".to_string()
+    } else if has_active_query {
+        " devacp Keybindings & Help (n/N=match, /=search, Esc=clear, q=close) ".to_string()
+    } else {
+        format!(" devacp Keybindings & Help (/=search, {help_key} / {cancel_key} / q to close) ")
+    };
+    let inner = render_panel(frame, popup, &app.theme, &title, help_color);
 
-    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let bar_visible = app.help_search.is_bar_visible();
+    let (content_area, divider_area, search_area) = if bar_visible {
+        if inner.height >= 4 {
+            let [content, div, search] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ])
+                .areas(inner);
+            (content, Some(div), Some(search))
+        } else if inner.height >= 2 {
+            let [content, search] = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(1)])
+                .areas(inner);
+            (content, None, Some(search))
+        } else if inner.height == 1 {
+            (Rect::default(), None, Some(inner))
+        } else {
+            (Rect::default(), None, None)
+        }
+    } else {
+        (inner, None, None)
+    };
 
-    let ctx_rows: Vec<(String, String)> = app
-        .keymap
-        .entries_for(active_ctx)
-        .iter()
-        .map(|b| (format!("`{}`", b.chord), b.description.clone()))
-        .collect();
-    if !ctx_rows.is_empty() {
-        sections.push((format!("Keybindings ({}):", active_ctx.as_str()), ctx_rows));
+    struct WrappedHelpRow {
+        key_chars: Vec<char>,
+        desc_chars: Vec<char>,
+        key_lines: Vec<(String, usize, usize)>,
+        desc_lines: Vec<(String, usize, usize)>,
+        key_matches: Vec<(usize, usize)>,
+        desc_matches: Vec<(usize, usize)>,
+        match_index: Option<usize>,
     }
 
-    let global_rows: Vec<(String, String)> = app
-        .keymap
-        .entries_for(BindContext::Global)
-        .iter()
-        .map(|b| (format!("`{}`", b.chord), b.description.clone()))
-        .collect();
-    if !global_rows.is_empty() {
-        sections.push(("Global Keybindings:".to_string(), global_rows));
+    struct WrappedHelpSection {
+        title_chars: Vec<char>,
+        title_matches: Vec<(usize, usize)>,
+        title_match_index: Option<usize>,
+        key_col_width: usize,
+        rows: Vec<WrappedHelpRow>,
     }
 
-    let cmd_rows: Vec<(String, String)> = app
-        .commands
-        .iter()
-        .map(|c| (format!(":{}", c.name), c.description.clone()))
-        .collect();
-    if !cmd_rows.is_empty() {
-        sections.push(("Commands (:):".to_string(), cmd_rows));
-    }
+    let needle_folded = fold_search_needle(app.help_search.query());
+    let mut next_match_index = 0usize;
 
-    if !app.available_commands.is_empty() {
-        let agent_cmds: Vec<(String, String)> = app
-            .available_commands
-            .iter()
-            .map(|cmd| {
-                let hint = cmd
-                    .input
-                    .as_ref()
-                    .map(|i| sanitize_single_line(&i.hint))
-                    .map(|h| h.trim().to_string())
-                    .filter(|h| !h.is_empty())
-                    .map(|h| format!(" [{h}]"))
-                    .unwrap_or_default();
-                let clean_name = sanitize_single_line(&cmd.name);
-                let bare = clean_name.trim().trim_start_matches('/');
-                (
-                    format!("/{bare}{hint}"),
-                    sanitize_single_line(&cmd.description),
-                )
-            })
-            .collect();
-        sections.push((
-            "Agent Slash Commands (forwarded to ACP agent):".to_string(),
-            agent_cmds,
-        ));
-    }
-
-    // Pre-wrap every entry into (key_lines, desc_lines) so long
-    // descriptions wrap onto additional lines instead of being
-    // truncated by the table cell. `Table` renders each content line
-    // of a cell on its own row, so joining wrapped lines with '\n'
-    // and setting `Row::height` gives real word wrapping.
-    type WrappedEntry = (Vec<String>, Vec<String>);
-    let mut sections_wrapped: Vec<(String, usize, Vec<WrappedEntry>)> =
-        Vec::with_capacity(sections.len());
-    for (title, rows) in &sections {
+    // Pre-wrap every entry into indexed `(line, char_start, char_end)` slices
+    // so long descriptions wrap onto additional lines instead of being
+    // truncated and matches split across wrap boundaries stay highlighted.
+    let mut sections_wrapped: Vec<WrappedHelpSection> = Vec::with_capacity(sections.len());
+    for section in &sections {
+        let title_chars: Vec<char> = section.title.chars().collect();
+        let title_matches = find_case_insensitive_matches(&title_chars, &needle_folded);
+        let title_match_index = if title_matches.is_empty() {
+            None
+        } else {
+            let idx = next_match_index;
+            next_match_index += 1;
+            Some(idx)
+        };
         // Column widths depend on the longest key in this section, so
         // compute them before wrapping: the description column gets
         // everything left after the key column, its 2-column gap, and
         // a small safety margin. Wrapping at a guessed width would
         // desync from the actual table columns and truncate text.
-        let key_col_width = rows
+        let key_col_width = section
+            .rows
             .iter()
             .map(|(key, _)| display_width(key))
             .max()
             .unwrap_or(0)
-            .min(inner.width.saturating_sub(12) as usize);
-        let desc_col_width = inner.width.saturating_sub(key_col_width as u16 + 4).max(8) as usize;
-        let wrapped_rows: Vec<WrappedEntry> = rows
+            .min(content_area.width.saturating_sub(12) as usize);
+        let desc_col_width = content_area
+            .width
+            .saturating_sub(key_col_width as u16 + 4)
+            .max(8) as usize;
+        let wrapped_rows: Vec<WrappedHelpRow> = section
+            .rows
             .iter()
             .map(|(key, desc)| {
-                (
-                    wrap_plain_lines(key, key_col_width.max(8)),
-                    wrap_plain_lines(desc, desc_col_width),
-                )
+                let key_chars: Vec<char> = key.chars().collect();
+                let desc_chars: Vec<char> = desc.chars().collect();
+                let key_matches = find_case_insensitive_matches(&key_chars, &needle_folded);
+                let desc_matches = find_case_insensitive_matches(&desc_chars, &needle_folded);
+                let match_index = if key_matches.is_empty() && desc_matches.is_empty() {
+                    None
+                } else {
+                    let idx = next_match_index;
+                    next_match_index += 1;
+                    Some(idx)
+                };
+                WrappedHelpRow {
+                    key_chars,
+                    desc_chars,
+                    key_lines: wrap_plain_lines_indexed(key, key_col_width.max(8)),
+                    desc_lines: wrap_plain_lines_indexed(desc, desc_col_width),
+                    key_matches,
+                    desc_matches,
+                    match_index,
+                }
             })
             .collect();
         let rendered_key_col = wrapped_rows
             .iter()
-            .flat_map(|(k, _)| k.iter())
-            .map(|l| display_width(l))
+            .flat_map(|row| row.key_lines.iter())
+            .map(|(line, _, _)| display_width(line))
             .max()
             .unwrap_or(0)
-            .min(inner.width.saturating_sub(12) as usize);
-        sections_wrapped.push((title.clone(), rendered_key_col, wrapped_rows));
+            .min(content_area.width.saturating_sub(12) as usize);
+        sections_wrapped.push(WrappedHelpSection {
+            title_chars,
+            title_matches,
+            title_match_index,
+            key_col_width: rendered_key_col,
+            rows: wrapped_rows,
+        });
     }
 
-    if inner.height > 0 {
-        // Total content height in terminal lines: title + one line per
-        // wrapped row line (max of key/desc line counts) + blank separators.
-        let total_lines: usize = sections_wrapped
-            .iter()
-            .map(|(_, _, rows)| {
-                1 + rows
-                    .iter()
-                    .map(|(k, d)| k.len().max(d.len()).max(1))
-                    .sum::<usize>()
-            })
-            .sum::<usize>()
-            .saturating_add(sections_wrapped.len().saturating_sub(1));
+    let total_matches = next_match_index;
+    app.help_search.total_matches = total_matches;
+    let active_match = if total_matches == 0 {
+        app.help_search.current_match = 0;
+        None
+    } else {
+        app.help_search.current_match = app.help_search.current_match.min(total_matches - 1);
+        Some(app.help_search.current_match)
+    };
 
+    if content_area.height > 0 {
+        let mut total_lines = 0usize;
+        let mut active_match_range: Option<(usize, usize)> = None;
+        for (idx, section) in sections_wrapped.iter().enumerate() {
+            if idx > 0 {
+                total_lines = total_lines.saturating_add(1);
+            }
+            let title_y = total_lines;
+            if active_match.is_some() && section.title_match_index == active_match {
+                active_match_range = Some((title_y, title_y.saturating_add(1)));
+            }
+            total_lines = total_lines.saturating_add(1);
+            for row in &section.rows {
+                let row_h = row.key_lines.len().max(row.desc_lines.len()).max(1);
+                if active_match.is_some() && row.match_index == active_match {
+                    active_match_range = Some((total_lines, total_lines.saturating_add(row_h)));
+                }
+                total_lines = total_lines.saturating_add(row_h);
+            }
+        }
+
+        let view_h = content_area.height as usize;
         // Clamp the scroll offset to the rendered content height so the
         // End key (usize::MAX sentinel) lands on the last line.
-        let max_scroll = total_lines.saturating_sub(inner.height as usize);
+        let max_scroll = total_lines.saturating_sub(view_h);
+        if app.help_search.scroll_to_match {
+            if let Some((m_start, m_end)) = active_match_range {
+                let cur = app.help_scroll.offset.min(max_scroll);
+                if m_start < cur || m_end > cur.saturating_add(view_h) {
+                    app.help_scroll.offset = m_start.saturating_sub(view_h / 3).min(max_scroll);
+                }
+            }
+            app.help_search.scroll_to_match = false;
+        }
         let scroll_y = app.help_scroll.offset.min(max_scroll);
-        let view_end = scroll_y.saturating_add(inner.height as usize);
+        let view_end = scroll_y.saturating_add(view_h);
 
         // Reserve the rightmost column for the scrollbar when content overflows.
-        let has_scrollbar = max_scroll > 0 && inner.width > 3;
+        let has_scrollbar = max_scroll > 0 && content_area.width > 3;
         let content_width = if has_scrollbar {
-            inner.width.saturating_sub(1)
+            content_area.width.saturating_sub(1)
         } else {
-            inner.width
+            content_area.width
         };
+
+        let match_style = Style::default()
+            .fg(app.theme.ui_search_match_fg.color())
+            .bg(app.theme.ui_search_match.color())
+            .add_modifier(Modifier::BOLD);
+        let active_match_style = match_style.add_modifier(Modifier::UNDERLINED);
+        let title_base_style = fg_style(help_color).add_modifier(Modifier::BOLD);
 
         // Render each section sequentially in document coordinates (`doc_y`),
         // clipping against `[scroll_y, view_end)` so scrolling moves across
         // sections as one continuous document.
         let mut doc_y = 0usize;
-        for (idx, (section_title, key_col_width, rows)) in sections_wrapped.iter().enumerate() {
+        for (idx, section) in sections_wrapped.iter().enumerate() {
             if idx > 0 {
                 doc_y += 1;
             }
 
             if doc_y >= scroll_y && doc_y < view_end {
                 let title_rect = Rect {
-                    x: inner.x,
-                    y: inner.y + (doc_y - scroll_y) as u16,
+                    x: content_area.x,
+                    y: content_area.y + (doc_y - scroll_y) as u16,
                     width: content_width,
                     height: 1,
                 };
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        section_title.clone(),
-                        fg_style(help_color).add_modifier(Modifier::BOLD),
-                    ))),
-                    title_rect,
+                let is_active_title =
+                    active_match.is_some() && section.title_match_index == active_match;
+                let mut spans = Vec::new();
+                if is_active_title {
+                    spans.push(Span::styled("▶ ", title_base_style));
+                }
+                append_highlighted_char_slice(
+                    &mut spans,
+                    &section.title_chars,
+                    0..section.title_chars.len(),
+                    &section.title_matches,
+                    title_base_style,
+                    if is_active_title {
+                        active_match_style
+                    } else {
+                        match_style
+                    },
                 );
+                frame.render_widget(Paragraph::new(Line::from(spans)), title_rect);
             }
             doc_y += 1;
 
             let mut table_start_y: Option<u16> = None;
             let mut table_height = 0u16;
             let mut table_rows: Vec<Row> = Vec::new();
-            for (key_lines, desc_lines) in rows {
-                let full_h = key_lines.len().max(desc_lines.len()).max(1);
+            for row in &section.rows {
+                let full_h = row.key_lines.len().max(row.desc_lines.len()).max(1);
                 let row_start = doc_y;
                 let row_end = doc_y + full_h;
                 doc_y = row_end;
@@ -3583,30 +3699,46 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 }
 
                 if table_start_y.is_none() {
-                    table_start_y = Some(inner.y + (vis_start - scroll_y) as u16);
+                    table_start_y = Some(content_area.y + (vis_start - scroll_y) as u16);
                 }
                 let skip_top = vis_start - row_start;
                 let take_len = vis_end - vis_start;
-                let key_slice = pad_cell_lines(
-                    key_lines
-                        .get(skip_top..(skip_top + take_len).min(key_lines.len()))
-                        .unwrap_or(&[]),
-                );
-                let desc_slice = pad_cell_lines(
-                    desc_lines
-                        .get(skip_top..(skip_top + take_len).min(desc_lines.len()))
-                        .unwrap_or(&[]),
-                );
+                let is_active_row = active_match.is_some() && row.match_index == active_match;
+                let row_match_style = if is_active_row {
+                    active_match_style
+                } else {
+                    match_style
+                };
+                let key_cell = build_help_cell_text(HelpCellRenderSpec {
+                    orig_chars: &row.key_chars,
+                    wrapped_lines: &row.key_lines,
+                    skip_top,
+                    take_len,
+                    matches: &row.key_matches,
+                    base_style: Style::default(),
+                    match_style: row_match_style,
+                    marker_color: is_active_row.then_some(help_color),
+                });
+                let desc_cell = build_help_cell_text(HelpCellRenderSpec {
+                    orig_chars: &row.desc_chars,
+                    wrapped_lines: &row.desc_lines,
+                    skip_top,
+                    take_len,
+                    matches: &row.desc_matches,
+                    base_style: Style::default(),
+                    match_style: row_match_style,
+                    marker_color: None,
+                });
                 let vis_h = take_len as u16;
                 table_height += vis_h;
                 table_rows.push(
-                    Row::new(vec![Cell::from(key_slice), Cell::from(desc_slice)]).height(vis_h),
+                    Row::new(vec![Cell::from(key_cell), Cell::from(desc_cell)]).height(vis_h),
                 );
             }
 
             if let Some(start_y) = table_start_y {
                 let table_rect = Rect {
-                    x: inner.x,
+                    x: content_area.x,
                     y: start_y,
                     width: content_width,
                     height: table_height,
@@ -3614,7 +3746,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
                 let table = Table::new(
                     table_rows,
                     [
-                        Constraint::Length(*key_col_width as u16 + 1),
+                        Constraint::Length(section.key_col_width as u16 + 1),
                         Constraint::Min(0),
                     ],
                 )
@@ -3626,9 +3758,145 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &AppState, theme: &Them
         if has_scrollbar {
             let mut sb_state = ScrollbarState::new(max_scroll).position(scroll_y);
             let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
-            frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
+            frame.render_stateful_widget(scrollbar, content_area, &mut sb_state);
         }
     }
+
+    if let Some(div) = divider_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "─".repeat(div.width as usize),
+                fg_style(app.theme.ui_divider.color()),
+            ))),
+            div,
+        );
+    }
+
+    search_area.and_then(|bar| render_help_search_bar(frame, bar, app, total_matches))
+}
+
+fn render_help_search_bar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    total_matches: usize,
+) -> Option<(u16, u16)> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+    let theme = &app.theme;
+    let help_color = theme.modal_help.color();
+    let badge = if app.help_search.has_active_query() {
+        if total_matches == 0 {
+            Some((" no matches ".to_string(), theme.status_warning.color()))
+        } else {
+            Some((
+                format!(" {}/{} ", app.help_search.current_match + 1, total_matches),
+                help_color,
+            ))
+        }
+    } else {
+        None
+    };
+
+    let badge_w = badge
+        .as_ref()
+        .map(|(text, _)| display_width(text) as u16)
+        .unwrap_or(0);
+    let (query_area, badge_area) = if let Some(ref b) = badge
+        && area.width > badge_w.saturating_add(4)
+    {
+        let [q_area, b_area] = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(1), Constraint::Length(badge_w)])
+            .areas(area);
+        (q_area, Some((b_area, b)))
+    } else {
+        (area, None)
+    };
+
+    let bg = theme.modal_bg.color();
+    let prefix = Span::styled("/", fg_style(help_color).add_modifier(Modifier::BOLD));
+    let text_w = query_area.width.saturating_sub(1) as usize;
+
+    let cursor = if text_w == 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(prefix)).style(Style::default().bg(bg)),
+            query_area,
+        );
+        None
+    } else if app.help_search.editing && app.help_search.input.text.is_empty() {
+        let placeholder = truncate_chars("search help...", text_w);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                prefix,
+                Span::styled(placeholder, fg_style(theme.ui_muted.color())),
+            ]))
+            .style(Style::default().bg(bg)),
+            query_area,
+        );
+        Some((query_area.x.saturating_add(1), query_area.y))
+    } else {
+        let chars: Vec<char> = app.help_search.input.text.chars().collect();
+        let cursor_idx = app.help_search.input.cursor_chars.min(chars.len());
+        let mut start_idx = 0usize;
+        let mut prefix_w = 0usize;
+        for (i, ch) in chars.iter().enumerate().take(cursor_idx) {
+            prefix_w += char_col_width(*ch);
+            while prefix_w >= text_w && start_idx <= i {
+                if let Some(sc) = chars.get(start_idx) {
+                    prefix_w = prefix_w.saturating_sub(char_col_width(*sc));
+                }
+                start_idx += 1;
+            }
+        }
+        let mut visible = String::new();
+        let mut vis_w = 0usize;
+        for ch in chars.iter().skip(start_idx) {
+            let cw = char_col_width(*ch);
+            if vis_w + cw > text_w && !visible.is_empty() {
+                break;
+            }
+            visible.push(*ch);
+            vis_w += cw;
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                prefix,
+                Span::styled(visible, fg_style(theme.ui_text.color())),
+            ]))
+            .style(Style::default().bg(bg)),
+            query_area,
+        );
+        if app.help_search.editing {
+            let cursor_col: usize = chars
+                .iter()
+                .skip(start_idx)
+                .take(cursor_idx.saturating_sub(start_idx))
+                .map(|ch| char_col_width(*ch))
+                .sum();
+            let cx = query_area
+                .x
+                .saturating_add(1)
+                .saturating_add((cursor_col as u16).min(text_w.saturating_sub(1) as u16));
+            Some((cx, query_area.y))
+        } else {
+            None
+        }
+    };
+
+    if let Some((b_area, (badge_text, badge_color))) = badge_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                badge_text.clone(),
+                fg_style(*badge_color).add_modifier(Modifier::BOLD),
+            )))
+            .style(Style::default().bg(bg)),
+            b_area,
+        );
+    }
+
+    cursor
 }
 
 fn render_memory_editor(

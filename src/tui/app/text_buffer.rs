@@ -79,7 +79,7 @@ pub(crate) fn move_wrapped_vertical(
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TextBuffer {
     pub text: String,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes.

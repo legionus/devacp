@@ -73,8 +73,8 @@ or `:source "theme.rc"`.
 | `ui_selected_bg` | `"#89b4fa"` | Background color of the selected row in Sessions and Memories index tables |
 | `ui_selected_gutter` | `"#f9e2af"` | Transcript divider accent when transcript selection mode (`:focus-transcript`) is focused |
 | `ui_command_gutter` | `"#f5c2e7"` | Left gutter and prefix for the command and inline minibuffer inputs |
-| `ui_search_match_fg` | `"#1e1e2e"` | Foreground color for matching substrings during transcript `/` search |
-| `ui_search_match` | `"#f9e2af"` | Highlight background for matching substrings during transcript `/` search |
+| `ui_search_match_fg` | `"#1e1e2e"` | Foreground color for matching substrings during transcript and help `/` search |
+| `ui_search_match` | `"#f9e2af"` | Highlight background for matching substrings during transcript and help `/` search |
 
 ### Semantic UI Statuses (`status_*`)
 

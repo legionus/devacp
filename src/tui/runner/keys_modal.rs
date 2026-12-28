@@ -1092,31 +1092,111 @@ async fn handle_modal_key_inner(
             app.modal = Some(modal);
         }
         ActiveModal::Help => {
+            let plain = !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
+            if app.help_search.editing {
+                if is_cancel {
+                    app.kill_buffer.break_chain();
+                    app.help_search.reset();
+                    app.modal = Some(modal);
+                    return None;
+                }
+                match key.code {
+                    KeyCode::Enter if plain => {
+                        app.kill_buffer.break_chain();
+                        app.help_search.editing = false;
+                        if !app.help_search.has_active_query() {
+                            app.help_search.reset();
+                        }
+                    }
+                    KeyCode::Down if plain => {
+                        app.kill_buffer.break_chain();
+                        app.step_help_search_match(true);
+                    }
+                    KeyCode::Up if plain => {
+                        app.kill_buffer.break_chain();
+                        app.step_help_search_match(false);
+                    }
+                    KeyCode::PageDown => {
+                        app.help_scroll.offset = app.help_scroll.offset.saturating_add(10);
+                        app.help_search.scroll_to_match = false;
+                    }
+                    KeyCode::PageUp => {
+                        app.help_scroll.offset = app.help_scroll.offset.saturating_sub(10);
+                        app.help_search.scroll_to_match = false;
+                    }
+                    KeyCode::Backspace if plain && app.help_search.input.text.is_empty() => {
+                        app.kill_buffer.break_chain();
+                        app.help_search.reset();
+                    }
+                    _ => {
+                        let changed = handle_text_buffer_key_with_keymap(
+                            &mut app.help_search.input,
+                            key,
+                            &app.keymap,
+                            &mut app.kill_buffer,
+                            TextEditOptions {
+                                multiline: false,
+                                max_bytes: Some(MAX_CHAT_EDITOR_BYTES),
+                            },
+                        );
+                        if changed {
+                            app.refresh_help_search_matches(true);
+                        }
+                    }
+                }
+                app.modal = Some(modal);
+                return None;
+            }
+            if key.code == KeyCode::Char('/') && plain {
+                app.kill_buffer.break_chain();
+                app.help_search.start_editing();
+                app.modal = Some(modal);
+                return None;
+            }
+            if is_cancel {
+                if app.help_search.has_active_query() {
+                    app.help_search.reset();
+                    app.modal = Some(modal);
+                } else {
+                    app.help_search.reset();
+                }
+                return None;
+            }
             if app
                 .keymap
                 .matches_command(BindContext::Global, key, CommandId::Help)
-                || is_cancel
                 || matches!(key.code, KeyCode::Enter | KeyCode::Char('q'))
             {
+                app.help_search.reset();
                 return None;
             }
-            match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(1);
-                }
-                KeyCode::PageUp => {
-                    app.help_scroll.offset = app.help_scroll.offset.saturating_sub(10);
-                }
-                KeyCode::PageDown => {
-                    app.help_scroll.offset = app.help_scroll.offset.saturating_add(10);
-                }
-                KeyCode::Home => app.help_scroll.offset = 0,
-                KeyCode::End => app.help_scroll.offset = usize::MAX,
-                _ => {}
+            if key.code == KeyCode::Char('n')
+                && key.modifiers == KeyModifiers::NONE
+                && app.help_search.has_active_query()
+            {
+                app.step_help_search_match(true);
+                app.modal = Some(modal);
+                return None;
             }
+            if key.code == KeyCode::Char('N') && plain && app.help_search.has_active_query() {
+                app.step_help_search_match(false);
+                app.modal = Some(modal);
+                return None;
+            }
+            if matches!(
+                key.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::Char('j' | 'k' | 'g' | 'G')
+            ) {
+                app.help_search.scroll_to_match = false;
+            }
+            apply_text_viewer_scroll_key(&mut app.help_scroll.offset, key);
             app.modal = Some(modal);
         }
         ActiveModal::ErrorDialog {

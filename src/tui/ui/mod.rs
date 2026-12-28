@@ -36,13 +36,14 @@ pub(super) use crate::tui::index::{AppView, IndexMode};
 pub(super) use crate::tui::markdown::render_markdown_lines;
 pub(super) use crate::tui::text_width::{
     WrappedTextLayout, display_width, render_editor_line_text, wrap_editor_text, wrap_plain_lines,
+    wrap_plain_lines_indexed,
 };
 pub(super) use crate::tui::transcript_cache::{CachedBlock, TranscriptRenderCache};
 pub(super) use crate::util::{format_duration_compact, format_unix_datetime, truncate_chars};
 pub(super) use ratatui::Frame;
 pub(super) use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 pub(super) use ratatui::style::{Color, Modifier, Style};
-pub(super) use ratatui::text::{Line, Span};
+pub(super) use ratatui::text::{Line, Span, Text};
 pub(super) use ratatui::widgets::{
     Block, Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar, ScrollbarOrientation,
     ScrollbarState, Table, Wrap,
@@ -274,6 +275,122 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         ])
         .areas(center_v);
     center
+}
+
+/// Lowercase-fold a search needle into Unicode scalar values for
+/// case-insensitive substring matching.
+pub(crate) fn fold_search_needle(needle: &str) -> Vec<char> {
+    needle.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Find non-overlapping case-insensitive matches of `needle_folded` inside
+/// `orig_chars`, returning `(start_char, end_char)` ranges indexed into
+/// `orig_chars`.
+pub(crate) fn find_case_insensitive_matches(
+    orig_chars: &[char],
+    needle_folded: &[char],
+) -> Vec<(usize, usize)> {
+    let nlen = needle_folded.len();
+    if nlen == 0 {
+        return Vec::new();
+    }
+    let mut folded: Vec<(usize, char)> = Vec::with_capacity(orig_chars.len());
+    for (idx, &ch) in orig_chars.iter().enumerate() {
+        for lc in ch.to_lowercase() {
+            folded.push((idx, lc));
+        }
+    }
+    if folded.len() < nlen {
+        return Vec::new();
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    let mut min_orig = 0usize;
+    while pos + nlen <= folded.len() {
+        let Some(start_orig) = folded.get(pos).map(|(i, _)| *i) else {
+            break;
+        };
+        if start_orig < min_orig {
+            pos += 1;
+            continue;
+        }
+        let matched = folded.get(pos..pos + nlen).is_some_and(|slice| {
+            slice
+                .iter()
+                .zip(needle_folded.iter())
+                .all(|((_, a), b)| a == b)
+        });
+        if matched {
+            let end_orig = folded
+                .get(pos + nlen - 1)
+                .map(|(i, _)| i.saturating_add(1))
+                .unwrap_or(orig_chars.len());
+            ranges.push((start_orig, end_orig));
+            min_orig = end_orig;
+            pos += nlen;
+        } else {
+            pos += 1;
+        }
+    }
+    ranges
+}
+
+/// Return whether `text` contains at least one case-insensitive match for
+/// `needle_folded`, using the same Unicode folding rules as highlighting.
+pub(crate) fn contains_case_insensitive(text: &str, needle_folded: &[char]) -> bool {
+    if needle_folded.is_empty() {
+        return false;
+    }
+    let orig_chars: Vec<char> = text.chars().collect();
+    !find_case_insensitive_matches(&orig_chars, needle_folded).is_empty()
+}
+
+/// Append `orig_chars[slice_range]` as styled spans, highlighting any
+/// overlapping `(start, end)` ranges from `matches` with `match_style`.
+pub(super) fn append_highlighted_char_slice(
+    spans: &mut Vec<Span<'static>>,
+    orig_chars: &[char],
+    slice_range: std::ops::Range<usize>,
+    matches: &[(usize, usize)],
+    base_style: Style,
+    match_style: Style,
+) {
+    let slice_start = slice_range.start.min(orig_chars.len());
+    let slice_end = slice_range.end.min(orig_chars.len());
+    if slice_start >= slice_end {
+        return;
+    }
+    let mut cursor = slice_start;
+    for &(m_start, m_end) in matches {
+        if m_end <= cursor {
+            continue;
+        }
+        if m_start >= slice_end {
+            break;
+        }
+        let start = m_start.max(cursor);
+        let end = m_end.min(slice_end);
+        if start > cursor
+            && let Some(slice) = orig_chars.get(cursor..start)
+        {
+            let seg: String = slice.iter().collect();
+            spans.push(Span::styled(seg, base_style));
+        }
+        if end > start
+            && let Some(slice) = orig_chars.get(start..end)
+        {
+            let seg: String = slice.iter().collect();
+            spans.push(Span::styled(seg, match_style));
+        }
+        cursor = end;
+    }
+    if cursor < slice_end
+        && let Some(slice) = orig_chars.get(cursor..slice_end)
+    {
+        let seg: String = slice.iter().collect();
+        spans.push(Span::styled(seg, base_style));
+    }
 }
 
 #[cfg(test)]

@@ -173,6 +173,7 @@ async fn execute_command_call(
         }
         CommandId::Help => {
             app.help_scroll.offset = 0;
+            app.help_search.reset();
             app.modal = Some(ActiveModal::Help);
         }
         CommandId::CommandLine => {

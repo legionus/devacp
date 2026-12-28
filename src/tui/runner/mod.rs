@@ -1059,6 +1059,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
             MouseEventKind::ScrollUp => match modal {
                 ActiveModal::Help => {
                     app.help_scroll.offset = app.help_scroll.offset.saturating_sub(3);
+                    app.help_search.scroll_to_match = false;
                 }
                 ActiveModal::MemoryViewer { scroll, .. }
                 | ActiveModal::Permission { scroll, .. }
@@ -1084,6 +1085,7 @@ pub(crate) fn handle_mouse_event(app: &mut AppState, mouse: MouseEvent, store: &
             MouseEventKind::ScrollDown => match modal {
                 ActiveModal::Help => {
                     app.help_scroll.offset = app.help_scroll.offset.saturating_add(3);
+                    app.help_search.scroll_to_match = false;
                 }
                 ActiveModal::MemoryViewer { scroll, .. }
                 | ActiveModal::Permission { scroll, .. }
@@ -1422,6 +1424,18 @@ fn handle_paste_event_with_runtime(
                 buf.insert_str(bounded);
                 state.error = None;
             }
+        }
+        return;
+    }
+
+    if matches!(app.modal, Some(ActiveModal::Help)) && app.help_search.editing {
+        let sanitized = sanitize_single_line(&normalized);
+        let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES
+            .saturating_sub(app.help_search.input.text.len());
+        let bounded = truncate_utf8_bytes(&sanitized, remaining);
+        if !bounded.is_empty() {
+            app.help_search.input.insert_str(bounded);
+            app.refresh_help_search_matches(true);
         }
         return;
     }

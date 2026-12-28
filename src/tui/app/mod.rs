@@ -531,6 +531,53 @@ pub(crate) struct HelpScroll {
     pub offset: usize,
 }
 
+/// One titled section of entries displayed inside the `%help` modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HelpSection {
+    pub title: String,
+    pub rows: Vec<(String, String)>,
+}
+
+/// Live search state for the full-screen `%help` modal.
+#[derive(Debug, Default)]
+pub(crate) struct HelpSearchState {
+    pub editing: bool,
+    pub input: TextBuffer,
+    pub current_match: usize,
+    pub total_matches: usize,
+    pub scroll_to_match: bool,
+}
+
+impl HelpSearchState {
+    pub(crate) fn query(&self) -> &str {
+        self.input.text.trim()
+    }
+
+    pub(crate) fn has_active_query(&self) -> bool {
+        !self.query().is_empty()
+    }
+
+    pub(crate) fn is_bar_visible(&self) -> bool {
+        self.editing || self.has_active_query()
+    }
+
+    pub(crate) fn start_editing(&mut self) {
+        self.editing = true;
+        self.input = TextBuffer::default();
+        self.current_match = 0;
+        self.total_matches = 0;
+        self.scroll_to_match = false;
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.editing = false;
+        self.input = TextBuffer::default();
+        self.current_match = 0;
+        self.total_matches = 0;
+        self.scroll_to_match = false;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MemoryEditorField {
     Key,
@@ -895,6 +942,8 @@ pub(crate) struct AppState {
     pub pending_sandbox_error: Option<crate::sandbox::SandboxStartError>,
     /// Vertical scroll offset of the full-screen help modal (reset on open).
     pub help_scroll: HelpScroll,
+    /// Inline `/` search state for the full-screen help modal (reset on open/close).
+    pub help_search: HelpSearchState,
     pub should_quit: bool,
     /// Fuzzy matcher for the slash-command popup; rebuilt whenever the
     /// agent's modes/models change (see [`AppState::rebuild_slash_matcher`]).
@@ -1234,6 +1283,7 @@ impl AppState {
             active_url_elicitations: HashSet::new(),
             pending_sandbox_error: None,
             help_scroll: HelpScroll::default(),
+            help_search: HelpSearchState::default(),
             should_quit: false,
             slash_matcher,
             slash_popup: None,
@@ -2806,6 +2856,157 @@ impl AppState {
         self.selected_message_key = self.selection_key_at(target);
         self.selection_pinned = true;
         true
+    }
+
+    pub(crate) fn active_help_context(&self) -> crate::keybindings::BindContext {
+        use crate::keybindings::BindContext;
+        match self.view {
+            AppView::Index => match self.index.mode {
+                crate::tui::index::IndexMode::Sessions => BindContext::Index,
+                crate::tui::index::IndexMode::Memories => BindContext::Memories,
+            },
+            AppView::Chat => match self.chat_focus {
+                ChatFocus::Input => BindContext::Chat,
+                ChatFocus::Transcript => BindContext::Transcript,
+            },
+        }
+    }
+
+    pub(crate) fn build_help_sections(
+        &self,
+    ) -> (crate::keybindings::BindContext, Vec<HelpSection>) {
+        use crate::keybindings::BindContext;
+        let active_ctx = self.active_help_context();
+        let mut sections: Vec<HelpSection> = Vec::new();
+
+        let ctx_rows: Vec<(String, String)> = self
+            .keymap
+            .entries_for(active_ctx)
+            .iter()
+            .map(|b| (format!("`{}`", b.chord), b.description.clone()))
+            .collect();
+        if !ctx_rows.is_empty() {
+            sections.push(HelpSection {
+                title: format!("Keybindings ({}):", active_ctx.as_str()),
+                rows: ctx_rows,
+            });
+        }
+
+        let global_rows: Vec<(String, String)> = self
+            .keymap
+            .entries_for(BindContext::Global)
+            .iter()
+            .map(|b| (format!("`{}`", b.chord), b.description.clone()))
+            .collect();
+        if !global_rows.is_empty() {
+            sections.push(HelpSection {
+                title: "Global Keybindings:".to_string(),
+                rows: global_rows,
+            });
+        }
+
+        let cmd_rows: Vec<(String, String)> = self
+            .commands
+            .iter()
+            .map(|c| (format!(":{}", c.name), c.description.clone()))
+            .collect();
+        if !cmd_rows.is_empty() {
+            sections.push(HelpSection {
+                title: "Commands (:):".to_string(),
+                rows: cmd_rows,
+            });
+        }
+
+        if !self.available_commands.is_empty() {
+            let agent_cmds: Vec<(String, String)> = self
+                .available_commands
+                .iter()
+                .map(|cmd| {
+                    let hint = cmd
+                        .input
+                        .as_ref()
+                        .map(|i| sanitize_single_line(&i.hint))
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .map(|h| format!(" [{h}]"))
+                        .unwrap_or_default();
+                    let clean_name = sanitize_single_line(&cmd.name);
+                    let bare = clean_name.trim().trim_start_matches('/');
+                    (
+                        format!("/{bare}{hint}"),
+                        sanitize_single_line(&cmd.description),
+                    )
+                })
+                .collect();
+            sections.push(HelpSection {
+                title: "Agent Slash Commands (forwarded to ACP agent):".to_string(),
+                rows: agent_cmds,
+            });
+        }
+
+        (active_ctx, sections)
+    }
+
+    pub(crate) fn count_help_search_matches(&self, needle_folded: &[char]) -> usize {
+        if needle_folded.is_empty() {
+            return 0;
+        }
+        let (_, sections) = self.build_help_sections();
+        let mut count = 0usize;
+        for section in &sections {
+            if crate::tui::ui::contains_case_insensitive(&section.title, needle_folded) {
+                count += 1;
+            }
+            for (key, desc) in &section.rows {
+                if crate::tui::ui::contains_case_insensitive(key, needle_folded)
+                    || crate::tui::ui::contains_case_insensitive(desc, needle_folded)
+                {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    pub(crate) fn refresh_help_search_matches(&mut self, reset_cursor: bool) {
+        let needle_folded = crate::tui::ui::fold_search_needle(self.help_search.query());
+        if needle_folded.is_empty() {
+            self.help_search.total_matches = 0;
+            self.help_search.current_match = 0;
+            self.help_search.scroll_to_match = false;
+            return;
+        }
+        let total = self.count_help_search_matches(&needle_folded);
+        self.help_search.total_matches = total;
+        if total == 0 {
+            self.help_search.current_match = 0;
+            self.help_search.scroll_to_match = false;
+        } else if reset_cursor {
+            self.help_search.current_match = 0;
+            self.help_search.scroll_to_match = true;
+        } else {
+            self.help_search.current_match = self.help_search.current_match.min(total - 1);
+        }
+    }
+
+    pub(crate) fn step_help_search_match(&mut self, forward: bool) {
+        let needle_folded = crate::tui::ui::fold_search_needle(self.help_search.query());
+        let total = self.count_help_search_matches(&needle_folded);
+        self.help_search.total_matches = total;
+        if total == 0 {
+            self.help_search.current_match = 0;
+            self.help_search.scroll_to_match = false;
+            return;
+        }
+        let cur = self.help_search.current_match.min(total - 1);
+        self.help_search.current_match = if forward {
+            (cur + 1) % total
+        } else if cur == 0 {
+            total - 1
+        } else {
+            cur - 1
+        };
+        self.help_search.scroll_to_match = true;
     }
 
     pub(crate) fn record_pipe_history(&mut self, cmd: &str) {

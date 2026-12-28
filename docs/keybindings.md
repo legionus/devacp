@@ -386,7 +386,7 @@ The tables below are generated from [src/rc/commands.rs](../src/rc/commands.rs) 
 
 <!-- END GENERATED COMMANDS -->
 
-Run `:help` (see default bindings above) to view the live, scrollable list of active bindings and registered `:` commands.
+Run `:help` (see default bindings above) to view the live, scrollable list of active bindings and registered `:` commands. Press `/` inside `:help` to search with live match highlighting and `n` / `N` to jump between matches.
 
 ## Supported Modifiers & Key Names
 

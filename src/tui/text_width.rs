@@ -29,26 +29,45 @@ pub(crate) fn is_whitespace_grapheme(g: &str) -> bool {
 /// (enforcing a minimum column budget of 10), splitting only on grapheme
 /// boundaries.
 pub(crate) fn wrap_plain_lines(text: &str, width: usize) -> Vec<String> {
+    wrap_plain_lines_indexed(text, width)
+        .into_iter()
+        .map(|(line, _, _)| line)
+        .collect()
+}
+
+/// Wrap plain multi-line text onto lines of at most `width` display columns
+/// (enforcing a minimum column budget of 10), splitting only on grapheme
+/// boundaries, and returning `(line_text, char_start, char_end)` slices whose
+/// char indices match `text.chars()` verbatim.
+pub(crate) fn wrap_plain_lines_indexed(text: &str, width: usize) -> Vec<(String, usize, usize)> {
     let w = width.max(10);
     let mut result = Vec::new();
-    for raw_line in text.split('\n') {
+    let mut char_pos = 0usize;
+    for (line_idx, raw_line) in text.split('\n').enumerate() {
+        if line_idx > 0 {
+            char_pos += 1;
+        }
         if raw_line.is_empty() {
-            result.push(String::new());
+            result.push((String::new(), char_pos, char_pos));
             continue;
         }
         let mut current = String::new();
         let mut cur_w = 0usize;
+        let mut line_start = char_pos;
         for g in raw_line.graphemes(true) {
             let gw = grapheme_width(g);
+            let gc = g.chars().count();
             if cur_w + gw > w && !current.is_empty() {
-                result.push(std::mem::take(&mut current));
+                result.push((std::mem::take(&mut current), line_start, char_pos));
+                line_start = char_pos;
                 cur_w = 0;
             }
             current.push_str(g);
             cur_w += gw;
+            char_pos += gc;
         }
         if !current.is_empty() {
-            result.push(current);
+            result.push((current, line_start, char_pos));
         }
     }
     result
