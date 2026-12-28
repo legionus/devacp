@@ -50,3 +50,17 @@ fn collect_repo_files_and_matcher_respect_gitignore_and_skip_dot_git() {
     assert!(!ranked.is_empty());
     assert_eq!(matcher.path(ranked[0]), Some("src/tui/app.rs"));
 }
+
+#[cfg(unix)]
+#[test]
+fn collect_repo_files_skips_control_and_bidi_filenames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    crate::test_support::run_git(root, &["init", "-q"]);
+    std::fs::write(root.join("clean.rs"), "pub fn ok() {}\n").unwrap();
+    std::fs::write(root.join("bad\x1b[31m.rs"), "esc").unwrap();
+    std::fs::write(root.join("bad\u{202E}gpj.rs"), "bidi").unwrap();
+
+    let files = collect_repo_files(root, 64);
+    assert_eq!(files, vec!["clean.rs".to_string()]);
+}

@@ -516,3 +516,30 @@ fn validates_all_string_formats_and_number_integer_boolean_edge_cases() {
     assert!(validate_text_input(&float_field, "nan").is_err());
     assert!(validate_text_input(&float_field, "1.5").is_ok());
 }
+
+#[test]
+fn rejects_bidi_zero_width_unicode_whitespace_and_backslash_urls() {
+    for bad in [
+        "https://example.com/\u{202E}txt.exe",
+        "https://example.com/\u{200B}auth",
+        "https://example.com/\u{2028}next",
+        "https://example.com/\u{00A0}space",
+        "https://evil.com\\trusted.example.com/auth",
+        "https://evil.com\\trusted.com:443",
+    ] {
+        assert!(
+            validate_elicitation_url(bad).is_err(),
+            "expected URL rejection for {bad:?}"
+        );
+        let req = json!({
+            "mode": "url",
+            "message": "Open link",
+            "elicitationId": "e-1",
+            "url": bad
+        });
+        assert!(
+            parse_elicitation_request(req).is_err(),
+            "expected request rejection for {bad:?}"
+        );
+    }
+}
