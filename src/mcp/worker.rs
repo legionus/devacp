@@ -483,11 +483,14 @@ impl McpRepoWorker {
     }
 
     pub(crate) async fn shutdown(&self) {
-        let child = {
+        let (writer, child) = {
             let mut transport = self.transport.lock().await;
-            let _ = transport.writer.take();
-            transport.child.take()
+            (transport.writer.take(), transport.child.take())
         };
+        if let Some(mut w) = writer {
+            let _ = w.shutdown().await;
+            drop(w);
+        }
         if let Some(mut c) = child
             && tokio::time::timeout(WORKER_SHUTDOWN_WAIT, c.wait())
                 .await
