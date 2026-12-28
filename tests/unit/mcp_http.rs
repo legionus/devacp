@@ -849,3 +849,138 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
 
     srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn http_mcp_enforces_concurrency_limit_body_timeout_and_sse_shutdown() {
+    use crate::config::McpAccessMode;
+    use crate::mcp::gate::{ChannelPermissionGate, McpApprovalDecision, McpApprovalEnvelope};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    let (_tmp, repo) = crate::test_support::init_git_repo_arc(&[("README.md", "init\n")]);
+    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let srv = EmbeddedHttpMcp::start_inner(
+        Arc::clone(&repo),
+        "127.0.0.1:0",
+        None,
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            ..Default::default()
+        },
+        HttpMcpOptions {
+            sse_progress_interval: Duration::from_millis(100),
+            max_concurrent_requests: 1,
+            body_read_timeout: Duration::from_millis(150),
+        },
+    )
+    .await
+    .unwrap();
+    let host = format!("127.0.0.1:{}", srv.bind_addr.port());
+    let auth = format!("Bearer {}", srv.bearer_token());
+
+    // 1. Concurrency limit = 1: a second request while the first waits for approval gets 429.
+    let edit_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "repo_edit",
+            "arguments": { "op": "write", "path": "a.txt", "content": "ok\n" }
+        }
+    }))
+    .unwrap();
+    let addr = srv.bind_addr;
+    let host_c = host.clone();
+    let auth_c = auth.clone();
+    let first = tokio::spawn(async move {
+        send_http(
+            addr,
+            "POST",
+            "/mcp",
+            &[("Host", &host_c), ("Authorization", &auth_c)],
+            &edit_body,
+        )
+        .await
+    });
+    let (_req1, reply1) = approval_rx.recv().await.unwrap();
+
+    let (status_429, _) = send_http(
+        srv.bind_addr,
+        "POST",
+        "/mcp",
+        &[("Host", &host), ("Authorization", &auth)],
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+    )
+    .await;
+    assert_eq!(status_429, 429);
+
+    let _ = reply1.send(McpApprovalDecision::Denied("done".into()));
+    let (status_first, _) = first.await.unwrap();
+    assert_eq!(status_first, 200);
+
+    let (status_ok, _) = send_http(
+        srv.bind_addr,
+        "POST",
+        "/mcp",
+        &[("Host", &host), ("Authorization", &auth)],
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+    )
+    .await;
+    assert_eq!(status_ok, 200);
+
+    // 2. Stalled request body triggers 408 Request Timeout.
+    let mut stalled = TcpStream::connect(srv.bind_addr).await.unwrap();
+    let partial = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {auth}\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello"
+    );
+    stalled.write_all(partial.as_bytes()).await.unwrap();
+    let mut resp_buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut resp_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let resp_text = String::from_utf8_lossy(&resp_buf);
+    assert!(
+        resp_text.starts_with("HTTP/1.1 408 "),
+        "expected 408 timeout, got: {resp_text}"
+    );
+
+    // 3. Active SSE stream exits promptly on shutdown().
+    let sse_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "repo_edit",
+            "arguments": { "op": "write", "path": "sse_stop.txt", "content": "x\n" },
+            "_meta": { "progressToken": "tok-stop" }
+        }
+    }))
+    .unwrap();
+    let mut sse_stream = TcpStream::connect(srv.bind_addr).await.unwrap();
+    let sse_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {auth}\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+        sse_body.len()
+    );
+    sse_stream.write_all(sse_req.as_bytes()).await.unwrap();
+    let (_req_sse, mut reply_sse) = approval_rx.recv().await.unwrap();
+    let mut head_buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(2), sse_stream.read(&mut head_buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(n > 0);
+    let head_str = String::from_utf8_lossy(&head_buf[..n]);
+    assert!(
+        head_str.to_ascii_lowercase().contains("text/event-stream"),
+        "expected SSE response, got: {head_str}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(1), srv.shutdown())
+        .await
+        .expect("shutdown must terminate active SSE streams promptly");
+    tokio::time::timeout(Duration::from_secs(1), reply_sse.closed())
+        .await
+        .expect("shutdown must cancel pending approval");
+}
