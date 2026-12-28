@@ -14,7 +14,8 @@ use crate::rc::options::{
 use crate::rc::parser::{expect_word, parse_ref_add_args};
 use crate::sandbox::{
     PrepareStep, QemuAccel, QemuShareBackend, SandboxCacheMount, SandboxConfig, SandboxDriverKind,
-    SandboxExecUser, SandboxMountMode, SandboxShell, normalize_sandbox_arch, normalize_sandbox_os,
+    SandboxExecUser, SandboxGitProtection, SandboxMountMode, SandboxShell, normalize_sandbox_arch,
+    normalize_sandbox_os,
 };
 use crate::validate::{resolve_relative_path, validate_identifier, validate_no_control_chars};
 use anyhow::{Result, anyhow};
@@ -493,6 +494,7 @@ fn eval_sandbox_stmt(
                         }
                     };
                 }
+                "protect_git" => sb.protect_git = SandboxGitProtection::parse_str(&val)?,
                 "build_dir" => sb.build_dir = parse_opt_path("build_dir", &val, None)?,
                 "network" => sb.network = parse_opt_string("network", &val)?,
                 "host" => sb.host = parse_opt_string("host", &val)?,
@@ -553,6 +555,7 @@ fn eval_sandbox_stmt(
             "commit_changes" => sb.commit_changes = false,
             "auto_pull" => sb.auto_pull = false,
             "allow_root" => sb.allow_root = false,
+            "protect_git" => sb.protect_git = SandboxGitProtection::Off,
             "image_url" => sb.image_url = None,
             "image_sha256" => sb.image_sha256 = None,
             "memory_mb" => sb.memory_mb = None,

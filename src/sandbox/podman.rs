@@ -6,9 +6,9 @@ use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sandbox::{
     CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, SandboxConfig, SandboxExecUser,
-    SandboxShell, format_command_failure, format_exit_code, host_arch, inspect,
-    normalize_sandbox_arch, normalize_sandbox_os, prepared_cache_key, resolve_effective_build_dir,
-    run_command_bounded, run_command_with_options,
+    SandboxGitProtection, SandboxMountMode, SandboxShell, format_command_failure, format_exit_code,
+    host_arch, inspect, normalize_sandbox_arch, normalize_sandbox_os, prepared_cache_key,
+    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
@@ -454,6 +454,8 @@ pub(crate) fn build_start_args(
         ),
     ]);
 
+    append_git_protection_args(&mut args, cfg, repo)?;
+
     if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
         validate_host_bind_path(&build_dir, "environment build_dir")?;
         args.push("-v".to_string());
@@ -511,6 +513,55 @@ pub(crate) fn build_start_args(
     args.push("sleep".to_string());
     args.push("infinity".to_string());
     Ok(args)
+}
+
+fn append_git_protection_args(
+    args: &mut Vec<String>,
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+) -> Result<()> {
+    if cfg.protect_git == SandboxGitProtection::Off || !repo.is_git {
+        return Ok(());
+    }
+    let dot_git = repo.root.join(".git");
+    let meta = match std::fs::symlink_metadata(&dot_git) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(anyhow!(
+                "Failed to inspect repository .git '{}': {e}",
+                dot_git.display()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(anyhow!(
+            "Refusing to mount symlinked '.git' into Podman sandbox"
+        ));
+    }
+
+    match cfg.protect_git {
+        SandboxGitProtection::Off => {}
+        SandboxGitProtection::Ro => {
+            if cfg.mount == SandboxMountMode::Rw {
+                validate_host_bind_path(&dot_git, "repository .git path")?;
+                args.push("-v".to_string());
+                args.push(format!("{}:{CONTAINER_WORKDIR}/.git:ro", dot_git.display()));
+            }
+        }
+        SandboxGitProtection::Mask => {
+            if meta.is_dir() {
+                args.push("--tmpfs".to_string());
+                args.push(format!(
+                    "{CONTAINER_WORKDIR}/.git:ro,noexec,nosuid,notmpcopyup,size=1m,mode=0555"
+                ));
+            } else if meta.is_file() {
+                args.push("-v".to_string());
+                args.push(format!("/dev/null:{CONTAINER_WORKDIR}/.git:ro"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Build `podman exec ...` arguments for running a command inside the container.

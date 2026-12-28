@@ -612,6 +612,33 @@ pub(crate) fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<St
     }
 }
 
+/// Protection mode for the repository's `.git` metadata inside Podman sandboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SandboxGitProtection {
+    /// Leave `.git` mounted with the same mode as `/work` (default).
+    #[default]
+    Off,
+    /// Bind-mount `.git` read-only over `/work/.git` when `/work` is `rw`.
+    Ro,
+    /// Mask `/work/.git` with an empty read-only tmpfs (or `/dev/null` for a
+    /// linked worktree `.git` file).
+    Mask,
+}
+
+impl SandboxGitProtection {
+    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" => Ok(Self::Off),
+            "ro" | "readonly" | "read_only" => Ok(Self::Ro),
+            "mask" | "hide" => Ok(Self::Mask),
+            other => Err(anyhow!(
+                "Invalid protect_git '{other}': expected 'off', 'ro', or 'mask'"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct SandboxConfig {
     #[serde(default)]
@@ -627,6 +654,8 @@ pub(crate) struct SandboxConfig {
     pub container: Option<String>,
     #[serde(default)]
     pub mount: SandboxMountMode,
+    #[serde(default)]
+    pub protect_git: SandboxGitProtection,
     #[serde(default)]
     pub build_dir: Option<PathBuf>,
     #[serde(default)]
@@ -685,6 +714,7 @@ impl Default for SandboxConfig {
             image: None,
             container: None,
             mount: SandboxMountMode::Rw,
+            protect_git: SandboxGitProtection::Off,
             build_dir: None,
             cache_dirs: Vec::new(),
             network: None,
@@ -867,6 +897,11 @@ impl SandboxConfig {
                     }
                     (None, Some(cont)) => {
                         validate_safe_token(cont, &format!("container of environment '{name}'"))?;
+                        if self.protect_git != SandboxGitProtection::Off {
+                            return Err(anyhow!(
+                                "Podman environment '{name}' cannot set 'protect_git' with external 'container'"
+                            ));
+                        }
                     }
                 }
                 if let Some(net) = self.network.as_deref() {
@@ -875,6 +910,11 @@ impl SandboxConfig {
                 self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Qemu => {
+                if self.protect_git != SandboxGitProtection::Off {
+                    return Err(anyhow!(
+                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
+                    ));
+                }
                 if self.container.is_some() || self.host.is_some() || self.workdir.is_some() {
                     return Err(anyhow!(
                         "QEMU environment '{name}' cannot set 'container', 'host', or 'workdir'"
@@ -979,6 +1019,11 @@ impl SandboxConfig {
                 self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Ssh => {
+                if self.protect_git != SandboxGitProtection::Off {
+                    return Err(anyhow!(
+                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
+                    ));
+                }
                 if self.image.is_some()
                     || self.container.is_some()
                     || self.build_dir.is_some()
@@ -1011,6 +1056,11 @@ impl SandboxConfig {
                 }
             }
             SandboxDriverKind::Local => {
+                if self.protect_git != SandboxGitProtection::Off {
+                    return Err(anyhow!(
+                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
+                    ));
+                }
                 if self.os.is_some() || self.arch.is_some() {
                     return Err(anyhow!(
                         "Local environment '{name}' automatically detects host os and arch"
