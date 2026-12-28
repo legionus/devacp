@@ -229,6 +229,187 @@ impl RepoContext {
             .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
     }
 
+    /// Open `self.root` as a `cap-std` capability directory handle so subsequent
+    /// file operations stay bounded beneath `repo.root` at the kernel level
+    /// (`openat2(RESOLVE_BENEATH)` on Linux).
+    pub(crate) fn open_root_dir(&self) -> Result<cap_std::fs::Dir> {
+        cap_std::fs::Dir::open_ambient_dir(&self.root, cap_std::ambient_authority())
+            .with_context(|| format!("Failed to open repository root '{}'", self.root.display()))
+    }
+
+    /// Validate that `abs_path` lies strictly beneath `self.root`, contains only
+    /// normal relative components, and does not touch `.git` or anything inside `.git/`.
+    pub(crate) fn relative_public_path(&self, abs_path: &Path) -> Result<PathBuf> {
+        let rel = abs_path.strip_prefix(&self.root).map_err(|_| {
+            anyhow!(
+                "Path '{}' escapes repository root '{}'",
+                abs_path.display(),
+                self.root.display()
+            )
+        })?;
+        if rel.as_os_str().is_empty() {
+            return Err(anyhow!("Path must point inside repository root"));
+        }
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) if seg == ".git" => {
+                    return Err(anyhow!(
+                        "Refusing to access git internal path '{}'",
+                        rel.display()
+                    ));
+                }
+                Component::Normal(_) => {}
+                _ => {
+                    return Err(anyhow!(
+                        "Path '{}' contains disallowed component",
+                        rel.display()
+                    ));
+                }
+            }
+        }
+        Ok(rel.to_path_buf())
+    }
+
+    /// Walk `rel_parent` component-by-component beneath `root_dir`, rejecting any
+    /// symlink or `.git` component and optionally creating missing directories.
+    pub(crate) fn open_dir_no_symlink(
+        root_dir: &cap_std::fs::Dir,
+        rel_parent: &Path,
+        create_missing: bool,
+    ) -> Result<cap_std::fs::Dir> {
+        let mut cur = root_dir
+            .try_clone()
+            .context("Failed to clone repository root directory handle")?;
+        for comp in rel_parent.components() {
+            let Component::Normal(seg) = comp else {
+                return Err(anyhow!(
+                    "Parent directory '{}' contains disallowed component",
+                    rel_parent.display()
+                ));
+            };
+            if seg == ".git" {
+                return Err(anyhow!(
+                    "Refusing to access git internal directory '{}'",
+                    rel_parent.display()
+                ));
+            }
+            match cur.symlink_metadata(seg) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(anyhow!(
+                        "Refusing to traverse symbolic link in '{}'",
+                        rel_parent.display()
+                    ));
+                }
+                Ok(meta) if meta.is_dir() => {
+                    cur = cur.open_dir(seg).with_context(|| {
+                        format!(
+                            "Failed to open directory component '{}'",
+                            Path::new(seg).display()
+                        )
+                    })?;
+                }
+                Ok(_) => {
+                    return Err(anyhow!(
+                        "Path component '{}' is not a directory",
+                        Path::new(seg).display()
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && create_missing => {
+                    match cur.create_dir(seg) {
+                        Ok(()) => {}
+                        Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let meta = cur.symlink_metadata(seg).with_context(|| {
+                                format!(
+                                    "Failed to verify directory component '{}'",
+                                    Path::new(seg).display()
+                                )
+                            })?;
+                            if meta.file_type().is_symlink() || !meta.is_dir() {
+                                return Err(anyhow!(
+                                    "Directory component '{}' is a symlink or non-directory",
+                                    Path::new(seg).display()
+                                ));
+                            }
+                        }
+                        Err(ce) => {
+                            return Err(anyhow!(
+                                "Failed to create directory component '{}': {ce}",
+                                Path::new(seg).display()
+                            ));
+                        }
+                    }
+                    cur = cur.open_dir(seg).with_context(|| {
+                        format!(
+                            "Failed to open created directory component '{}'",
+                            Path::new(seg).display()
+                        )
+                    })?;
+                }
+                Err(e) => {
+                    return Err(anyhow!(
+                        "Failed to inspect directory component '{}': {e}",
+                        Path::new(seg).display()
+                    ));
+                }
+            }
+        }
+        Ok(cur)
+    }
+
+    /// Read a regular non-symlink file inside `self.root` (and outside `.git/`)
+    /// via `cap-std` directory handles, strictly bounded to `max_bytes`.
+    pub(crate) fn read_public_file_bounded(
+        &self,
+        abs_path: &Path,
+        max_bytes: u64,
+    ) -> Result<String> {
+        use std::io::Read as _;
+
+        let rel = self.relative_public_path(abs_path)?;
+        let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
+        let file_name = rel
+            .file_name()
+            .ok_or_else(|| anyhow!("Path '{}' has no file name", rel.display()))?;
+        let root_dir = self.open_root_dir()?;
+        let parent_dir = Self::open_dir_no_symlink(&root_dir, rel_parent, false)?;
+        let meta = parent_dir
+            .symlink_metadata(file_name)
+            .with_context(|| format!("Failed to stat file '{}'", rel.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(anyhow!(
+                "Refusing to read symbolic link '{}'",
+                rel.display()
+            ));
+        }
+        if !meta.is_file() {
+            return Err(anyhow!("Target '{}' is not a regular file", rel.display()));
+        }
+        if meta.len() > max_bytes {
+            return Err(anyhow!(
+                "File '{}' ({} bytes) exceeds maximum read limit of {} bytes",
+                rel.display(),
+                meta.len(),
+                max_bytes
+            ));
+        }
+        let file = parent_dir
+            .open(file_name)
+            .with_context(|| format!("Failed to open file '{}'", rel.display()))?;
+        let mut buf = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .with_context(|| format!("Failed to read file '{}'", rel.display()))?;
+        if buf.len() as u64 > max_bytes {
+            return Err(anyhow!(
+                "File '{}' exceeded maximum read limit of {} bytes while reading",
+                rel.display(),
+                max_bytes
+            ));
+        }
+        String::from_utf8(buf)
+            .map_err(|e| anyhow!("File '{}' is not valid UTF-8: {e}", rel.display()))
+    }
+
     /// Validate a git revision/range string supplied by an untrusted client.
     pub(crate) fn validate_git_rev(rev: &str) -> Result<()> {
         if rev.is_empty() {

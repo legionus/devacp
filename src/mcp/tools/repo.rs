@@ -1456,18 +1456,8 @@ fn read_context_section(
 }
 
 fn read_bounded_file(repo: &RepoContext, path: &Path) -> Result<String, ToolError> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| ToolError::Execution(format!("Failed to stat file: {e}")))?;
-    if meta.len() > MAX_READ_FILE_BYTES {
-        return Err(ToolError::Execution(format!(
-            "File '{}' ({} bytes) exceeds maximum read limit of {} bytes",
-            repo.relative_display(path),
-            meta.len(),
-            MAX_READ_FILE_BYTES
-        )));
-    }
-    std::fs::read_to_string(path)
-        .map_err(|e| ToolError::Execution(format!("Failed to read file: {e}")))
+    repo.read_public_file_bounded(path, MAX_READ_FILE_BYTES)
+        .map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 pub(super) fn build_tree(
