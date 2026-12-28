@@ -13,7 +13,7 @@ Practical, reference-oriented guides for `devacp`. Start with the TUI and config
 
 | Guide | Covers |
 | --- | --- |
-| [Architecture](architecture.md) | Isolation model (repo × env × agent), MCP transport overview, message flow |
+| [Architecture](architecture.md) | Isolation model (repo × env × agent), isolated MCP worker, MCP transport overview, message flow |
 | [TUI Guide](tui.md) | 4-band layout, chat input (`@path`, `/<skill>`, `!<cmd>`, queueing), minibuffer, filter syntax, modals, handoff |
 | [Keybindings & Commands](keybindings.md) | `bind`/`command` syntax, context resolution, generated default keybindings and `%`-commands |
 | [Agents](agents.md) | `host`/`podman`/`ssh`/`ollama` runtimes, `agent { ... }` options, built-in ACP recipes, `Containerfile` builds, stock presets |

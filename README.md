@@ -5,19 +5,35 @@ coding agents, pairing isolated agent runtimes with an embedded git-aware **MCP*
 server and reproducible build sandboxes.
 
 ```text
-  Host (editor, git diff, GPG/SSH keys)
-  ┌─────────────────────────────────────────────────────────┐
-  │  devacp (foreground TUI, SQLite history, checkpoints)   │
-  └───────────────┬─────────────────────────┬───────────────┘
-                  │ ACP                     │ podman / qemu / ssh / local
-                  ▼                         ▼
-  ┌───────────────────────────┐   ┌───────────────────────────┐
-  │  Isolated Agent Runtime   │   │  Build Sandbox            │
-  │  (host/podman/ssh/ollama) │   │  (repo + optional refs    │
-  │  • No source tree mount   │   │   and skills mounted)     │
-  │  • No host keys           │   │  • Network off by default │
-  │  • Repo via MCP only      │   │  • No agent auth tokens   │
-  └───────────────────────────┘   └───────────────────────────┘
+  ┌────────────────────────────────────────────────────────┐
+  │  devacp (foreground TUI, SQLite history, checkpoints)  │
+  └─┬──────────────────────────────────────────────────────┘
+    │ ACP
+    ├──►┌───────────────────────────┐
+    │   │  Isolated Agent Runtime   │
+    │   │  (host/podman/ssh/ollama) │
+    │   │  • No source tree mount   │
+    │   │  • No host keys           │
+    │   │  • Repo via MCP only      │
+    │   └───────────────────────────┘
+    │
+    │ NDJSON stdio (mcp_isolate, optional)
+    ├──►┌───────────────────────────┐
+    │   │  Isolated MCP worker      │
+    │   │  (mcp_isolate = auto)     │
+    │   │  • Read-only repo tools   │
+    │   │  • network=none, RO FS    │
+    │   │  • cap-std fallback       │
+    │   └───────────────────────────┘
+    │
+    │ podman / qemu / ssh / local
+    └──►┌───────────────────────────┐
+        │  Build Sandbox            │
+        │  (repo + optional refs    │
+        │   and skills mounted)     │
+        │  • Network off by default │
+        │  • No agent auth tokens   │
+        └───────────────────────────┘
 ```
 
 ## Features
@@ -27,6 +43,7 @@ server and reproducible build sandboxes.
 - **Reproducible build sandboxes:** Run build and test commands inside isolated Podman containers, Linux/FreeBSD cross-arch QEMU VMs, SSH hosts, or locally, with per-worktree build directory isolation and live status tracking.
 - **Read-only reference trees & curated skills:** Attach secondary repositories (e.g. kernel headers) strictly read-only and expose reusable skill directories to both the agent and sandboxes.
 - **Controlled edits & git checkpoints:** Default mode is read-only inspection; edit mode unlocks approval-gated changes with automatic working-tree checkpoints and conflict-aware rollback.
+- **Isolated read-only MCP worker:** With `mcp_isolate = "auto"` (default), unattended read-only tools (`repo_*`, `skill`) execute inside a hardened `--network=none --read-only --cap-drop=ALL` Podman container when available, falling back to in-process `cap-std` containment; mutating tools always stay in-process behind per-action approval.
 - **Mid-task agent switching:** Switch coding agents without tearing down active sandboxes, checkpoints, reference trees, or session history, carrying over a compact handoff summary.
 - **Untrusted-agent threat model:** Path and symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
 

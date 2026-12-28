@@ -20,7 +20,7 @@ Per-module responsibility table for `src/`. Runtime topology lives in [Architect
 | `src/agents/` | Built-in ACP recipes, availability probing, and Podman image build/upgrade (`devacp agent`) |
 | `src/sandbox/` | Drivers (`local`, `podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, lifecycle, container watcher, background job registry |
 | `src/acp/` | ACP client, launcher (`host`/`podman`/`ssh`/`ollama`), `wire/` (v1/v2 framing & quota parsing), `elicitation.rs`, protocol types |
-| `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, protocol, edit tools, approval gate, symbol extraction |
+| `src/mcp/` | Embedded MCP server: HTTP transport, stdio serve, protocol, edit tools, approval gate, symbol extraction, isolated Podman worker for read-only tools (`worker.rs`) |
 | `src/mcp/tools/` | Tool implementations and dispatcher (`repo_*`, `repo_edit`, `git_commit`, `sandbox_*`, `memory`, `session`, `skill`) |
 | `src/sessions/` | SQLite store & schema, FTS5 search, repo memories, `job_outputs.rs`, replay context, workspace hints, handoff briefs, threaded session trees |
 | `src/checkpoint.rs` | Git `write-tree` working-tree checkpoints and conflict-aware rollback |
