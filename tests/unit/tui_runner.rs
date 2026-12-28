@@ -4795,3 +4795,11 @@ async fn quit_or_cancel_cancels_active_agent_build_instead_of_quitting() {
     assert!(app.cancel_agent_build);
     assert!(!app.should_quit);
 }
+
+#[test]
+fn terminal_guard_restore_and_drop_are_idempotent_when_inactive() {
+    let mut guard = super::terminal::TerminalGuard::inactive();
+    guard.restore().unwrap();
+    guard.restore().unwrap();
+    drop(guard);
+}

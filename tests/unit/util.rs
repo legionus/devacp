@@ -149,3 +149,11 @@ fn formats_binary_byte_counts_concisely() {
     assert_eq!(format_bytes(5 * 1024 * 1024 + 512 * 1024), "5.5 MiB");
     assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GiB");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_watcher_registers_both_sigterm_and_sighup() {
+    let watcher = SigtermWatcher::new();
+    assert!(watcher.inner.is_some());
+    assert!(watcher.sighup.is_some());
+}

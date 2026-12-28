@@ -157,6 +157,11 @@ impl TerminalGuard {
         Ok(Self { active: true })
     }
 
+    #[cfg(test)]
+    pub(crate) fn inactive() -> Self {
+        Self { active: false }
+    }
+
     pub(crate) fn restore(&mut self) -> Result<()> {
         if self.active {
             self.active = false;
