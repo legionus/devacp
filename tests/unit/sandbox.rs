@@ -1129,3 +1129,34 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         assert!(qemu.validate("q").is_err());
     }
 }
+
+#[tokio::test]
+async fn ensure_started_fast_path_restores_active_and_tracks_is_running() {
+    let (_dir, repo) = crate::test_support::init_git_repo_arc(&[]);
+    let refs = Arc::new(RefRepoRegistry::default());
+    let mut sess = SandboxSession::new(
+        "local".into(),
+        Arc::new(SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            ..Default::default()
+        }),
+        repo,
+        refs,
+        None,
+    );
+    let live = sess.state_handle();
+
+    assert!(!sess.is_running());
+    sess.start().await.unwrap();
+    assert!(sess.is_running());
+    assert_eq!(live.load(), SandboxLiveState::Active);
+
+    // Simulate a transient Starting overwrite while the session is already running.
+    live.store(SandboxLiveState::Starting);
+    sess.start().await.unwrap();
+    assert_eq!(live.load(), SandboxLiveState::Active);
+
+    sess.shutdown().await;
+    assert!(!sess.is_running());
+    assert_eq!(live.load(), SandboxLiveState::Idle);
+}
