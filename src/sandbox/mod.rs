@@ -223,7 +223,12 @@ impl ActiveSandbox {
 
             let mut budget = RestartBudget::new(DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW);
             while exit_rx.recv().await.is_some() {
+                let mut guard = session.lock().await;
                 while exit_rx.try_recv().is_ok() {}
+                if guard.is_running() {
+                    live_state.store(SandboxLiveState::Active);
+                    continue;
+                }
                 if !budget.allow_now() {
                     live_state.store(SandboxLiveState::Error);
                     if let Some(ref tx) = err_tx {
@@ -236,8 +241,9 @@ impl ActiveSandbox {
                 }
                 tracing::warn!("Sandbox '{name}' exited unexpectedly; restarting in background...");
                 live_state.store(SandboxLiveState::Starting);
-                let restart_res = session.lock().await.start().await;
+                let restart_res = guard.start().await;
                 while exit_rx.try_recv().is_ok() {}
+                drop(guard);
                 if let Err(err) = restart_res {
                     live_state.store(SandboxLiveState::Error);
                     if let Some(ref tx) = err_tx {
@@ -1250,11 +1256,6 @@ impl SandboxSession {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_running(&self) -> bool {
-        !matches!(self.state, SandboxState::Idle)
-    }
-
-    #[cfg(test)]
     pub(crate) fn podman_container_name(&self) -> Option<&str> {
         match &self.state {
             SandboxState::PodmanRunning { container_name, .. } => Some(container_name.as_str()),
@@ -1342,10 +1343,12 @@ impl SandboxSession {
                         || (out.exit_code == Some(125)
                             && podman::is_missing_container_error(&out.stderr)));
                 if needs_recreate {
+                    // Clear state before removing the container so the exit
+                    // watcher does not fire a spurious unexpected-exit event.
+                    self.mark_dead();
                     // `podman rm -f` kills leftover processes from the failed
                     // command and is a no-op when the container is already gone.
                     podman::stop_container(&container_name).await;
-                    self.mark_dead();
                     self.ensure_started().await?;
                     if out.timed_out {
                         // Report the timeout; the fresh container is ready for
@@ -1538,6 +1541,18 @@ impl SandboxSession {
         Ok(())
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        match &self.state {
+            SandboxState::Ready => true,
+            SandboxState::PodmanRunning { .. } => !self
+                .watcher
+                .as_ref()
+                .is_some_and(PodmanContainerWatcher::is_stopped),
+            SandboxState::QemuRunning(inst) => inst.is_alive(),
+            SandboxState::Idle => false,
+        }
+    }
+
     async fn ensure_started(&mut self) -> Result<()> {
         // A dead container (watcher already observed stop) must be recreated
         // transparently (or cleared for external containers) instead of failing
@@ -1550,6 +1565,7 @@ impl SandboxSession {
             {
                 self.mark_dead();
             } else {
+                self.live_state.store(SandboxLiveState::Active);
                 return Ok(());
             }
         }
@@ -1559,11 +1575,15 @@ impl SandboxSession {
             None
         };
         match qemu_alive {
-            Some(true) => return Ok(()),
+            Some(true) => {
+                self.live_state.store(SandboxLiveState::Active);
+                return Ok(());
+            }
             Some(false) => self.shutdown().await,
             None => {}
         }
         if !matches!(self.state, SandboxState::Idle) {
+            self.live_state.store(SandboxLiveState::Active);
             return Ok(());
         }
 
@@ -1690,6 +1710,12 @@ impl SandboxSession {
                         self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
+                    // Record ownership immediately so aborting/dropping startup
+                    // during inspect or prepare still removes the container.
+                    self.state = SandboxState::PodmanRunning {
+                        container_name: container_name.clone(),
+                        owned: true,
+                    };
                     self.publish_runtime(
                         "running",
                         inspect::SandboxEndpoint::Podman {
@@ -1706,15 +1732,11 @@ impl SandboxSession {
                     if image_override.is_none()
                         && let Err(err) = self.run_prepare_commands(Some(&container_name)).await
                     {
-                        self.runtime_guard = None;
+                        self.mark_dead();
                         podman::stop_container(&container_name).await;
                         self.live_state.store(SandboxLiveState::Error);
                         return Err(err);
                     }
-                    self.state = SandboxState::PodmanRunning {
-                        container_name: container_name.clone(),
-                        owned: true,
-                    };
                     let live = if self.spawn_watcher(&container_name, true) {
                         SandboxLiveState::Active
                     } else {
