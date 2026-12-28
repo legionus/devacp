@@ -311,3 +311,81 @@ async fn inline_sandbox_command_guards_and_runs_in_local_sandbox() {
     mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
         .await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inline_sandbox_command_is_async_rejects_overlap_and_cancels() {
+    use crate::refs::RefRepoRegistry;
+    use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind};
+    use std::sync::Arc;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let repo = crate::repo::RepoContext::discover(Some(_tmp.path())).unwrap();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    let script = concat!(
+        "while IFS= read -r line; do\n",
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        "  case \"$line\" in\n",
+        "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n",
+        "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s-sb-async\"}}\\n' \"$id\" ;;\n",
+        "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+        "  esac\n",
+        "done\n",
+    );
+    crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
+    if let RuntimeState::Ready(ref rt) = mgr.state {
+        let cfg = Arc::new(SandboxConfig {
+            driver: SandboxDriverKind::Local,
+            ..Default::default()
+        });
+        let sb = ActiveSandbox::new(
+            "local".into(),
+            cfg,
+            Arc::new(repo),
+            Arc::new(RefRepoRegistry::default()),
+            None,
+        );
+        *rt.sandbox.write().await = Some(sb);
+    }
+
+    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::unbounded_channel();
+    mgr.pipe_tx = pipe_tx;
+
+    let started = std::time::Instant::now();
+    app.input = "!sleep 0.3".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(150),
+        "inline !<cmd> must return immediately, took {:?}",
+        started.elapsed()
+    );
+    assert!(mgr.has_running_inline_cmd());
+
+    // Overlapping inline command is rejected while the first is running.
+    app.input = "!echo second".into();
+    submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(
+        app.items.last(),
+        Some(ChatItem::SystemNotice(m)) if m.contains("already running")
+    ));
+
+    // Cancelling aborts the running task cleanly.
+    assert!(mgr.cancel_inline_cmd());
+    assert!(!mgr.has_running_inline_cmd());
+    assert!(pipe_rx.try_recv().is_err());
+
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+}

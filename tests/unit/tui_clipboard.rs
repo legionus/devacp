@@ -163,3 +163,18 @@ fn detects_image_mime_types_and_extensions_from_magic_bytes() {
     assert_eq!(image_ext_for_mime("image/webp"), "webp");
     assert_eq!(image_ext_for_mime("application/octet-stream"), "bin");
 }
+
+#[cfg(unix)]
+#[test]
+fn clipboard_image_command_times_out_when_helper_hangs() {
+    let started = Instant::now();
+    let err =
+        run_clipboard_image_command_with_timeout("sleep", &["30"], Duration::from_millis(150))
+            .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "expected prompt timeout, took {:?}",
+        started.elapsed()
+    );
+    assert!(err.contains("timed out"), "unexpected error: {err}");
+}
