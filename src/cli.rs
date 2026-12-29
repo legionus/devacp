@@ -1754,17 +1754,22 @@ fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String
         return None;
     }
     file.seek(SeekFrom::Start(*offset)).ok()?;
-    let mut out = String::new();
+    let mut raw = Vec::new();
     let mut buf = [0u8; 8192];
     while let Ok(n) = file.read(&mut buf) {
         if n == 0 {
             break;
         }
-        *offset += n as u64;
         if let Some(chunk) = buf.get(..n) {
-            out.push_str(&String::from_utf8_lossy(chunk));
+            raw.extend_from_slice(chunk);
         }
     }
+    let valid_len = crate::util::trim_incomplete_utf8_tail(&raw);
+    if valid_len == 0 {
+        return None;
+    }
+    *offset += valid_len as u64;
+    let out = String::from_utf8_lossy(raw.get(..valid_len).unwrap_or(&[])).into_owned();
     let _ = std::io::stdout().flush();
     Some(out)
 }

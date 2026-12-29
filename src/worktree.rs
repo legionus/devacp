@@ -124,7 +124,13 @@ pub(crate) fn create_worktree(
                     return Err(anyhow!("Worktree destination path cannot be empty"));
                 }
             }
-            p.to_path_buf()
+            if p.is_relative() {
+                std::env::current_dir()
+                    .context("Failed to determine current directory")?
+                    .join(p)
+            } else {
+                p.to_path_buf()
+            }
         }
         None => {
             let parent = repo.root.parent().ok_or_else(|| {

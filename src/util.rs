@@ -201,6 +201,29 @@ pub(crate) fn sha256_file_hex(path: &Path) -> Result<String> {
     Ok(hasher.finalize_hex())
 }
 
+/// Return the byte length of the longest prefix of `bytes` that does not end
+/// in an incomplete trailing UTF-8 scalar sequence (inspecting at most 3 bytes).
+pub(crate) fn trim_incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let max_back = len.min(3);
+    for back in 1..=max_back {
+        let Some(&b) = bytes.get(len - back) else {
+            return len;
+        };
+        if (b & 0xC0) == 0x80 {
+            continue;
+        }
+        let expected = match b {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return len,
+        };
+        return if back < expected { len - back } else { len };
+    }
+    len
+}
+
 /// Truncate a string cleanly along Unicode scalar boundaries, appending `"..."` if cut.
 pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {

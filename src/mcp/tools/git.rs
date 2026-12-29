@@ -1222,13 +1222,11 @@ fn execute_git_commit(
     repo: &RepoContext,
     prepared: PreparedGitCommit,
 ) -> Result<String, ToolError> {
-    if !prepared.rel_paths.is_empty() {
-        let mut add_args: Vec<&str> = Vec::with_capacity(prepared.rel_paths.len() + 2);
-        add_args.push("add");
-        add_args.push("--");
-        add_args.extend(prepared.rel_paths.iter().map(String::as_str));
-        repo.run_git(&add_args)
-            .map_err(|e| ToolError::Execution(e.to_string()))?;
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     let mut commit_args: Vec<&str> = vec!["commit"];
@@ -1250,15 +1248,62 @@ fn execute_git_commit(
         commit_args.push("-F");
         commit_args.push("-");
     }
-    if !prepared.rel_paths.is_empty() && prepared.has_head {
-        commit_args.push("--only");
-        commit_args.push("--");
-        commit_args.extend(prepared.rel_paths.iter().map(String::as_str));
-    }
 
-    let commit_out = repo
-        .run_git_with_stdin(&commit_args, prepared.message.as_deref().map(str::as_bytes))
-        .map_err(|e| ToolError::Execution(e.to_string()))?;
+    let commit_out = if !prepared.has_head && !prepared.rel_paths.is_empty() {
+        // Isolate the initial commit from any unrelated pre-staged entries in
+        // the real index by building it inside a temporary GIT_INDEX_FILE.
+        let tmp_dir = std::env::temp_dir().join(format!("devacp-git-idx-{}", uuid::Uuid::new_v4()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&tmp_dir).map_err(|e| {
+            ToolError::Execution(format!("Failed to create temporary index dir: {e}"))
+        })?;
+        let _guard = TempDirGuard(tmp_dir.clone());
+        let tmp_index = tmp_dir.join("index");
+        let env = [("GIT_INDEX_FILE", tmp_index.as_os_str())];
+
+        let mut add_args: Vec<&str> = Vec::with_capacity(prepared.rel_paths.len() + 2);
+        add_args.push("add");
+        add_args.push("--");
+        add_args.extend(prepared.rel_paths.iter().map(String::as_str));
+        repo.run_git_with_env_and_stdin(&add_args, &env, None, false)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        let out = repo
+            .run_git_with_env_and_stdin(
+                &commit_args,
+                &env,
+                prepared.message.as_deref().map(str::as_bytes),
+                true,
+            )
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+
+        // Sync the newly committed paths into the real index so they match HEAD
+        // while leaving any unrelated pre-staged files untouched.
+        let _ = repo.run_git(&add_args);
+        out
+    } else {
+        if !prepared.rel_paths.is_empty() {
+            let mut add_args: Vec<&str> = Vec::with_capacity(prepared.rel_paths.len() + 2);
+            add_args.push("add");
+            add_args.push("--");
+            add_args.extend(prepared.rel_paths.iter().map(String::as_str));
+            repo.run_git(&add_args)
+                .map_err(|e| ToolError::Execution(e.to_string()))?;
+        }
+        if !prepared.rel_paths.is_empty() && prepared.has_head {
+            commit_args.push("--only");
+            commit_args.push("--");
+            commit_args.extend(prepared.rel_paths.iter().map(String::as_str));
+        }
+
+        repo.run_git_with_stdin(&commit_args, prepared.message.as_deref().map(str::as_bytes))
+            .map_err(|e| ToolError::Execution(e.to_string()))?
+    };
 
     let summary = repo
         .run_git(&[

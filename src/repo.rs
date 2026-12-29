@@ -569,7 +569,7 @@ impl RepoContext {
     /// external diff/textconv, pager, file protocol, and hooks) and return
     /// stdout on success.
     pub(crate) fn run_git(&self, args: &[&str]) -> Result<String> {
-        self.run_git_inner(args, None, false)
+        self.run_git_with_env_and_stdin(args, &[], None, false)
     }
 
     /// Execute `git -C <root> <args...>` non-interactively, optionally piping
@@ -582,12 +582,16 @@ impl RepoContext {
         args: &[&str],
         stdin_data: Option<&[u8]>,
     ) -> Result<String> {
-        self.run_git_inner(args, stdin_data, true)
+        self.run_git_with_env_and_stdin(args, &[], stdin_data, true)
     }
 
-    fn run_git_inner(
+    /// Execute `git -C <root> <args...>` with optional environment overrides
+    /// (such as `GIT_INDEX_FILE`), optional stdin payload, and explicit hook
+    /// permission control.
+    pub(crate) fn run_git_with_env_and_stdin(
         &self,
         args: &[&str],
+        env: &[(&str, &std::ffi::OsStr)],
         stdin_data: Option<&[u8]>,
         allow_hooks: bool,
     ) -> Result<String> {
@@ -603,6 +607,9 @@ impl RepoContext {
             cmd.args(SAFE_GIT_NO_HOOKS);
         }
         apply_worker_git_config(&mut cmd);
+        for &(k, v) in env {
+            cmd.env(k, v);
+        }
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")

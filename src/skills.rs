@@ -374,6 +374,8 @@ fn read_bounded_utf8_file(
     let truncated = buf.len() > max_bytes;
     if truncated {
         buf.truncate(max_bytes);
+        let safe_len = crate::util::trim_incomplete_utf8_tail(&buf);
+        buf.truncate(safe_len);
     }
     if buf.contains(&0) {
         return Err(anyhow!("file '{label}' appears to be binary"));
