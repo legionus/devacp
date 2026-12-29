@@ -674,6 +674,17 @@ impl fmt::Debug for McpEditWorker {
 }
 
 impl McpEditWorker {
+    #[cfg(test)]
+    pub(crate) fn from_io<R, W>(reader: R, writer: W) -> Self
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self {
+            proc: WorkerProcess::from_io(reader, writer),
+        }
+    }
+
     /// Spawn an isolated RW Podman edit-worker container mounting `/work:rw`
     /// and `/work/.git:ro`.
     pub(crate) async fn spawn_with_image(image: &str, repo: &RepoContext) -> Result<Arc<Self>> {

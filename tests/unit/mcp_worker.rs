@@ -281,3 +281,295 @@ async fn worker_ping_checked_reports_git_error_when_expecting_git_repo() {
     worker2.shutdown().await;
     server_task2.await.unwrap();
 }
+
+#[test]
+fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
+    let (_repo_dir, repo) =
+        crate::test_support::init_git_repo_ctx(&[("src/lib.rs", "pub fn a() {}\n")]);
+    let fake_exe = tempfile::NamedTempFile::new().unwrap();
+
+    let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
+        container_name: "devacp-mcp-edit-test1234",
+        image: "docker.io/library/ubuntu:latest",
+        host_exe: fake_exe.path(),
+        repo: &repo,
+    })
+    .unwrap();
+
+    for required in [
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=64",
+        "HOME=/tmp",
+        "DEVACP_MCP_WORKER=1",
+        "--edit-worker",
+    ] {
+        assert!(
+            args.iter().any(|a| a == required),
+            "missing {required}: {args:?}"
+        );
+    }
+
+    let exe_mount = format!(
+        "{}:{WORKER_BINARY_CONTAINER_PATH}:ro",
+        fake_exe.path().display()
+    );
+    let work_mount = format!("{}:{WORKER_WORKDIR}:rw", repo.root.display());
+    let git_mount = format!(
+        "{}:{WORKER_WORKDIR}/.git:ro",
+        repo.root.join(".git").display()
+    );
+    for mount in [&exe_mount, &work_mount, &git_mount] {
+        assert!(
+            args.windows(2).any(|w| w == ["-v", mount]),
+            "missing mount {mount}: {args:?}"
+        );
+    }
+    assert!(
+        !args.iter().any(|a| a.contains("/refs")
+            || a.contains("/skills")
+            || a.contains(".ssh")
+            || a.contains(".gnupg")),
+        "unexpected extra mount in edit worker args: {args:?}"
+    );
+
+    // Linked worktree (`.git` is a regular file) mounts the `.git` file read-only
+    // and never mounts the common `.git` directory.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_path = wt_parent.path().join("wt-edit");
+    crate::test_support::run_git(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/edit-wt",
+            "--",
+            wt_path.to_str().unwrap(),
+        ],
+    );
+    let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
+    assert!(wt_repo.is_worktree);
+    let wt_args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
+        container_name: "devacp-mcp-edit-wt",
+        image: "docker.io/library/ubuntu:latest",
+        host_exe: fake_exe.path(),
+        repo: &wt_repo,
+    })
+    .unwrap();
+    let wt_git_file_mount = format!(
+        "{}:{WORKER_WORKDIR}/.git:ro",
+        wt_repo.root.join(".git").display()
+    );
+    let common_git = wt_repo.common_root.as_deref().unwrap().join(".git");
+    let common_git_mount = format!("{}:{}:ro", common_git.display(), common_git.display());
+    assert!(
+        wt_args.windows(2).any(|w| w == ["-v", &wt_git_file_mount]),
+        "missing worktree .git file mount: {wt_args:?}"
+    );
+    assert!(
+        !wt_args.windows(2).any(|w| w == ["-v", &common_git_mount]),
+        "edit worker must not mount common .git dir: {wt_args:?}"
+    );
+
+    // Symlinked `.git` must be rejected.
+    #[cfg(unix)]
+    {
+        let sym_dir = tempfile::tempdir().unwrap();
+        let real_git = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real_git.path(), sym_dir.path().join(".git")).unwrap();
+        let sym_repo = RepoContext {
+            root: sym_dir.path().to_path_buf(),
+            display_root: None,
+            is_git: true,
+            branch: None,
+            head_short: None,
+            is_worktree: false,
+            common_root: None,
+        };
+        let err = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
+            container_name: "devacp-mcp-edit-sym",
+            image: "docker.io/library/ubuntu:latest",
+            host_exe: fake_exe.path(),
+            repo: &sym_repo,
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Refusing to mount symlinked '.git'"),
+            "unexpected symlink error: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn edit_worker_duplex_roundtrip_prepares_approves_checkpoints_and_applies_in_worker() {
+    use crate::checkpoint::CheckpointManager;
+    use crate::config::McpAccessMode;
+    use crate::mcp::gate::DenyAllGate;
+    use crate::test_support::ApproveAllGate;
+
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[(
+        "src/lib.rs",
+        "pub fn greet() -> &'static str { \"old\" }\n",
+    )]);
+    let repo_arc = Arc::new(repo.clone());
+    let abs_lib = repo.root.join("src/lib.rs");
+
+    let (client_io, server_io) = duplex(128 * 1024);
+    let (client_r, client_w) = tokio::io::split(client_io);
+    let (server_r, server_w) = tokio::io::split(server_io);
+
+    let worker_repo = Arc::clone(&repo_arc);
+    let server_task = tokio::spawn(async move {
+        run_edit_worker_stdio_io(BufReader::new(server_r), server_w, worker_repo)
+            .await
+            .unwrap();
+    });
+
+    let edit_worker = Arc::new(McpEditWorker::from_io(BufReader::new(client_r), client_w));
+    edit_worker.ping().await.unwrap();
+
+    let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(Arc::clone(
+        &repo_arc,
+    ))));
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let approve_reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            checkpoints: Some(Arc::clone(&checkpoints)),
+            edit_worker: Some(Arc::clone(&edit_worker)),
+            tool_event_tx: Some(ev_tx),
+            ..Default::default()
+        },
+    ));
+
+    // Edit using an absolute path inside the worker root (mirrors `/work/...` in container).
+    let edit_out = approve_reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "op": "edit",
+                "path": abs_lib.to_string_lossy(),
+                "old_text": "\"old\"",
+                "new_text": "\"new\""
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(edit_out.contains("checkpoint=#1"), "got: {edit_out}");
+    assert!(
+        std::fs::read_to_string(&abs_lib)
+            .unwrap()
+            .contains("\"new\"")
+    );
+    let ev = ev_rx.try_recv().unwrap();
+    match ev.display.body {
+        ToolDisplayBody::Diff { footer, .. } => {
+            assert_eq!(footer.as_deref(), Some("checkpoint #1"));
+        }
+        other => panic!("expected Diff display body, got {other:?}"),
+    }
+
+    // Write, move, and delete round-trip through the edit worker.
+    approve_reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "op": "write",
+                "path": "notes/temp.txt",
+                "content": "hello worker\n"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("notes/temp.txt")).unwrap(),
+        "hello worker\n"
+    );
+
+    approve_reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "op": "move",
+                "path": "notes/temp.txt",
+                "to": "notes/moved.txt"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!repo.root.join("notes/temp.txt").exists());
+    assert!(repo.root.join("notes/moved.txt").is_file());
+
+    approve_reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "op": "delete",
+                "path": "notes/moved.txt"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!repo.root.join("notes/moved.txt").exists());
+
+    // Forbidden metadata and traversal paths are rejected inside the edit worker.
+    assert!(
+        approve_reg
+            .call_tool_async(
+                "repo_edit",
+                json!({ "op": "write", "path": ".git/config", "content": "bad" }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        approve_reg
+            .call_tool_async(
+                "repo_edit",
+                json!({ "op": "write", "path": "../escape.txt", "content": "bad" }),
+            )
+            .await
+            .is_err()
+    );
+
+    // Denying gate leaves disk untouched (apply never runs).
+    let deny_reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(DenyAllGate),
+            edit_worker: Some(Arc::clone(&edit_worker)),
+            ..Default::default()
+        },
+    ));
+    let deny_err = deny_reg
+        .call_tool_async(
+            "repo_edit",
+            json!({
+                "op": "edit",
+                "path": "src/lib.rs",
+                "old_text": "\"new\"",
+                "new_text": "\"denied\""
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        deny_err.to_string().contains("User denied repo_edit"),
+        "unexpected deny error: {deny_err}"
+    );
+    assert!(
+        std::fs::read_to_string(&abs_lib)
+            .unwrap()
+            .contains("\"new\"")
+    );
+
+    edit_worker.shutdown().await;
+    server_task.await.unwrap();
+}
