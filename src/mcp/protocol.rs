@@ -15,9 +15,18 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 #[cfg(test)]
 pub(crate) use crate::io_util::MAX_LINE_BYTES as MAX_RPC_LINE_BYTES;
 
+fn deserialize_present_value<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 struct JsonRpcIncoming {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_value")]
     id: Option<Value>,
     method: String,
     #[serde(default)]
@@ -107,6 +116,16 @@ pub(crate) async fn process_jsonrpc_message(
         tracing::debug!("MCP notification: {}", req.method);
         return None;
     };
+    if !(id.is_string() || id.is_number()) {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {
+                "code": -32600,
+                "message": "Invalid Request: request id must be a string or number"
+            }
+        }));
+    }
 
     Some(handle_request(registry, id, &req.method, req.params).await)
 }

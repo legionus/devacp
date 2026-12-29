@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::sandbox::SandboxDriverKind;
-use crate::skills::SANDBOX_SKILLS_MOUNT;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub(crate) struct SkillArgs {
@@ -55,8 +54,6 @@ impl ToolRegistry {
             };
             if let Some(sb_path) = self.skills.sandbox_path_for(name, driver) {
                 let _ = write!(line, " | sandbox_path={sb_path}");
-            } else if driver != Some(SandboxDriverKind::Ssh) {
-                let _ = write!(line, " | sandbox_path={SANDBOX_SKILLS_MOUNT}/{name}");
             }
             if let Ok(files) = self.skills.list_skill_files(name)
                 && !files.is_empty()

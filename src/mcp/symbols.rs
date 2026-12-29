@@ -100,13 +100,13 @@ pub(crate) fn find_symbols_in_file(
 
     // 1. Exact matches (including qualified parent::child or Parent.child)
     let mut exact = Vec::new();
-    collect_matching_symbols(&symbols, query, "", true, &mut exact);
+    collect_matching_symbols(&symbols, query, "", "", true, &mut exact);
     if !exact.is_empty() {
         return exact;
     }
     // 2. Case-insensitive matches
     let mut fuzzy = Vec::new();
-    collect_matching_symbols(&symbols, &query.to_lowercase(), "", false, &mut fuzzy);
+    collect_matching_symbols(&symbols, &query.to_lowercase(), "", "", false, &mut fuzzy);
     fuzzy
 }
 
@@ -123,6 +123,7 @@ fn collect_matching_symbols(
     symbols: &[SymbolInfo],
     query: &str,
     prefix: &str,
+    dot_prefix: &str,
     exact: bool,
     out: &mut Vec<(String, SymbolInfo)>,
 ) {
@@ -132,10 +133,10 @@ fn collect_matching_symbols(
         } else {
             format!("{prefix}::{}", sym.name)
         };
-        let dot_qualified = if prefix.is_empty() {
+        let dot_qualified = if dot_prefix.is_empty() {
             sym.name.clone()
         } else {
-            format!("{prefix}.{}", sym.name)
+            format!("{dot_prefix}.{}", sym.name)
         };
 
         let matched = if exact {
@@ -144,12 +145,17 @@ fn collect_matching_symbols(
             let n = sym.name.to_lowercase();
             let q = qualified.to_lowercase();
             let dq = dot_qualified.to_lowercase();
-            n == query || q == query || dq == query || n.contains(query) || q.contains(query)
+            n == query
+                || q == query
+                || dq == query
+                || n.contains(query)
+                || q.contains(query)
+                || dq.contains(query)
         };
         if matched {
             out.push((qualified.clone(), sym.clone()));
         }
-        collect_matching_symbols(&sym.children, query, &qualified, exact, out);
+        collect_matching_symbols(&sym.children, query, &qualified, &dot_qualified, exact, out);
     }
 }
 
