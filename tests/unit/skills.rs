@@ -118,7 +118,6 @@ fn sandbox_path_list_files_and_read_file_enforce_containment_and_limits() {
     symlink(&outside, skill.join("escape.txt")).unwrap();
 
     let reg = SkillRegistry::discover(Some(&root)).unwrap();
-    let canon_skill = std::fs::canonicalize(&skill).unwrap();
 
     assert_eq!(
         reg.sandbox_path_for("lint", Some(SandboxDriverKind::Podman)),
@@ -127,10 +126,6 @@ fn sandbox_path_list_files_and_read_file_enforce_containment_and_limits() {
     assert_eq!(
         reg.sandbox_path_for("lint", Some(SandboxDriverKind::Qemu)),
         Some("/skills/lint".to_string())
-    );
-    assert_eq!(
-        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Local)),
-        Some(canon_skill.to_string_lossy().into_owned())
     );
     assert_eq!(
         reg.sandbox_path_for("lint", Some(SandboxDriverKind::Ssh)),
@@ -194,7 +189,6 @@ fn expand_slash_prompt_wraps_skill_md_and_handles_drivers_and_non_skills() {
     )
     .unwrap();
     let reg = SkillRegistry::discover(Some(&root)).unwrap();
-    let canon_skill = std::fs::canonicalize(&skill).unwrap();
 
     // Bare /skill invocation.
     let podman = reg
@@ -215,12 +209,6 @@ fn expand_slash_prompt_wraps_skill_md_and_handles_drivers_and_non_skills() {
         .unwrap();
     assert!(qemu.contains("sandbox_path=\"/skills/audit\""));
     assert!(qemu.ends_with("</skill>\n\nfocus on auth\nline 2"));
-
-    let local = reg
-        .expand_slash_prompt("/audit run", Some(SandboxDriverKind::Local))
-        .unwrap()
-        .unwrap();
-    assert!(local.contains(&format!("sandbox_path=\"{}\"", canon_skill.display())));
 
     let ssh = reg
         .expand_slash_prompt("/audit run", Some(SandboxDriverKind::Ssh))

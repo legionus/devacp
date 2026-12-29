@@ -13,10 +13,11 @@ fn init_repo() -> (tempfile::TempDir, Arc<RepoContext>) {
 
 fn local_env(repo: &Arc<RepoContext>) -> Arc<Mutex<SandboxSession>> {
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
-    Arc::new(Mutex::new(SandboxSession::new(
+    Arc::new(Mutex::new(SandboxSession::new_test_local(
         "local".into(),
         cfg,
         Arc::clone(repo),

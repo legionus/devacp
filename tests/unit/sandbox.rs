@@ -33,12 +33,6 @@ fn validates_env_configs_per_driver() {
     };
     assert!(ssh_ok.validate("qemu-vm").is_ok());
 
-    let local_ok = SandboxConfig {
-        driver: SandboxDriverKind::Local,
-        ..Default::default()
-    };
-    assert!(local_ok.validate("host").is_ok());
-
     // Invalid Podman combinations
     let missing_img_and_container = SandboxConfig {
         image: None,
@@ -94,13 +88,6 @@ fn validates_env_configs_per_driver() {
         ..ssh_ok
     };
     assert!(ssh_with_podman_field.validate("bad").is_err());
-
-    // Invalid Local combination
-    let local_with_network = SandboxConfig {
-        network: Some("none".into()),
-        ..local_ok
-    };
-    assert!(local_with_network.validate("bad").is_err());
 }
 
 #[test]
@@ -240,12 +227,13 @@ async fn local_sandbox_session_executes_bounds_output_enforces_timeout_and_cwd()
     let mut env_map = HashMap::new();
     env_map.insert("DEVACP_ENV_TEST".into(), "ok123".into());
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         env: env_map,
         ..Default::default()
     });
 
-    let mut session = SandboxSession::new("local".into(), cfg, repo, refs, None);
+    let mut session = SandboxSession::new_test_local("local".into(), cfg, repo, refs, None);
     assert!(!session.is_running());
 
     // Normal execution in relative subdir with injected env var.
@@ -401,11 +389,12 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
     let dir = tempfile::tempdir().unwrap();
     let repo = Arc::new(RepoContext::discover(Some(dir.path())).unwrap());
     let local_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
 
-    let mut active = ActiveSandbox::new(
+    let mut active = ActiveSandbox::new_test_local(
         "local".into(),
         local_cfg,
         Arc::clone(&repo),
@@ -526,21 +515,6 @@ sandbox no_pull {
         ..Default::default()
     };
     assert!(ssh.validate("vm").is_ok());
-
-    // Local driver ignores sandbox_prepare and sandbox_shell (warns instead of failing).
-    let local_prepare = SandboxConfig {
-        driver: SandboxDriverKind::Local,
-        sandbox_prepare: vec![PrepareStep::new(SandboxExecUser::User, "echo oops")],
-        ..Default::default()
-    };
-    assert!(local_prepare.validate("local").is_ok());
-
-    let local_shell = SandboxConfig {
-        driver: SandboxDriverKind::Local,
-        sandbox_shell: Some(s1),
-        ..Default::default()
-    };
-    assert!(local_shell.validate("local").is_ok());
 
     // Empty prepare step is rejected; multiline prepare script is accepted.
     let bad_empty = SandboxConfig {
@@ -707,11 +681,12 @@ async fn local_sandbox_with_prepare_ignores_prepare_and_starts() {
     std::fs::create_dir_all(&repo_dir).unwrap();
     let repo = RepoContext::discover(Some(&repo_dir)).unwrap();
     let cfg = SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         sandbox_prepare: vec![PrepareStep::new(SandboxExecUser::User, "echo hi")],
         ..Default::default()
     };
-    let mut session = SandboxSession::new(
+    let mut session = SandboxSession::new_test_local(
         "bad-local".into(),
         Arc::new(cfg),
         Arc::new(repo),
@@ -760,26 +735,15 @@ fn normalizes_os_arch_and_computes_effective_platform() {
     );
     assert_eq!(format_platform(None, None), None);
 
-    let local = SandboxConfig::default();
-    assert_eq!(local.effective_os(), Some(host_os()));
-    assert_eq!(local.effective_arch(), Some(host_arch()));
-    assert_eq!(
-        local.effective_platform(),
-        Some(format!("{}/{}", host_os(), host_arch()))
-    );
-    assert!(local.validate("host").is_ok());
-
-    let bad_local = SandboxConfig {
-        os: Some("linux".into()),
+    let podman_default = SandboxConfig {
+        image: Some("alpine:latest".into()),
         ..Default::default()
     };
-    assert!(bad_local.validate("host").is_err());
-
-    let bad_local_arch = SandboxConfig {
-        arch: Some("amd64".into()),
-        ..Default::default()
-    };
-    assert!(bad_local_arch.validate("host").is_err());
+    assert_eq!(podman_default.driver, SandboxDriverKind::Podman);
+    assert_eq!(podman_default.effective_os(), None);
+    assert_eq!(podman_default.effective_arch(), None);
+    assert_eq!(podman_default.effective_platform(), None);
+    assert!(podman_default.validate("podman").is_ok());
 
     let podman = base_podman_env();
     assert_eq!(podman.effective_os(), None);
@@ -872,15 +836,6 @@ fn validates_allow_root_ssh_user_and_prepare_roles() {
 
     assert!(
         SandboxConfig {
-            driver: SandboxDriverKind::Local,
-            allow_root: true,
-            ..Default::default()
-        }
-        .validate("local-root")
-        .is_err()
-    );
-    assert!(
-        SandboxConfig {
             driver: SandboxDriverKind::Ssh,
             host: Some("vm".into()),
             allow_root: true,
@@ -966,12 +921,13 @@ async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
     let (_tmp, repo) = crate::test_support::init_git_repo_arc(&[]);
     let refs = Arc::new(RefRepoRegistry::default());
     let mut cfg = SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     };
     cfg.sandbox_prepare
         .push(PrepareStep::new(SandboxExecUser::User, "echo ignored"));
-    let mut session = SandboxSession::new(
+    let mut session = SandboxSession::new_test_local(
         "local-test".into(),
         Arc::new(cfg),
         Arc::clone(&repo),
@@ -1105,13 +1061,6 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
         };
         assert!(podman_ext.validate("p_ext").is_err());
 
-        let local = SandboxConfig {
-            driver: SandboxDriverKind::Local,
-            protect_git: Some(mode),
-            ..Default::default()
-        };
-        assert!(local.validate("l").is_err());
-
         let ssh = SandboxConfig {
             driver: SandboxDriverKind::Ssh,
             host: Some("devbox".into()),
@@ -1148,13 +1097,6 @@ fn effective_protect_git_defaults_off_for_non_owned_drivers() {
     assert_eq!(ext.effective_protect_git(), SandboxGitProtection::Off);
     assert!(ext.validate("ext").is_ok());
 
-    let local = SandboxConfig {
-        driver: SandboxDriverKind::Local,
-        ..Default::default()
-    };
-    assert_eq!(local.effective_protect_git(), SandboxGitProtection::Off);
-    assert!(local.validate("local").is_ok());
-
     let ssh = SandboxConfig {
         driver: SandboxDriverKind::Ssh,
         host: Some("devbox".into()),
@@ -1176,10 +1118,11 @@ fn effective_protect_git_defaults_off_for_non_owned_drivers() {
 async fn ensure_started_fast_path_restores_active_and_tracks_is_running() {
     let (_dir, repo) = crate::test_support::init_git_repo_arc(&[]);
     let refs = Arc::new(RefRepoRegistry::default());
-    let mut sess = SandboxSession::new(
+    let mut sess = SandboxSession::new_test_local(
         "local".into(),
         Arc::new(SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("test:latest".into()),
             ..Default::default()
         }),
         repo,

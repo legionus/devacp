@@ -116,7 +116,7 @@ project kbd {
         r#"
 agent tmp { set image = "localhost/tmp:latest"; set command = "echo"; set description = "hi"; unset description }
 agent ol { set runtime = "ollama"; set url = "http://127.0.0.1:11434"; set model = "qwen4:35b-a3b"; set num_ctx = 65536; unset num_ctx; set thinking = "low"; unset thinking }
-sandbox s1 { set driver = "local"; set description = "d"; unset description }
+sandbox s1 { set driver = "podman"; set image = "alpine:latest"; set description = "d"; unset description }
 project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_changes; unset commit_changes }
 "#,
         None,
@@ -138,7 +138,7 @@ project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_ch
         r#"
 agent tmp { set image = "localhost/tmp:latest"; set command = "echo" }
 agent remove tmp
-sandbox s1 { set driver = "local" }
+sandbox s1 { set driver = "podman"; set image = "alpine:latest" }
 sandbox remove s1
 project p1 { set path = "/tmp" }
 project remove p1

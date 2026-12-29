@@ -460,13 +460,12 @@ fn eval_sandbox_stmt(
                 "description" => sb.description = parse_opt_string("description", &val)?,
                 "driver" => {
                     sb.driver = match val.trim().to_ascii_lowercase().as_str() {
-                        "local" => SandboxDriverKind::Local,
                         "podman" => SandboxDriverKind::Podman,
                         "ssh" => SandboxDriverKind::Ssh,
                         "qemu" => SandboxDriverKind::Qemu,
                         other => {
                             return Err(anyhow!(
-                                "Invalid driver '{other}': expected 'local', 'podman', 'ssh', or 'qemu'"
+                                "Invalid driver '{other}': expected 'podman', 'ssh', or 'qemu'"
                             ));
                         }
                     };

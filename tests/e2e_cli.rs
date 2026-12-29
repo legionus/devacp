@@ -544,6 +544,10 @@ agent mock-acp {{\n\
     args \"-c\" \"{}\"\n\
     dir \".mock-capture\"\n\
     env MOCK_ACP_CAPTURE = \"{}\"\n\
+}}\n\
+sandbox mock-sb {{\n\
+    set driver = \"podman\"\n\
+    set image = \"docker.io/library/alpine:3.20\"\n\
 }}\n",
             base_cfg.display(),
             mock_script.replace('\\', "\\\\").replace('"', "\\\""),
@@ -562,7 +566,7 @@ agent mock-acp {{\n\
             "--ref",
             &ref_arg,
             "--sandbox",
-            "host",
+            "mock-sb",
             "--mcp-transport",
             "http",
             "--mcp-bind",
@@ -594,7 +598,7 @@ agent mock-acp {{\n\
         "stdout:\n{stdout}"
     );
     assert!(
-        stdout.contains("Sandbox         : host (local,"),
+        stdout.contains("Sandbox         : mock-sb (podman,"),
         "stdout:\n{stdout}"
     );
     assert!(

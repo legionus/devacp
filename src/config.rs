@@ -407,13 +407,6 @@ impl ProjectConfig {
             let cfg = sandboxes
                 .get(sname)
                 .ok_or_else(|| anyhow!("Project '{name}' references unknown sandbox '{sname}'"))?;
-            if cfg.driver == SandboxDriverKind::Local
-                && (!self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some())
-            {
-                return Err(anyhow!(
-                    "Project '{name}' sets sandbox_prepare/sandbox_shell on local sandbox '{sname}' (only podman, ssh, or qemu allow prepare commands)"
-                ));
-            }
             if cfg.driver == SandboxDriverKind::Ssh
                 && self.sandbox_prepare.iter().any(|s| s.user.is_root())
             {

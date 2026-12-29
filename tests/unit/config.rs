@@ -457,7 +457,8 @@ sandbox fedora {
     prepare root "dnf install -y gcc"
 }
 sandbox local {
-    set driver = "local"
+    set driver = "podman"
+    set image = "alpine:latest"
 }
 
 project kbd {
@@ -599,7 +600,6 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
         );
     }
     for name in [
-        "host",
         "fedora",
         "ubuntu-latest",
         "ubuntu-vm",
@@ -613,15 +613,7 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
             "missing stock sandbox '{name}'"
         );
     }
-    assert_eq!(cfg.sandboxes["host"].driver, SandboxDriverKind::Local);
-    assert_eq!(
-        cfg.sandboxes["host"].effective_os(),
-        Some(crate::sandbox::host_os())
-    );
-    assert_eq!(
-        cfg.sandboxes["host"].effective_arch(),
-        Some(crate::sandbox::host_arch())
-    );
+    assert!(AppConfig::from_rc_str("sandbox bad { set driver = \"local\" }\n", None).is_err());
     assert_eq!(cfg.sandboxes["fedora"].driver, SandboxDriverKind::Podman);
     assert_eq!(cfg.sandboxes["fedora"].mount, SandboxMountMode::Rw);
     assert_eq!(

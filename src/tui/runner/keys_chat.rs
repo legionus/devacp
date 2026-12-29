@@ -147,9 +147,7 @@ pub(crate) fn apply_permissions_command(
             }
             let mut lines = Vec::new();
             if !configured.is_empty() {
-                lines.push(
-                    "Configured sandbox_allow_commands (non-local sandboxes only):".to_string(),
-                );
+                lines.push("Configured sandbox_allow_commands:".to_string());
                 for prefix in &configured {
                     lines.push(format!("  [cfg] {} *", format_argv_inline(prefix)));
                 }

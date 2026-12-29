@@ -457,7 +457,7 @@ pub(crate) async fn reconnect_active_sandbox(app: &mut AppState, runtime_mgr: &m
         app.push_notice("No active runtime; sandbox will start when agent connects.".to_string());
         return;
     }
-    let eager = runtime_mgr.mcp_access_is_edit() && cfg.driver != SandboxDriverKind::Local;
+    let eager = runtime_mgr.mcp_access_is_edit();
     runtime_mgr
         .hot_swap_sandbox(Some((name.clone(), cfg)), app)
         .await;
@@ -807,9 +807,7 @@ pub(crate) async fn switch_sandbox_preset(
                 );
                 return;
             };
-            let effective = if cfg.driver != SandboxDriverKind::Local
-                && let Some((_, proj)) = matched_project
-            {
+            let effective = if let Some((_, proj)) = matched_project {
                 match cfg.with_prepare_overrides(
                     name,
                     &proj.sandbox_prepare,
@@ -874,7 +872,7 @@ pub(crate) async fn switch_sandbox_preset(
         None => driver.as_str().to_string(),
     };
     let msg = match next_notice_meta {
-        Some((name, driver, plat)) if eager && driver != SandboxDriverKind::Local => format!(
+        Some((name, driver, plat)) if eager => format!(
             "Switched sandbox to '{name}' ({}); starting in background...",
             format_desc(driver, plat)
         ),

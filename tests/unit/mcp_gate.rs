@@ -71,15 +71,7 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
         rel_cwd: ".".into(),
         argv: vec!["cargo".into(), "check".into(), "--all-targets".into()],
     };
-    let local_cargo = McpApprovalTarget::SandboxExec {
-        sandbox_name: "host".into(),
-        driver: SandboxDriverKind::Local,
-        run_as: SandboxExecUser::User,
-        rel_cwd: ".".into(),
-        argv: vec!["cargo".into(), "check".into()],
-    };
     assert!(policy.check(&podman_cargo).is_some());
-    assert!(policy.check(&local_cargo).is_none());
 
     // Exact match allows even sh -c for the exact sandbox, cwd, and argv.
     let exact_sh = McpApprovalTarget::SandboxExec {
@@ -150,15 +142,10 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             .is_none()
     );
 
-    // SandboxAll applies to isolated sandboxes and never Local.
+    // SandboxAll applies to isolated sandboxes.
     policy.add_session_rule(SessionPermissionRule::SandboxAll {
         sandbox_name: "ubuntu-vm".into(),
         driver: SandboxDriverKind::Qemu,
-        run_as: SandboxExecUser::User,
-    });
-    policy.add_session_rule(SessionPermissionRule::SandboxAll {
-        sandbox_name: "host".into(),
-        driver: SandboxDriverKind::Local,
         run_as: SandboxExecUser::User,
     });
     assert!(
@@ -172,7 +159,6 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
             })
             .is_some()
     );
-    assert!(policy.check(&local_cargo).is_none());
 
     // RepoEdit rules: per-file vs multi-file patch vs all.
     policy.add_session_rule(SessionPermissionRule::RepoEditPath {
@@ -210,11 +196,11 @@ fn policy_enforces_sandbox_isolation_exact_prefix_all_and_repo_edits() {
         policy.configured_prefixes(),
         &[vec!["cargo".to_string(), "test".to_string()]]
     );
-    assert_eq!(policy.session_rules().len(), 6);
+    assert_eq!(policy.session_rules().len(), 5);
     assert!(policy.remove_session_rule(0).is_none());
     assert!(policy.remove_session_rule(1).is_some());
-    assert_eq!(policy.session_rules().len(), 5);
-    assert_eq!(policy.clear_session_rules(), 5);
+    assert_eq!(policy.session_rules().len(), 4);
+    assert_eq!(policy.clear_session_rules(), 4);
     assert!(policy.session_rules().is_empty());
 }
 

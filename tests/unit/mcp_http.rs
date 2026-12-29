@@ -390,10 +390,11 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
     let refs = Arc::new(crate::refs::RefRepoRegistry::build(&ref_cfgs, &[]).unwrap());
     let checkpoints = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&primary))));
     let sandbox_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("alpine:latest".into()),
         ..Default::default()
     });
-    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new_test_local(
         "local-test".into(),
         sandbox_cfg,
         Arc::clone(&primary),

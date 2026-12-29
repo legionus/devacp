@@ -347,7 +347,7 @@ async fn pickers_viewers_help_plan_and_sandbox_error_modals() {
     // SandboxPicker
     app.available_sandboxes = vec![SandboxOption {
         name: Some("local".into()),
-        driver: Some(crate::sandbox::SandboxDriverKind::Local),
+        driver: Some(crate::sandbox::SandboxDriverKind::Podman),
         platform: Some("linux".into()),
         description: Some("local host".into()),
     }];
@@ -811,7 +811,8 @@ async fn modal_connected_pickers_auth_in_progress_memory_errors_and_recipe_persi
     sandboxes.insert(
         "local".into(),
         crate::sandbox::SandboxConfig {
-            driver: crate::sandbox::SandboxDriverKind::Local,
+            driver: crate::sandbox::SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         },
     );
@@ -859,7 +860,7 @@ async fn modal_connected_pickers_auth_in_progress_memory_errors_and_recipe_persi
 
     app.available_sandboxes = vec![SandboxOption {
         name: Some("local".into()),
-        driver: Some(crate::sandbox::SandboxDriverKind::Local),
+        driver: Some(crate::sandbox::SandboxDriverKind::Podman),
         platform: Some("linux".into()),
         description: None,
     }];

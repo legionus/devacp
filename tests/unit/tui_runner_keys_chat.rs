@@ -278,10 +278,11 @@ async fn inline_sandbox_command_guards_and_runs_in_local_sandbox() {
     crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
     if let RuntimeState::Ready(ref rt) = mgr.state {
         let cfg = Arc::new(SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         });
-        let sb = ActiveSandbox::new(
+        let sb = ActiveSandbox::new_test_local(
             "local".into(),
             cfg,
             Arc::new(repo),
@@ -347,10 +348,11 @@ async fn inline_sandbox_command_is_async_rejects_overlap_and_cancels() {
     crate::test_support::attach_mock_acp_runtime(_tmp.path(), repo.clone(), &mut mgr, script).await;
     if let RuntimeState::Ready(ref rt) = mgr.state {
         let cfg = Arc::new(SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         });
-        let sb = ActiveSandbox::new(
+        let sb = ActiveSandbox::new_test_local(
             "local".into(),
             cfg,
             Arc::new(repo),

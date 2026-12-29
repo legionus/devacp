@@ -5,7 +5,6 @@
 pub(crate) mod inspect;
 pub(crate) mod iso9660;
 pub(crate) mod jobs;
-pub(crate) mod local;
 pub(crate) mod podman;
 pub(crate) mod qemu;
 pub(crate) mod ssh;
@@ -187,6 +186,33 @@ impl ActiveSandbox {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_test_local(
+        name: String,
+        config: Arc<SandboxConfig>,
+        repo: Arc<RepoContext>,
+        refs: Arc<RefRepoRegistry>,
+        skills_dir: Option<PathBuf>,
+    ) -> Self {
+        let driver = config.driver;
+        let allow_root = config.allow_root;
+        let sess =
+            SandboxSession::new_test_local(name.clone(), config, repo, refs, skills_dir.clone());
+        let live_state = sess.state_handle();
+        let platform = sess.platform_handle();
+        Self {
+            name,
+            driver,
+            allow_root,
+            skills_dir,
+            session: Arc::new(Mutex::new(sess)),
+            jobs: Arc::new(jobs::SandboxJobRegistry::new()),
+            live_state,
+            platform,
+            start_task: None,
+        }
+    }
+
     /// Eagerly start the underlying sandbox in a background task so slow
     /// runtimes (e.g. VMs) warm up before the first `sandbox_exec` call.
     ///
@@ -269,10 +295,10 @@ impl ActiveSandbox {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SandboxDriverKind {
-    Local,
+    #[default]
     Podman,
     Ssh,
     Qemu,
@@ -281,7 +307,6 @@ pub(crate) enum SandboxDriverKind {
 impl SandboxDriverKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Local => "local",
             Self::Podman => "podman",
             Self::Ssh => "ssh",
             Self::Qemu => "qemu",
@@ -714,7 +739,7 @@ impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
             description: None,
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
             os: None,
             arch: None,
             image: None,
@@ -765,27 +790,25 @@ impl SandboxConfig {
         Duration::from_secs(secs)
     }
 
-    /// Effective OS of the sandbox, falling back to host OS for `local` and
-    /// `"linux"` for `qemu`.
+    /// Effective OS of the sandbox, falling back to `"linux"` for `qemu`.
     pub(crate) fn effective_os(&self) -> Option<&str> {
         if let Some(os) = self.os.as_deref() {
             return Some(os);
         }
         match self.driver {
-            SandboxDriverKind::Local => Some(host_os()),
             SandboxDriverKind::Qemu => Some("linux"),
             SandboxDriverKind::Podman | SandboxDriverKind::Ssh => None,
         }
     }
 
     /// Effective architecture of the sandbox, falling back to host arch for
-    /// `local` and `qemu`.
+    /// `qemu`.
     pub(crate) fn effective_arch(&self) -> Option<&str> {
         if let Some(arch) = self.arch.as_deref() {
             return Some(arch);
         }
         match self.driver {
-            SandboxDriverKind::Local | SandboxDriverKind::Qemu => Some(host_arch()),
+            SandboxDriverKind::Qemu => Some(host_arch()),
             SandboxDriverKind::Podman | SandboxDriverKind::Ssh => None,
         }
     }
@@ -1082,39 +1105,6 @@ impl SandboxConfig {
                     validate_no_control_chars(wd, &format!("workdir of environment '{name}'"))?;
                 }
             }
-            SandboxDriverKind::Local => {
-                if self
-                    .protect_git
-                    .is_some_and(|m| m != SandboxGitProtection::Off)
-                {
-                    return Err(anyhow!(
-                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
-                    ));
-                }
-                if self.os.is_some() || self.arch.is_some() {
-                    return Err(anyhow!(
-                        "Local environment '{name}' automatically detects host os and arch"
-                    ));
-                }
-                if !self.sandbox_prepare.is_empty() || self.sandbox_shell.is_some() {
-                    tracing::warn!(
-                        "Local environment '{name}' ignores 'sandbox_prepare'/'sandbox_shell' (only podman, ssh, or qemu run them)"
-                    );
-                }
-                if self.image.is_some()
-                    || self.container.is_some()
-                    || !self.cache_dirs.is_empty()
-                    || self.network.is_some()
-                    || self.host.is_some()
-                    || self.workdir.is_some()
-                    || self.allow_root
-                    || self.has_qemu_only_fields()
-                {
-                    return Err(anyhow!(
-                        "Local environment '{name}' cannot set Podman, SSH, QEMU, or allow_root fields"
-                    ));
-                }
-            }
         }
         Ok(())
     }
@@ -1205,6 +1195,10 @@ pub(crate) struct SandboxSession {
     unexpected_exit_tx: Option<mpsc::UnboundedSender<()>>,
     /// Live `runtime.json` guard for Podman / SSH sandboxes.
     runtime_guard: Option<inspect::RuntimeInfoGuard>,
+    /// Test-only flag routing `exec`/`start` to a bounded host helper without
+    /// exposing a local driver in production builds.
+    #[cfg(test)]
+    test_local_exec: bool,
 }
 
 impl SandboxSession {
@@ -1229,7 +1223,22 @@ impl SandboxSession {
             watcher_task: None,
             unexpected_exit_tx: None,
             runtime_guard: None,
+            #[cfg(test)]
+            test_local_exec: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_test_local(
+        name: String,
+        config: Arc<SandboxConfig>,
+        repo: Arc<RepoContext>,
+        refs: Arc<RefRepoRegistry>,
+        skills_dir: Option<PathBuf>,
+    ) -> Self {
+        let mut sess = Self::new(name, config, repo, refs, skills_dir);
+        sess.test_local_exec = true;
+        sess
     }
 
     pub(crate) fn set_unexpected_exit_tx(&mut self, tx: Option<mpsc::UnboundedSender<()>>) {
@@ -1298,12 +1307,6 @@ impl SandboxSession {
 
         if req.run_as.is_root() {
             match self.config.driver {
-                SandboxDriverKind::Local => {
-                    return Err(anyhow!(
-                        "Local sandbox '{}' does not support running commands as root",
-                        self.name
-                    ));
-                }
                 SandboxDriverKind::Ssh => {
                     return Err(anyhow!(
                         "SSH sandbox '{}' does not support running commands as root",
@@ -1327,10 +1330,12 @@ impl SandboxSession {
 
         self.ensure_started().await?;
 
+        #[cfg(test)]
+        if self.test_local_exec {
+            return exec_test_local(&self.config, &self.repo, rel_cwd.as_deref(), req).await;
+        }
+
         match (&self.config.driver, &self.state) {
-            (SandboxDriverKind::Local, _) => {
-                local::exec(&self.config, &self.repo, rel_cwd.as_deref(), req).await
-            }
             (
                 SandboxDriverKind::Podman,
                 SandboxState::PodmanRunning {
@@ -1521,13 +1526,6 @@ impl SandboxSession {
                         self.name
                     ));
                 }
-                (SandboxDriverKind::Local, _) => {
-                    tracing::warn!(
-                        "Local sandbox '{}' ignores sandbox_prepare commands",
-                        self.name
-                    );
-                    continue;
-                }
                 (SandboxDriverKind::Podman, None) => {
                     return Err(anyhow!(
                         "Missing container name while preparing Podman sandbox '{}'",
@@ -1611,17 +1609,14 @@ impl SandboxSession {
             return Ok(());
         }
 
+        #[cfg(test)]
+        if self.test_local_exec {
+            self.state = SandboxState::Ready;
+            self.live_state.store(SandboxLiveState::Active);
+            return Ok(());
+        }
+
         match self.config.driver {
-            SandboxDriverKind::Local => {
-                if !self.config.sandbox_prepare.is_empty() {
-                    tracing::warn!(
-                        "Local sandbox '{}' ignores sandbox_prepare commands",
-                        self.name
-                    );
-                }
-                self.state = SandboxState::Ready;
-                self.live_state.store(SandboxLiveState::Active);
-            }
             SandboxDriverKind::Ssh => {
                 if let Some(host) = self.config.host.clone() {
                     self.publish_runtime(
@@ -2016,6 +2011,41 @@ pub(crate) fn prepared_cache_key(
     }
     let hex = hasher.finalize_hex();
     hex.get(..16).unwrap_or(&hex).to_string()
+}
+
+#[cfg(test)]
+async fn exec_test_local(
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+    rel_cwd: Option<&Path>,
+    req: ExecRequest<'_>,
+) -> Result<ExecOutput> {
+    let Some((program, args)) = req.argv.split_first() else {
+        return Err(anyhow!("Command argv cannot be empty"));
+    };
+    let cwd = match rel_cwd {
+        Some(rel) if !rel.as_os_str().is_empty() => repo.root.join(rel),
+        _ => repo.root.clone(),
+    };
+
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(cwd);
+    if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
+        if repo.is_worktree {
+            std::fs::create_dir_all(&build_dir).with_context(|| {
+                format!(
+                    "Failed to create worktree build_dir '{}'",
+                    build_dir.display()
+                )
+            })?;
+        }
+        cmd.env("DEVACP_BUILD_DIR", &build_dir);
+    }
+    for (k, v) in &cfg.env {
+        cmd.env(k, v);
+    }
+
+    run_command_bounded(&mut cmd, req.timeout, req.max_output_bytes).await
 }
 
 #[cfg(test)]

@@ -187,7 +187,6 @@ impl SkillRegistry {
             Some(SandboxDriverKind::Podman | SandboxDriverKind::Qemu) => {
                 Some(format!("{SANDBOX_SKILLS_MOUNT}/{}", entry.name))
             }
-            Some(SandboxDriverKind::Local) => Some(entry.dir.to_string_lossy().into_owned()),
             Some(SandboxDriverKind::Ssh) | None => None,
         }
     }

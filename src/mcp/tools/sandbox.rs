@@ -543,13 +543,10 @@ impl ToolRegistry {
         } else {
             let _ = writeln!(out, "refs_mount: {}", mounted_refs.join(", "));
         }
-        if let Some(dir) = skills_dir.as_deref() {
+        if skills_dir.is_some() {
             match driver {
                 SandboxDriverKind::Podman | SandboxDriverKind::Qemu => {
                     let _ = writeln!(out, "skills_mount: {}", crate::skills::SANDBOX_SKILLS_MOUNT);
-                }
-                SandboxDriverKind::Local => {
-                    let _ = writeln!(out, "skills_mount: {}", dir.display());
                 }
                 SandboxDriverKind::Ssh => {}
             }
@@ -648,7 +645,7 @@ impl ToolRegistry {
         let run_as = parsed.run_as;
         if run_as.is_root() {
             match driver_kind {
-                SandboxDriverKind::Local | SandboxDriverKind::Ssh => {
+                SandboxDriverKind::Ssh => {
                     return Err(ToolError::Execution(format!(
                         "Sandbox '{sandbox_name}' ({}) does not support run_as=\"root\"",
                         driver_kind.as_str()

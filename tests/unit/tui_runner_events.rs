@@ -227,7 +227,8 @@ async fn handle_boot_msg_folder_switch_sandbox_switch_and_resolve_repo() {
     sandboxes.insert(
         "local".into(),
         SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             description: Some("local host".into()),
             ..Default::default()
         },
@@ -552,7 +553,8 @@ async fn parse_reconnect_target_and_sandbox_reconnect_command() {
     let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::unbounded_channel();
     let local_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("alpine:latest".into()),
         ..Default::default()
     });
     let active_sb = crate::sandbox::ActiveSandbox::new(

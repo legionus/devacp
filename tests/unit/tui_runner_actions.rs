@@ -28,7 +28,8 @@ fn sandbox_options_and_agent_catalog_and_prompt_blocks() {
     presets.insert(
         "local".into(),
         SandboxConfig {
-            driver: crate::sandbox::SandboxDriverKind::Local,
+            driver: crate::sandbox::SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             description: Some("local".into()),
             ..Default::default()
         },

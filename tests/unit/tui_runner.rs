@@ -440,7 +440,8 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         common_root: None,
     });
     let sandbox_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("alpine:latest".into()),
         ..Default::default()
     });
     let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(Arc::clone(
@@ -533,7 +534,8 @@ fn sandbox_options_from_presets_prepends_none_and_sorts_by_driver_then_name() {
         "rust".to_string(),
         SandboxConfig {
             description: Some("Rust toolchain".to_string()),
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         },
     );
@@ -544,15 +546,20 @@ fn sandbox_options_from_presets_prepends_none_and_sorts_by_driver_then_name() {
         summary,
         vec![
             (None, None),
-            (Some("rust"), Some(SandboxDriverKind::Local)),
             (Some("arch"), Some(SandboxDriverKind::Podman)),
             (Some("fedora"), Some(SandboxDriverKind::Podman)),
+            (Some("rust"), Some(SandboxDriverKind::Podman)),
             (Some("remote"), Some(SandboxDriverKind::Ssh)),
             (Some("vm-a"), Some(SandboxDriverKind::Qemu)),
         ]
     );
     assert_eq!(opts[0].description.as_deref(), Some("Disable sandbox"));
-    assert_eq!(opts[1].description.as_deref(), Some("Rust toolchain"));
+    assert_eq!(
+        opts.iter()
+            .find(|o| o.name.as_deref() == Some("rust"))
+            .and_then(|o| o.description.as_deref()),
+        Some("Rust toolchain")
+    );
 }
 
 #[tokio::test]
@@ -604,7 +611,8 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         "local".to_string(),
         SandboxConfig {
             description: Some("Host build".to_string()),
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         },
     );
@@ -621,12 +629,8 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         .pending_sandbox_notice
         .take()
         .expect("queued swap notice");
-    let expected = format!(
-        "to 'local' (driver: local, platform: {}/{})",
-        crate::sandbox::host_os(),
-        crate::sandbox::host_arch()
-    );
-    assert!(notice.contains(&expected), "got:\n{notice}");
+    let expected = "to 'local' (driver: podman)";
+    assert!(notice.contains(expected), "got:\n{notice}");
     assert!(boot_rx2.try_recv().is_err(), "hot-swap must not reboot ACP");
 
     // Disable sandbox via (none).
@@ -674,7 +678,8 @@ async fn apply_project_for_repo_switches_sandbox_and_refs_between_repos() {
     sandboxes.insert(
         "base".to_string(),
         SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         },
     );
@@ -899,7 +904,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
             .is_some()
     );
 
-    // 2. Shell command on Local driver omits both prefix and allow_sandbox_all.
+    // 2. Shell command on Podman driver omits prefix but offers allow_sandbox_all.
     let (tx2, _rx2) = oneshot::channel();
     let modal2 = build_mcp_permission_modal(
         McpApprovalRequest {
@@ -908,7 +913,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
             preview: "make".into(),
             target: McpApprovalTarget::SandboxExec {
                 sandbox_name: "host".into(),
-                driver: SandboxDriverKind::Local,
+                driver: SandboxDriverKind::Podman,
                 run_as: crate::sandbox::SandboxExecUser::User,
                 rel_cwd: ".".into(),
                 argv: vec!["/bin/sh".into(), "-c".into(), "make".into()],
@@ -922,7 +927,16 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
         panic!("expected permission modal");
     };
     let ids2: Vec<&str> = req2.options.iter().map(|o| o.option_id.as_str()).collect();
-    assert_eq!(ids2, vec!["allow", "allow_exact", "deny", "deny_reason"]);
+    assert_eq!(
+        ids2,
+        vec![
+            "allow",
+            "allow_exact",
+            "allow_sandbox_all",
+            "deny",
+            "deny_reason"
+        ]
+    );
 
     // 3. Single-file RepoEdit offers per-file + all repo edits + reject-with-reason.
     let (tx3, _rx3) = oneshot::channel();
@@ -4036,7 +4050,7 @@ async fn runner_mouse_key_paste_permission_and_expiry_handlers() {
     // build_mcp_permission_options across all targets
     let (opts_local, rules_local) = build_mcp_permission_options(&McpApprovalTarget::SandboxExec {
         sandbox_name: "local".into(),
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
         run_as: SandboxExecUser::User,
         rel_cwd: String::new(),
         argv: vec!["cargo".into(), "test".into()],

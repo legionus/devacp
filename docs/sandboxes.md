@@ -16,7 +16,6 @@ Build and test sandboxes are defined with `sandbox <name> { ... }` blocks in `de
 
 | Driver | Isolation | `os` / `arch` | `prepare` | `commit_changes` | `allow_root` | Default Network / Share |
 | --- | --- | --- | --- | --- | --- | --- |
-| `local` | Host directory | Auto-detected (overrides rejected) | Warns & ignored in `sandbox`; error in `project` | N/A | N/A (not allowed) | Host |
 | `podman` | Ephemeral container (`--entrypoint ""`) | Inspected or explicit `--platform` | `root` and `user` | `localhost/devacp-prepared:<hash>` | `false` (configurable) | `network = "none"` |
 | `qemu` | Ephemeral `qcow2` overlay VM + loopback SSH | Defaults to `linux` / host arch | `root` and `user` (networked prep VM) | `~/.cache/devacp/qemu/prepared-<hash>.qcow2` | `false` (configurable) | `network = "none"`; `virtiofs` or `9p` |
 | `ssh` | Remote host over SSH | Unset unless specified | `user` only (`prepare root` rejected) | Runs on startup | N/A (not allowed) | Remote host |
@@ -28,14 +27,14 @@ Scalar options inside `sandbox <name> { ... }` use `set <option> = <value>`, `se
 | Option | Drivers | Default | Notes |
 | --- | --- | --- | --- |
 | `description` | all | unset | Display label in pickers and `devacp sandbox list` |
-| `driver` | all | required | `"local"`, `"podman"`, `"qemu"`, or `"ssh"` |
+| `driver` | all | required | `"podman"`, `"qemu"`, or `"ssh"` |
 | `os` | `podman`, `qemu`, `ssh` | auto / `"linux"` (`qemu`) | Normalized OCI/Go OS (`macos` → `darwin`, `linux`, `freebsd`) |
 | `arch` | `podman`, `qemu`, `ssh` | auto / host (`qemu`) | Normalized OCI/Go arch (`x86_64` → `amd64`, `aarch64` → `arm64`, `riscv64`) |
 | `image` | `podman`, `qemu` | required (or `container`/`image_url`) | Container image or local `qcow2` path (mutually exclusive with `container` on `podman`) |
 | `container` | `podman` | unset | Attach to an existing external container (not owned or stopped by `devacp`) |
 | `mount` | all | `"rw"` | Repo mount mode (`"rw"` or `"ro"`) |
 | `protect_git` | `podman` | `"ro"` (owned) / `"off"` (other) | `.git` protection inside owned Podman containers (`"ro"` default bind-mounts `/work/.git` read-only when `/work` is `rw`, `"mask"` hides `/work/.git` behind an empty read-only `tmpfs` or `/dev/null` for linked worktrees, `"off"` opts out) |
-| `build_dir` | `local`, `podman`, `qemu` | unset | Host build output dir; linked worktrees automatically isolate under `<build_dir>/<worktree_slug>` |
+| `build_dir` | `podman`, `qemu` | unset | Host build output dir; linked worktrees automatically isolate under `<build_dir>/<worktree_slug>` |
 | `network` | `podman`, `qemu` | `"none"` | Podman `--network` value; QEMU accepts `"none"` (`restrict=on`) or `"user"` |
 | `host` | `ssh` | required | SSH host target |
 | `workdir` | `ssh` | unset | Remote working directory |
@@ -72,7 +71,7 @@ Block directives:
 | `qemu`, `commit_changes = true` | Boots temporary networked prepare VM with ephemeral `root` and `ssh_user` SSH keys, runs steps, removes `/root/.ssh/authorized_keys`, resets first-boot state (`cloud-init clean` on Linux, `touch /firstboot` on FreeBSD), saves thin backing file under `~/.cache/devacp/qemu/prepared-<hash>.qcow2` |
 | `commit_changes = false`, external `container`, or `ssh` | Runs `prepare` steps sequentially on startup while status bar shows `starting` |
 
-`local` ignores `prepare`/`sandbox_shell` with a warning inside `sandbox { ... }`, and rejects them with an error inside `project { ... }`. `ssh` always rejects `prepare root`.
+`ssh` always rejects `prepare root`.
 
 ## QEMU Guest & Host Matrix
 
@@ -90,7 +89,7 @@ Block directives:
 
 - **Eager startup:** In `edit` mode, the active sandbox starts in the background on repo attach or `:sandbox-popup` hot-swap (`starting` → `active` → `idle`/`error` in `#{sandbox}`); in `readonly` mode it stays `idle`.
 - **Recovery:** Owned Podman containers are watched via `podman wait` — if killed externally (e.g. OOM), the next execution recreates the container automatically. External containers are checked with `podman inspect` before each exec.
-- **Auto-allow (`sandbox-allow`):** Top-level or per-`project` command prefixes auto-approve matching non-root calls **only on non-local sandboxes**. Shells, wrappers, and interpreters (`sh`, `bash`, `python*`, `perl*`, `ruby*`, `php*`, `node`, `env`, `sudo`, `su`, `doas`, `xargs`, `find`, etc.) are rejected. `run_as="root"` is never auto-approved. Manage session rules in `:permissions-popup` / `:permissions`.
+- **Auto-allow (`sandbox-allow`):** Top-level or per-`project` command prefixes auto-approve matching non-root calls. Shells, wrappers, and interpreters (`sh`, `bash`, `python*`, `perl*`, `ruby*`, `php*`, `node`, `env`, `sudo`, `su`, `doas`, `xargs`, `find`, etc.) are rejected. `run_as="root"` is never auto-approved. Manage session rules in `:permissions-popup` / `:permissions`.
 - **Interactive shell:** `:shell` / `:shell --root` (TUI) or `devacp sandbox shell [--root]` always works even when `allow_root = false`. Set `interactive_shell` in `devacprc` to override guest `$SHELL` / `/bin/sh`.
 - **Quick inline exec:** Type `!<cmd> [args...]` in chat input to run a command as `user` directly in the active sandbox (30s timeout, 32 KiB output in transcript).
 
@@ -98,7 +97,6 @@ Block directives:
 
 | Preset | File | Driver | Target |
 | --- | --- | --- | --- |
-| `host` | `config/sandboxes/host.rc` | `local` | Host toolchain (`build_dir = /tmp/devacp-build`) |
 | `fedora` | `config/sandboxes/fedora.rc` | `podman` | `registry.fedoraproject.org/fedora:latest` (`network = none`) |
 | `ubuntu-latest` | `config/sandboxes/ubuntu-latest.rc` | `podman` | `docker.io/library/ubuntu:latest` (`network = host`) |
 | `ubuntu-vm` | `config/sandboxes/ubuntu-vm.rc` | `qemu` | Ubuntu 26.04 LTS `linux/amd64` |

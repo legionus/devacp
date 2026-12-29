@@ -38,7 +38,8 @@ async fn runtime_manager_status_project_apply_hot_swap_and_boot_error() {
     mgr.project_defaults.sandboxes.insert(
         "local".into(),
         SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             description: Some("local".into()),
             ..Default::default()
         },
@@ -145,7 +146,8 @@ async fn boot_repo_runtime_succeeds_with_mock_agent_and_preserves_infra_on_switc
     let sb_cfg = (
         "local".into(),
         Arc::new(SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         }),
     );
@@ -204,7 +206,8 @@ async fn apply_project_for_repo_and_ensure_repo_connected_cover_branches() {
     mgr.project_defaults.sandboxes.insert(
         "local".into(),
         crate::sandbox::SandboxConfig {
-            driver: crate::sandbox::SandboxDriverKind::Local,
+            driver: crate::sandbox::SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         },
     );

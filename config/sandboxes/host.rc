@@ -1,5 +1,0 @@
-sandbox host {
-    set description = "Local build sandbox without containerization"
-    set driver = "local"
-    set build_dir = "/tmp/devacp-build"
-}

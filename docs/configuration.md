@@ -32,7 +32,7 @@ Repo-local `.devacp.toml`, `devacp.toml`, and legacy `config.toml` are never loa
 | `color <key> "<value>"` | Set a theme color (see [Theme & Colors](theme.md)) |
 | `ref add <name> <path> [--mount-in-sandbox] [--desc "<text>"]` | Attach a read-only reference repository |
 | `ref remove <name>` | Remove a reference repository |
-| `sandbox-allow <program> [arg ...]` | Auto-approve matching non-root command prefix on non-local sandboxes |
+| `sandbox-allow <program> [arg ...]` | Auto-approve matching non-root command prefix in sandboxes |
 | `sandbox-allow-clear` | Clear top-level `sandbox-allow` rules |
 | `agent <name> { ... }` / `agent remove <name>` | Define or remove an agent preset (see [Agents](agents.md)) |
 | `sandbox <name> { ... }` / `sandbox remove <name>` | Define or remove a sandbox preset (see [Sandboxes](sandboxes.md)) |
@@ -176,7 +176,7 @@ project kbd {
 ref add linux /usr/src/linux --desc "Mainline kernel tree"
 ref remove linux
 
-# Auto-approve non-root command prefixes on non-local sandboxes only
+# Auto-approve non-root command prefixes in sandboxes
 sandbox-allow cargo check
 sandbox-allow-clear
 ```

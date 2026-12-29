@@ -186,7 +186,8 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     std::fs::create_dir_all(&sub).unwrap();
 
     let sandbox_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let refs = Arc::new(RefRepoRegistry::default());
@@ -196,7 +197,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
         Arc::clone(&repo),
         McpToolContext {
             access_mode: McpAccessMode::ReadOnly,
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 Arc::clone(&sandbox_cfg),
                 Arc::clone(&repo),
@@ -249,7 +250,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     assert!(missing_err.to_string().contains("No sandbox"));
 
     // Hot-swapping SharedSandbox on an existing ToolRegistry works immediately.
-    let deny_active = ActiveSandbox::new(
+    let deny_active = ActiveSandbox::new_test_local(
         "local".into(),
         Arc::clone(&sandbox_cfg),
         Arc::clone(&repo),
@@ -289,7 +290,7 @@ async fn sandbox_exec_requires_edit_mode_approval_and_sanitizes_bounded_output()
     assert!(!deny_sandbox_sess.lock().await.is_running());
 
     // Approved sandbox_exec executes in relative cwd, strips ANSI escapes, and enforces bounds.
-    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new_test_local(
         "local".into(),
         sandbox_cfg,
         Arc::clone(&repo),
@@ -405,10 +406,11 @@ async fn second_sandbox_exec_reaches_approval_while_first_job_holds_session_lock
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
-    let active = ActiveSandbox::new(
+    let active = ActiveSandbox::new_test_local(
         "local".into(),
         cfg,
         Arc::clone(&repo),
@@ -450,7 +452,8 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
@@ -458,7 +461,7 @@ async fn sandbox_job_cancel_stops_running_job_and_reports_terminal_states() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 cfg,
                 repo,
@@ -507,7 +510,8 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
     use crate::sandbox::{ActiveSandbox, SandboxConfig, SandboxDriverKind, new_shared_sandbox};
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let gate = Arc::new(CapturingDenyGate::new("captured"));
@@ -517,7 +521,7 @@ async fn sandbox_exec_approval_formats_shell_and_direct_commands_cleanly() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate,
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 cfg,
                 repo,
@@ -588,7 +592,8 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
 
     let (_dir, repo) = init_git_dir();
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
@@ -597,7 +602,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 cfg,
                 repo,
@@ -687,7 +692,8 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
 
     let (_dir, repo) = init_git_dir();
     let sandbox_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
@@ -695,7 +701,7 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 sandbox_cfg,
                 repo,
@@ -1445,7 +1451,8 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
 
     // Active sandbox: default fast-wait finishes quick command in a single call.
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
@@ -1454,7 +1461,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
             refs: Arc::clone(&refs),
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local-sb".into(),
                 cfg,
                 Arc::clone(&repo),
@@ -1481,7 +1488,7 @@ async fn sandbox_exec_fast_wait_and_sandbox_info_work() {
         .await
         .unwrap();
     assert!(info.contains("sandbox=local-sb"), "got:\n{info}");
-    assert!(info.contains("driver=local"), "got:\n{info}");
+    assert!(info.contains("driver=podman"), "got:\n{info}");
     assert!(info.contains("/refs/linux"), "got:\n{info}");
     assert!(info.contains("status=finished | exit=0"), "got:\n{info}");
     assert!(info.contains("echo quick-done"), "got:\n{info}");
@@ -1501,10 +1508,11 @@ async fn sandbox_exec_enforces_allow_root_and_reports_role_display() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate,
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
-                "local-sb".into(),
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
+                "ssh-sb".into(),
                 Arc::new(SandboxConfig {
-                    driver: SandboxDriverKind::Local,
+                    driver: SandboxDriverKind::Ssh,
+                    host: Some("devbox".into()),
                     ..Default::default()
                 }),
                 Arc::clone(&repo),
@@ -1651,10 +1659,11 @@ async fn sandbox_exec_keeps_small_output_inline_and_spills_large_output() {
     store_ctx.set_current_session_id(Some("sess-spill"));
 
     let sandbox_cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
-    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+    let shared_sandbox = new_shared_sandbox(Some(ActiveSandbox::new_test_local(
         "local".into(),
         Arc::clone(&sandbox_cfg),
         Arc::clone(&repo),
@@ -1955,7 +1964,8 @@ async fn loop_guard_tracks_memory_and_sandbox_job_ops_accurately() {
         .unwrap();
 
     let cfg = Arc::new(SandboxConfig {
-        driver: SandboxDriverKind::Local,
+        driver: SandboxDriverKind::Podman,
+        image: Some("test:latest".into()),
         ..Default::default()
     });
     let reg = Arc::new(ToolRegistry::with_tool_context(
@@ -1969,7 +1979,7 @@ async fn loop_guard_tracks_memory_and_sandbox_job_ops_accurately() {
             )),
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
-            sandbox: new_shared_sandbox(Some(ActiveSandbox::new(
+            sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local-sb".into(),
                 cfg,
                 Arc::clone(&repo),

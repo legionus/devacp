@@ -328,11 +328,10 @@ impl McpPermissionPolicy {
                 if *run_as == SandboxExecUser::Root {
                     return None;
                 }
-                if *driver != SandboxDriverKind::Local
-                    && let Some(prefix) = self
-                        .configured_sandbox_prefixes
-                        .iter()
-                        .find(|p| argv_matches_prefix(argv, p))
+                if let Some(prefix) = self
+                    .configured_sandbox_prefixes
+                    .iter()
+                    .find(|p| argv_matches_prefix(argv, p))
                 {
                     return Some(format!("config: {} *", format_argv_inline(prefix)));
                 }
@@ -342,11 +341,7 @@ impl McpPermissionPolicy {
                             sandbox_name: s,
                             driver: d,
                             run_as: r,
-                        } if *driver != SandboxDriverKind::Local
-                            && s == sandbox_name
-                            && d == driver
-                            && r == run_as =>
-                        {
+                        } if s == sandbox_name && d == driver && r == run_as => {
                             return Some(rule.describe());
                         }
                         SessionPermissionRule::SandboxExact {

@@ -748,9 +748,12 @@ async fn registry_emits_structured_tool_display_events() {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<McpToolEvent>();
 
     let cp_mgr = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
-    let sandbox = new_shared_sandbox(Some(ActiveSandbox::new(
+    let sandbox = new_shared_sandbox(Some(ActiveSandbox::new_test_local(
         "local".into(),
-        Arc::new(SandboxConfig::default()),
+        Arc::new(SandboxConfig {
+            image: Some("test:latest".into()),
+            ..Default::default()
+        }),
         Arc::clone(&repo_arc),
         Arc::new(crate::refs::RefRepoRegistry::default()),
         None,
@@ -1672,11 +1675,12 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         .unwrap();
     assert!(info.contains("skills_mount: /skills"), "{info}");
 
-    // Local sandbox reports host path instead of /skills.
+    // Podman sandbox reports /skills.
     let local_sandbox = new_shared_sandbox(Some(crate::sandbox::ActiveSandbox::new(
         "local".into(),
         Arc::new(crate::sandbox::SandboxConfig {
-            driver: SandboxDriverKind::Local,
+            driver: SandboxDriverKind::Podman,
+            image: Some("alpine:latest".into()),
             ..Default::default()
         }),
         Arc::clone(&repo_arc),
@@ -1696,10 +1700,7 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         .call_tool_async("sandbox_job", json!({ "op": "info" }))
         .await
         .unwrap();
-    assert!(
-        local_info.contains(&format!("skills_mount: {}", skills_root.display())),
-        "{local_info}"
-    );
+    assert!(local_info.contains("skills_mount: /skills"), "{local_info}");
 }
 
 #[test]

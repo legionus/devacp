@@ -30,7 +30,7 @@ use crate::mcp::tools::McpStoreContext;
 use crate::rc::commands::CommandId;
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
-use crate::sandbox::{SandboxConfig, SandboxDriverKind, SandboxStartError};
+use crate::sandbox::{SandboxConfig, SandboxStartError};
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::sessions::{LoadedSession, SessionLogger, SessionStore};
 use crate::skills::SkillRegistry;
@@ -1684,25 +1684,23 @@ fn build_mcp_permission_options(
                     ));
                 }
 
-                if *driver != SandboxDriverKind::Local {
-                    options.push(PermissionOption {
-                        option_id: "allow_sandbox_all".to_string(),
-                        name: format!(
-                            "Allow all sandbox_exec[user] in '{}' ({}) for session",
-                            sanitize_single_line(sandbox_name),
-                            driver.as_str()
-                        ),
-                        kind: Some(PermissionOptionKind::AllowAlways),
-                    });
-                    rules.push((
-                        "allow_sandbox_all".to_string(),
-                        SessionPermissionRule::SandboxAll {
-                            sandbox_name: sandbox_name.clone(),
-                            driver: *driver,
-                            run_as: *run_as,
-                        },
-                    ));
-                }
+                options.push(PermissionOption {
+                    option_id: "allow_sandbox_all".to_string(),
+                    name: format!(
+                        "Allow all sandbox_exec[user] in '{}' ({}) for session",
+                        sanitize_single_line(sandbox_name),
+                        driver.as_str()
+                    ),
+                    kind: Some(PermissionOptionKind::AllowAlways),
+                });
+                rules.push((
+                    "allow_sandbox_all".to_string(),
+                    SessionPermissionRule::SandboxAll {
+                        sandbox_name: sandbox_name.clone(),
+                        driver: *driver,
+                        run_as: *run_as,
+                    },
+                ));
             }
         }
         McpApprovalTarget::RepoEdit { rel_paths } => {

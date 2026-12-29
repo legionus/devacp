@@ -2003,7 +2003,7 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         },
         SandboxOption {
             name: Some("rust".into()),
-            driver: Some(SandboxDriverKind::Local),
+            driver: Some(SandboxDriverKind::Podman),
             platform: Some("linux/amd64".into()),
             description: Some("Rust toolchain".into()),
         },
@@ -2032,11 +2032,11 @@ fn sandbox_picker_renders_none_option_and_marks_active() {
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("    rust local  linux/amd64 Rust toolchain"),
+        rendered.contains("      rust podman linux/amd64 Rust toolchain"),
         "got:\n{rendered}"
     );
     assert!(
-        rendered.contains("  fedora podman             Fedora box"),
+        rendered.contains("    fedora podman             Fedora box"),
         "got:\n{rendered}"
     );
 
@@ -4089,7 +4089,7 @@ fn renders_sandbox_picker_with_separate_driver_and_platform_columns() {
         },
         SandboxOption {
             name: Some("host".into()),
-            driver: Some(SandboxDriverKind::Local),
+            driver: Some(SandboxDriverKind::Podman),
             platform: Some("linux/amd64".into()),
             description: Some("Local build sandbox without containerization".into()),
         },
@@ -4148,7 +4148,7 @@ fn renders_sandbox_picker_with_separate_driver_and_platform_columns() {
     assert!(ubuntu_x > mark_x + 2);
 
     // Driver column aligns across every sandbox that has a driver.
-    let driver_x = row_text(buf, y_host).find("local").unwrap();
+    let driver_x = row_text(buf, y_host).find("podman").unwrap();
     assert_eq!(row_text(buf, y_fedora).find("podman").unwrap(), driver_x);
     assert_eq!(row_text(buf, y_ubuntu).find("podman").unwrap(), driver_x);
     assert_eq!(row_text(buf, y_fbsd).find("qemu").unwrap(), driver_x);
