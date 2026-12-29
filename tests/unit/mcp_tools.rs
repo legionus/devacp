@@ -2305,3 +2305,157 @@ fn git_diff_rejects_colon_pathspec_in_rev() {
         .unwrap_err();
     assert!(err.to_string().contains("':'"), "unexpected error: {err}");
 }
+
+#[test]
+fn git_blame_and_repo_search_handle_extreme_numeric_bounds_without_overflow() {
+    let dir = crate::test_support::init_git_repo(&[("a.txt", "needle line\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // Must not panic with integer overflow in start + 49 or start + MAX_BLAME_SPAN - 1.
+    let blame_res = reg.call_tool(
+        "repo_git",
+        json!({ "op": "blame", "path": "a.txt", "start_line": usize::MAX }),
+    );
+    assert!(blame_res.is_ok() || blame_res.is_err());
+
+    // Must not overflow when offset is usize::MAX.
+    let search_res = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "needle", "offset": usize::MAX }),
+        )
+        .unwrap();
+    assert_eq!(search_res, "(none)");
+}
+
+#[test]
+fn repo_search_single_file_truncation_and_exact_cap() {
+    let dir =
+        crate::test_support::init_git_repo(&[("one.txt", "hit 1\nhit 2\nhit 3\nhit 4\nhit 5\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // 5 hits, max_matches=2 -> must report truncation with next_offset=2.
+    let page1 = reg
+        .call_tool("repo_search", json!({ "query": "hit", "max_matches": 2 }))
+        .unwrap();
+    assert!(page1.contains("matches=2 | files=1"), "page1: {page1}");
+    assert!(page1.contains("next_offset=2"), "page1: {page1}");
+
+    let page2 = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "hit", "max_matches": 2, "offset": 2 }),
+        )
+        .unwrap();
+    assert!(page2.contains("3:hit 3"), "page2: {page2}");
+    assert!(page2.contains("4:hit 4"), "page2: {page2}");
+    assert!(page2.contains("next_offset=4"), "page2: {page2}");
+
+    // Exact match count equal to max_matches -> must NOT report truncation.
+    let exact = reg
+        .call_tool("repo_search", json!({ "query": "hit", "max_matches": 5 }))
+        .unwrap();
+    assert!(exact.contains("matches=5 | files=1"), "exact: {exact}");
+    assert!(!exact.contains("next_offset="), "exact: {exact}");
+}
+
+#[test]
+fn repo_search_offset_suppresses_after_context_of_skipped_matches() {
+    let content = [
+        "before_zero",
+        "NEEDLE_ZERO",
+        "AFTER_ZERO_SHOULD_HIDE",
+        "filler_1",
+        "filler_2",
+        "before_one",
+        "NEEDLE_ONE",
+        "AFTER_ONE_SHOULD_SHOW",
+    ]
+    .join("\n");
+    let dir = crate::test_support::init_git_repo(&[("ctx.txt", &content)]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let out = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "NEEDLE_", "offset": 1, "context_lines": 1 }),
+        )
+        .unwrap();
+    assert!(!out.contains("NEEDLE_ZERO"), "out: {out}");
+    assert!(!out.contains("AFTER_ZERO_SHOULD_HIDE"), "out: {out}");
+    assert!(out.contains("before_one"), "out: {out}");
+    assert!(out.contains("NEEDLE_ONE"), "out: {out}");
+    assert!(out.contains("AFTER_ONE_SHOULD_SHOW"), "out: {out}");
+}
+
+#[test]
+fn repo_search_max_per_file_paginates_disjointly_with_offset() {
+    let dir = crate::test_support::init_git_repo(&[
+        ("a.txt", "tok a1\ntok a2\ntok a3\ntok a4\n"),
+        ("b.txt", "tok b1\ntok b2\ntok b3\n"),
+    ]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let p1 = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "tok", "max_per_file": 2, "max_matches": 3, "offset": 0 }),
+        )
+        .unwrap();
+    assert!(p1.contains("tok a1"), "p1: {p1}");
+    assert!(p1.contains("tok a2"), "p1: {p1}");
+    assert!(!p1.contains("tok a3"), "p1: {p1}");
+    assert!(p1.contains("tok b1"), "p1: {p1}");
+    assert!(!p1.contains("tok b2"), "p1: {p1}");
+    assert!(p1.contains("next_offset=3"), "p1: {p1}");
+
+    let p2 = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "tok", "max_per_file": 2, "max_matches": 3, "offset": 3 }),
+        )
+        .unwrap();
+    assert!(!p2.contains("tok a1"), "p2: {p2}");
+    assert!(!p2.contains("tok a2"), "p2: {p2}");
+    assert!(!p2.contains("tok b1"), "p2: {p2}");
+    assert!(p2.contains("tok b2"), "p2: {p2}");
+    assert!(!p2.contains("tok b3"), "p2: {p2}");
+}
+
+#[test]
+fn repo_search_enforces_output_byte_cap_on_single_large_file() {
+    let pad = "x".repeat(350);
+    let mut big = String::new();
+    for i in 0..300 {
+        use std::fmt::Write as _;
+        let _ = writeln!(big, "BIGMATCH_{i:03} {pad}");
+    }
+    let dir = crate::test_support::init_git_repo(&[("big.txt", &big)]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    let out = reg
+        .call_tool(
+            "repo_search",
+            json!({ "query": "BIGMATCH_", "max_matches": 300 }),
+        )
+        .unwrap();
+    let tail: String = out
+        .chars()
+        .rev()
+        .take(200)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert!(out.contains("reason=bytes"), "out tail: {tail}");
+    assert!(
+        out.len() <= MAX_TOOL_OUTPUT_BYTES + 256,
+        "output len {} exceeded cap",
+        out.len()
+    );
+}
