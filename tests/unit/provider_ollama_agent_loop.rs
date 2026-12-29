@@ -309,3 +309,112 @@ async fn agent_loop_handles_no_tool_support_bad_args_no_mcp_cancel_and_max_steps
     assert!(saw_warning);
     assert!(saw_max);
 }
+
+fn make_tool_call(id: Option<&str>, name: &str) -> OllamaToolCall {
+    OllamaToolCall {
+        id: id.map(str::to_string),
+        function: super::super::ollama::OllamaToolFunction {
+            name: name.to_string(),
+            arguments: json!({}),
+        },
+    }
+}
+
+fn assert_no_orphan_tool_messages(msgs: &[OllamaMessage]) {
+    assert_eq!(msgs[0].role, "system");
+    let mut prev_allows_tool = false;
+    for (idx, msg) in msgs.iter().enumerate() {
+        match msg.role.as_str() {
+            "assistant" => prev_allows_tool = !msg.tool_calls.is_empty(),
+            "tool" => {
+                assert!(
+                    prev_allows_tool,
+                    "orphan tool message at index {idx}: {:?}",
+                    msg.tool_name
+                );
+            }
+            _ => prev_allows_tool = false,
+        }
+    }
+}
+
+#[test]
+fn prune_context_preserves_atomic_turn_and_tool_pairs() {
+    // 1. Multi-turn history with tool calls.
+    let mut msgs = vec![OllamaMessage::system("SYS".to_string())];
+    for t in 0..5 {
+        msgs.push(OllamaMessage::user(format!("turn {t}")));
+        msgs.push(OllamaMessage::assistant(
+            String::new(),
+            None,
+            vec![
+                make_tool_call(Some(&format!("t{t}_a")), "repo_read"),
+                make_tool_call(Some(&format!("t{t}_b")), "repo_search"),
+            ],
+        ));
+        msgs.push(OllamaMessage::tool(
+            "repo_read".to_string(),
+            Some(format!("t{t}_a")),
+            "x".repeat(900),
+        ));
+        msgs.push(OllamaMessage::tool(
+            "repo_search".to_string(),
+            Some(format!("t{t}_b")),
+            "y".repeat(900),
+        ));
+        msgs.push(OllamaMessage::assistant(
+            format!("summary {t} {}", "z".repeat(400)),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    assert!(prune_context_if_needed(&mut msgs, 5_000, 1_500));
+    assert_no_orphan_tool_messages(&msgs);
+
+    // 2. Single oversized turn with many assistant(tool_calls) -> tool steps.
+    let mut single = vec![
+        OllamaMessage::system("SYS".to_string()),
+        OllamaMessage::user("big single turn".to_string()),
+    ];
+    for s in 0..8 {
+        single.push(OllamaMessage::assistant(
+            String::new(),
+            None,
+            vec![make_tool_call(Some(&format!("s{s}")), "repo_read")],
+        ));
+        single.push(OllamaMessage::tool(
+            "repo_read".to_string(),
+            Some(format!("s{s}")),
+            "d".repeat(900),
+        ));
+    }
+
+    assert!(prune_context_if_needed(&mut single, 5_000, 1_500));
+    assert_eq!(single[0].role, "system");
+    assert_eq!(single[1].role, "user");
+    assert_eq!(single[1].content, "big single turn");
+    assert_no_orphan_tool_messages(&single);
+}
+
+#[test]
+fn push_cancelled_tool_results_replies_for_remaining_calls() {
+    let calls = vec![
+        make_tool_call(Some("c1"), "repo_read"),
+        make_tool_call(Some("c2"), "repo_search"),
+        make_tool_call(None, "repo_inspect"),
+    ];
+    let mut msgs = vec![OllamaMessage::assistant(String::new(), None, calls.clone())];
+    push_cancelled_tool_results(&mut msgs, &calls, 1);
+
+    assert_eq!(msgs.len(), 3);
+    assert_eq!(msgs[1].role, "tool");
+    assert_eq!(msgs[1].tool_name.as_deref(), Some("repo_search"));
+    assert_eq!(msgs[1].tool_call_id.as_deref(), Some("c2"));
+    assert_eq!(msgs[1].content, "Tool call cancelled by user");
+
+    assert_eq!(msgs[2].role, "tool");
+    assert_eq!(msgs[2].tool_name.as_deref(), Some("repo_inspect"));
+    assert_eq!(msgs[2].tool_call_id.as_deref(), Some("call_3"));
+    assert_eq!(msgs[2].content, "Tool call cancelled by user");
+}
