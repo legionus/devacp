@@ -848,6 +848,18 @@ impl McpRepoWorker {
         }
     }
 
+    #[cfg(test)]
+    async fn from_spawner(spawner: WorkerSpawner, expect_git: bool) -> Result<Arc<Self>> {
+        let proc = WorkerProcess::spawn_supervised(
+            spawner,
+            WorkerHandshake::Repo { expect_git },
+            "Isolated MCP worker",
+            "test MCP worker failed startup readiness check".to_string(),
+        )
+        .await?;
+        Ok(Arc::new(Self { proc }))
+    }
+
     /// Spawn an isolated Podman MCP worker using an already resolved image tag.
     pub(crate) async fn spawn_with_image(
         image: &str,
@@ -1019,6 +1031,18 @@ impl McpEditWorker {
                 "Isolated MCP edit worker",
             ),
         }
+    }
+
+    #[cfg(test)]
+    async fn from_spawner(spawner: WorkerSpawner) -> Result<Arc<Self>> {
+        let proc = WorkerProcess::spawn_supervised(
+            spawner,
+            WorkerHandshake::Edit,
+            "Isolated MCP edit worker",
+            "test MCP edit worker failed startup readiness check".to_string(),
+        )
+        .await?;
+        Ok(Arc::new(Self { proc }))
     }
 
     /// Spawn an isolated RW Podman edit-worker container mounting `/work:rw`

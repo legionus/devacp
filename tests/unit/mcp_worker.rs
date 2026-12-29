@@ -573,3 +573,259 @@ async fn edit_worker_duplex_roundtrip_prepares_approves_checkpoints_and_applies_
     edit_worker.shutdown().await;
     server_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn repo_worker_auto_restarts_after_unexpected_exit_and_enforces_restart_budget() {
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::oneshot;
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let spawn_count_cb = Arc::clone(&spawn_count);
+    let done_rxs: Arc<std::sync::Mutex<Vec<oneshot::Receiver<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let done_rxs_cb = Arc::clone(&done_rxs);
+
+    let spawner: WorkerSpawner = Box::new(move || {
+        let n = spawn_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (mut server_r, mut server_w) = {
+            let (r, w) = tokio::io::split(server_io);
+            (BufReader::new(r), w)
+        };
+        let (done_tx, done_rx) = oneshot::channel();
+        done_rxs_cb.lock().unwrap().push(done_rx);
+
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = read_bounded_line(&mut server_r, MAX_LINE_BYTES).await {
+                let req: WorkerRequest = serde_json::from_str(line.trim()).unwrap();
+                if req.ping {
+                    let resp = WorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: true,
+                        is_git: Some(true),
+                        git_error: None,
+                        text: None,
+                        display: None,
+                        error_kind: None,
+                        message: None,
+                    };
+                    write_json_line(&mut server_w, &resp, "mock repo worker")
+                        .await
+                        .unwrap();
+                    if n == 1 {
+                        break;
+                    }
+                } else {
+                    let resp = WorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: false,
+                        is_git: None,
+                        git_error: None,
+                        text: Some(format!("from-{n}")),
+                        display: Some(ToolDisplay::minimal("repo_inspect")),
+                        error_kind: None,
+                        message: None,
+                    };
+                    write_json_line(&mut server_w, &resp, "mock repo worker")
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+
+        Ok(LiveWorkerInstance::from_io(
+            BufReader::new(client_r),
+            client_w,
+        ))
+    });
+
+    let worker = McpRepoWorker::from_spawner(spawner, true).await.unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    // Wait for server #1 to exit after its ping handshake; next call auto-restarts #2.
+    let done1 = done_rxs.lock().unwrap().pop().unwrap();
+    done1.await.unwrap();
+    let out2 = worker
+        .call_tool("repo_inspect", json!({ "op": "overview" }))
+        .await
+        .unwrap();
+    assert_eq!(out2.text, "from-2");
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Server #2 exits after answering; next call auto-restarts #3 (2/2 budget used).
+    let done2 = done_rxs.lock().unwrap().pop().unwrap();
+    done2.await.unwrap();
+    let out3 = worker
+        .call_tool("repo_inspect", json!({ "op": "overview" }))
+        .await
+        .unwrap();
+    assert_eq!(out3.text, "from-3");
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+
+    // Server #3 exits after answering; restart budget is exhausted.
+    let done3 = done_rxs.lock().unwrap().pop().unwrap();
+    done3.await.unwrap();
+    let err = worker
+        .call_tool("repo_inspect", json!({ "op": "overview" }))
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string().contains("auto-restart paused"),
+        "unexpected budget exhaustion error: {err}"
+    );
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn edit_worker_auto_restarts_safely_without_replaying_in_flight_apply_and_stops_on_shutdown()
+{
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::oneshot;
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let spawn_count_cb = Arc::clone(&spawn_count);
+    let apply_attempts = Arc::new(AtomicUsize::new(0));
+    let apply_attempts_cb = Arc::clone(&apply_attempts);
+    let done_rxs: Arc<std::sync::Mutex<Vec<oneshot::Receiver<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let done_rxs_cb = Arc::clone(&done_rxs);
+
+    let spawner: WorkerSpawner = Box::new(move || {
+        let n = spawn_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        let apply_attempts = Arc::clone(&apply_attempts_cb);
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (mut server_r, mut server_w) = {
+            let (r, w) = tokio::io::split(server_io);
+            (BufReader::new(r), w)
+        };
+        let (done_tx, done_rx) = oneshot::channel();
+        done_rxs_cb.lock().unwrap().push(done_rx);
+
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = read_bounded_line(&mut server_r, MAX_LINE_BYTES).await {
+                let req: EditWorkerRequest = serde_json::from_str(line.trim()).unwrap();
+                match req.op {
+                    EditWorkerOp::Ping => {
+                        let resp = EditWorkerResponse {
+                            id: req.id,
+                            ok: true,
+                            pong: true,
+                            prepared: None,
+                            text: None,
+                            error_kind: None,
+                            message: None,
+                        };
+                        write_json_line(&mut server_w, &resp, "mock edit worker")
+                            .await
+                            .unwrap();
+                        if n == 1 {
+                            break;
+                        }
+                    }
+                    EditWorkerOp::Prepare { .. } => {
+                        let prepared = PreparedWrite {
+                            ops: vec![PreparedFileOp::Write {
+                                rel_path: "src/lib.rs".to_string(),
+                                content: "ok\n".to_string(),
+                                summary_note: None,
+                            }],
+                            approval_title: "Write src/lib.rs".to_string(),
+                            diff_preview: "+ ok".to_string(),
+                            display: ToolDisplay::minimal("write"),
+                        };
+                        let resp = EditWorkerResponse {
+                            id: req.id,
+                            ok: true,
+                            pong: false,
+                            prepared: Some(prepared),
+                            text: None,
+                            error_kind: None,
+                            message: None,
+                        };
+                        write_json_line(&mut server_w, &resp, "mock edit worker")
+                            .await
+                            .unwrap();
+                    }
+                    EditWorkerOp::Apply { .. } => {
+                        apply_attempts.fetch_add(1, Ordering::SeqCst);
+                        if n == 2 {
+                            // Drop stream after receiving apply so the client sees EOF mid-flight.
+                            break;
+                        }
+                        let resp = EditWorkerResponse {
+                            id: req.id,
+                            ok: true,
+                            pong: false,
+                            prepared: None,
+                            text: Some(format!("applied-by-{n}")),
+                            error_kind: None,
+                            message: None,
+                        };
+                        write_json_line(&mut server_w, &resp, "mock edit worker")
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+            let _ = done_tx.send(());
+        });
+
+        Ok(LiveWorkerInstance::from_io(
+            BufReader::new(client_r),
+            client_w,
+        ))
+    });
+
+    let worker = McpEditWorker::from_spawner(spawner).await.unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    // Server #1 exits before prepare_edit; idempotent prepare transparently respawns #2.
+    let done1 = done_rxs.lock().unwrap().pop().unwrap();
+    done1.await.unwrap();
+    let prepared = worker
+        .prepare_edit(json!({ "op": "write", "path": "src/lib.rs", "content": "ok\n" }))
+        .await
+        .unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Server #2 drops mid-flight during apply_edit; must NOT replay apply on #3.
+    let apply_err = worker
+        .apply_edit(prepared.ops.clone(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        apply_err.to_string().contains("EOF"),
+        "expected EOF error on interrupted apply, got: {apply_err}"
+    );
+    assert_eq!(apply_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Next call sees the torn-down instance, respawns #3 (2/2 budget), and succeeds.
+    let prepared3 = worker
+        .prepare_edit(json!({ "op": "write", "path": "src/lib.rs", "content": "ok\n" }))
+        .await
+        .unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+    let apply_out = worker.apply_edit(prepared3.ops, None).await.unwrap();
+    assert_eq!(apply_out, "applied-by-3");
+    assert_eq!(apply_attempts.load(Ordering::SeqCst), 2);
+
+    // Explicit shutdown prevents any further auto-restart.
+    worker.shutdown().await;
+    let closed_err = worker
+        .prepare_edit(json!({ "op": "write", "path": "src/lib.rs", "content": "ok\n" }))
+        .await
+        .unwrap_err();
+    assert!(
+        closed_err.to_string().contains("closed"),
+        "expected closed error after shutdown, got: {closed_err}"
+    );
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+}
