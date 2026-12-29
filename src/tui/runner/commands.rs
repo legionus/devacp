@@ -1061,12 +1061,7 @@ fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args:
         ));
         return;
     };
-    match build_attachment_from_path(
-        &app.repo,
-        &path,
-        &rt.init.agent_capabilities.prompt,
-        rt.runtime_kind,
-    ) {
+    match build_attachment_from_path(&app.repo, &path, &rt.init.agent_capabilities.prompt) {
         Ok(att) => {
             let label = att.label.clone();
             app.pending_attachments.push(att);

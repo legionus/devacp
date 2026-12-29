@@ -318,20 +318,6 @@ pub(super) enum WirePromptContentBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         annotations: Option<WirePromptAnnotations>,
     },
-    ResourceLink {
-        name: String,
-        uri: String,
-        #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
-        mime_type: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        description: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        size: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        annotations: Option<WirePromptAnnotations>,
-    },
     #[serde(rename = "resource")]
     EmbeddedResource {
         resource: WireEmbeddedResource,
@@ -360,23 +346,6 @@ pub(super) fn encode_prompt_block(block: PromptBlock) -> WirePromptContentBlock 
     match block {
         PromptBlock::Text { text, annotations } => WirePromptContentBlock::Text {
             text,
-            annotations: annotations.map(Into::into),
-        },
-        PromptBlock::ResourceLink {
-            name,
-            uri,
-            mime_type,
-            title,
-            description,
-            size,
-            annotations,
-        } => WirePromptContentBlock::ResourceLink {
-            name,
-            uri,
-            mime_type,
-            title,
-            description,
-            size,
             annotations: annotations.map(Into::into),
         },
         PromptBlock::EmbeddedResource {

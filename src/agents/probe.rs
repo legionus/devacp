@@ -3,7 +3,7 @@
 //! Availability probing for host binaries and Podman images backing ACP agents.
 
 use crate::agents::build_config::AgentBuildConfig;
-use crate::agents::recipes::{ACP_RECIPES, AgentRecipe};
+use crate::agents::recipes::ACP_RECIPES;
 use crate::config::{AgentPreset, AgentRuntime};
 use crate::sanitize::sanitize_single_line;
 use std::collections::{BTreeMap, HashSet};
@@ -173,13 +173,6 @@ pub(crate) fn check_preset_availability(
     snap: &ProbeSnapshot,
 ) -> AgentAvailability {
     match preset.runtime {
-        AgentRuntime::Host => {
-            if find_in_path(&preset.command).is_some() {
-                AgentAvailability::Available
-            } else {
-                AgentAvailability::Missing
-            }
-        }
         AgentRuntime::Podman => {
             if snap.podman_installed && image_present(&snap.podman_images, preset.image.as_deref())
             {
@@ -210,13 +203,6 @@ fn preset_summary(preset: &AgentPreset) -> String {
             preset.host.as_deref().unwrap_or("?"),
             preset.command
         ),
-        AgentRuntime::Host => {
-            if preset.args.is_empty() {
-                preset.command.clone()
-            } else {
-                format!("{} {}", preset.command, preset.args.join(" "))
-            }
-        }
         AgentRuntime::Ollama => {
             let url = preset
                 .ollama
@@ -238,49 +224,22 @@ fn matching_recipe_id(name: &str, preset: &AgentPreset) -> Option<&'static str> 
         {
             return Some(recipe.id);
         }
-        if preset.runtime == AgentRuntime::Host
-            && (name == recipe.preset_name(AgentRuntime::Host)
-                || (name == recipe.id && preset.command == recipe.bin))
-        {
-            return Some(recipe.id);
-        }
     }
     None
 }
 
-fn recipe_already_configured_as_host(
-    configured: &BTreeMap<String, AgentPreset>,
-    recipe: &AgentRecipe,
-) -> bool {
-    let host_name = recipe.preset_name(AgentRuntime::Host);
-    if configured.contains_key(&host_name) {
-        return true;
-    }
-    configured
-        .get(recipe.id)
-        .is_some_and(|p| p.runtime == AgentRuntime::Host && p.command == recipe.bin)
-}
-
-/// Merge configured presets with all built-in ACP recipes (`podman` and `host`)
+/// Merge configured presets with all built-in ACP recipes (`podman`)
 /// and sort them with `available` entries first and `missing` entries last.
 pub(crate) fn build_unified_agent_catalog(
     configured: &BTreeMap<String, AgentPreset>,
     build_cfg: &AgentBuildConfig,
     snap: Option<&ProbeSnapshot>,
 ) -> Vec<CatalogEntry> {
-    let mut entries = Vec::with_capacity(configured.len() + ACP_RECIPES.len() * 2);
+    let mut entries = Vec::with_capacity(configured.len() + ACP_RECIPES.len());
 
     for (name, preset) in configured {
         let status = match (preset.runtime, snap) {
             (AgentRuntime::Ssh, _) => AgentAvailability::Remote,
-            (AgentRuntime::Host, Some(s)) => check_preset_availability(preset, s),
-            (AgentRuntime::Host, None) => {
-                if find_in_path(&preset.command).is_some() {
-                    AgentAvailability::Available
-                } else {
-                    AgentAvailability::Missing
-                }
-            }
             (AgentRuntime::Podman, Some(s)) => check_preset_availability(preset, s),
             (AgentRuntime::Podman, None) => AgentAvailability::Checking,
             (AgentRuntime::Ollama, _) => {
@@ -313,30 +272,6 @@ pub(crate) fn build_unified_agent_catalog(
             entries.push(CatalogEntry {
                 name: podman_name,
                 runtime: AgentRuntime::Podman,
-                status,
-                configured: false,
-                recipe_id: Some(recipe.id),
-                description: preset.description.clone(),
-                command_summary: sanitize_single_line(&preset_summary(&preset)),
-            });
-        }
-
-        if !recipe_already_configured_as_host(configured, recipe) {
-            let host_name = recipe.preset_name(AgentRuntime::Host);
-            let preset = recipe.to_preset(AgentRuntime::Host, build_cfg);
-            let status = match snap {
-                Some(s) => check_preset_availability(&preset, s),
-                None => {
-                    if find_in_path(&preset.command).is_some() {
-                        AgentAvailability::Available
-                    } else {
-                        AgentAvailability::Missing
-                    }
-                }
-            };
-            entries.push(CatalogEntry {
-                name: host_name,
-                runtime: AgentRuntime::Host,
                 status,
                 configured: false,
                 recipe_id: Some(recipe.id),

@@ -115,7 +115,7 @@ fn writes_agent_file_when_glob_sourced_or_appends_when_not() {
     let qwen = AgentRecipe::find("qwen").unwrap();
     let (_, preset, outcome2) = load_or_persist_recipe_preset(
         qwen,
-        AgentRuntime::Host,
+        AgentRuntime::Podman,
         &AgentBuildConfig::default(),
         PersistTarget {
             config_path: Some(&cfg_path2),
@@ -129,5 +129,5 @@ fn writes_agent_file_when_glob_sourced_or_appends_when_not() {
     );
     let reloaded = AppConfig::from_file(&cfg_path2).unwrap();
     assert!(reloaded.show_thoughts);
-    assert_eq!(reloaded.agents.get("qwen-host"), Some(&preset));
+    assert_eq!(reloaded.agents.get("qwen-podman"), Some(&preset));
 }

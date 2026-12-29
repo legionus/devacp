@@ -92,7 +92,7 @@ impl ActiveBlock {
         match kind {
             "agent" => Ok(Self::Agent {
                 name,
-                preset: Box::new(AgentPreset::host(String::new(), Vec::new())),
+                preset: Box::default(),
                 source_name: source_name.to_string(),
                 open_line: line_no,
                 open_col: col,
@@ -343,13 +343,12 @@ fn eval_agent_stmt(preset: &mut AgentPreset, ctx: &StmtCtx<'_>) -> Result<()> {
                 }
                 "runtime" => {
                     preset.runtime = match val.trim().to_ascii_lowercase().as_str() {
-                        "host" => AgentRuntime::Host,
                         "podman" => AgentRuntime::Podman,
                         "ssh" => AgentRuntime::Ssh,
                         "ollama" => AgentRuntime::Ollama,
                         other => {
                             return Err(anyhow!(
-                                "Invalid runtime '{other}': expected 'host', 'podman', 'ssh', or 'ollama'"
+                                "Invalid runtime '{other}': expected 'podman', 'ssh', or 'ollama'"
                             ));
                         }
                     };

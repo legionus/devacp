@@ -1,5 +1,7 @@
 agent codex {
     set description = "OpenAI Codex"
+    set runtime = "podman"
+    set image = "localhost/devacp-agent-codex:latest"
     set command = "codex-acp"
     dir ".codex"
     skill-dirs ".codex/skills" ".agents/skills"

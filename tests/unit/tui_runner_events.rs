@@ -319,11 +319,11 @@ async fn switch_agent_preset_covers_unknown_same_generating_index_and_read_only(
 
     mgr.presets.insert(
         "agent-a".into(),
-        crate::config::AgentPreset::host("echo", Vec::new()),
+        crate::config::AgentPreset::ollama_cmd("echo", Vec::new()),
     );
     mgr.presets.insert(
         "agent-b".into(),
-        crate::config::AgentPreset::host("echo", Vec::new()),
+        crate::config::AgentPreset::ollama_cmd("echo", Vec::new()),
     );
     mgr.agent_label = "agent-a".into();
 
@@ -381,7 +381,7 @@ async fn handle_agent_exited_restarts_within_budget_then_pauses() {
     app.repo = repo.clone();
     mgr.set_active_agent(
         "mock".into(),
-        crate::config::AgentPreset::host("echo", Vec::new()),
+        crate::config::AgentPreset::ollama_cmd("echo", Vec::new()),
     );
 
     let make_ready = |mgr: &mut RuntimeManager, repo: &RepoContext| {
@@ -393,7 +393,7 @@ async fn handle_agent_exited_restarts_within_budget_then_pauses() {
         let rt = crate::tui::runner::runtime::RepoRuntime {
             repo: repo.clone(),
             agent_label: "mock".into(),
-            runtime_kind: crate::config::AgentRuntime::Host,
+            runtime_kind: crate::config::AgentRuntime::Podman,
             client,
             event_rx,
             mcp_approval_rx,
@@ -566,7 +566,7 @@ async fn parse_reconnect_target_and_sandbox_reconnect_command() {
     mgr.state = RuntimeState::Ready(Box::new(crate::tui::runner::runtime::RepoRuntime {
         repo: repo.clone(),
         agent_label: "mock".into(),
-        runtime_kind: crate::config::AgentRuntime::Host,
+        runtime_kind: crate::config::AgentRuntime::Podman,
         client,
         event_rx,
         mcp_approval_rx,

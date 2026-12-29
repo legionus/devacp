@@ -6,7 +6,6 @@ Agent presets are declared with `agent <name> { ... }` blocks in `devacprc` or f
 
 | Runtime | Isolation | MCP Transport | Default Network | Auth `dirs` | `skill-dirs` Masking | Login (`login-args`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `host` | Local OS process | `auto` (HTTP or `stdio`) | Host | Created if missing | Ignored (warns) | Runs on host |
 | `podman` | Ephemeral `--rm` container, empty `--tmpfs` over repo root | HTTP only | `host` (set `bridge` to isolate) | Mounted (`--ro` supported); created if missing | Overlaid with RO empty `--tmpfs` (not during login) | `podman run -it --rm` with all `dirs` mounted `:rw` |
 | `ssh` | Remote process over SSH | HTTP via `ssh -R` loopback forward | Remote host | Ignored (warns) | Ignored (warns) | Runs via SSH |
 | `ollama` | Local `devacp-provider-ollama` companion binary | HTTP | Talks to `url` | Ignored (warns) | Ignored (warns) | Not used |
@@ -18,10 +17,10 @@ Scalar options inside `agent <name> { ... }` use `set <option> = <value>` (clear
 | Option | Runtimes | Default | Notes |
 | --- | --- | --- | --- |
 | `description` | all | unset | Display label in pickers and `devacp agent list` |
-| `runtime` | all | `"host"` | `"host"`, `"podman"`, `"ssh"`, or `"ollama"` |
+| `runtime` | all | `"podman"` | `"podman"`, `"ssh"`, or `"ollama"` |
 | `image` | `podman` | required | Container image reference |
 | `host` | `ssh` | required | SSH host alias or target (rejected on `podman`) |
-| `command` | `host`, `podman`, `ssh` | required (optional on `ollama`) | Executable name or path (`devacp-provider-ollama` auto-resolved for `ollama`) |
+| `command` | `podman`, `ssh` | required (optional on `ollama`) | Executable name or path (`devacp-provider-ollama` auto-resolved for `ollama`) |
 | `network` | `podman` | `"host"` | Podman `--network` value (`"host"` keeps loopback MCP + OAuth callbacks; use `"bridge"` for isolation) |
 | `message_format` | all | global `message_format` | Per-agent override (`"markdown"` or `"raw"`) |
 | `acp_version` | all | auto (v2 → v1) | Pin ACP protocol version (`1` or `2`); unset tries v2 and falls back to v1 |
@@ -46,7 +45,7 @@ Block directives:
 
 ### Validation & Security Rules
 
-- `podman` **rejects** `host` with a config error. On `host`, `ssh`, and `ollama`, non-applicable Podman/SSH fields are ignored with a warning so presets can be reused cleanly.
+- `podman` **rejects** `host` with a config error. On `ssh` and `ollama`, non-applicable Podman/SSH fields are ignored with a warning so presets can be reused cleanly.
 - `dir` and `skill-dirs` must be relative paths inside `$HOME` without `..`, `:`, or `,`. Sensitive directories (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.git`, `.config/containers`) are always rejected.
 - Podman agents never receive a bind mount of `repo.root`; they see the repository solely via the embedded MCP server (see [MCP Server & Tools](mcp.md)).
 - Login containers mount all `dirs` `:rw` (even entries marked `--ro`), do not mask `skill-dirs`, and do not mount the repository.
@@ -110,7 +109,6 @@ Selecting a missing `podman` recipe in the Agent Picker (`:agent-popup`, includi
 - Customize defaults via `set container_*` and `set containerfiles_dir` in [Configuration](configuration.md).
 - Reference `Containerfile.*` examples for `antigravity`, `claude`, `codex`, and `opencode` live under `contrib/agents/`.
 - Dynamic provisioning writes `agents/<name>-podman.rc` (or appends to `devacprc` if `source "agents/*.rc"` is absent) and **never** overwrites existing user files.
-- Selecting a missing `host` recipe displays the manual install command instead of executing remote scripts on the host.
 
 ## Native Ollama Provider (`devacp-provider-ollama`)
 
@@ -132,9 +130,8 @@ Built by default via the `provider-ollama` Cargo feature. It bridges stdio ACP v
 
 | Preset | File | Runtime | Command / Target |
 | --- | --- | --- | --- |
-| `agy` | `config/agents/antigravity.rc` | `host` | `agy acp` (login: `acp --login`) |
-| `claude` | `config/agents/claude.rc` | `host` | `claude-acp` |
-| `codex` | `config/agents/codex.rc` | `host` | `codex-acp` |
+| `agy` | `config/agents/antigravity.rc` | `podman` | `localhost/devacp-agent-agy:latest` (`agy acp`, login: `acp --login`) |
+| `claude` | `config/agents/claude.rc` | `podman` | `localhost/devacp-agent-claude:latest` (`claude-acp`) |
+| `codex` | `config/agents/codex.rc` | `podman` | `localhost/devacp-agent-codex:latest` (`codex-acp`) |
 | `ollama` | `config/agents/ollama.rc` | `ollama` | `http://127.0.0.1:11434` |
-| `opencode` | `config/agents/opencode.rc` | `host` | `opencode acp` |
-| `opencode-podman` | `config/agents/opencode-podman.rc` | `podman` | `ghcr.io/anomalyco/opencode:latest` |
+| `opencode` | `config/agents/opencode.rc` | `podman` | `ghcr.io/anomalyco/opencode:latest` (`opencode acp`) |

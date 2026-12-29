@@ -1605,15 +1605,6 @@ fn serializes_all_prompt_content_blocks_with_annotations_and_filters_capabilitie
             text: "Review attached files".into(),
             annotations: Some(ann.clone()),
         },
-        PromptBlock::ResourceLink {
-            name: "main.rs".into(),
-            uri: "file:///repo/src/main.rs".into(),
-            mime_type: Some("text/x-rust".into()),
-            title: Some("Entrypoint".into()),
-            description: Some("Main binary".into()),
-            size: Some(1234),
-            annotations: None,
-        },
         PromptBlock::EmbeddedResource {
             resource: EmbeddedResourceContent::Text {
                 uri: "file:///repo/Cargo.toml".into(),
@@ -1647,7 +1638,7 @@ fn serializes_all_prompt_content_blocks_with_annotations_and_filters_capabilitie
     assert_eq!(method, "session/prompt");
     assert_eq!(wire["sessionId"], "s-multi");
     let prompt_arr = wire["prompt"].as_array().unwrap();
-    assert_eq!(prompt_arr.len(), 6);
+    assert_eq!(prompt_arr.len(), 5);
 
     assert_eq!(prompt_arr[0]["type"], "text");
     assert_eq!(prompt_arr[0]["annotations"]["priority"], 0.9);
@@ -1656,36 +1647,31 @@ fn serializes_all_prompt_content_blocks_with_annotations_and_filters_capabilitie
         "2026-12-16T12:00:00Z"
     );
 
-    assert_eq!(prompt_arr[1]["type"], "resource_link");
-    assert_eq!(prompt_arr[1]["uri"], "file:///repo/src/main.rs");
-    assert_eq!(prompt_arr[1]["mimeType"], "text/x-rust");
-    assert_eq!(prompt_arr[1]["size"], 1234);
-
-    assert_eq!(prompt_arr[2]["type"], "resource");
-    assert_eq!(prompt_arr[2]["resource"]["uri"], "file:///repo/Cargo.toml");
+    assert_eq!(prompt_arr[1]["type"], "resource");
+    assert_eq!(prompt_arr[1]["resource"]["uri"], "file:///repo/Cargo.toml");
     assert_eq!(
-        prompt_arr[2]["resource"]["text"],
+        prompt_arr[1]["resource"]["text"],
         "[package]\nname = \"devacp\""
     );
 
-    assert_eq!(prompt_arr[3]["type"], "resource");
-    assert_eq!(prompt_arr[3]["resource"]["blob"], "AAEC");
+    assert_eq!(prompt_arr[2]["type"], "resource");
+    assert_eq!(prompt_arr[2]["resource"]["blob"], "AAEC");
 
-    assert_eq!(prompt_arr[4]["type"], "image");
-    assert_eq!(prompt_arr[4]["mimeType"], "image/png");
-    assert_eq!(prompt_arr[4]["uri"], "file:///repo/shot.png");
+    assert_eq!(prompt_arr[3]["type"], "image");
+    assert_eq!(prompt_arr[3]["mimeType"], "image/png");
+    assert_eq!(prompt_arr[3]["uri"], "file:///repo/shot.png");
 
-    assert_eq!(prompt_arr[5]["type"], "audio");
-    assert_eq!(prompt_arr[5]["mimeType"], "audio/wav");
+    assert_eq!(prompt_arr[4]["type"], "audio");
+    assert_eq!(prompt_arr[4]["mimeType"], "audio/wav");
 
-    // Capability gating drops unsupported image/audio/embedded_context while keeping text and resource_link.
+    // Capability gating drops unsupported image/audio/embedded_context while keeping text and image.
     let caps = PromptCapabilities {
         image: true,
         audio: false,
         embedded_context: false,
     };
     let (kept, dropped) = filter_prompt_blocks_for_capabilities(blocks, &caps);
-    assert_eq!(kept.len(), 3); // Text, ResourceLink, Image
+    assert_eq!(kept.len(), 2); // Text, Image
     assert_eq!(dropped.len(), 3); // 2 EmbeddedResource + Audio
 }
 

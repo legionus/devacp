@@ -240,7 +240,11 @@ pub(crate) fn setup_runner_harness() -> (
     let mut presets = BTreeMap::new();
     presets.insert(
         "opencode".into(),
-        AgentPreset::host("opencode", vec!["acp".into()]),
+        AgentPreset::podman(
+            "ghcr.io/anomalyco/opencode:latest",
+            "opencode",
+            vec!["acp".into()],
+        ),
     );
     let (boot_tx, _brx) = mpsc::unbounded_channel();
     let (pipe_tx, _prx) = mpsc::unbounded_channel();
@@ -301,7 +305,7 @@ pub(crate) async fn attach_mock_acp_runtime(
     let rt = RepoRuntime {
         repo: repo.clone(),
         agent_label: mgr.agent_label.clone(),
-        runtime_kind: AgentRuntime::Host,
+        runtime_kind: AgentRuntime::Podman,
         client: Arc::clone(&client),
         event_rx,
         mcp_approval_rx,

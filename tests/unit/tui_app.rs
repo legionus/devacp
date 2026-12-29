@@ -281,7 +281,7 @@ fn agent_picker_handles_empty_and_populated_catalog() {
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
-            runtime: AgentRuntime::Host,
+            runtime: AgentRuntime::Podman,
             status: crate::agents::probe::AgentAvailability::Available,
             configured: true,
             recipe_id: Some("agy"),
@@ -290,7 +290,7 @@ fn agent_picker_handles_empty_and_populated_catalog() {
         },
         AgentOption {
             name: "opencode".into(),
-            runtime: AgentRuntime::Host,
+            runtime: AgentRuntime::Podman,
             status: crate::agents::probe::AgentAvailability::Available,
             configured: true,
             recipe_id: Some("opencode"),

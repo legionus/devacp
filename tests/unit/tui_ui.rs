@@ -1442,7 +1442,7 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
     app.available_agents = vec![
         AgentOption {
             name: "agy".into(),
-            runtime: AgentRuntime::Host,
+            runtime: AgentRuntime::Podman,
             status: crate::agents::probe::AgentAvailability::Missing,
             configured: true,
             recipe_id: Some("agy"),
@@ -1475,7 +1475,7 @@ fn renders_agent_picker_modal_and_index_help_shortcut() {
         "got:\n{picker_full}"
     );
     assert!(
-        picker_full.contains("      agy host   missing   Antigravity CLI over ACP"),
+        picker_full.contains("      agy podman missing   Antigravity CLI over ACP"),
         "got:\n{picker_full}"
     );
 

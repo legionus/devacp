@@ -1,5 +1,7 @@
 agent opencode {
     set description = "OpenCode CLI"
+    set runtime = "podman"
+    set image = "ghcr.io/anomalyco/opencode:latest"
     set command = "opencode"
     args "acp"
     dir ".local/share/opencode"

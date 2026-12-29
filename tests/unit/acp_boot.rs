@@ -163,9 +163,7 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
     let (_dir, repo) = crate::test_support::init_git_repo_arc(&[("lib.rs", "")]);
 
     // 1. Podman rejects stdio MCP and network=none.
-    let mut podman = AgentPreset::host("agent", vec!["acp".into()]);
-    podman.runtime = crate::config::AgentRuntime::Podman;
-    podman.image = Some("img:latest".into());
+    let mut podman = AgentPreset::podman("img:latest", "agent", vec!["acp".into()]);
     let err = boot_agent_reusing_mcp(
         Arc::clone(&repo),
         "p",
@@ -212,9 +210,7 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
     assert!(err2.to_string().contains("network=none"));
 
     // 2. SSH rejects stdio MCP.
-    let mut ssh = AgentPreset::host("agent", vec!["acp".into()]);
-    ssh.runtime = crate::config::AgentRuntime::Ssh;
-    ssh.host = Some("example.com".into());
+    let ssh = AgentPreset::ssh("example.com", "agent", vec!["acp".into()]);
     let err3 = boot_agent_reusing_mcp(
         Arc::clone(&repo),
         "s",
@@ -304,7 +300,7 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
     .unwrap();
     assert_eq!(http.label, "http");
 
-    // 4. Host mock agent boot reusing existing HTTP server.
+    // 4. Local mock agent (via ollama runtime command) boot reusing existing HTTP server.
     let spec_script = _dir.path().join("mock-boot-agent.sh");
     std::fs::write(
         &spec_script,
@@ -315,11 +311,11 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
         ),
     )
     .unwrap();
-    let host = AgentPreset::host("/bin/sh", vec![spec_script.to_string_lossy().into_owned()]);
+    let mock = AgentPreset::ollama_cmd("/bin/sh", vec![spec_script.to_string_lossy().into_owned()]);
     let booted = boot_agent_reusing_mcp(
         Arc::clone(&repo),
         "mock",
-        &host,
+        &mock,
         McpAttachOptions {
             enabled: true,
             transport: McpTransportMode::Auto,
@@ -346,11 +342,12 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
         "printf '%s\\n' 'startup error detail' >&2\nexit 1\n",
     )
     .unwrap();
-    let fail_host = AgentPreset::host("/bin/sh", vec![fail_script.to_string_lossy().into_owned()]);
+    let fail_mock =
+        AgentPreset::ollama_cmd("/bin/sh", vec![fail_script.to_string_lossy().into_owned()]);
     let boot_err = boot_agent_reusing_mcp(
         repo,
         "fail",
-        &fail_host,
+        &fail_mock,
         McpAttachOptions {
             enabled: false,
             transport: McpTransportMode::Auto,

@@ -8,7 +8,6 @@ Applies to `devacp` and `devacp new` (common agent/MCP flags also apply to `deva
 | --- | --- | --- |
 | `--repo <PATH>` | TUI, `check` | Target repository or workspace directory (defaults to CWD in a git repo) |
 | `--agent <NAME>` | TUI, `check` | Agent preset name from config |
-| `--agent-cmd <CMD>` | TUI, `check` | Ad-hoc host ACP command string (e.g. `"opencode acp"`) |
 | `--sandbox <NAME>` | TUI, `check` | Sandbox preset name (overrides `default_sandbox`) |
 | `--ref <NAME=PATH>` | TUI, `check`, `mcp-serve` | Attach read-only reference repository (repeatable) |
 | `--config <PATH>` | most commands | Explicit `devacprc` path (loaded on top of `default.rc` only) |
@@ -30,10 +29,10 @@ Applies to `devacp` and `devacp new` (common agent/MCP flags also apply to `deva
 | --- | --- |
 | `devacp new [TUI_ARGS]` | Start a fresh interactive chat session directly |
 | `devacp check [COMMON_ARGS] [--authenticate [METHOD_ID]]` | Verify repo discovery, ACP handshake, optional auth, MCP attachment, `refs`, and sandbox |
-| `devacp login --agent <NAME> [--repo <PATH>] [--config <PATH>]` | Run preset's `login-args` interactively (`podman run -it` with `dirs` `:rw`, or host) |
+| `devacp login --agent <NAME> [--repo <PATH>] [--config <PATH>]` | Run preset's `login-args` interactively (`podman run -it` with `dirs` `:rw`, or via SSH) |
 | `devacp mcp-serve [--repo <PATH>] [--agent <NAME>] [--ref NAME=PATH...] [--mcp-access readonly\|edit] [--mcp-isolate off\|auto\|podman] [--mcp-isolate-image <IMAGE>] [--config <PATH>] [--log-file <PATH>]` | Standalone `stdio` JSON-RPC 2.0 MCP server (`stdout` reserved for frames) |
 | `devacp agent list [--config <PATH>] [--format <FORMAT>]` | List configured presets and built-in ACP recipes with availability status |
-| `devacp agent show <NAME> [--config <PATH>]` | Inspect a built-in recipe, its `dirs`, target image, `Containerfile`, and host install hint |
+| `devacp agent show <NAME> [--config <PATH>]` | Inspect a built-in recipe, its `dirs`, target image, and `Containerfile` |
 | `devacp agent build <NAME> [--upgrade] [--no-save] [--print-containerfile] [--config <PATH>]` | Build or upgrade a recipe's Podman image and write `agents/<name>-podman.rc` (unless `--no-save`) |
 | `devacp sandbox shell [NAME] [--root]` | Open interactive shell in a running or preparing sandbox (`--root` uses root key / `-u 0`) |
 | `devacp sandbox logs [NAME] [-f\|--follow] [--source all\|prepare\|console\|qemu]` | Show or follow `prepare.log`, `console.log`, and `qemu.stderr.log` |

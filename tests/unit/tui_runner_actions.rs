@@ -41,7 +41,11 @@ fn sandbox_options_and_agent_catalog_and_prompt_blocks() {
     let mut agent_presets = BTreeMap::new();
     agent_presets.insert(
         "opencode".into(),
-        AgentPreset::host("opencode", vec!["acp".into()]),
+        AgentPreset::podman(
+            "ghcr.io/anomalyco/opencode:latest",
+            "opencode",
+            vec!["acp".into()],
+        ),
     );
     let catalog_opts =
         agent_options_from_catalog(&agent_presets, &AgentBuildConfig::default(), None);
@@ -57,28 +61,17 @@ fn sandbox_options_and_agent_catalog_and_prompt_blocks() {
         audio: false,
         embedded_context: true,
     };
-    assert!(build_attachment_from_path(&repo, "missing.txt", &caps, AgentRuntime::Host).is_err());
-    assert!(build_attachment_from_path(&repo, "src/main.rs", &caps, AgentRuntime::Host).is_ok());
-    assert!(build_attachment_from_path(&repo, "src/main.rs", &caps, AgentRuntime::Podman).is_ok());
+    assert!(build_attachment_from_path(&repo, "missing.txt", &caps).is_err());
+    assert!(build_attachment_from_path(&repo, "src/main.rs", &caps).is_ok());
 
-    // Host runtime emits resource_link for @mentions; Podman emits MCP guidance.
-    let (blocks_host, _dropped) = build_prompt_blocks_for_submit(
+    // @mentions always emit MCP repo_read guidance rather than host file:// links.
+    let (blocks, _dropped) = build_prompt_blocks_for_submit(
         &mut app,
         "look at @src/main.rs",
         "look at @src/main.rs".into(),
-        AgentRuntime::Host,
         &caps,
     );
-    assert!(!blocks_host.is_empty());
-
-    let (blocks_podman, _) = build_prompt_blocks_for_submit(
-        &mut app,
-        "look at @src/main.rs",
-        "look at @src/main.rs".into(),
-        AgentRuntime::Podman,
-        &caps,
-    );
-    assert_eq!(blocks_podman.len(), 1);
+    assert_eq!(blocks.len(), 1);
     let _ = repo_dir;
 }
 

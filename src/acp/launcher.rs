@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Launch specification builders for host, Podman, and SSH ACP agent processes.
+//! Launch specification builders for Podman, SSH, and native Ollama ACP agent processes.
 
 use crate::acp::AcpVersion;
 use crate::config::{AgentPreset, AgentRuntime};
@@ -143,14 +143,6 @@ pub(crate) fn build_agent_launch_spec(
     ssh_mcp_forward_port: Option<u16>,
 ) -> Result<AgentLaunchSpec> {
     match preset.runtime {
-        AgentRuntime::Host => Ok(AgentLaunchSpec {
-            program: preset.command.clone(),
-            args: preset.args.clone(),
-            env: preset.env.clone(),
-            cwd: repo_root.to_path_buf(),
-            podman_container_name: None,
-            preferred_acp_version: preferred_acp_version_for(preset),
-        }),
         AgentRuntime::Podman => {
             let home_dir = home_dir_from_env();
             build_podman_launch_spec(agent_label, preset, repo_root, home_dir.as_deref())
@@ -161,8 +153,7 @@ pub(crate) fn build_agent_launch_spec(
 }
 
 /// Ensure all configured `dirs` host paths exist before launching or logging
-/// into a host or Podman agent (so `podman -v ...` does not fail on first run
-/// and host agents have their directories ready).
+/// into a Podman agent (so `podman -v ...` does not fail on first run).
 pub(crate) fn ensure_agent_dirs_exist(preset: &AgentPreset) -> Result<()> {
     let home = home_dir_from_env();
     ensure_agent_dirs_exist_in(preset, home.as_deref())
@@ -202,14 +193,6 @@ pub(crate) fn build_agent_login_spec(
         ));
     }
     match preset.runtime {
-        AgentRuntime::Host => Ok(AgentLaunchSpec {
-            program: preset.command.clone(),
-            args: preset.login_args.clone(),
-            env: preset.env.clone(),
-            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
-            podman_container_name: None,
-            preferred_acp_version: None,
-        }),
         AgentRuntime::Podman => {
             let home_dir = home_dir_from_env();
             build_podman_login_spec(agent_label, preset, home_dir.as_deref())

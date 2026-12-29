@@ -45,10 +45,6 @@ struct CommonAgentArgs {
     #[arg(long, value_name = "NAME")]
     agent: Option<String>,
 
-    /// Ad-hoc ACP agent command string (e.g. "gemini --acp" or "opencode acp")
-    #[arg(long, value_name = "CMD")]
-    agent_cmd: Option<String>,
-
     /// Explicit path to devacprc configuration file
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -736,7 +732,6 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         cfg.resolve_effective_sandbox(effective_cli_sandbox.as_deref(), initial_repo)?;
     let initial_agent = cfg.try_resolve_effective_agent(
         args.common.agent.as_deref(),
-        args.common.agent_cmd.as_deref(),
         saved_agent.as_deref(),
         initial_repo,
     )?;
@@ -785,7 +780,7 @@ async fn launch_tui(args: TuiArgs, force_new: bool) -> Result<()> {
         args.resume.as_deref(),
         explicit_repo,
         cwd_repo.as_ref(),
-        args.common.agent.is_some() || args.common.agent_cmd.is_some(),
+        args.common.agent.is_some(),
     )?;
 
     let active_agent_label = initial_agent.as_ref().map(|(label, _)| label.as_str());
@@ -849,7 +844,7 @@ fn init_logging(log_file: Option<&std::path::Path>, mcp_mode: bool) -> Result<()
 
 fn run_login(agent: Option<&str>, config: Option<&std::path::Path>) -> Result<()> {
     let cfg = AppConfig::load(config)?;
-    let (agent_label, preset) = cfg.resolve_agent(agent, None)?;
+    let (agent_label, preset) = cfg.resolve_agent(agent)?;
     let ok = acp::launcher::run_agent_login_blocking(&agent_label, &preset)?;
     if !ok {
         return Err(anyhow!(
@@ -868,11 +863,8 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let resolved_sandbox =
         cfg.resolve_effective_sandbox(common.sandbox.as_deref(), Some(repo_ctx.as_ref()))?;
     let matched_project = cfg.match_project(&repo_ctx).map(|(n, _)| n.to_string());
-    let (agent_label, preset) = cfg.resolve_effective_agent(
-        common.agent.as_deref(),
-        common.agent_cmd.as_deref(),
-        Some(repo_ctx.as_ref()),
-    )?;
+    let (agent_label, preset) =
+        cfg.resolve_effective_agent(common.agent.as_deref(), Some(repo_ctx.as_ref()))?;
     let mut mcp_opts = common.resolve_mcp_options(&cfg.mcp, &cfg.loop_guard);
     mcp_opts.access = cfg.resolve_effective_mcp_access(common.mcp_access, Some(repo_ctx.as_ref()));
 
@@ -2050,7 +2042,6 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
             }
             println!("Podman image:  {}", recipe.image_name(&cfg.container_build));
             println!("Containerfile: {}", rendered.source.display_label());
-            println!("Host install:  {}", recipe.host_install_hint());
             Ok(())
         }
         AgentCommands::Build {

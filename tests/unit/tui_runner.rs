@@ -37,12 +37,16 @@ const EMPTY_INITIAL_DEFAULTS: InitialSessionDefaults = InitialSessionDefaults {
 
 fn test_presets() -> HashMap<String, AgentPreset> {
     let mut map = HashMap::new();
-    let mut agy = AgentPreset::host("agy", vec!["acp".into()]);
+    let mut agy = AgentPreset::podman("localhost/agy:latest", "agy", vec!["acp".into()]);
     agy.message_format = Some(MessageFormat::Raw);
     map.insert("agy".into(), agy);
     map.insert(
         "opencode".into(),
-        AgentPreset::host("opencode", vec!["acp".into()]),
+        AgentPreset::podman(
+            "ghcr.io/anomalyco/opencode:latest",
+            "opencode",
+            vec!["acp".into()],
+        ),
     );
     map
 }
@@ -123,7 +127,11 @@ fn test_runtime_and_app(
 
 #[test]
 fn builds_sorted_catalog_including_adhoc_agent() {
-    let mut adhoc = AgentPreset::host("/usr/local/bin/custom-acp", vec!["--stdio".into()]);
+    let mut adhoc = AgentPreset::podman(
+        "localhost/custom-acp:latest",
+        "/usr/local/bin/custom-acp",
+        vec!["--stdio".into()],
+    );
     adhoc.message_format = Some(MessageFormat::Raw);
     let catalog = build_agent_catalog(test_presets(), Some(("custom-acp", &adhoc)));
     let names: Vec<&str> = catalog.keys().map(String::as_str).collect();
@@ -133,7 +141,7 @@ fn builds_sorted_catalog_including_adhoc_agent() {
     let opts = agent_options_from_presets(&catalog);
     assert_eq!(opts.len(), 3);
     assert_eq!(opts[0].name, "agy");
-    assert_eq!(opts[0].runtime, AgentRuntime::Host);
+    assert_eq!(opts[0].runtime, AgentRuntime::Podman);
     assert_eq!(opts[0].command_summary, "agy acp");
     assert_eq!(opts[1].command_summary, "/usr/local/bin/custom-acp --stdio");
 }
@@ -145,35 +153,23 @@ fn agent_options_from_presets_sorts_by_runtime_then_name() {
     let mut presets = BTreeMap::new();
     presets.insert(
         "zeta".to_string(),
-        AgentPreset::host("zeta", vec!["acp".into()]),
+        AgentPreset::ollama_cmd("zeta", vec!["acp".into()]),
     );
     presets.insert(
         "alpha-ssh".to_string(),
-        AgentPreset {
-            runtime: AgentRuntime::Ssh,
-            host: Some("dev-box".into()),
-            ..AgentPreset::host("agy", vec!["acp".into()])
-        },
+        AgentPreset::ssh("dev-box", "agy", vec!["acp".into()]),
     );
     presets.insert(
         "beta-podman".to_string(),
-        AgentPreset {
-            runtime: AgentRuntime::Podman,
-            image: Some("localhost/agy:latest".into()),
-            ..AgentPreset::host("agy", vec!["acp".into()])
-        },
+        AgentPreset::podman("localhost/agy:latest", "agy", vec!["acp".into()]),
     );
     presets.insert(
         "alpha-podman".to_string(),
-        AgentPreset {
-            runtime: AgentRuntime::Podman,
-            image: Some("localhost/claude:latest".into()),
-            ..AgentPreset::host("claude", vec!["acp".into()])
-        },
+        AgentPreset::podman("localhost/claude:latest", "claude", vec!["acp".into()]),
     );
     presets.insert(
         "agy".to_string(),
-        AgentPreset::host("agy", vec!["acp".into()]),
+        AgentPreset::ollama_cmd("agy", vec!["acp".into()]),
     );
 
     let opts = agent_options_from_presets(&presets);
@@ -182,11 +178,11 @@ fn agent_options_from_presets_sorts_by_runtime_then_name() {
     assert_eq!(
         summary,
         vec![
-            ("agy", AgentRuntime::Host),
-            ("zeta", AgentRuntime::Host),
             ("alpha-podman", AgentRuntime::Podman),
             ("beta-podman", AgentRuntime::Podman),
             ("alpha-ssh", AgentRuntime::Ssh),
+            ("agy", AgentRuntime::Ollama),
+            ("zeta", AgentRuntime::Ollama),
         ]
     );
 }
@@ -1740,7 +1736,7 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
     runtime_mgr.state = RuntimeState::Ready(Box::new(RepoRuntime {
         repo: repo.clone(),
         agent_label: "opencode".into(),
-        runtime_kind: AgentRuntime::Host,
+        runtime_kind: AgentRuntime::Podman,
         client: Arc::clone(&client),
         event_rx,
         mcp_approval_rx,
@@ -2175,7 +2171,6 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         MAX_ATTACH_BYTES, build_attachment_from_path, build_prompt_blocks_for_submit,
     };
     use crate::acp::types::{PromptBlock, PromptCapabilities};
-    use crate::config::AgentRuntime;
 
     let (tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
         test_runtime_and_app(MessageFormat::Markdown);
@@ -2196,67 +2191,33 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         audio: true,
         embedded_context: true,
     };
-    assert!(
-        build_attachment_from_path(&app.repo, ".git/config", &caps_all, AgentRuntime::Host)
-            .is_err()
-    );
-    assert!(
-        build_attachment_from_path(&app.repo, "../outside", &caps_all, AgentRuntime::Host).is_err()
-    );
+    assert!(build_attachment_from_path(&app.repo, ".git/config", &caps_all).is_err());
+    assert!(build_attachment_from_path(&app.repo, "../outside", &caps_all).is_err());
 
     // 2. Oversized file exceeds MAX_ATTACH_BYTES.
     let big_path = tmp.path().join("huge.bin");
     std::fs::write(&big_path, vec![b'x'; MAX_ATTACH_BYTES + 1]).unwrap();
-    assert!(
-        build_attachment_from_path(&app.repo, "huge.bin", &caps_all, AgentRuntime::Host).is_err()
-    );
+    assert!(build_attachment_from_path(&app.repo, "huge.bin", &caps_all).is_err());
 
     // 3. Valid image attachment succeeds when prompt.image is enabled, fails otherwise.
     assert!(
-        build_attachment_from_path(
-            &app.repo,
-            "img.png",
-            &PromptCapabilities::default(),
-            AgentRuntime::Host
-        )
-        .is_err()
+        build_attachment_from_path(&app.repo, "img.png", &PromptCapabilities::default()).is_err()
     );
-    let img_att =
-        build_attachment_from_path(&app.repo, "img.png", &caps_all, AgentRuntime::Host).unwrap();
+    let img_att = build_attachment_from_path(&app.repo, "img.png", &caps_all).unwrap();
     assert!(matches!(img_att.block, PromptBlock::Image { .. }));
 
-    // 4. Host agent gets `ResourceLink` for `@src/lib.rs`, plus staged attachments.
+    // 4. Staged image attachment is sent alongside MCP repo_read guidance for `@src/lib.rs`.
     app.pending_attachments.push(img_att);
-    let (host_blocks, dropped) = build_prompt_blocks_for_submit(
+    let (blocks, dropped) = build_prompt_blocks_for_submit(
         &mut app,
-        "Check @src/lib.rs please",
-        "Check @src/lib.rs please".into(),
-        AgentRuntime::Host,
+        "Check @src/lib.rs and @.git/config",
+        "Check @src/lib.rs and @.git/config".into(),
         &caps_all,
     );
     assert!(dropped.is_empty());
     assert!(app.pending_attachments.is_empty());
-    assert!(
-        host_blocks
-            .iter()
-            .any(|b| matches!(b, PromptBlock::ResourceLink { name, .. } if name == "src/lib.rs"))
-    );
-    assert!(
-        host_blocks
-            .iter()
-            .any(|b| matches!(b, PromptBlock::Image { .. }))
-    );
-
-    // 5. Isolated (Podman) agent does NOT receive host `file://` ResourceLinks; gets MCP hint instead.
-    let (podman_blocks, _) = build_prompt_blocks_for_submit(
-        &mut app,
-        "Check @src/lib.rs and @.git/config",
-        "Check @src/lib.rs and @.git/config".into(),
-        AgentRuntime::Podman,
-        &caps_all,
-    );
-    assert_eq!(podman_blocks.len(), 1);
-    match &podman_blocks[0] {
+    assert_eq!(blocks.len(), 2);
+    match &blocks[0] {
         PromptBlock::Text { text, .. } => {
             assert!(
                 text.ends_with(
@@ -2267,6 +2228,11 @@ fn prompt_blocks_respect_runtime_isolation_and_attach_guards() {
         }
         other => panic!("Expected text block, got {other:?}"),
     }
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, PromptBlock::Image { .. }))
+    );
 }
 
 #[test]
@@ -4161,9 +4127,16 @@ fn prepare_resumed_app_covers_existing_missing_repo_and_agent_resolution() {
     let mut agents = std::collections::BTreeMap::new();
     agents.insert(
         "opencode".into(),
-        AgentPreset::host("opencode", vec!["acp".into()]),
+        AgentPreset::podman(
+            "ghcr.io/anomalyco/opencode:latest",
+            "opencode",
+            vec!["acp".into()],
+        ),
     );
-    agents.insert("agy".into(), AgentPreset::host("agy", vec!["acp".into()]));
+    agents.insert(
+        "agy".into(),
+        AgentPreset::podman("localhost/agy:latest", "agy", vec!["acp".into()]),
+    );
     let ui_cfg = TuiUiConfig {
         keymap: crate::config::AppConfig::default().keymap,
         commands: crate::config::AppConfig::default().commands,

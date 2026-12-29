@@ -453,7 +453,6 @@ pub(crate) async fn forward_prompt_to_agent(
         return;
     };
     let client = Arc::clone(&rt.client);
-    let runtime_kind = rt.runtime_kind;
     let prompt_caps = rt.init.agent_capabilities.prompt.clone();
 
     let sandbox_driver = runtime_mgr.sandbox_cfg.as_ref().map(|(_, c)| c.driver);
@@ -491,7 +490,7 @@ pub(crate) async fn forward_prompt_to_agent(
         expanded_skill_prompt.unwrap_or_else(|| prompt_text.clone()),
     );
     let (prompt_blocks, dropped) =
-        build_prompt_blocks_for_submit(app, &prompt_text, wire_prompt, runtime_kind, &prompt_caps);
+        build_prompt_blocks_for_submit(app, &prompt_text, wire_prompt, &prompt_caps);
     for reason in dropped {
         app.items.push(ChatItem::SystemNotice(reason));
     }

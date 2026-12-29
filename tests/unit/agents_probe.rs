@@ -37,13 +37,15 @@ ghcr.io/anomalyco/opencode:1.2
 fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
     let build_cfg = AgentBuildConfig::default();
     let mut configured = BTreeMap::new();
-    let mut custom_opencode = AgentPreset::host("opencode", vec!["acp".into()]);
+    let mut custom_opencode = AgentPreset::podman(
+        "localhost/devacp-agent-opencode:latest",
+        "opencode",
+        vec!["acp".into()],
+    );
     custom_opencode.description = Some("User opencode".into());
-    configured.insert("opencode".to_string(), custom_opencode);
+    configured.insert("opencode-podman".to_string(), custom_opencode);
 
-    let mut ssh_preset = AgentPreset::host("opencode", vec!["acp".into()]);
-    ssh_preset.runtime = AgentRuntime::Ssh;
-    ssh_preset.host = Some("devbox".into());
+    let ssh_preset = AgentPreset::ssh("devbox", "opencode", vec!["acp".into()]);
     configured.insert("remote-box".to_string(), ssh_preset);
 
     let mut podman_images = HashSet::new();
@@ -54,14 +56,12 @@ fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
     };
 
     let catalog = build_unified_agent_catalog(&configured, &build_cfg, Some(&snap));
-    // `opencode-host` must be skipped because configured `opencode` runs `opencode` on host.
-    assert!(!catalog.iter().any(|e| e.name == "opencode-host"));
-    assert!(catalog.iter().any(|e| e.name == "opencode" && e.configured));
     assert!(
         catalog
             .iter()
-            .any(|e| e.name == "opencode-podman" && !e.configured)
+            .any(|e| e.name == "opencode-podman" && e.configured)
     );
+    assert!(!catalog.iter().any(|e| e.name == "opencode-host"));
 
     let agy_podman = catalog.iter().find(|e| e.name == "agy-podman").unwrap();
     assert_eq!(agy_podman.status, AgentAvailability::Available);
@@ -81,8 +81,8 @@ fn unified_catalog_deduplicates_and_sorts_available_before_missing() {
 
 #[test]
 fn ollama_preset_summary_and_missing_command_status() {
-    let mut preset = AgentPreset::host("definitely-missing-devacp-provider-ollama", Vec::new());
-    preset.runtime = AgentRuntime::Ollama;
+    let mut preset =
+        AgentPreset::ollama_cmd("definitely-missing-devacp-provider-ollama", Vec::new());
     preset.ollama.url = Some("http://127.0.0.1:11434".into());
     preset.ollama.model = Some("qwen4:35b-a3b".into());
 

@@ -9,7 +9,7 @@ use crate::acp::types::{
 };
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::probe::{ProbeSnapshot, build_unified_agent_catalog};
-use crate::config::{AgentPreset, AgentRuntime, SessionsConfig};
+use crate::config::{AgentPreset, SessionsConfig};
 use crate::repo::RepoContext;
 use crate::sandbox::SandboxConfig;
 use crate::sanitize::sanitize_single_line;
@@ -1472,7 +1472,6 @@ pub(crate) fn build_attachment_from_path(
     repo: &RepoContext,
     raw_path: &str,
     caps: &PromptCapabilities,
-    runtime: AgentRuntime,
 ) -> Result<PendingAttachment> {
     let trimmed = raw_path.trim().trim_matches('"').trim_matches('\'');
     if trimmed.is_empty() {
@@ -1561,24 +1560,8 @@ pub(crate) fn build_attachment_from_path(
         });
     }
 
-    if runtime == AgentRuntime::Host {
-        let size = std::fs::metadata(&resolved).ok().map(|m| m.len());
-        return Ok(PendingAttachment {
-            label: format!("{rel} (resource_link)"),
-            block: PromptBlock::ResourceLink {
-                name: rel.clone(),
-                uri,
-                mime_type: guess_mime_type(&resolved),
-                title: Some(rel.clone()),
-                description: Some(format!("Attached repository file {rel}")),
-                size,
-                annotations,
-            },
-        });
-    }
-
     Err(anyhow!(
-        "Isolated agent does not advertise promptCapabilities.embeddedContext; reference @{rel} via MCP repo_read instead"
+        "Agent does not advertise promptCapabilities.embeddedContext; reference @{rel} via MCP repo_read instead"
     ))
 }
 
@@ -1613,44 +1596,26 @@ fn collect_at_file_mentions(repo: &RepoContext, prompt_text: &str) -> Vec<(Strin
     out
 }
 
-/// Assemble outgoing `PromptBlock` entries for `session/prompt`, handling `@path`
-/// isolation semantics (`resource_link` for host agents vs MCP `repo_read`
-/// guidance for isolated Podman/SSH agents), staged `/attach` items, and
-/// `PromptCapabilities` gating.
+/// Assemble outgoing `PromptBlock` entries for `session/prompt`, referencing
+/// `@path` mentions via MCP `repo_read`, attaching staged `/attach` items, and
+/// applying `PromptCapabilities` gating.
 pub(crate) fn build_prompt_blocks_for_submit(
     app: &mut AppState,
     prompt_text: &str,
     mut wire_prompt: String,
-    runtime: AgentRuntime,
     caps: &PromptCapabilities,
 ) -> (Vec<PromptBlock>, Vec<String>) {
     let mentions = collect_at_file_mentions(&app.repo, prompt_text);
-    let mut extra_links = Vec::new();
 
     if !mentions.is_empty() {
-        if runtime == AgentRuntime::Host {
-            for (rel, resolved, size) in mentions {
-                extra_links.push(PromptBlock::ResourceLink {
-                    name: rel,
-                    uri: format!("file://{}", resolved.display()),
-                    mime_type: guess_mime_type(&resolved),
-                    title: None,
-                    description: None,
-                    size: Some(size),
-                    annotations: None,
-                });
-            }
-        } else {
-            let paths: Vec<&str> = mentions.iter().map(|(rel, _, _)| rel.as_str()).collect();
-            wire_prompt.push_str(&format!(
-                "\n\n[Referenced repository files (read via MCP `repo_read`): {}]",
-                paths.join(", ")
-            ));
-        }
+        let paths: Vec<&str> = mentions.iter().map(|(rel, _, _)| rel.as_str()).collect();
+        wire_prompt.push_str(&format!(
+            "\n\n[Referenced repository files (read via MCP `repo_read`): {}]",
+            paths.join(", ")
+        ));
     }
 
     let mut blocks = vec![PromptBlock::text(wire_prompt)];
-    blocks.extend(extra_links);
     for att in app.pending_attachments.drain(..) {
         blocks.push(att.block);
     }

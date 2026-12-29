@@ -1,5 +1,7 @@
 agent agy {
     set description = "Antigravity CLI"
+    set runtime = "podman"
+    set image = "localhost/devacp-agent-agy:latest"
     set command = "agy"
     args "acp"
     login-args "acp" "--login"

@@ -6,21 +6,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 #[test]
-fn host_launcher_passes_command_args_env_and_cwd() {
-    let mut env = HashMap::new();
-    env.insert("FOO".into(), "bar".into());
-    let mut preset = AgentPreset::host("agy", vec!["acp".into(), "--verbose".into()]);
-    preset.env = env;
-
-    let spec = build_agent_launch_spec("agy", &preset, Path::new("/work/repo"), None).unwrap();
-    assert_eq!(spec.program, "agy");
-    assert_eq!(spec.args, vec!["acp", "--verbose"]);
-    assert_eq!(spec.env.get("FOO").map(String::as_str), Some("bar"));
-    assert_eq!(spec.cwd, Path::new("/work/repo"));
-    assert!(spec.podman_container_name.is_none());
-}
-
-#[test]
 fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
     let preset = AgentPreset {
         description: None,
@@ -187,14 +172,9 @@ fn ssh_launcher_forwards_http_port_and_quotes_remote_command() {
 }
 
 #[test]
-fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
-    let mut host_preset = AgentPreset::host("agy", vec!["acp".into()]);
-    assert!(build_agent_login_spec("agy", &host_preset).is_err());
-
-    host_preset.login_args = vec!["acp".into(), "--login".into()];
-    let host_spec = build_agent_login_spec("agy", &host_preset).unwrap();
-    assert_eq!(host_spec.program, "agy");
-    assert_eq!(host_spec.args, vec!["acp", "--login"]);
+fn build_agent_login_spec_supports_podman_and_ssh_and_rejects_empty() {
+    let podman_empty = AgentPreset::podman("localhost/agy:latest", "agy", vec!["acp".into()]);
+    assert!(build_agent_login_spec("agy", &podman_empty).is_err());
 
     let podman_preset = AgentPreset {
         description: None,
@@ -289,8 +269,7 @@ fn build_agent_login_spec_supports_podman_host_ssh_and_rejects_empty() {
 
 #[test]
 fn ollama_launcher_builds_typed_cli_flags() {
-    let mut preset = AgentPreset::host("", vec!["--extra".into()]);
-    preset.runtime = AgentRuntime::Ollama;
+    let mut preset = AgentPreset::ollama_cmd("", vec!["--extra".into()]);
     preset.ollama.url = Some("http://127.0.0.1:11434".into());
     preset.ollama.model = Some("qwen4:35b-a3b".into());
     preset.ollama.num_ctx = Some(65_536);
@@ -334,21 +313,15 @@ fn ollama_launcher_builds_typed_cli_flags() {
 }
 
 #[test]
-fn ensure_agent_dirs_creates_missing_dirs_for_host_and_podman_only() {
+fn ensure_agent_dirs_creates_missing_dirs_for_podman_only() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
 
-    let mut host_preset = AgentPreset::host("opencode", vec!["acp".into()]);
-    host_preset.dirs = vec![AgentDirMount {
-        path: PathBuf::from(".local/share/opencode"),
-        read_only: false,
-    }];
-    ensure_agent_dirs_exist_in(&host_preset, Some(home)).unwrap();
-    assert!(home.join(".local/share/opencode").is_dir());
-
-    let mut podman_preset = host_preset.clone();
-    podman_preset.runtime = AgentRuntime::Podman;
-    podman_preset.image = Some("localhost/devacp-agent-opencode:latest".into());
+    let mut podman_preset = AgentPreset::podman(
+        "localhost/devacp-agent-opencode:latest",
+        "opencode",
+        vec!["acp".into()],
+    );
     podman_preset.dirs = vec![AgentDirMount {
         path: PathBuf::from(".config/opencode"),
         read_only: true,
@@ -356,9 +329,7 @@ fn ensure_agent_dirs_creates_missing_dirs_for_host_and_podman_only() {
     ensure_agent_dirs_exist_in(&podman_preset, Some(home)).unwrap();
     assert!(home.join(".config/opencode").is_dir());
 
-    let mut ssh_preset = host_preset;
-    ssh_preset.runtime = AgentRuntime::Ssh;
-    ssh_preset.host = Some("devbox".into());
+    let mut ssh_preset = AgentPreset::ssh("devbox", "opencode", vec!["acp".into()]);
     ssh_preset.dirs = vec![AgentDirMount {
         path: PathBuf::from(".should-not-create"),
         read_only: false,
@@ -428,12 +399,4 @@ fn podman_launcher_masks_skill_dirs_with_ro_tmpfs_and_skips_missing_under_ro_par
     // Login spec must not mask skill_dirs.
     let login_spec = build_podman_login_spec("opencode-podman", &preset, Some(home)).unwrap();
     assert!(!login_spec.args.iter().any(|a| a == "--tmpfs"));
-
-    // Host launch ignores skill_dirs.
-    let mut host_preset = AgentPreset::host("opencode", vec!["acp".into()]);
-    host_preset.skill_dirs = preset.skill_dirs;
-    let host_spec =
-        build_agent_launch_spec("opencode", &host_preset, Path::new("/srv/repo"), None).unwrap();
-    assert_eq!(host_spec.program, "opencode");
-    assert_eq!(host_spec.args, vec!["acp"]);
 }

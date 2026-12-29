@@ -114,7 +114,7 @@ project kbd {
     // Single-line block, unset, and remove directive work cleanly.
     let cfg2 = eval(
         r#"
-agent tmp { set command = "echo"; set description = "hi"; unset description }
+agent tmp { set image = "localhost/tmp:latest"; set command = "echo"; set description = "hi"; unset description }
 agent ol { set runtime = "ollama"; set url = "http://127.0.0.1:11434"; set model = "qwen4:35b-a3b"; set num_ctx = 65536; unset num_ctx; set thinking = "low"; unset thinking }
 sandbox s1 { set driver = "local"; set description = "d"; unset description }
 project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_changes; unset commit_changes }
@@ -136,7 +136,7 @@ project p1 { set path = "/tmp"; set sandbox = "s1"; unset sandbox; set commit_ch
 
     let cfg3 = eval(
         r#"
-agent tmp { set command = "echo" }
+agent tmp { set image = "localhost/tmp:latest"; set command = "echo" }
 agent remove tmp
 sandbox s1 { set driver = "local" }
 sandbox remove s1
@@ -227,10 +227,12 @@ fn parses_and_validates_agent_acp_version() {
     let cfg = eval(
         r#"
 agent v2_agent {
+    set image = "localhost/my-agent:latest"
     set command = "my-agent"
     set acp_version = 2
 }
 agent reset_agent {
+    set image = "localhost/my-agent:latest"
     set command = "my-agent"
     set acp_version = 1
     unset acp_version
@@ -245,6 +247,7 @@ agent reset_agent {
     let err = eval(
         r#"
 agent bad_agent {
+    set image = "localhost/my-agent:latest"
     set command = "my-agent"
     set acp_version = 9
 }

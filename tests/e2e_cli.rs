@@ -509,6 +509,7 @@ fn mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "requires podman and alpine container image"]
 fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
@@ -516,25 +517,41 @@ fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
     init_git_repo(&repo, "src/lib.rs", "pub fn ok() {}\n");
     init_git_repo(&ref_repo, "include/ver.h", "#define VER 1\n");
 
-    let capture_path = tmp.path().join("session-new.json");
-    let script_path = tmp.path().join("mock-acp.sh");
+    let home = tmp.path().join("home");
+    let capture_dir = home.join(".mock-capture");
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    let capture_path = capture_dir.join("session-new.json");
+
+    let mock_script = concat!(
+        "IFS= read -r _init || exit 1; ",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"mock-acp\",\"version\":\"1.0\"},\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":true}}}}'; ",
+        "IFS= read -r sess_req || exit 1; ",
+        "printf '%s\\n' \"$sess_req\" > \"$MOCK_ACP_CAPTURE\"; ",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"mock-sess-1\"}}'; ",
+        "while IFS= read -r _rest; do :; done",
+    );
+
+    let cfg_path = tmp.path().join("devacprc");
+    let base_cfg = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     std::fs::write(
-        &script_path,
-        concat!(
-            "#!/bin/sh\n",
-            "IFS= read -r _init || exit 1\n",
-            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"mock-acp\",\"version\":\"1.0\"},\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":true}}}}'\n",
-            "IFS= read -r sess_req || exit 1\n",
-            "printf '%s\\n' \"$sess_req\" > \"$MOCK_ACP_CAPTURE\"\n",
-            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"mock-sess-1\"}}'\n",
-            "while IFS= read -r _rest; do :; done\n",
+        &cfg_path,
+        format!(
+            "source \"{}\"\n\
+agent mock-acp {{\n\
+    set runtime = \"podman\"\n\
+    set image = \"docker.io/library/alpine:3.20\"\n\
+    set command = \"/bin/sh\"\n\
+    args \"-c\" \"{}\"\n\
+    dir \".mock-capture\"\n\
+    env MOCK_ACP_CAPTURE = \"{}\"\n\
+}}\n",
+            base_cfg.display(),
+            mock_script.replace('\\', "\\\\").replace('"', "\\\""),
+            capture_path.display(),
         ),
     )
     .unwrap();
-
-    let cfg_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     let ref_arg = format!("kref={}", ref_repo.display());
-    let agent_cmd = format!("/bin/sh '{}'", script_path.display());
 
     let out = Command::new(devacp_bin())
         .args(["check", "--config"])
@@ -550,10 +567,10 @@ fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
             "http",
             "--mcp-bind",
             "127.0.0.1:0",
-            "--agent-cmd",
-            &agent_cmd,
+            "--agent",
+            "mock-acp",
         ])
-        .env("MOCK_ACP_CAPTURE", &capture_path)
+        .env("HOME", &home)
         .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
         .output()
         .unwrap();

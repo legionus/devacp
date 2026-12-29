@@ -1529,7 +1529,6 @@ fn handle_paste_event_with_runtime(
                 &app.repo,
                 &rel_path,
                 &rt.init.agent_capabilities.prompt,
-                rt.runtime_kind,
             ) {
                 Ok(att) => {
                     let label = att.label.clone();

@@ -8,6 +8,7 @@ fn default_config_resolves_agent() {
     let cfg = AppConfig::from_rc_str(
         r#"
 agent opencode {
+    set image = "ghcr.io/anomalyco/opencode:latest"
     set command = "opencode"
     args "acp"
 }
@@ -15,21 +16,30 @@ agent opencode {
         None,
     )
     .unwrap();
-    let (name, preset) = cfg.resolve_agent(None, None).unwrap();
+    let (name, preset) = cfg.resolve_agent(None).unwrap();
     assert_eq!(name, "opencode");
+    assert_eq!(preset.runtime, AgentRuntime::Podman);
     assert_eq!(preset.command, "opencode");
     assert_eq!(preset.args, vec!["acp"]);
 }
 
 #[test]
-fn resolve_agent_cmd_with_quotes() {
-    let cfg = AppConfig::default();
-    let (name, preset) = cfg
-        .resolve_agent(None, Some(r#"my-agent --flag "hello world" 'x y'"#))
-        .unwrap();
-    assert_eq!(name, "my-agent");
-    assert_eq!(preset.command, "my-agent");
-    assert_eq!(preset.args, vec!["--flag", "hello world", "x y"]);
+fn rejects_removed_host_agent_runtime() {
+    let err = AppConfig::from_rc_str(
+        r#"
+agent legacy {
+    set runtime = "host"
+    set command = "opencode"
+    args "acp"
+}
+"#,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Invalid runtime 'host'"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -43,6 +53,7 @@ set mcp_bind = "0.0.0.0:9090"
 set mcp_advertise_url = "http://host.containers.internal:{port}/mcp"
 set mcp_max_search_matches = 25
 agent custom {
+    set image = "localhost/custom-acp:latest"
     set command = "custom-acp"
     args "--stdio"
 }
@@ -60,7 +71,7 @@ agent custom {
     );
     assert_eq!(cfg.mcp.max_search_matches, 25);
     assert_eq!(cfg.mcp.max_tree_entries, 200);
-    let (_, preset) = cfg.resolve_agent(None, None).unwrap();
+    let (_, preset) = cfg.resolve_agent(None).unwrap();
     assert_eq!(preset.command, "custom-acp");
     assert_eq!(preset.args, vec!["--stdio"]);
 }
@@ -180,11 +191,13 @@ set memory_max_memory_bytes = 4096
 set mcp_transport = "http"
 set mcp_access = "edit"
 agent opencode {
+    set image = "ghcr.io/anomalyco/opencode:latest"
     set command = "opencode"
     args "acp"
     set message_format = "markdown"
 }
 agent custom {
+    set image = "localhost/custom-acp:latest"
     set command = "custom-acp"
 }
 "#,
@@ -215,8 +228,8 @@ agent custom {
     assert_eq!(cfg.mcp.transport, McpTransportMode::Http);
     assert_eq!(cfg.mcp.access, McpAccessMode::Edit);
 
-    let (_, opencode_preset) = cfg.resolve_agent(Some("opencode"), None).unwrap();
-    let (_, custom_preset) = cfg.resolve_agent(Some("custom"), None).unwrap();
+    let (_, opencode_preset) = cfg.resolve_agent(Some("opencode")).unwrap();
+    let (_, custom_preset) = cfg.resolve_agent(Some("custom")).unwrap();
     assert_eq!(
         cfg.effective_message_format(&opencode_preset),
         MessageFormat::Markdown
@@ -289,11 +302,10 @@ agent podman_default_entrypoint {
         "agent bad { set runtime = \"podman\"\n set image = \"-v/etc:/etc\"\n set command = \"agy\"\n }\n",
         "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n dir \".ssh\"\n }\n",
         "agent bad { set runtime = \"podman\"\n set image = \"localhost/agy:1\"\n set command = \"agy\"\n dir \"../foo\"\n }\n",
-        "agent bad { set runtime = \"host\"\n set command = \"agy\"\n dir \".ssh\"\n }\n",
-        "agent bad { set runtime = \"host\"\n set command = \"agy\"\n dir \"../foo\"\n }\n",
+        "agent bad { set runtime = \"host\"\n set command = \"agy\"\n }\n",
         "agent bad { set runtime = \"ssh\"\n set command = \"opencode\"\n }\n",
         "agent bad { set runtime = \"ssh\"\n set host = \"-oProxyCommand=evil\"\n set command = \"opencode\"\n }\n",
-        "agent bad { set command = \"agy\"\n login-args \"acp\\n--login\"\n }\n",
+        "agent bad { set image = \"localhost/agy:1\"\n set command = \"agy\"\n login-args \"acp\\n--login\"\n }\n",
         "agent bad { set runtime = \"ollama\"\n set url = \"ftp://127.0.0.1:11434\"\n }\n",
         "agent bad { set runtime = \"ollama\"\n set num_ctx = 0\n }\n",
         "agent bad { set runtime = \"ollama\"\n set max_steps = 0\n }\n",
@@ -366,48 +378,52 @@ fn try_resolve_effective_agent_follows_precedence_and_handles_missing_default() 
     let cfg = AppConfig::from_rc_str(
         r#"
 set default_agent = "deleted_preset"
-agent alpha { set command = "alpha" }
-agent beta { set command = "beta" }
+agent alpha { set image = "localhost/alpha:latest"; set command = "alpha" }
+agent beta { set image = "localhost/beta:latest"; set command = "beta" }
 "#,
         None,
     )
     .unwrap();
     // Stale default_agent with multiple presets returns None for TUI picker.
     assert!(
-        cfg.try_resolve_effective_agent(None, None, None, None)
+        cfg.try_resolve_effective_agent(None, None, None)
             .unwrap()
             .is_none()
     );
     // Saved session agent wins when it still exists.
     let (name, _) = cfg
-        .try_resolve_effective_agent(None, None, Some("beta"), None)
+        .try_resolve_effective_agent(None, Some("beta"), None)
         .unwrap()
         .unwrap();
     assert_eq!(name, "beta");
     // Explicit --agent must exist.
     assert!(
-        cfg.try_resolve_effective_agent(Some("missing"), None, None, None)
+        cfg.try_resolve_effective_agent(Some("missing"), None, None)
             .is_err()
     );
 
     // Single configured preset acts as automatic fallback even if default_agent is unset.
-    let single = AppConfig::from_rc_str("agent only { set command = \"only\" }\n", None).unwrap();
+    let single = AppConfig::from_rc_str(
+        "agent only { set image = \"localhost/only:latest\"; set command = \"only\" }\n",
+        None,
+    )
+    .unwrap();
     let (name, _) = single
-        .try_resolve_effective_agent(None, None, None, None)
+        .try_resolve_effective_agent(None, None, None)
         .unwrap()
         .unwrap();
     assert_eq!(name, "only");
-    assert_eq!(single.resolve_agent(None, None).unwrap().0, "only");
+    assert_eq!(single.resolve_agent(None).unwrap().0, "only");
 
     // Empty config returns None from try_resolve and a helpful error from resolve_agent.
     let empty = AppConfig::default();
     assert!(
         empty
-            .try_resolve_effective_agent(None, None, None, None)
+            .try_resolve_effective_agent(None, None, None)
             .unwrap()
             .is_none()
     );
-    let err = empty.resolve_agent(None, None).unwrap_err();
+    let err = empty.resolve_agent(None).unwrap_err();
     assert!(err.to_string().contains("devacp agent build"), "got: {err}");
 }
 
@@ -432,8 +448,8 @@ fn resolves_projects_worktrees_allowlists_and_overrides() {
 sandbox-allow cargo check
 sandbox-allow make
 
-agent agy { set command = "agy"; args "acp" }
-agent opencode { set command = "opencode"; args "acp" }
+agent agy { set image = "localhost/agy:latest"; set command = "agy"; args "acp" }
+agent opencode { set image = "localhost/opencode:latest"; set command = "opencode"; args "acp" }
 
 sandbox fedora {
     set driver = "podman"
@@ -505,9 +521,7 @@ project kbd {
         ]
     );
 
-    let (agent_name, _) = cfg
-        .resolve_effective_agent(None, None, Some(&main_ctx))
-        .unwrap();
+    let (agent_name, _) = cfg.resolve_effective_agent(None, Some(&main_ctx)).unwrap();
     assert_eq!(agent_name, "opencode");
     assert_eq!(
         cfg.resolve_effective_mcp_access(None, Some(&main_ctx)),
@@ -518,7 +532,7 @@ project kbd {
         MessageFormat::Raw
     );
     let (cli_agent, _) = cfg
-        .resolve_effective_agent(Some("agy"), None, Some(&main_ctx))
+        .resolve_effective_agent(Some("agy"), Some(&main_ctx))
         .unwrap();
     assert_eq!(cli_agent, "agy");
     assert_eq!(
@@ -660,7 +674,11 @@ fn stock_config_devacprc_loads_all_agents_sandboxes_and_theme() {
 
 #[test]
 fn agent_preset_validates_acp_version() {
-    let mut preset = AgentPreset::host("opencode", vec!["acp".to_string()]);
+    let mut preset = AgentPreset::podman(
+        "ghcr.io/anomalyco/opencode:latest",
+        "opencode",
+        vec!["acp".to_string()],
+    );
     preset.acp_version = Some(1);
     assert!(preset.validate("opencode").is_ok());
     preset.acp_version = Some(2);

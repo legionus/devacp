@@ -8,7 +8,6 @@ fn resolves_mcp_options_refs_and_optional_repo() {
     let args = CommonAgentArgs {
         repo: None,
         agent: Some("opencode".into()),
-        agent_cmd: None,
         config: None,
         no_mcp: false,
         mcp_transport: Some(McpTransportMode::Http),
@@ -360,7 +359,16 @@ async fn cli_check_export_and_sandbox_error_paths() {
     .unwrap();
     std::fs::write(
         &cfg_path,
-        format!("set sessions_db_path = \"{}\"\n", db_path.display()),
+        format!(
+            "set sessions_db_path = \"{}\"\n\
+agent mock-ollama {{\n\
+    set runtime = \"ollama\"\n\
+    set command = \"/bin/sh\"\n\
+    args \"{}\"\n\
+}}\n",
+            db_path.display(),
+            mock_script.display(),
+        ),
     )
     .unwrap();
 
@@ -368,8 +376,7 @@ async fn cli_check_export_and_sandbox_error_paths() {
     let res = run_check(
         CommonAgentArgs {
             repo: Some(repo_dir.path().to_path_buf()),
-            agent: None,
-            agent_cmd: Some(format!("/bin/sh {}", mock_script.display())),
+            agent: Some("mock-ollama".into()),
             config: Some(cfg_path.clone()),
             no_mcp: false,
             mcp_transport: Some(McpTransportMode::Http),
@@ -391,7 +398,6 @@ async fn cli_check_export_and_sandbox_error_paths() {
         CommonAgentArgs {
             repo: Some(repo_dir.path().to_path_buf()),
             agent: Some("no-such-agent".into()),
-            agent_cmd: None,
             config: Some(cfg_path.clone()),
             no_mcp: true,
             mcp_transport: None,

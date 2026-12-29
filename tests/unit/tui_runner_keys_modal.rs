@@ -529,10 +529,10 @@ async fn agent_picker_build_auth_memory_and_elicitation_modals() {
             recipe_id: None,
         },
         AgentOption {
-            name: "missing-host".into(),
-            runtime: AgentRuntime::Host,
+            name: "missing-podman".into(),
+            runtime: AgentRuntime::Podman,
             status: AgentAvailability::Missing,
-            command_summary: "no-such-bin".into(),
+            command_summary: "localhost/no-such-img:latest".into(),
             description: None,
             configured: true,
             recipe_id: None,
@@ -1319,18 +1319,18 @@ async fn activate_agent_picker_entry_covers_missing_podman_ollama_and_host_dialo
     activate_agent_picker_entry(&ollama_missing, false, &mut app, &mut mgr, &mut logger, env).await;
     assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
 
-    // Host recipe missing -> DetailViewer with install hint.
-    let host_recipe_missing = AgentOption {
+    // Podman recipe missing -> AgentBuild confirm modal.
+    let podman_recipe_missing = AgentOption {
         name: "opencode".into(),
-        runtime: AgentRuntime::Host,
+        runtime: AgentRuntime::Podman,
         status: AgentAvailability::Missing,
         configured: false,
         recipe_id: Some("opencode"),
         description: None,
-        command_summary: "opencode".into(),
+        command_summary: "localhost/devacp-agent-opencode:latest".into(),
     };
     activate_agent_picker_entry(
-        &host_recipe_missing,
+        &podman_recipe_missing,
         false,
         &mut app,
         &mut mgr,
@@ -1338,20 +1338,20 @@ async fn activate_agent_picker_entry_covers_missing_podman_ollama_and_host_dialo
         env,
     )
     .await;
-    assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
+    assert!(matches!(app.modal, Some(ActiveModal::AgentBuild(_))));
 
-    // Host custom missing -> DetailViewer.
-    let host_custom_missing = AgentOption {
+    // Podman custom missing -> DetailViewer.
+    let podman_custom_missing = AgentOption {
         name: "my-agent".into(),
-        runtime: AgentRuntime::Host,
+        runtime: AgentRuntime::Podman,
         status: AgentAvailability::Missing,
         configured: true,
         recipe_id: None,
         description: None,
-        command_summary: "my-agent acp".into(),
+        command_summary: "localhost/my-agent:latest".into(),
     };
     activate_agent_picker_entry(
-        &host_custom_missing,
+        &podman_custom_missing,
         false,
         &mut app,
         &mut mgr,

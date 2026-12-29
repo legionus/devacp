@@ -1,5 +1,7 @@
 agent claude {
     set description = "Claude Code"
+    set runtime = "podman"
+    set image = "localhost/devacp-agent-claude:latest"
     set command = "claude-acp"
     dir ".claude"
     skill-dirs ".claude/skills" ".claude/commands" ".agents/skills"

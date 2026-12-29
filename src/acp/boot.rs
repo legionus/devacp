@@ -382,7 +382,7 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                     client.shutdown().await;
                     srv.shutdown().await;
                     return Err(anyhow!(
-                        "SSH agent '{agent_label}' does not advertise HTTP MCP support (mcpCapabilities.http); pass --no-mcp or run it on the host"
+                        "SSH agent '{agent_label}' does not advertise HTTP MCP support (mcpCapabilities.http); pass --no-mcp or use a different runtime"
                     ));
                 }
                 return Ok(BootedAgent {
@@ -392,7 +392,7 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                     attached: attached_from_http(srv),
                 });
             }
-            AgentRuntime::Host | AgentRuntime::Ollama => {}
+            AgentRuntime::Ollama => {}
         }
     }
 

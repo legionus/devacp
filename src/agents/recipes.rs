@@ -294,7 +294,6 @@ impl AgentRecipe {
     pub(crate) fn to_preset(self, runtime: AgentRuntime, cfg: &AgentBuildConfig) -> AgentPreset {
         let description = match runtime {
             AgentRuntime::Podman => format!("{} (podman)", self.description),
-            AgentRuntime::Host => format!("{} (host)", self.description),
             AgentRuntime::Ssh => format!("{} (ssh)", self.description),
             AgentRuntime::Ollama => format!("{} (ollama)", self.description),
         };
@@ -320,27 +319,6 @@ impl AgentRecipe {
             message_format: None,
             acp_version: None,
             ollama: crate::config::OllamaAgentConfig::default(),
-        }
-    }
-
-    /// Human-readable command users can run manually to install this agent on
-    /// the host without `devacp` executing arbitrary remote scripts.
-    pub(crate) fn host_install_hint(&self) -> String {
-        match self.install {
-            InstallMethod::Scr { url, env } => {
-                let env_prefix = format_env_assignments(env);
-                if env_prefix.is_empty() {
-                    format!("curl -fsSL {} | bash", posix_shell_quote(url))
-                } else {
-                    format!("curl -fsSL {} | {env_prefix} bash", posix_shell_quote(url))
-                }
-            }
-            InstallMethod::Npm { package } => {
-                format!("npm install -g {}", posix_shell_quote(package))
-            }
-            InstallMethod::Pip { package } => {
-                format!("pip install {}", posix_shell_quote(package))
-            }
         }
     }
 }

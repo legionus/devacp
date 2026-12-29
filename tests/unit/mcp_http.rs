@@ -262,7 +262,11 @@ async fn http_mcp_e2e_opencode_calls_repo_overview_without_spawning_mcp_serve() 
 
     let repo =
         Arc::new(RepoContext::discover(Some(std::path::Path::new("/srv/ya-agent"))).unwrap());
-    let preset = AgentPreset::host("opencode", vec!["acp".to_string()]);
+    let preset = AgentPreset::podman(
+        "ghcr.io/anomalyco/opencode:latest",
+        "opencode",
+        vec!["acp".to_string()],
+    );
 
     let (client, mut rx) = AcpClient::spawn(&preset, &repo.root).unwrap();
     let init = client.initialize().await.unwrap();

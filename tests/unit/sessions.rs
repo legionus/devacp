@@ -1176,20 +1176,6 @@ fn builds_structured_handoff_context_and_respects_budget() {
 #[test]
 fn builds_isolated_workspace_hint_by_runtime_and_capabilities() {
     assert!(
-        build_isolated_workspace_hint(
-            AgentRuntime::Host,
-            McpAccessMode::ReadOnly,
-            false,
-            false,
-            false
-        )
-        .is_none()
-    );
-    assert!(
-        build_isolated_workspace_hint(AgentRuntime::Host, McpAccessMode::Edit, true, false, true)
-            .is_none()
-    );
-    assert!(
         build_isolated_workspace_hint(AgentRuntime::Ollama, McpAccessMode::Edit, true, false, true)
             .is_none()
     );

@@ -1122,15 +1122,6 @@ pub(crate) enum PromptBlock {
         text: String,
         annotations: Option<PromptAnnotations>,
     },
-    ResourceLink {
-        name: String,
-        uri: String,
-        mime_type: Option<String>,
-        title: Option<String>,
-        description: Option<String>,
-        size: Option<u64>,
-        annotations: Option<PromptAnnotations>,
-    },
     EmbeddedResource {
         resource: EmbeddedResourceContent,
         annotations: Option<PromptAnnotations>,

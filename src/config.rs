@@ -123,7 +123,6 @@ impl NotifyMode {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum AgentRuntime {
     #[default]
-    Host,
     Podman,
     Ssh,
     Ollama,
@@ -132,7 +131,6 @@ pub(crate) enum AgentRuntime {
 impl AgentRuntime {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Host => "host",
             Self::Podman => "podman",
             Self::Ssh => "ssh",
             Self::Ollama => "ollama",
@@ -428,7 +426,7 @@ impl ProjectConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct AgentPreset {
     #[serde(default)]
     pub description: Option<String>,
@@ -461,22 +459,43 @@ pub(crate) struct AgentPreset {
 }
 
 impl AgentPreset {
-    pub(crate) fn host(command: impl Into<String>, args: Vec<String>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn podman(
+        image: impl Into<String>,
+        command: impl Into<String>,
+        args: Vec<String>,
+    ) -> Self {
         Self {
-            description: None,
-            runtime: AgentRuntime::Host,
-            image: None,
-            host: None,
+            runtime: AgentRuntime::Podman,
+            image: Some(image.into()),
             command: command.into(),
             args,
-            login_args: Vec::new(),
-            env: HashMap::new(),
-            dirs: Vec::new(),
-            skill_dirs: Vec::new(),
-            network: None,
-            message_format: None,
-            acp_version: None,
-            ollama: OllamaAgentConfig::default(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ssh(
+        host: impl Into<String>,
+        command: impl Into<String>,
+        args: Vec<String>,
+    ) -> Self {
+        Self {
+            runtime: AgentRuntime::Ssh,
+            host: Some(host.into()),
+            command: command.into(),
+            args,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ollama_cmd(command: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            runtime: AgentRuntime::Ollama,
+            command: command.into(),
+            args,
+            ..Self::default()
         }
     }
 
@@ -538,29 +557,6 @@ impl AgentPreset {
                     anyhow!("Agent '{name}' with runtime = \"ssh\" must specify 'host'")
                 })?;
                 validate_safe_token(host, &format!("host of agent '{name}'"))?;
-            }
-            AgentRuntime::Host => {
-                if self.command.trim().is_empty() {
-                    return Err(anyhow!("Agent '{name}' command cannot be empty"));
-                }
-                for dir in &self.dirs {
-                    dir.validate(name)?;
-                }
-                for skill_dir in &self.skill_dirs {
-                    validate_home_relative_dir_path(
-                        skill_dir,
-                        &format!("skill-dirs entry in agent '{name}'"),
-                    )?;
-                }
-                if self.image.is_some()
-                    || self.network.is_some()
-                    || self.host.is_some()
-                    || !self.skill_dirs.is_empty()
-                {
-                    tracing::warn!(
-                        "Agent '{name}' with runtime = \"host\" ignores podman/ssh fields (image, network, host, skill_dirs)"
-                    );
-                }
             }
             AgentRuntime::Ollama => {
                 self.ollama.validate(name)?;
@@ -1009,14 +1005,14 @@ impl AppConfig {
         available.sort_unstable();
         match (requested, available.is_empty()) {
             (Some(name), true) => anyhow!(
-                "Unknown agent preset '{name}'. No agent presets configured; run 'devacp', 'devacp agent build <name>', or pass '--agent-cmd <cmd>'"
+                "Unknown agent preset '{name}'. No agent presets configured; run 'devacp' or 'devacp agent build <name>'"
             ),
             (Some(name), false) => anyhow!(
                 "Unknown agent preset '{name}'. Available: {}",
                 available.join(", ")
             ),
             (None, true) => anyhow!(
-                "No agent presets configured. Run 'devacp' to select/build an agent, 'devacp agent build <name>', or pass '--agent-cmd <cmd>'"
+                "No agent presets configured. Run 'devacp' to select/build an agent or 'devacp agent build <name>'"
             ),
             (None, false) => anyhow!(
                 "No default_agent configured. Pass '--agent <name>' (available: {})",
@@ -1025,26 +1021,7 @@ impl AppConfig {
         }
     }
 
-    fn parse_ad_hoc_agent(cmd_str: &str) -> Result<(String, AgentPreset)> {
-        let parts = split_shell_words(cmd_str)?;
-        let (command, args) = parts
-            .split_first()
-            .ok_or_else(|| anyhow!("--agent-cmd cannot be empty"))?;
-        Ok((
-            command.clone(),
-            AgentPreset::host(command.clone(), args.to_vec()),
-        ))
-    }
-
-    pub(crate) fn resolve_agent(
-        &self,
-        agent_name: Option<&str>,
-        agent_cmd: Option<&str>,
-    ) -> Result<(String, AgentPreset)> {
-        if let Some(cmd_str) = agent_cmd {
-            return Self::parse_ad_hoc_agent(cmd_str);
-        }
-
+    pub(crate) fn resolve_agent(&self, agent_name: Option<&str>) -> Result<(String, AgentPreset)> {
         if let Some(name) = agent_name {
             let preset = self
                 .agents
@@ -1072,13 +1049,9 @@ impl AppConfig {
     pub(crate) fn try_resolve_effective_agent(
         &self,
         cli_agent: Option<&str>,
-        cli_agent_cmd: Option<&str>,
         saved_agent: Option<&str>,
         repo: Option<&RepoContext>,
     ) -> Result<Option<(String, AgentPreset)>> {
-        if let Some(cmd_str) = cli_agent_cmd {
-            return Self::parse_ad_hoc_agent(cmd_str).map(Some);
-        }
         if let Some(name) = cli_agent {
             let preset = self
                 .agents
@@ -1146,10 +1119,9 @@ impl AppConfig {
     pub(crate) fn resolve_effective_agent(
         &self,
         cli_agent: Option<&str>,
-        cli_agent_cmd: Option<&str>,
         repo: Option<&RepoContext>,
     ) -> Result<(String, AgentPreset)> {
-        match self.try_resolve_effective_agent(cli_agent, cli_agent_cmd, None, repo)? {
+        match self.try_resolve_effective_agent(cli_agent, None, repo)? {
             Some(found) => Ok(found),
             None => Err(self.missing_agent_error(self.default_agent.as_deref())),
         }

@@ -2102,13 +2102,11 @@ async fn activate_agent_picker_entry(
             if !podman_installed {
                 app.modal = Some(ActiveModal::DetailViewer {
                     title: format!(" Podman Not Found ({}) ", agent.name),
-                    subtitle: "Install podman or run this agent on the host".to_string(),
+                    subtitle: "Install podman or use an SSH/Ollama agent".to_string(),
                     body: format!(
-                        "`podman` was not found in $PATH, so '{}' cannot be built automatically.\n\n\
-                         Install podman with your system package manager, or install '{}' manually on the host:\n\n  {}",
+                        "`podman` was not found in $PATH, so '{}' cannot be built or launched.\n\n\
+                         Install podman with your system package manager, or configure an `ssh` or `ollama` agent preset.",
                         recipe.image_name(&runtime_mgr.container_build),
-                        recipe.id,
-                        recipe.host_install_hint()
                     ),
                     scroll: 0,
                 });
@@ -2154,34 +2152,6 @@ async fn activate_agent_picker_entry(
                  Or set `set command = \"/path/to/devacp-provider-ollama\"` in the preset.",
                 crate::acp::launcher::OLLAMA_PROVIDER_BIN
             ),
-            scroll: 0,
-        });
-        return;
-    }
-
-    if agent.runtime == AgentRuntime::Host && agent.status == AgentAvailability::Missing {
-        let body = if let Some(rid) = agent.recipe_id
-            && let Some(recipe) = AgentRecipe::find(rid)
-        {
-            format!(
-                "Agent '{}' (`{}`) was not found in $PATH.\n\n\
-                 To install it manually on the host, run:\n\n  {}\n\n\
-                 Alternatively, select '{}-podman' in the Agent Picker to build and run it inside an isolated Podman container automatically.",
-                agent.name,
-                recipe.bin,
-                recipe.host_install_hint(),
-                recipe.id
-            )
-        } else {
-            format!(
-                "Host command '{}' for preset '{}' was not found in $PATH.",
-                agent.command_summary, agent.name
-            )
-        };
-        app.modal = Some(ActiveModal::DetailViewer {
-            title: format!(" Host Installation Required ({}) ", agent.name),
-            subtitle: "Missing executable in $PATH".to_string(),
-            body,
             scroll: 0,
         });
         return;
