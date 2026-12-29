@@ -90,15 +90,19 @@ pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> boo
     if app.scroll_offset > WINDOW_PAGE_SIZE {
         return false;
     }
-    // No persisted item resident and no recorded window start: nothing to
-    // page below unless the session simply has no events yet.
-    let Some(before_seq) = app.window_start_seq.or_else(|| app.min_resident_seq()) else {
+    // Only page when a window boundary is explicitly recorded.
+    let Some(before_seq) = app.window_start_seq else {
         return false;
     };
     let older = match store.load_session_window(session_id, Some(before_seq), WINDOW_PAGE_SIZE) {
-        Ok(items) if !items.is_empty() => items,
-        _ => return false,
+        Ok(items) if items.is_empty() => {
+            app.window_start_seq = None;
+            return false;
+        }
+        Ok(items) => items,
+        Err(_) => return false,
     };
+    let reached_start = older.len() < WINDOW_PAGE_SIZE;
     let new_start = older.first().and_then(ChatItem::event_seq);
     let n = app.prepend_window_items(older);
     if n == 0 {
@@ -107,7 +111,11 @@ pub(crate) fn load_older_window(app: &mut AppState, store: &SessionStore) -> boo
     // The user scrolled to the top of the window; after prepending older
     // history, jump to the very top so the newly loaded messages are visible.
     app.scroll_offset = 0;
-    app.window_start_seq = new_start.or(app.window_start_seq);
+    app.window_start_seq = if reached_start {
+        None
+    } else {
+        new_start.or(app.window_start_seq)
+    };
     app.transcript_cache.invalidate_all();
     true
 }
@@ -260,8 +268,8 @@ pub(crate) fn capture_continue_params(
     }
 }
 
-/// Dismiss any open MCP permission modal whose backing agent has died.
-fn dismiss_mcp_permission_modal(app: &mut AppState) {
+/// Dismiss any open MCP permission modal whose backing agent has died or turn was cancelled.
+pub(crate) fn dismiss_mcp_permission_modal(app: &mut AppState) {
     if matches!(
         app.modal,
         Some(ActiveModal::Permission { is_acp: false, .. })
@@ -435,9 +443,7 @@ pub(crate) fn parse_reconnect_target(
 /// Restart only the active sandbox (recreating its container/VM with a fresh
 /// [`crate::lifecycle::RestartBudget`]) without touching the ACP agent.
 pub(crate) async fn reconnect_active_sandbox(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
-    use crate::tui::index::AppView;
-
-    if app.view == AppView::Chat && app.is_generating {
+    if app.is_generating {
         app.push_notice(
             "Wait for generation to finish or cancel before restarting sandbox.".to_string(),
         );
@@ -844,7 +850,7 @@ pub(crate) async fn switch_sandbox_preset(
         return;
     }
 
-    if app.view == AppView::Chat && app.is_generating {
+    if app.is_generating {
         report_agent_switch_msg(
             app,
             "Wait for generation to finish or cancel before switching sandbox.".to_string(),

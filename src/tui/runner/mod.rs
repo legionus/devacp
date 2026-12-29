@@ -705,6 +705,9 @@ async fn event_loop(
         if app.modal.is_none() && !app.promote_next_acp_modal() {
             app.promote_pending_sandbox_error();
         }
+        if app.deferred_queued_prompt_dispatch && app.modal.is_none() {
+            dispatch_next_queued_prompt(app, runtime_mgr, logger, env).await;
+        }
         terminal::sync_window_title(app);
         terminal::sync_mouse_capture(app);
         terminal.draw(|frame| {
@@ -970,18 +973,15 @@ async fn event_loop(
                             runtime_mgr.sync_cockpit_status(app).await;
                             if turn_completed_ok
                                 && !app.is_generating
-                                && app.modal.is_none()
                                 && !app.read_only
-                                && let Some(next_prompt) = app.pop_queued_prompt_front()
+                                && !app.queued_prompts.is_empty()
                             {
-                                keys_chat::forward_prompt_to_agent(
-                                    app,
-                                    runtime_mgr,
-                                    logger,
-                                    env,
-                                    next_prompt,
-                                )
-                                .await;
+                                if app.modal.is_none() {
+                                    dispatch_next_queued_prompt(app, runtime_mgr, logger, env)
+                                        .await;
+                                } else {
+                                    app.deferred_queued_prompt_dispatch = true;
+                                }
                             }
                         }
                     }
@@ -1045,14 +1045,18 @@ async fn event_loop(
             )
             .await?;
             if outcome == ExternalActionOutcome::ReconnectAgent {
-                runtime_mgr
-                    .switch_agent_preserving_infra(
-                        app.repo.clone(),
-                        app,
-                        logger,
-                        env.sess_cfg.delete_agent_session_on_exit,
-                    )
-                    .await;
+                if runtime_mgr.pending_action.is_none() && app.view == AppView::Chat {
+                    events::reconnect_active_agent(app, runtime_mgr, logger, env, None).await;
+                } else {
+                    runtime_mgr
+                        .switch_agent_preserving_infra(
+                            app.repo.clone(),
+                            app,
+                            logger,
+                            env.sess_cfg.delete_agent_session_on_exit,
+                        )
+                        .await;
+                }
             }
             runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
@@ -1269,6 +1273,24 @@ fn handle_left_click(app: &mut AppState, mouse: MouseEvent) {
     }
 }
 
+async fn dispatch_next_queued_prompt(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+) {
+    if app.is_generating || app.modal.is_some() {
+        return;
+    }
+    app.deferred_queued_prompt_dispatch = false;
+    if app.read_only || app.session_id.is_empty() {
+        return;
+    }
+    if let Some(next_prompt) = app.pop_queued_prompt_front() {
+        keys_chat::forward_prompt_to_agent(app, runtime_mgr, logger, env, next_prompt).await;
+    }
+}
+
 pub(crate) fn cancel_active_turn(
     app: &mut AppState,
     runtime_mgr: &RuntimeManager,
@@ -1282,7 +1304,9 @@ pub(crate) fn cancel_active_turn(
     }
     app.stop_turn();
     app.cancel_acp_interactions();
+    events::dismiss_mcp_permission_modal(app);
     app.reset_stream_sanitizers();
+    app.deferred_queued_prompt_dispatch = false;
     events::flush_unlogged_items(app, logger);
     app.items.push(ChatItem::SystemNotice(notice));
 }

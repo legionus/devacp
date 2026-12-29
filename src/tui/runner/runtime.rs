@@ -1167,7 +1167,7 @@ pub(crate) fn populate_app_from_loaded(app: &mut AppState, loaded: &LoadedSessio
     app.scroll_offset = 0;
     app.auto_scroll = true;
     // Full transcript is resident after a resume load.
-    app.window_start_seq = app.min_resident_seq();
+    app.window_start_seq = None;
 }
 
 #[cfg(test)]

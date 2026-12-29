@@ -321,7 +321,7 @@ async fn execute_command_call(
             app.auto_scroll = true;
             app.window_start_seq = None;
             app.pending_attachments.clear();
-            app.queued_prompts.clear();
+            app.clear_queued_prompts();
             app.pasted_chunks.clear();
             app.next_paste_id = 1;
             app.stashed_prompt = None;
@@ -1442,29 +1442,20 @@ async fn handle_expunge(
     store: &crate::sessions::SessionStore,
     sess_cfg: &crate::config::SessionsConfig,
 ) {
-    match app.index.expunge_marked(store) {
-        Ok(deleted_ids) => {
-            if let Some(cur) = &app.devacp_session_id
-                && deleted_ids.iter().any(|d| d == cur)
-            {
-                runtime_mgr
-                    .close_active_session_and_shutdown(
-                        app,
-                        logger,
-                        sess_cfg.delete_agent_session_on_exit,
-                    )
-                    .await;
-                app.devacp_session_id = None;
-                runtime_mgr.set_active_session_id(None);
-                app.items.clear();
-                app.clear_plans();
-                app.transcript_cache.invalidate_all();
-                app.window_start_seq = None;
-            }
-        }
-        Err(e) => {
-            app.index.status_flash = Some(format!("Expunge failed: {e}"));
-        }
+    let deleting_active = app.index.mode == crate::tui::index::IndexMode::Sessions
+        && app
+            .devacp_session_id
+            .as_deref()
+            .is_some_and(|cur| app.index.marked_delete.contains(cur));
+    if deleting_active {
+        runtime_mgr
+            .close_active_session_and_shutdown(app, logger, sess_cfg.delete_agent_session_on_exit)
+            .await;
+        app.clear_active_session_state();
+        runtime_mgr.set_active_session_id(None);
+    }
+    if let Err(e) = app.index.expunge_marked(store) {
+        app.index.status_flash = Some(format!("Expunge failed: {e}"));
     }
 }
 

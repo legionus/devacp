@@ -849,6 +849,7 @@ pub(crate) struct AppState {
     pub skills: Arc<SkillRegistry>,
     pub pending_attachments: Vec<PendingAttachment>,
     pub queued_prompts: VecDeque<String>,
+    pub deferred_queued_prompt_dispatch: bool,
     pub usage_used: u64,
     pub usage_size: u64,
     pub usage_cost: Option<UsageCost>,
@@ -1202,6 +1203,7 @@ impl AppState {
             skills,
             pending_attachments: Vec::new(),
             queued_prompts: VecDeque::new(),
+            deferred_queued_prompt_dispatch: false,
             usage_used: 0,
             usage_size: 0,
             usage_cost: None,
@@ -1334,6 +1336,8 @@ impl AppState {
         init: &InitializeResult,
         sess: &SessionInitState,
     ) {
+        self.stop_turn();
+        self.reset_stream_sanitizers();
         self.cancel_acp_interactions();
         let meta = sanitize_init_and_sess(&self.agent_label, init, sess);
         self.agent_name = meta.agent_name;
@@ -1348,6 +1352,7 @@ impl AppState {
         self.available_commands = sanitize_available_commands(sess.available_commands.clone());
         self.pending_attachments.clear();
         self.queued_prompts.clear();
+        self.deferred_queued_prompt_dispatch = false;
         self.pasted_chunks.clear();
         self.next_paste_id = 1;
         self.reset_usage();
@@ -1473,6 +1478,7 @@ impl AppState {
         self.available_commands.clear();
         self.pending_attachments.clear();
         self.queued_prompts.clear();
+        self.deferred_queued_prompt_dispatch = false;
         self.pasted_chunks.clear();
         self.next_paste_id = 1;
         self.stashed_prompt = None;
@@ -1853,6 +1859,7 @@ impl AppState {
         self.auto_scroll = true;
         self.has_unseen_output = false;
         self.turn_received_usage_update = false;
+        self.deferred_queued_prompt_dispatch = false;
         self.reset_loop_guard();
     }
 
@@ -2394,7 +2401,34 @@ impl AppState {
     pub(crate) fn clear_queued_prompts(&mut self) -> usize {
         let n = self.queued_prompts.len();
         self.queued_prompts.clear();
+        self.deferred_queued_prompt_dispatch = false;
         n
+    }
+
+    pub(crate) fn clear_active_session_state(&mut self) {
+        self.devacp_session_id = None;
+        self.active_parent_session_id = None;
+        self.session_title = None;
+        self.items.clear();
+        self.flushed_item_count = 0;
+        self.clear_plans();
+        self.transcript_cache.invalidate_all();
+        self.window_start_seq = None;
+        self.pending_replay_context = None;
+        self.pending_workspace_hint = None;
+        self.pending_sandbox_notice = None;
+        self.needs_acp_rebuild = false;
+        self.read_only = false;
+        self.selected_message_key = None;
+        self.selection_pinned = true;
+        self.transcript_search_query.clear();
+        self.transcript_search_matches.clear();
+        self.scroll_offset = 0;
+        self.auto_scroll = true;
+        self.has_unseen_output = false;
+        self.deferred_queued_prompt_dispatch = false;
+        self.stop_turn();
+        self.reset_stream_sanitizers();
     }
 
     pub(crate) fn stash_or_restore_prompt(&mut self) -> bool {
@@ -3061,6 +3095,7 @@ impl AppState {
 
     /// Minimum seq among persisted items currently in memory, or `None` when
     /// no persisted item is resident (full transcript or empty window).
+    #[cfg(test)]
     pub(crate) fn min_resident_seq(&self) -> Option<i64> {
         self.items.iter().filter_map(ChatItem::event_seq).min()
     }

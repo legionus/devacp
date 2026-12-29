@@ -3,9 +3,9 @@
 use crate::acp::client::{AcpClient, AcpEvent};
 use crate::acp::types::{
     AuthMethod, ConfigOptionValue, EmbeddedResourceContent, InitializeResult, PromptAnnotations,
-    PromptBlock, PromptCapabilities, QuotaSnapshot, RateLimitInfo, SessionInitState, SessionUpdate,
-    SetSessionConfigOptionResult, filter_prompt_blocks_for_capabilities, is_auth_required_error,
-    is_method_not_found_error, is_resource_not_found_error,
+    PromptBlock, PromptCapabilities, SessionInitState, SessionUpdate, SetSessionConfigOptionResult,
+    filter_prompt_blocks_for_capabilities, is_auth_required_error, is_method_not_found_error,
+    is_resource_not_found_error,
 };
 use crate::agents::build_config::AgentBuildConfig;
 use crate::agents::probe::{ProbeSnapshot, build_unified_agent_catalog};
@@ -139,10 +139,25 @@ fn handle_session_create_error(
 
 #[derive(Default)]
 struct DrainedAttachEvents {
-    session_updates: Vec<SessionUpdate>,
-    quota_snapshot: Option<QuotaSnapshot>,
-    quota_result: Option<std::result::Result<QuotaSnapshot, String>>,
-    rate_limits: Vec<RateLimitInfo>,
+    events: Vec<AcpEvent>,
+}
+
+fn is_replay_session_update(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentMessageChunkWithId { .. }
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::AgentThoughtChunkWithId { .. }
+            | SessionUpdate::AgentMessageUpsert { .. }
+            | SessionUpdate::AgentThoughtUpsert { .. }
+            | SessionUpdate::UserMessageChunk
+            | SessionUpdate::UserMessageUpsert { .. }
+            | SessionUpdate::ToolCall { .. }
+            | SessionUpdate::ToolCallUpdate { .. }
+            | SessionUpdate::ReplayComplete
+            | SessionUpdate::Unknown
+    )
 }
 
 fn drain_attach_meta_updates(
@@ -152,49 +167,60 @@ fn drain_attach_meta_updates(
     let mut drained = DrainedAttachEvents::default();
     while let Ok(ev) = event_rx.try_recv() {
         match ev {
-            AcpEvent::SessionUpdate { session_id, update }
+            AcpEvent::SessionUpdate { session_id, update } => {
                 if session_id
                     .as_deref()
-                    .is_none_or(|sid| sid.is_empty() || sid == target_session_id)
-                    && matches!(
-                        update,
-                        SessionUpdate::UsageUpdate { .. }
-                            | SessionUpdate::AvailableCommandsUpdate(_)
-                            | SessionUpdate::SessionInfoUpdate { .. }
-                            | SessionUpdate::CurrentModeUpdate { .. }
-                            | SessionUpdate::ConfigOptionUpdate(_)
-                    ) =>
-            {
-                drained.session_updates.push(update);
+                    .is_some_and(|sid| !sid.is_empty() && sid != target_session_id)
+                {
+                    continue;
+                }
+                if is_replay_session_update(&update) {
+                    continue;
+                }
+                drained
+                    .events
+                    .push(AcpEvent::SessionUpdate { session_id, update });
             }
-            AcpEvent::QuotaStatusUpdate(snap) => {
-                drained.quota_snapshot = Some(snap);
+            other => {
+                drained.events.push(other);
             }
-            AcpEvent::QuotaStatusResult(res) => {
-                drained.quota_result = Some(res);
-            }
-            AcpEvent::RateLimitUpdate(limits) => {
-                drained.rate_limits.extend(limits);
-            }
-            _ => {}
         }
     }
     drained
 }
 
-fn apply_drained_attach_meta(app: &mut AppState, meta: DrainedAttachEvents) {
-    for upd in meta.session_updates {
-        app.apply_session_update(upd);
+fn apply_drained_attach_meta(
+    app: &mut AppState,
+    meta: DrainedAttachEvents,
+) -> Option<Option<String>> {
+    let mut agent_exited = None;
+    for ev in meta.events {
+        match ev {
+            AcpEvent::AgentExited { reason } => {
+                agent_exited = Some(reason);
+            }
+            other => {
+                crate::tui::runner::events::handle_acp_event(app, other, &mut None);
+            }
+        }
     }
-    if let Some(snap) = meta.quota_snapshot {
-        app.apply_quota_snapshot(snap);
+    agent_exited
+}
+
+fn stop_active_turn_before_session_replace(app: &mut AppState, runtime_mgr: &RuntimeManager) {
+    if !app.is_generating {
+        return;
     }
-    if let Some(res) = meta.quota_result {
-        app.apply_quota_status_result(res);
+    if let Some(client) = runtime_mgr.ready_client()
+        && !app.session_id.is_empty()
+    {
+        let _ = client.cancel(app.session_id.clone());
     }
-    if !meta.rate_limits.is_empty() {
-        app.apply_rate_limits(meta.rate_limits);
-    }
+    app.stop_turn();
+    app.cancel_acp_interactions();
+    crate::tui::runner::events::dismiss_mcp_permission_modal(app);
+    app.reset_stream_sanitizers();
+    app.deferred_queued_prompt_dispatch = false;
 }
 
 struct NativeAttachedSession {
@@ -559,14 +585,16 @@ async fn run_pending_chat_action_inner(
             if let Some(ctx) = runtime_mgr.store_ctx.as_ref() {
                 ctx.set_current_session_id(app.devacp_session_id.as_deref());
             }
-            apply_drained_attach_meta(app, load_meta_updates);
+            let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
             let (restore_mode, restore_model) = if same_agent {
                 (loaded.last_mode.as_deref(), loaded.last_model.as_deref())
             } else {
                 (initial_defaults.cli_mode.as_deref(), None)
             };
-            apply_initial_mode(&rt.client, app, restore_mode).await;
-            apply_initial_model(&rt.client, app, restore_model).await;
+            if agent_exited.is_none() {
+                apply_initial_mode(&rt.client, app, restore_mode).await;
+                apply_initial_model(&rt.client, app, restore_model).await;
+            }
 
             let resumed_natively = native_how.is_some();
             let how = if let Some(how_label) = native_how {
@@ -612,6 +640,18 @@ async fn run_pending_chat_action_inner(
                     git_branch: rt.repo.branch.as_deref().unwrap_or(""),
                 });
                 *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
+            }
+
+            if let Some(reason) = agent_exited {
+                crate::tui::runner::events::handle_agent_exited(
+                    reason,
+                    app,
+                    runtime_mgr,
+                    logger,
+                    env,
+                )
+                .await;
+                return None;
             }
 
             if let Some(ref sandbox_name) = loaded.last_sandbox {
@@ -698,7 +738,7 @@ async fn run_pending_chat_action_inner(
                 rt.mcp_label.clone(),
                 rt.mcp_call_count.as_ref().map(Arc::clone),
             );
-            apply_drained_attach_meta(app, load_meta_updates);
+            let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
             let mode_opt = if is_same_agent_reconnect {
                 restore_mode
                     .as_deref()
@@ -713,8 +753,10 @@ async fn run_pending_chat_action_inner(
             } else {
                 initial_defaults.model_for_agent(&app.agent_label)
             };
-            apply_initial_mode(&rt.client, app, mode_opt).await;
-            apply_initial_model(&rt.client, app, model_opt).await;
+            if agent_exited.is_none() {
+                apply_initial_mode(&rt.client, app, mode_opt).await;
+                apply_initial_model(&rt.client, app, model_opt).await;
+            }
 
             if native_how.is_some() {
                 app.pending_replay_context = None;
@@ -812,6 +854,17 @@ async fn run_pending_chat_action_inner(
                 app.agent_name
             )));
             app.flushed_item_count = app.items.len();
+            if let Some(reason) = agent_exited {
+                crate::tui::runner::events::handle_agent_exited(
+                    reason,
+                    app,
+                    runtime_mgr,
+                    logger,
+                    env,
+                )
+                .await;
+                return None;
+            }
             let _ = app.index.refresh(store);
             auto_send_prompt
         }
@@ -826,6 +879,7 @@ pub(crate) async fn start_new_chat_session(
     logger: &mut Option<SessionLogger>,
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
+    stop_active_turn_before_session_replace(app, runtime_mgr);
     let action = PendingChatAction::NewSession {
         parent_session_id: None,
         replay_context: None,
@@ -911,6 +965,7 @@ pub(crate) async fn open_existing_session(
         }
     }
 
+    stop_active_turn_before_session_replace(app, runtime_mgr);
     app.view = AppView::Chat;
     populate_app_from_loaded(app, &loaded);
     runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
@@ -1038,7 +1093,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
         app.items = loaded.items;
         app.transcript_cache.invalidate_all();
         app.flushed_item_count = app.items.len();
-        app.window_start_seq = app.min_resident_seq();
+        app.window_start_seq = None;
     }
 
     app.cancel_acp_interactions();
