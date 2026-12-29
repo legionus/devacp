@@ -130,4 +130,20 @@ fn writes_agent_file_when_glob_sourced_or_appends_when_not() {
     let reloaded = AppConfig::from_file(&cfg_path2).unwrap();
     assert!(reloaded.show_thoughts);
     assert_eq!(reloaded.agents.get("qwen-podman"), Some(&preset));
+
+    // Re-running must detect the preset already in devacprc and avoid duplicating it.
+    let (_, existing, outcome3) = load_or_persist_recipe_preset(
+        qwen,
+        AgentRuntime::Podman,
+        &AgentBuildConfig::default(),
+        PersistTarget {
+            config_path: Some(&cfg_path2),
+            sourced_globs: &reloaded.sourced_globs,
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome3, PersistOutcome::LoadedExisting(cfg_path2.clone()));
+    assert_eq!(existing, preset);
+    let body = std::fs::read_to_string(&cfg_path2).unwrap();
+    assert_eq!(body.matches("agent qwen-podman {").count(), 1);
 }

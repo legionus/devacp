@@ -168,6 +168,35 @@ fn build_interactive_shell_command_uses_configured_shell() {
     let (_, args_s) =
         build_interactive_shell_command(&ssh, Some("/bin/fish"), SandboxExecUser::User).unwrap();
     assert!(args_s.iter().any(|a| a.contains("exec '/bin/fish' -l")));
+
+    // Explicit shell is passed even when workdir is None.
+    let qemu_no_wd = SandboxEndpoint::Qemu {
+        ssh_port: 22345,
+        ssh_user: "devacp".into(),
+        identity_path: PathBuf::from("/tmp/id_ed25519"),
+        root_identity_path: None,
+        known_hosts_path: PathBuf::from("/tmp/known_hosts"),
+        workdir: None,
+    };
+    let (_, args_q_nowd) =
+        build_interactive_shell_command(&qemu_no_wd, Some("/bin/bash"), SandboxExecUser::User)
+            .unwrap();
+    assert_eq!(
+        args_q_nowd.last().map(String::as_str),
+        Some("exec '/bin/bash' -l")
+    );
+
+    let ssh_no_wd = SandboxEndpoint::Ssh {
+        host: "buildbox".into(),
+        workdir: None,
+    };
+    let (_, args_s_nowd) =
+        build_interactive_shell_command(&ssh_no_wd, Some("/usr/bin/zsh -f"), SandboxExecUser::User)
+            .unwrap();
+    assert_eq!(
+        args_s_nowd.last().map(String::as_str),
+        Some("exec '/usr/bin/zsh' '-f'")
+    );
 }
 
 #[tokio::test]

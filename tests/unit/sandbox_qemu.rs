@@ -315,6 +315,19 @@ fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
         large_args.last().map(String::as_str),
         Some("/overlay.qcow2")
     );
+
+    let raw_info = parse_qemu_img_info(r#"{"virtual-size": 1024, "format": "raw"}"#).unwrap();
+    assert_eq!(raw_info.format, "raw");
+    let raw_args = build_qcow2_overlay_args(
+        Path::new("/base.raw"),
+        Path::new("/overlay.qcow2"),
+        raw_info.virtual_size,
+        &raw_info.format,
+        2,
+    );
+    assert!(raw_args.windows(2).any(|w| w == ["-F", "raw"]));
+    assert!(parse_qemu_img_info(r#"{"virtual-size": 1024, "format": "-bad"}"#).is_err());
+    assert!(parse_qemu_img_info(r#"{"virtual-size": 1024, "format": "qcow2 bad"}"#).is_err());
 }
 
 #[test]
@@ -729,6 +742,39 @@ fn build_qemu_args_handles_hvf_arm64_and_plan9_mounts_with_commas() {
             "local,id=fs1,path=/refs/linux,security_model=none,readonly=on",
         ]
     }));
+
+    // Commas in -drive disk/seed paths and -chardev socket paths must be doubled.
+    let sock_path = Path::new("/tmp/v,fs/sock");
+    let sockets = [("work", sock_path)];
+    let comma_args = build_qemu_args(&QemuLaunchSpec {
+        arch: QemuArch::Amd64,
+        firmware: None,
+        disk_path: Path::new("/tmp/a,b/disk.qcow2"),
+        seed_iso_path: Path::new("/tmp/c,d/seed.iso"),
+        console_log_path: Path::new("/tmp/console.log"),
+        ssh_port: 22226,
+        memory_mb: 1024,
+        cpus: 2,
+        accel: QemuAccel::Tcg,
+        restrict_net: true,
+        share_devices: QemuShareDevices::VirtioFs(&sockets),
+    });
+    assert!(
+        comma_args
+            .windows(2)
+            .any(|w| w == ["-drive", "file=/tmp/a,,b/disk.qcow2,format=qcow2,if=virtio"])
+    );
+    assert!(comma_args.windows(2).any(|w| {
+        w == [
+            "-drive",
+            "file=/tmp/c,,d/seed.iso,media=cdrom,readonly=on,if=virtio",
+        ]
+    }));
+    assert!(
+        comma_args
+            .windows(2)
+            .any(|w| w == ["-chardev", "socket,id=vfs0,path=/tmp/v,,fs/sock"])
+    );
 }
 
 #[test]
