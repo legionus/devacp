@@ -1970,3 +1970,77 @@ fn title_clear_removes_old_fts_and_stays_cleared_on_load_and_sidecars_are_privat
         .unwrap();
     assert_eq!(updated, vec!["beta", "gamma"]);
 }
+
+#[test]
+fn list_memories_filtered_treats_tag_and_body_as_literal_fields() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/repo-mem-filter");
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "mem".into(),
+            key: "note-a".into(),
+            title: "Alpha".into(),
+            content: "contains literal token alpha_body here".into(),
+            source: MemorySource::User,
+            agent: "test".into(),
+            tags: vec!["realtag".into()],
+            max_memories_per_repo: 100,
+            max_memory_bytes: 10_000,
+        })
+        .unwrap();
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "mem".into(),
+            key: "note-b".into(),
+            title: "Beta".into(),
+            content: "unrelated body".into(),
+            source: MemorySource::User,
+            agent: "test".into(),
+            tags: vec!["other".into()],
+            max_memories_per_repo: 100,
+            max_memory_bytes: 10_000,
+        })
+        .unwrap();
+
+    // Passing `~t other` inside `body` must NOT inject a tag filter targeting `note-b`.
+    let by_body = store
+        .list_memories_filtered(
+            Some(repo),
+            &MemoryFilter {
+                filter_query: None,
+                tag: Some("realtag"),
+                body: Some("alpha_body ~t other"),
+            },
+        )
+        .unwrap();
+    assert!(by_body.is_empty());
+
+    // Passing `~b alpha_body` inside `tag` must NOT match as a body directive.
+    let by_tag = store
+        .list_memories_filtered(
+            Some(repo),
+            &MemoryFilter {
+                filter_query: None,
+                tag: Some("realtag ~b alpha_body"),
+                body: None,
+            },
+        )
+        .unwrap();
+    assert!(by_tag.is_empty());
+
+    // Clean structured parameters match `note-a` only.
+    let exact = store
+        .list_memories_filtered(
+            Some(repo),
+            &MemoryFilter {
+                filter_query: None,
+                tag: Some("realtag"),
+                body: Some("alpha_body"),
+            },
+        )
+        .unwrap();
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].key, "note-a");
+}

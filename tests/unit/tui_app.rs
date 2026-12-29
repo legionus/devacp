@@ -1360,6 +1360,49 @@ fn builds_tool_display_diffs_and_unified_hunks() {
             DiffPreviewLine::Context("ctx".into()),
         ]
     );
+
+    // Deleted `-- comment` and added `++ comment` lines inside a hunk must stay
+    // hunk lines and not be mistaken for `--- ` / `+++ ` file headers.
+    let tricky = concat!(
+        "diff --git a/a.sql b/a.sql\n",
+        "--- a/a.sql\n",
+        "+++ b/a.sql\n",
+        "@@ -1,2 +1,2 @@\n",
+        "--- comment\n",
+        "+++ comment\n",
+        " SELECT 1;\n",
+    );
+    let (fc, add, rem, lines) = build_unified_diff(tricky);
+    assert_eq!(fc, 1);
+    assert_eq!(add, 1);
+    assert_eq!(rem, 1);
+    assert_eq!(
+        lines,
+        vec![
+            DiffPreviewLine::Hunk("@@ -1,2 +1,2 @@".into()),
+            DiffPreviewLine::Removed("-- comment".into()),
+            DiffPreviewLine::Added("++ comment".into()),
+            DiffPreviewLine::Context("SELECT 1;".into()),
+        ]
+    );
+
+    // Plain multi-file `diff -u` without `diff --git` resets in_hunk at hunk end.
+    let plain_multi = concat!(
+        "--- a/one.txt\n",
+        "+++ b/one.txt\n",
+        "@@ -1,1 +1,1 @@\n",
+        "-old1\n",
+        "+new1\n",
+        "--- a/two.txt\n",
+        "+++ b/two.txt\n",
+        "@@ -1,1 +1,1 @@\n",
+        "-old2\n",
+        "+new2\n",
+    );
+    let (fc2, add2, rem2, _) = build_unified_diff(plain_multi);
+    assert_eq!(fc2, 2);
+    assert_eq!(add2, 2);
+    assert_eq!(rem2, 2);
 }
 
 #[test]
