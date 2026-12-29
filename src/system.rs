@@ -206,10 +206,149 @@ fn parse_container_size(val: Option<&Value>) -> u64 {
     }
 }
 
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut val = 0u32;
+    for &b in bytes {
+        val = val.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(val)
+}
+
+fn parse_tz_offset_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.eq_ignore_ascii_case("Z") || s == "UTC" {
+        return Some(0);
+    }
+    // Strip trailing timezone abbreviation in Go's `time.Time.String()` format
+    // (e.g. "+0000 UTC" or "+0200 CEST").
+    let token = s.split_ascii_whitespace().next()?;
+    if token.eq_ignore_ascii_case("Z") || token == "UTC" {
+        return Some(0);
+    }
+    let bytes = token.as_bytes();
+    let sign: i64 = match *bytes.first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let rest = bytes.get(1..)?;
+    let (hh_bytes, mm_bytes) = if rest.len() == 5 && rest.get(2) == Some(&b':') {
+        (rest.get(..2)?, rest.get(3..5)?)
+    } else if rest.len() == 4 {
+        (rest.get(..2)?, rest.get(2..4)?)
+    } else {
+        return None;
+    };
+    let hh = parse_ascii_digits(hh_bytes)?;
+    let mm = parse_ascii_digits(mm_bytes)?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(sign * (i64::from(hh) * 3_600 + i64::from(mm) * 60))
+}
+
+fn parse_rfc3339_or_go_timestamp(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    if b.get(4) != Some(&b'-')
+        || b.get(7) != Some(&b'-')
+        || !matches!(b.get(10), Some(b'T' | b't' | b' '))
+        || b.get(13) != Some(&b':')
+        || b.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = i64::from(parse_ascii_digits(b.get(0..4)?)?);
+    let month = parse_ascii_digits(b.get(5..7)?)?;
+    let day = parse_ascii_digits(b.get(8..10)?)?;
+    let hour = parse_ascii_digits(b.get(11..13)?)?;
+    let min = parse_ascii_digits(b.get(14..16)?)?;
+    let sec = parse_ascii_digits(b.get(17..19)?)?;
+    let max_day = days_in_month(year, month);
+    if max_day == 0 || day == 0 || day > max_day || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let mut rest = b.get(19..)?;
+    if rest.first() == Some(&b'.') {
+        rest = rest.get(1..)?;
+        let frac_len = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        rest = rest.get(frac_len..)?;
+    }
+    let tz_str = std::str::from_utf8(rest).ok()?;
+    let offset_secs = parse_tz_offset_secs(tz_str)?;
+    let days = days_from_civil(year, month, day);
+    let local_secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(min) * 60 + i64::from(sec))?;
+    let utc_secs = local_secs.checked_sub(offset_secs)?;
+    if utc_secs < 0 {
+        Some(0)
+    } else {
+        Some(utc_secs as u64)
+    }
+}
+
 fn parse_created_ts(val: Option<&Value>) -> u64 {
     match val {
         Some(Value::Number(n)) => n.as_i64().map_or(0, |v| v.max(0) as u64),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if let Ok(num) = trimmed.parse::<i64>() {
+                num.max(0) as u64
+            } else {
+                parse_rfc3339_or_go_timestamp(trimmed).unwrap_or(0)
+            }
+        }
         _ => 0,
+    }
+}
+
+fn parse_created_field(obj: &serde_json::Map<String, Value>) -> u64 {
+    let ts = parse_created_ts(obj.get("Created"));
+    if ts > 0 {
+        ts
+    } else {
+        parse_created_ts(obj.get("CreatedAt"))
     }
 }
 
@@ -253,7 +392,7 @@ pub(crate) fn parse_podman_containers_json(stdout: &str) -> Result<Vec<PodmanCon
             .unwrap_or_default()
             .to_string();
         let size_bytes = parse_container_size(obj.get("Size"));
-        let created_ts = parse_created_ts(obj.get("Created"));
+        let created_ts = parse_created_field(obj);
         out.push(PodmanContainerEntry {
             id,
             name,
@@ -304,7 +443,7 @@ pub(crate) fn parse_podman_images_json(stdout: &str) -> Result<Vec<PodmanImageEn
             }
         }
         let size_bytes = json_u64(obj.get("Size"));
-        let created_ts = parse_created_ts(obj.get("Created"));
+        let created_ts = parse_created_field(obj);
         out.push(PodmanImageEntry {
             id,
             repo_tags,
@@ -427,7 +566,6 @@ struct ActiveContext {
     live_qemu_run_dirs: HashSet<PathBuf>,
     live_qemu_run_ids: HashSet<String>,
     live_job_output_ids: HashSet<String>,
-    running_image_ids: HashSet<String>,
 }
 
 fn image_id_matches(a: &str, b: &str) -> bool {
@@ -520,7 +658,26 @@ fn passes_unix_age_filter(created_ts: u64, now: SystemTime, older_than: Option<D
     now.duration_since(created).is_ok_and(|age| age >= min_age)
 }
 
-fn collect_active_context(paths: &SystemPaths, podman: &PodmanInventory) -> Result<ActiveContext> {
+fn current_unix_uid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+fn insert_raw_and_canon(set: &mut HashSet<PathBuf>, path: &Path) {
+    set.insert(path.to_path_buf());
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        set.insert(canon);
+    }
+}
+
+fn collect_active_context(paths: &SystemPaths) -> Result<ActiveContext> {
     let mut live_sandbox_names = HashSet::new();
     let mut any_live_qemu = false;
     let mut live_qemu_run_dirs = HashSet::new();
@@ -540,7 +697,7 @@ fn collect_active_context(paths: &SystemPaths, podman: &PodmanInventory) -> Resu
                 if let SandboxEndpoint::Qemu { identity_path, .. } = info.endpoint {
                     any_live_qemu = true;
                     if let Some(run_dir) = identity_path.parent() {
-                        live_qemu_run_dirs.insert(run_dir.to_path_buf());
+                        insert_raw_and_canon(&mut live_qemu_run_dirs, run_dir);
                         if let Some(run_name) = run_dir.file_name().and_then(|s| s.to_str())
                             && let Some(run_id) = run_name.strip_prefix("devacp-qemu-")
                         {
@@ -564,20 +721,12 @@ fn collect_active_context(paths: &SystemPaths, podman: &PodmanInventory) -> Resu
         HashSet::new()
     };
 
-    let running_image_ids: HashSet<String> = podman
-        .containers
-        .iter()
-        .filter(|c| c.running && !c.image_id.is_empty())
-        .map(|c| c.image_id.clone())
-        .collect();
-
     Ok(ActiveContext {
         live_sandbox_names,
         any_live_qemu,
         live_qemu_run_dirs,
         live_qemu_run_ids,
         live_job_output_ids,
-        running_image_ids,
     })
 }
 
@@ -641,8 +790,21 @@ fn scan_all(
     podman: &PodmanInventory,
     older_than: Option<Duration>,
     now: SystemTime,
+    pruning_containers: bool,
 ) -> Result<ScanState> {
-    let active = collect_active_context(paths, podman)?;
+    let active = collect_active_context(paths)?;
+    let retained_image_ids: HashSet<String> = podman
+        .containers
+        .iter()
+        .filter(|c| {
+            let will_remove = pruning_containers
+                && is_devacp_container(&c.name)
+                && !c.running
+                && passes_unix_age_filter(c.created_ts, now, older_than);
+            !will_remove && !c.image_id.is_empty()
+        })
+        .map(|c| c.image_id.clone())
+        .collect();
     let mut state = ScanState::new();
 
     // 1. JobLogs
@@ -777,8 +939,7 @@ fn scan_all(
         let Some(cat) = cat else {
             continue;
         };
-        let in_use = active
-            .running_image_ids
+        let in_use = retained_image_ids
             .iter()
             .any(|rid| image_id_matches(rid, &img.id));
         if in_use {
@@ -837,18 +998,53 @@ fn scan_all(
             }
         }
     }
+    let mut excluded_roots = HashSet::new();
+    for root in [
+        &paths.vm_runs_dir,
+        &paths.vm_snapshots_dir,
+        &paths.vm_images_dir,
+        &paths.agent_builds_dir,
+        &paths.job_outputs_dir,
+        &paths.sandboxes_state_dir,
+    ] {
+        insert_raw_and_canon(&mut excluded_roots, root);
+    }
+    let current_uid = current_unix_uid();
     if let Ok(entries) = std::fs::read_dir(&paths.temp_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
+            if fname == "devacp-qemu-runs" {
+                continue;
+            }
+            let canon_path = std::fs::canonicalize(&path).ok();
+            if excluded_roots.contains(&path)
+                || canon_path
+                    .as_ref()
+                    .is_some_and(|c| excluded_roots.contains(c))
+            {
+                continue;
+            }
             let is_prep =
                 fname.starts_with("devacp-qemu-prep-") || fname.starts_with("devacp-prepare-");
             let is_qemu_run = fname.starts_with("devacp-qemu-") && !is_prep;
             if !is_prep && !is_qemu_run {
                 continue;
             }
+            #[cfg(unix)]
+            if let Some(uid) = current_uid {
+                use std::os::unix::fs::MetadataExt as _;
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.uid() != uid {
+                    continue;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = current_uid;
             let size = entry_size_bytes(&path);
             let mtime = entry_mtime(&path);
             let recent_prep = is_prep
@@ -856,7 +1052,11 @@ fn scan_all(
                 && mtime
                     .and_then(|ts| now.duration_since(ts).ok())
                     .is_some_and(|age| age < RECENT_PREP_GRACE);
-            if active.live_qemu_run_dirs.contains(&path) || recent_prep {
+            let is_live_dir = active.live_qemu_run_dirs.contains(&path)
+                || canon_path
+                    .as_ref()
+                    .is_some_and(|c| active.live_qemu_run_dirs.contains(c));
+            if is_live_dir || recent_prep {
                 state.record_active(SystemCategory::VmRuns, size);
             } else {
                 let age_ok = passes_age_filter(mtime, now, older_than);
@@ -941,7 +1141,7 @@ pub(crate) fn collect_disk_usage(
     podman: &PodmanInventory,
     now: SystemTime,
 ) -> Result<Vec<DiskUsageRow>> {
-    let state = scan_all(paths, podman, None, now)?;
+    let state = scan_all(paths, podman, None, now, true)?;
     Ok(SystemCategory::all()
         .iter()
         .filter_map(|c| state.rows.get(c).cloned())
@@ -954,7 +1154,13 @@ pub(crate) fn build_prune_plan(
     opts: &PruneOptions,
     now: SystemTime,
 ) -> Result<PrunePlan> {
-    let state = scan_all(paths, podman, opts.older_than, now)?;
+    let state = scan_all(
+        paths,
+        podman,
+        opts.older_than,
+        now,
+        opts.categories.contains(&SystemCategory::Containers),
+    )?;
     let mut items: Vec<PruneItem> = state
         .items
         .into_iter()
