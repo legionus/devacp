@@ -425,3 +425,16 @@ fn copy_code_selected_command_and_transcript_binding() {
         .unwrap();
     assert_eq!(seq.single_id(), Some(CommandId::CopyCodeSelected));
 }
+
+#[test]
+fn parse_command_line_checks_equals_token_and_seq_preserves_braces_and_flags() {
+    let table = CommandTable::default();
+    assert_eq!(
+        parse_command_line(r#"set status_format "%a=%m""#, &table).unwrap(),
+        CommandLineAction::EvalRc(r#"set "status_format" = "%a=%m""#.to_string())
+    );
+
+    let seq = parse_command_seq("%send {foo} { bar } --flag=val", "t", 1).unwrap();
+    assert_eq!(seq.0[0].id, CommandId::Send);
+    assert_eq!(seq.0[0].args, vec!["{foo}", "{", "bar", "}", "--flag=val"]);
+}

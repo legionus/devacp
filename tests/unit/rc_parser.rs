@@ -187,3 +187,42 @@ ref remove docs
         );
     }
 }
+
+#[test]
+fn source_checks_glob_only_in_raw_path_and_sandbox_allow_keeps_flag_equals() {
+    let dir = tempfile::tempdir().unwrap();
+    let tricky_base = dir.path().join("dir[1]");
+    std::fs::create_dir_all(&tricky_base).unwrap();
+
+    // Missing literal `sub.rc` under a base_dir with `[1]` must fail instead of
+    // being treated as a glob pattern.
+    let mut cfg = AppConfig::default();
+    let mut stack = Vec::new();
+    let err = eval_rc_str(
+        &mut cfg,
+        "source \"sub.rc\"\n",
+        "devacprc",
+        Some(&tricky_base),
+        &mut stack,
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("sub.rc"), "got: {err:#}");
+
+    std::fs::write(
+        tricky_base.join("sub.rc"),
+        "sandbox-allow cargo test --color=never\n",
+    )
+    .unwrap();
+    eval_rc_str(
+        &mut cfg,
+        "source \"sub.rc\"\n",
+        "devacprc",
+        Some(&tricky_base),
+        &mut stack,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.sandbox_allow_commands,
+        vec![vec!["cargo", "test", "--color=never"]]
+    );
+}

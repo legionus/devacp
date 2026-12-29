@@ -569,3 +569,27 @@ sandbox s_bad {
         .is_err()
     );
 }
+
+#[test]
+fn block_word_lists_preserve_unquoted_flag_equals_values() {
+    let cfg = eval(
+        r#"
+agent a {
+    set image = "localhost/a:latest"
+    set command = "my-agent"
+    args --color=never --flag="a b"
+}
+project p {
+    set path = "/tmp/p"
+    sandbox-allow cargo test --color=never
+}
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.agents["a"].args, vec!["--color=never", "--flag=a b"]);
+    assert_eq!(
+        cfg.projects["p"].sandbox_allow_commands,
+        vec![vec!["cargo", "test", "--color=never"]]
+    );
+}

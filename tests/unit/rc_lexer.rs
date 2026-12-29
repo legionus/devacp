@@ -61,6 +61,15 @@ fn tokenizes_rc_operators_and_comments_and_joins_continuations() {
     assert_eq!(joined[0], (1, "set a =   1".to_string()));
     assert_eq!(joined[1], (3, "set b = 2".to_string()));
     assert_eq!(joined[2], (4, String::new()));
+
+    // Comments ending with `\` must NOT join the next line, while quoted `#` still continues.
+    let comment_lines = join_continuation_lines("# comment\\\nset x = 1 # note\\\nset y = 2\n");
+    assert_eq!(comment_lines[0], (1, "# comment\\".to_string()));
+    assert_eq!(comment_lines[1], (2, "set x = 1 # note\\".to_string()));
+    assert_eq!(comment_lines[2], (3, "set y = 2".to_string()));
+
+    let quoted_hash = join_continuation_lines("set s = \"a # b\" \\\n  tail\n");
+    assert_eq!(quoted_hash[0], (1, "set s = \"a # b\"   tail".to_string()));
 }
 
 #[test]
