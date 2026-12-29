@@ -9,6 +9,10 @@
 
 use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
+use crate::lifecycle::{
+    DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher, ProcessWatcher,
+    RestartBudget,
+};
 use crate::mcp::edit::{
     PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
 };
@@ -29,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -304,21 +308,36 @@ pub(crate) async fn resolve_worker_image(
     }
 }
 
-struct WorkerTransport {
-    reader: Box<dyn AsyncBufRead + Unpin + Send>,
-    writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
-    child: Option<Child>,
+#[derive(Debug, Clone, Copy)]
+enum WorkerHandshake {
+    Repo { expect_git: bool },
+    Edit,
 }
 
-struct WorkerProcess {
-    transport: Mutex<WorkerTransport>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryPolicy {
+    Idempotent,
+    NonIdempotent,
+}
+
+enum RoundTripError {
+    WriteFailed(String),
+    ReadTransportFailed(String),
+    TimedOut(String),
+    Protocol(String),
+}
+
+struct LiveWorkerInstance {
+    reader: Box<dyn AsyncBufRead + Unpin + Send>,
+    writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
+    process_watcher: Option<ProcessWatcher>,
+    podman_watcher: Option<PodmanContainerWatcher>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     container_name: Option<String>,
-    next_id: AtomicU64,
 }
 
-impl WorkerProcess {
+impl LiveWorkerInstance {
     #[cfg(test)]
     fn from_io<R, W>(reader: R, writer: W) -> Self
     where
@@ -326,19 +345,17 @@ impl WorkerProcess {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         Self {
-            transport: Mutex::new(WorkerTransport {
-                reader: Box::new(reader),
-                writer: Some(Box::new(writer)),
-                child: None,
-            }),
+            reader: Box::new(reader),
+            writer: Some(Box::new(writer)),
+            process_watcher: None,
+            podman_watcher: None,
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             stderr_task: None,
             container_name: None,
-            next_id: AtomicU64::new(1),
         }
     }
 
-    fn spawn_podman_process(container_name: String, args: &[String], label: &str) -> Result<Self> {
+    fn spawn_podman(container_name: String, args: &[String], label: &str) -> Result<Self> {
         let mut cmd = Command::new("podman");
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -378,15 +395,296 @@ impl WorkerProcess {
         });
 
         Ok(Self {
-            transport: Mutex::new(WorkerTransport {
-                reader: Box::new(BufReader::new(stdout)),
-                writer: Some(Box::new(stdin)),
-                child: Some(child),
-            }),
+            reader: Box::new(BufReader::new(stdout)),
+            writer: Some(Box::new(stdin)),
+            process_watcher: Some(ProcessWatcher::spawn(child)),
+            podman_watcher: None,
             stderr_tail,
             stderr_task,
             container_name: Some(container_name),
+        })
+    }
+
+    /// Start watching the Podman container backing this instance.
+    ///
+    /// Must only be called after the startup ping handshake succeeds so
+    /// `podman wait` does not race container creation.
+    fn start_podman_watcher(&mut self, label: &str) {
+        let Some(name) = self.container_name.clone() else {
+            return;
+        };
+        if self.podman_watcher.is_some() {
+            return;
+        }
+        match PodmanContainerWatcher::spawn(name.clone()) {
+            Ok(watcher) => self.podman_watcher = Some(watcher),
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to spawn Podman container watcher for {label} '{name}': {err:#}"
+                );
+            }
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        if self.writer.is_none() {
+            return false;
+        }
+        if let Some(proc_watcher) = self.process_watcher.as_ref()
+            && !proc_watcher.is_alive()
+        {
+            return false;
+        }
+        if let Some(podman_watcher) = self.podman_watcher.as_ref()
+            && podman_watcher.is_stopped()
+        {
+            return false;
+        }
+        true
+    }
+
+    async fn teardown(mut self) {
+        if let Some(mut w) = self.writer.take() {
+            let _ = w.shutdown().await;
+            drop(w);
+        }
+        if let Some(mut podman_watcher) = self.podman_watcher.take() {
+            podman_watcher.cancel().await;
+        }
+        if let Some(mut proc_watcher) = self.process_watcher.take()
+            && proc_watcher.wait_exit(WORKER_SHUTDOWN_WAIT).await.is_err()
+        {
+            proc_watcher.kill_and_wait().await;
+        }
+        if let Some(name) = self.container_name.as_deref() {
+            crate::sandbox::podman::stop_container(name).await;
+        }
+        if let Some(task) = self.stderr_task.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn format_stderr_tail(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+    let buf = tail.lock().await;
+    buf.iter().cloned().collect::<Vec<_>>().join("\n")
+}
+
+async fn send_and_read_json<Req, Resp>(
+    live: &mut LiveWorkerInstance,
+    req: &Req,
+    timeout: Duration,
+    label: &str,
+) -> Result<Resp, RoundTripError>
+where
+    Req: Serialize,
+    Resp: for<'de> Deserialize<'de>,
+{
+    let mut line = serde_json::to_string(req)
+        .map_err(|e| RoundTripError::Protocol(format!("Failed to encode {label} request: {e}")))?;
+    line.push('\n');
+
+    let Some(writer) = live.writer.as_mut() else {
+        return Err(RoundTripError::WriteFailed(format!("{label} is closed")));
+    };
+    let reader = &mut live.reader;
+
+    let io_res = tokio::time::timeout(timeout, async {
+        writer
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| RoundTripError::WriteFailed(format!("Failed to write to {label}: {e}")))?;
+        writer.flush().await.map_err(|e| {
+            RoundTripError::WriteFailed(format!("Failed to flush {label} stdin: {e}"))
+        })?;
+        let resp_line = match read_bounded_line(reader, MAX_LINE_BYTES).await {
+            Ok(Some(l)) => l,
+            Ok(None) => {
+                return Err(RoundTripError::ReadTransportFailed(format!(
+                    "{label} exited unexpectedly (EOF)"
+                )));
+            }
+            Err(BoundedReadError::TooLong { max_bytes }) => {
+                return Err(RoundTripError::Protocol(format!(
+                    "{label} response exceeded {max_bytes} bytes"
+                )));
+            }
+            Err(BoundedReadError::Io(e)) => {
+                return Err(RoundTripError::ReadTransportFailed(format!(
+                    "Failed to read {label} response: {e}"
+                )));
+            }
+        };
+        serde_json::from_str::<Resp>(resp_line.trim()).map_err(|e| {
+            RoundTripError::Protocol(format!("Invalid JSON response from {label}: {e}"))
+        })
+    })
+    .await;
+
+    match io_res {
+        Ok(res) => res,
+        Err(_) => Err(RoundTripError::TimedOut(format!(
+            "{label} timed out after {}s",
+            timeout.as_secs()
+        ))),
+    }
+}
+
+fn round_trip_err_to_tool_err(err: RoundTripError) -> ToolError {
+    match err {
+        RoundTripError::WriteFailed(m)
+        | RoundTripError::ReadTransportFailed(m)
+        | RoundTripError::TimedOut(m)
+        | RoundTripError::Protocol(m) => ToolError::Execution(m),
+    }
+}
+
+async fn run_handshake(
+    live: &mut LiveWorkerInstance,
+    handshake: WorkerHandshake,
+    id: u64,
+    label: &str,
+) -> Result<()> {
+    match handshake {
+        WorkerHandshake::Repo { expect_git } => {
+            let req = WorkerRequest {
+                id,
+                ping: true,
+                name: String::new(),
+                args: Value::Null,
+            };
+            let resp: WorkerResponse = send_and_read_json(live, &req, WORKER_PING_TIMEOUT, label)
+                .await
+                .map_err(|e| {
+                    anyhow!(
+                        "MCP worker handshake failed: {}",
+                        round_trip_err_to_tool_err(e)
+                    )
+                })?;
+            if resp.id != id {
+                return Err(anyhow!(
+                    "MCP worker handshake returned mismatched response id (expected {id}, got {})",
+                    resp.id
+                ));
+            }
+            if !resp.ok || !resp.pong {
+                return Err(anyhow!("MCP worker handshake returned unexpected response"));
+            }
+            if expect_git && resp.is_git == Some(false) {
+                let detail = resp
+                    .git_error
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("unknown git error");
+                return Err(anyhow!(
+                    "MCP worker container cannot inspect git repository at '{WORKER_WORKDIR}': {detail}. Ensure mcp_isolate_image has 'git' installed and read access to the repository."
+                ));
+            }
+        }
+        WorkerHandshake::Edit => {
+            let req = EditWorkerRequest {
+                id,
+                op: EditWorkerOp::Ping,
+            };
+            let resp: EditWorkerResponse =
+                send_and_read_json(live, &req, WORKER_PING_TIMEOUT, label)
+                    .await
+                    .map_err(|e| {
+                        anyhow!(
+                            "MCP edit worker handshake failed: {}",
+                            round_trip_err_to_tool_err(e)
+                        )
+                    })?;
+            if resp.id != id {
+                return Err(anyhow!(
+                    "MCP edit worker handshake returned mismatched response id (expected {id}, got {})",
+                    resp.id
+                ));
+            }
+            if !resp.ok || !resp.pong {
+                return Err(anyhow!(
+                    "MCP edit worker handshake returned unexpected response"
+                ));
+            }
+        }
+    }
+    live.start_podman_watcher(label);
+    Ok(())
+}
+
+type WorkerSpawner = Box<dyn Fn() -> Result<LiveWorkerInstance> + Send + Sync>;
+
+struct WorkerState {
+    live: Option<LiveWorkerInstance>,
+    shut_down: bool,
+    restart_budget: RestartBudget,
+}
+
+struct WorkerProcess {
+    state: Mutex<WorkerState>,
+    spawner: Option<WorkerSpawner>,
+    handshake: WorkerHandshake,
+    label: &'static str,
+    next_id: AtomicU64,
+}
+
+impl WorkerProcess {
+    #[cfg(test)]
+    fn from_io<R, W>(reader: R, writer: W, handshake: WorkerHandshake, label: &'static str) -> Self
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self {
+            state: Mutex::new(WorkerState {
+                live: Some(LiveWorkerInstance::from_io(reader, writer)),
+                shut_down: false,
+                restart_budget: RestartBudget::new(
+                    DEFAULT_MAX_AUTO_RESTARTS,
+                    DEFAULT_RESTART_WINDOW,
+                ),
+            }),
+            spawner: None,
+            handshake,
+            label,
             next_id: AtomicU64::new(1),
+        }
+    }
+
+    async fn spawn_supervised(
+        spawner: WorkerSpawner,
+        handshake: WorkerHandshake,
+        label: &'static str,
+        startup_context: String,
+    ) -> Result<Self> {
+        let next_id = AtomicU64::new(1);
+        let mut live = spawner()?;
+        let ping_id = next_id.fetch_add(1, Ordering::Relaxed);
+        if let Err(err) = run_handshake(&mut live, handshake, ping_id, label)
+            .await
+            .context(startup_context)
+        {
+            let stderr_msg = format_stderr_tail(&live.stderr_tail).await;
+            live.teardown().await;
+            return Err(if stderr_msg.is_empty() {
+                err
+            } else {
+                anyhow!("{err:#}\nWorker stderr:\n{stderr_msg}")
+            });
+        }
+        Ok(Self {
+            state: Mutex::new(WorkerState {
+                live: Some(live),
+                shut_down: false,
+                restart_budget: RestartBudget::new(
+                    DEFAULT_MAX_AUTO_RESTARTS,
+                    DEFAULT_RESTART_WINDOW,
+                ),
+            }),
+            spawner: Some(spawner),
+            handshake,
+            label,
+            next_id,
         })
     }
 
@@ -394,87 +692,127 @@ impl WorkerProcess {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    async fn format_stderr_tail(&self) -> String {
-        let buf = self.stderr_tail.lock().await;
-        buf.iter().cloned().collect::<Vec<_>>().join("\n")
+    async fn respawn_locked(&self, state: &mut WorkerState, reason: &str) -> Result<(), ToolError> {
+        if state.shut_down {
+            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+        }
+        let Some(spawner) = self.spawner.as_ref() else {
+            return Err(ToolError::Execution(reason.to_string()));
+        };
+        if let Some(old) = state.live.take() {
+            old.teardown().await;
+        }
+        if !state.restart_budget.allow_now() {
+            return Err(ToolError::Execution(format!(
+                "{} crashed repeatedly; auto-restart paused (limit: {} restarts in {}s)",
+                self.label,
+                DEFAULT_MAX_AUTO_RESTARTS,
+                DEFAULT_RESTART_WINDOW.as_secs()
+            )));
+        }
+        tracing::warn!(
+            "{} exited unexpectedly ({reason}); restarting...",
+            self.label
+        );
+        let mut live = spawner().map_err(|e| {
+            ToolError::Execution(format!("Failed to restart {}: {e:#}", self.label))
+        })?;
+        let ping_id = self.next_request_id();
+        if let Err(err) = run_handshake(&mut live, self.handshake, ping_id, self.label).await {
+            let stderr_msg = format_stderr_tail(&live.stderr_tail).await;
+            live.teardown().await;
+            let detail = if stderr_msg.is_empty() {
+                format!("Failed to restart {}: {err:#}", self.label)
+            } else {
+                format!(
+                    "Failed to restart {}: {err:#}\nWorker stderr:\n{stderr_msg}",
+                    self.label
+                )
+            };
+            return Err(ToolError::Execution(detail));
+        }
+        state.live = Some(live);
+        Ok(())
     }
 
-    async fn round_trip_json<Req, Resp>(
+    async fn round_trip_supervised<Req, Resp>(
         &self,
         req: &Req,
         timeout: Duration,
-        label: &str,
+        retry: RetryPolicy,
     ) -> Result<Resp, ToolError>
     where
         Req: Serialize,
         Resp: for<'de> Deserialize<'de>,
     {
-        let mut line = serde_json::to_string(req)
-            .map_err(|e| ToolError::Execution(format!("Failed to encode {label} request: {e}")))?;
-        line.push('\n');
-
-        let mut transport = self.transport.lock().await;
-        let WorkerTransport { reader, writer, .. } = &mut *transport;
-        let Some(writer) = writer.as_mut() else {
-            return Err(ToolError::Execution(format!("{label} is closed")));
+        let mut state = self.state.lock().await;
+        if state.shut_down {
+            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+        }
+        let needs_respawn = match state.live.as_ref() {
+            Some(live) => !live.is_alive(),
+            None => true,
         };
+        if needs_respawn {
+            self.respawn_locked(&mut state, "worker process is not running")
+                .await?;
+        }
 
-        let io_res = tokio::time::timeout(timeout, async {
-            writer
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|e| format!("Failed to write to {label}: {e}"))?;
-            writer
-                .flush()
-                .await
-                .map_err(|e| format!("Failed to flush {label} stdin: {e}"))?;
-            let resp_line = match read_bounded_line(reader, MAX_LINE_BYTES).await {
-                Ok(Some(l)) => l,
-                Ok(None) => return Err(format!("{label} exited unexpectedly (EOF)")),
-                Err(BoundedReadError::TooLong { max_bytes }) => {
-                    return Err(format!("{label} response exceeded {max_bytes} bytes"));
-                }
-                Err(BoundedReadError::Io(e)) => {
-                    return Err(format!("Failed to read {label} response: {e}"));
-                }
+        let mut retried = false;
+        loop {
+            let res = match state.live.as_mut() {
+                Some(live) => send_and_read_json(live, req, timeout, self.label).await,
+                None => Err(RoundTripError::WriteFailed(format!(
+                    "{} is closed",
+                    self.label
+                ))),
             };
-            serde_json::from_str::<Resp>(resp_line.trim())
-                .map_err(|e| format!("Invalid JSON response from {label}: {e}"))
-        })
-        .await;
-
-        match io_res {
-            Ok(Ok(r)) => Ok(r),
-            Ok(Err(msg)) => Err(ToolError::Execution(msg)),
-            Err(_) => Err(ToolError::Execution(format!(
-                "{label} timed out after {}s",
-                timeout.as_secs()
-            ))),
+            match res {
+                Ok(resp) => return Ok(resp),
+                Err(RoundTripError::WriteFailed(msg)) => {
+                    if !retried && self.spawner.is_some() {
+                        retried = true;
+                        self.respawn_locked(&mut state, &msg).await?;
+                        continue;
+                    }
+                    if let Some(old) = state.live.take() {
+                        old.teardown().await;
+                    }
+                    return Err(ToolError::Execution(msg));
+                }
+                Err(RoundTripError::ReadTransportFailed(msg)) => {
+                    if retry == RetryPolicy::Idempotent && !retried && self.spawner.is_some() {
+                        retried = true;
+                        self.respawn_locked(&mut state, &msg).await?;
+                        continue;
+                    }
+                    if let Some(old) = state.live.take() {
+                        old.teardown().await;
+                    }
+                    return Err(ToolError::Execution(msg));
+                }
+                Err(RoundTripError::TimedOut(msg)) => {
+                    // Tear down wedged worker so stale responses cannot desync future IDs.
+                    if let Some(old) = state.live.take() {
+                        old.teardown().await;
+                    }
+                    return Err(ToolError::Execution(msg));
+                }
+                Err(RoundTripError::Protocol(msg)) => {
+                    return Err(ToolError::Execution(msg));
+                }
+            }
         }
     }
 
     async fn shutdown(&self) {
-        let (writer, child) = {
-            let mut transport = self.transport.lock().await;
-            (transport.writer.take(), transport.child.take())
+        let live = {
+            let mut state = self.state.lock().await;
+            state.shut_down = true;
+            state.live.take()
         };
-        if let Some(mut w) = writer {
-            let _ = w.shutdown().await;
-            drop(w);
-        }
-        if let Some(mut c) = child
-            && tokio::time::timeout(WORKER_SHUTDOWN_WAIT, c.wait())
-                .await
-                .is_err()
-        {
-            let _ = c.kill().await;
-            let _ = c.wait().await;
-        }
-        if let Some(name) = self.container_name.as_deref() {
-            crate::sandbox::podman::stop_container(name).await;
-        }
-        if let Some(task) = self.stderr_task.as_ref() {
-            task.abort();
+        if let Some(live) = live {
+            live.teardown().await;
         }
     }
 }
@@ -488,7 +826,7 @@ pub(crate) struct McpRepoWorker {
 impl fmt::Debug for McpRepoWorker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpRepoWorker")
-            .field("container_name", &self.proc.container_name)
+            .field("label", &self.proc.label)
             .finish()
     }
 }
@@ -501,7 +839,12 @@ impl McpRepoWorker {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         Self {
-            proc: WorkerProcess::from_io(reader, writer),
+            proc: WorkerProcess::from_io(
+                reader,
+                writer,
+                WorkerHandshake::Repo { expect_git: false },
+                "Isolated MCP worker",
+            ),
         }
     }
 
@@ -514,42 +857,40 @@ impl McpRepoWorker {
     ) -> Result<Arc<Self>> {
         let host_exe =
             std::env::current_exe().context("Cannot resolve current devacp executable path")?;
-        let container_name = format!("devacp-mcp-{}", short_container_suffix());
-        let args = build_worker_podman_args(&WorkerPodmanSpec {
-            container_name: &container_name,
-            image,
-            host_exe: &host_exe,
-            repo,
-            refs,
-            skills_dir,
-        })?;
-        let proc = WorkerProcess::spawn_podman_process(container_name, &args, "Podman MCP worker")?;
-        let worker = Self { proc };
-        if let Err(err) = worker
-            .ping_checked(repo.is_git)
-            .await
-            .with_context(|| format!("MCP worker image '{image}' failed startup readiness check"))
-        {
-            let stderr_msg = worker.proc.format_stderr_tail().await;
-            worker.shutdown().await;
-            return Err(if stderr_msg.is_empty() {
-                err
-            } else {
-                anyhow!("{err:#}\nWorker stderr:\n{stderr_msg}")
-            });
-        }
-        Ok(Arc::new(worker))
+        let image_owned = image.to_string();
+        let repo_owned = repo.clone();
+        let refs_owned = refs.clone();
+        let skills_owned = skills_dir.map(Path::to_path_buf);
+        let expect_git = repo.is_git;
+        let spawner: WorkerSpawner = Box::new(move || {
+            let container_name = format!("devacp-mcp-{}", short_container_suffix());
+            let args = build_worker_podman_args(&WorkerPodmanSpec {
+                container_name: &container_name,
+                image: &image_owned,
+                host_exe: &host_exe,
+                repo: &repo_owned,
+                refs: &refs_owned,
+                skills_dir: skills_owned.as_deref(),
+            })?;
+            LiveWorkerInstance::spawn_podman(container_name, &args, "Podman MCP worker")
+        });
+        let proc = WorkerProcess::spawn_supervised(
+            spawner,
+            WorkerHandshake::Repo { expect_git },
+            "Isolated MCP worker",
+            format!("MCP worker image '{image}' failed startup readiness check"),
+        )
+        .await?;
+        Ok(Arc::new(Self { proc }))
     }
 
     async fn round_trip(
         &self,
         req: &WorkerRequest,
         timeout: Duration,
+        retry: RetryPolicy,
     ) -> Result<WorkerResponse, ToolError> {
-        let resp: WorkerResponse = self
-            .proc
-            .round_trip_json(req, timeout, "Isolated MCP worker")
-            .await?;
+        let resp: WorkerResponse = self.proc.round_trip_supervised(req, timeout, retry).await?;
         if resp.id != req.id {
             return Err(ToolError::Execution(format!(
                 "Isolated MCP worker returned mismatched response id (expected {}, got {})",
@@ -564,32 +905,20 @@ impl McpRepoWorker {
         self.ping_checked(false).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn ping_checked(&self, expect_git: bool) -> Result<()> {
         let id = self.proc.next_request_id();
-        let req = WorkerRequest {
-            id,
-            ping: true,
-            name: String::new(),
-            args: Value::Null,
+        let mut state = self.proc.state.lock().await;
+        let Some(live) = state.live.as_mut() else {
+            return Err(anyhow!("MCP worker handshake failed: worker is closed"));
         };
-        let resp = self
-            .round_trip(&req, WORKER_PING_TIMEOUT)
-            .await
-            .map_err(|e| anyhow!("MCP worker handshake failed: {e}"))?;
-        if !resp.ok || !resp.pong {
-            return Err(anyhow!("MCP worker handshake returned unexpected response"));
-        }
-        if expect_git && resp.is_git == Some(false) {
-            let detail = resp
-                .git_error
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("unknown git error");
-            return Err(anyhow!(
-                "MCP worker container cannot inspect git repository at '{WORKER_WORKDIR}': {detail}. Ensure mcp_isolate_image has 'git' installed and read access to the repository."
-            ));
-        }
-        Ok(())
+        run_handshake(
+            live,
+            WorkerHandshake::Repo { expect_git },
+            id,
+            self.proc.label,
+        )
+        .await
     }
 
     pub(crate) async fn call_tool(
@@ -604,7 +933,9 @@ impl McpRepoWorker {
             name: name.to_string(),
             args,
         };
-        let resp = self.round_trip(&req, WORKER_CALL_TIMEOUT).await?;
+        let resp = self
+            .round_trip(&req, WORKER_CALL_TIMEOUT, RetryPolicy::Idempotent)
+            .await?;
         if resp.ok {
             let text = resp.text.unwrap_or_default();
             let display = resp.display.unwrap_or_else(|| ToolDisplay::minimal(name));
@@ -668,7 +999,7 @@ pub(crate) struct McpEditWorker {
 impl fmt::Debug for McpEditWorker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpEditWorker")
-            .field("container_name", &self.proc.container_name)
+            .field("label", &self.proc.label)
             .finish()
     }
 }
@@ -681,7 +1012,12 @@ impl McpEditWorker {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         Self {
-            proc: WorkerProcess::from_io(reader, writer),
+            proc: WorkerProcess::from_io(
+                reader,
+                writer,
+                WorkerHandshake::Edit,
+                "Isolated MCP edit worker",
+            ),
         }
     }
 
@@ -690,39 +1026,35 @@ impl McpEditWorker {
     pub(crate) async fn spawn_with_image(image: &str, repo: &RepoContext) -> Result<Arc<Self>> {
         let host_exe =
             std::env::current_exe().context("Cannot resolve current devacp executable path")?;
-        let container_name = format!("devacp-mcp-edit-{}", short_container_suffix());
-        let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
-            container_name: &container_name,
-            image,
-            host_exe: &host_exe,
-            repo,
-        })?;
-        let proc =
-            WorkerProcess::spawn_podman_process(container_name, &args, "Podman MCP edit worker")?;
-        let worker = Self { proc };
-        if let Err(err) = worker.ping().await.with_context(|| {
-            format!("MCP edit worker image '{image}' failed startup readiness check")
-        }) {
-            let stderr_msg = worker.proc.format_stderr_tail().await;
-            worker.shutdown().await;
-            return Err(if stderr_msg.is_empty() {
-                err
-            } else {
-                anyhow!("{err:#}\nEdit worker stderr:\n{stderr_msg}")
-            });
-        }
-        Ok(Arc::new(worker))
+        let image_owned = image.to_string();
+        let repo_owned = repo.clone();
+        let spawner: WorkerSpawner = Box::new(move || {
+            let container_name = format!("devacp-mcp-edit-{}", short_container_suffix());
+            let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
+                container_name: &container_name,
+                image: &image_owned,
+                host_exe: &host_exe,
+                repo: &repo_owned,
+            })?;
+            LiveWorkerInstance::spawn_podman(container_name, &args, "Podman MCP edit worker")
+        });
+        let proc = WorkerProcess::spawn_supervised(
+            spawner,
+            WorkerHandshake::Edit,
+            "Isolated MCP edit worker",
+            format!("MCP edit worker image '{image}' failed startup readiness check"),
+        )
+        .await?;
+        Ok(Arc::new(Self { proc }))
     }
 
     async fn round_trip(
         &self,
         req: &EditWorkerRequest,
         timeout: Duration,
+        retry: RetryPolicy,
     ) -> Result<EditWorkerResponse, ToolError> {
-        let resp: EditWorkerResponse = self
-            .proc
-            .round_trip_json(req, timeout, "Isolated MCP edit worker")
-            .await?;
+        let resp: EditWorkerResponse = self.proc.round_trip_supervised(req, timeout, retry).await?;
         if resp.id != req.id {
             return Err(ToolError::Execution(format!(
                 "Isolated MCP edit worker returned mismatched response id (expected {}, got {})",
@@ -732,21 +1064,16 @@ impl McpEditWorker {
         Ok(resp)
     }
 
+    #[cfg(test)]
     pub(crate) async fn ping(&self) -> Result<()> {
-        let req = EditWorkerRequest {
-            id: self.proc.next_request_id(),
-            op: EditWorkerOp::Ping,
-        };
-        let resp = self
-            .round_trip(&req, WORKER_PING_TIMEOUT)
-            .await
-            .map_err(|e| anyhow!("MCP edit worker handshake failed: {e}"))?;
-        if !resp.ok || !resp.pong {
+        let id = self.proc.next_request_id();
+        let mut state = self.proc.state.lock().await;
+        let Some(live) = state.live.as_mut() else {
             return Err(anyhow!(
-                "MCP edit worker handshake returned unexpected response"
+                "MCP edit worker handshake failed: worker is closed"
             ));
-        }
-        Ok(())
+        };
+        run_handshake(live, WorkerHandshake::Edit, id, self.proc.label).await
     }
 
     pub(crate) async fn prepare_edit(&self, args: Value) -> Result<PreparedWrite, ToolError> {
@@ -754,7 +1081,9 @@ impl McpEditWorker {
             id: self.proc.next_request_id(),
             op: EditWorkerOp::Prepare { args },
         };
-        let resp = self.round_trip(&req, WORKER_CALL_TIMEOUT).await?;
+        let resp = self
+            .round_trip(&req, WORKER_CALL_TIMEOUT, RetryPolicy::Idempotent)
+            .await?;
         if resp.ok {
             resp.prepared.ok_or_else(|| {
                 ToolError::Execution(
@@ -779,7 +1108,9 @@ impl McpEditWorker {
             id: self.proc.next_request_id(),
             op: EditWorkerOp::Apply { ops, checkpoint_id },
         };
-        let resp = self.round_trip(&req, WORKER_CALL_TIMEOUT).await?;
+        let resp = self
+            .round_trip(&req, WORKER_CALL_TIMEOUT, RetryPolicy::NonIdempotent)
+            .await?;
         if resp.ok {
             Ok(resp.text.unwrap_or_default())
         } else {
