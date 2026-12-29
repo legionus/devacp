@@ -2361,3 +2361,87 @@ async fn help_modal_search_lifecycle_and_navigation() {
     assert!(app.modal.is_none());
     assert!(!app.help_search.is_bar_visible());
 }
+
+#[tokio::test]
+async fn picker_empty_filter_ignores_enter_and_refs_picker_types_q_in_filter_mode() {
+    use crate::tui::app::RefOption;
+
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    // ModePicker with empty filter.matches must keep modal open and ignore Enter.
+    app.available_modes = vec![ModeInfo {
+        id: "build".into(),
+        name: "Build".into(),
+        description: None,
+    }];
+    let mut empty_filter = PickerFilter::new(1);
+    empty_filter.active = true;
+    empty_filter.query = "zzz".into();
+    empty_filter.matches.clear();
+    app.modal = Some(ActiveModal::ModePicker {
+        filter: empty_filter,
+    });
+    handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
+    assert!(matches!(app.modal, Some(ActiveModal::ModePicker { .. })));
+
+    // RefsPicker in filter mode appends 'q' to query instead of closing.
+    app.ref_options = vec![RefOption {
+        name: "linux".into(),
+        git_summary: "main".into(),
+        mount: None,
+        description: None,
+    }];
+    let mut rf = PickerFilter::new(1);
+    rf.active = true;
+    app.modal = Some(ActiveModal::RefsPicker { filter: rf });
+    handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('q')),
+        &mut logger,
+        env,
+    )
+    .await;
+    match app.modal.as_ref() {
+        Some(ActiveModal::RefsPicker { filter }) => {
+            assert_eq!(filter.query, "q");
+        }
+        _ => panic!("expected RefsPicker staying open"),
+    }
+
+    // handle_picker_filter_key in active filter mode uses filter.matches.len() for End
+    // and does not fall through to unfiltered count on PageDown.
+    let mut pf = PickerFilter::new(5);
+    pf.active = true;
+    pf.matches = vec![4, 2];
+    pf.selected = 0;
+    assert!(handle_picker_filter_key(
+        &mut app,
+        key(KeyCode::End),
+        &mut pf,
+        5,
+        |_, _| None
+    ));
+    assert_eq!(pf.selected, 1);
+    pf.selected = 0;
+    assert!(handle_picker_filter_key(
+        &mut app,
+        key(KeyCode::PageDown),
+        &mut pf,
+        5,
+        |_, _| None
+    ));
+    assert_eq!(pf.selected, 0);
+}

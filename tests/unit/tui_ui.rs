@@ -5726,3 +5726,232 @@ command wrapcmd "%help" "xxxxxxxxxxxxxxxxxxxxSPLITNEEDLEyyyyyyyyyy"
         tiny.draw(|f| render(f, &mut app)).unwrap();
     }
 }
+
+#[test]
+fn scrollable_modals_and_help_write_back_clamped_scroll() {
+    use crate::sessions::{MemoryEntry, MemorySource, MemorySummary};
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    // ErrorDialog with usize::MAX clamps scroll back into state.
+    app.modal = Some(ActiveModal::ErrorDialog {
+        title: "Err".into(),
+        summary: "summary".into(),
+        details: (0..40)
+            .map(|i| format!("detail line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        scroll: usize::MAX,
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    match app.modal.as_ref() {
+        Some(ActiveModal::ErrorDialog { scroll, .. }) => {
+            assert!(*scroll < usize::MAX);
+            assert!(*scroll > 0);
+        }
+        _ => panic!("expected ErrorDialog"),
+    }
+
+    // MemoryViewer with usize::MAX clamps scroll back into state.
+    app.modal = Some(ActiveModal::MemoryViewer {
+        entry: MemoryEntry {
+            summary: MemorySummary {
+                id: 1,
+                repo_root: "/repo".into(),
+                repo_name: "repo".into(),
+                key: "k1".into(),
+                title: "Title".into(),
+                tags: Vec::new(),
+                source: MemorySource::User,
+                agent: "opencode".into(),
+                created_ts: 1,
+                updated_ts: 1,
+                snippet: String::new(),
+            },
+            content: (0..40)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        },
+        scroll: usize::MAX,
+    });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    match app.modal.as_ref() {
+        Some(ActiveModal::MemoryViewer { scroll, .. }) => {
+            assert!(*scroll < usize::MAX);
+            assert!(*scroll > 0);
+        }
+        _ => panic!("expected MemoryViewer"),
+    }
+
+    // Help overlay with usize::MAX clamps help_scroll.offset.
+    app.modal = Some(ActiveModal::Help);
+    app.help_scroll.offset = usize::MAX;
+    term.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.help_scroll.offset < usize::MAX);
+}
+
+#[test]
+fn refs_picker_and_folder_picker_render_in_filter_matches_order() {
+    use crate::sessions::RepoFolderSummary;
+    use crate::tui::app::RefOption;
+    use crate::tui::picker_filter::PickerFilter;
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    // Non-monotonic filter.matches: index 2 ("zebra") must appear BEFORE index 0 ("alpha").
+    app.ref_options = vec![
+        RefOption {
+            name: "alpha".into(),
+            git_summary: "main".into(),
+            mount: None,
+            description: None,
+        },
+        RefOption {
+            name: "middle".into(),
+            git_summary: "main".into(),
+            mount: None,
+            description: None,
+        },
+        RefOption {
+            name: "zebra".into(),
+            git_summary: "main".into(),
+            mount: None,
+            description: None,
+        },
+    ];
+    let mut rf = PickerFilter::new(3);
+    rf.matches = vec![2, 0];
+    rf.selected = 0;
+    app.modal = Some(ActiveModal::RefsPicker { filter: rf });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let zebra_y = (0..24)
+        .find(|&y| row_text(buf, y).contains("zebra"))
+        .expect("zebra missing");
+    let alpha_y = (0..24)
+        .find(|&y| row_text(buf, y).contains("alpha"))
+        .expect("alpha missing");
+    assert!(
+        zebra_y < alpha_y,
+        "expected zebra ({zebra_y}) above alpha ({alpha_y})"
+    );
+    assert!(row_text(buf, zebra_y).contains("zebra"));
+    let sel_bg = app.theme.modal_model.color();
+    assert!(
+        (0..80u16).any(|x| buf[(x, zebra_y)].bg == sel_bg),
+        "expected zebra row highlighted"
+    );
+
+    // FolderPicker non-monotonic filter.matches: index 2 ("repo-b") before index 0 ("All repositories").
+    app.index.folders = vec![
+        RepoFolderSummary {
+            repo_root: "/r/a".into(),
+            repo_name: "repo-a".into(),
+            session_count: 1,
+            memory_count: 0,
+            latest_updated_ts: 1,
+        },
+        RepoFolderSummary {
+            repo_root: "/r/b".into(),
+            repo_name: "repo-b".into(),
+            session_count: 2,
+            memory_count: 0,
+            latest_updated_ts: 2,
+        },
+    ];
+    let mut ff = PickerFilter::new(3);
+    ff.matches = vec![2, 0];
+    ff.selected = 0;
+    app.modal = Some(ActiveModal::FolderPicker { filter: ff });
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let fbuf = term.backend().buffer();
+    let repob_y = (0..24)
+        .find(|&y| row_text(fbuf, y).contains("repo-b"))
+        .expect("repo-b missing");
+    let all_y = (0..24)
+        .find(|&y| row_text(fbuf, y).contains("All repositories"))
+        .expect("All repositories missing");
+    assert!(
+        repob_y < all_y,
+        "expected repo-b ({repob_y}) above All repositories ({all_y})"
+    );
+}
+
+#[test]
+fn elicitation_form_scroll_and_grapheme_truncation() {
+    use crate::acp::elicitation::{
+        ElicitationField, ElicitationFieldKind, ElicitationMode, ElicitationRequest,
+    };
+    use crate::tui::app::{ElicitationModalState, FormFocus};
+
+    let (_tmp, mut app) = make_test_app();
+    let mut term = Terminal::new(TestBackend::new(40, 14)).unwrap();
+
+    let fields: Vec<ElicitationField> = (0..8)
+        .map(|i| ElicitationField {
+            name: format!("f{i}"),
+            title: format!("Field {i}"),
+            description: None,
+            required: false,
+            kind: ElicitationFieldKind::Text {
+                default: Some("⚠️".repeat(25)),
+                format: None,
+                min_length: None,
+                max_length: None,
+            },
+        })
+        .collect();
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    let mut state = ElicitationModalState::from_request(
+        ElicitationRequest {
+            session_id: Some("s1".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "Fill form".into(),
+            mode: ElicitationMode::Form { fields },
+        },
+        tx,
+    );
+    state.scroll = 4;
+    if let crate::tui::app::ElicitationModalKind::Form(form) = &mut state.kind {
+        // Focus field 2 (lines 6..9 depending on spacing; stays visible when scroll=4).
+        form.focus = FormFocus::Field(2);
+    }
+    state.error = Some("⚠️".repeat(40));
+    app.modal = Some(ActiveModal::Elicitation(Box::new(state)));
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let scrolled_mid = match app.modal.as_ref() {
+        Some(ActiveModal::Elicitation(s)) => s.scroll,
+        _ => panic!("expected Elicitation"),
+    };
+    // Focusing a visible middle field does not force-jump back to 0.
+    assert!(scrolled_mid > 0);
+
+    // Moving focus to the last field scrolls down past view_h.
+    if let Some(ActiveModal::Elicitation(s)) = app.modal.as_mut()
+        && let crate::tui::app::ElicitationModalKind::Form(form) = &mut s.kind
+    {
+        form.focus = FormFocus::Field(7);
+    }
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let scrolled_bot = match app.modal.as_ref() {
+        Some(ActiveModal::Elicitation(s)) => s.scroll,
+        _ => panic!("expected Elicitation"),
+    };
+    assert!(scrolled_bot > scrolled_mid);
+
+    // Moving focus back to field 0 scrolls back to 0.
+    if let Some(ActiveModal::Elicitation(s)) = app.modal.as_mut()
+        && let crate::tui::app::ElicitationModalKind::Form(form) = &mut s.kind
+    {
+        form.focus = FormFocus::Field(0);
+    }
+    term.draw(|f| render(f, &mut app)).unwrap();
+    match app.modal.as_ref() {
+        Some(ActiveModal::Elicitation(s)) => assert_eq!(s.scroll, 0),
+        _ => panic!("expected Elicitation"),
+    }
+}
