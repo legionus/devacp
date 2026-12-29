@@ -26,8 +26,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
-const ACP_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
-const ACP_SESSION_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACP_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+const ACP_SESSION_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(90);
 const ACP_CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const ACP_CLOSE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const ACP_QUOTA_RPC_TIMEOUT: Duration = Duration::from_secs(5);
