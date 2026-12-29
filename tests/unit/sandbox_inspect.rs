@@ -137,14 +137,15 @@ fn build_interactive_shell_command_uses_configured_shell() {
         build_interactive_shell_command(&qemu, Some("/bin/bash"), SandboxExecUser::User).unwrap();
     assert!(args_q.iter().any(|a| a.contains("exec '/bin/bash' -l")));
 
-    // A shell with arguments is quoted as a single command word.
+    // A shell with arguments splits into quoted argv tokens instead of one word.
     let (_, args_zsh) =
         build_interactive_shell_command(&qemu, Some("/usr/bin/zsh -f"), SandboxExecUser::User)
             .unwrap();
     assert!(
         args_zsh
             .iter()
-            .any(|a| a.contains("exec '/usr/bin/zsh -f' -l"))
+            .any(|a| a.contains("exec '/usr/bin/zsh' '-f'")),
+        "args_zsh: {args_zsh:?}"
     );
 
     // Blank/whitespace-only shells fall back to the guest $SHELL default.

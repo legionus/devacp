@@ -160,6 +160,17 @@ pub(crate) fn load_or_persist_recipe_preset(
         }
     }
 
+    if config_file.is_file()
+        && let Ok(parsed) = AppConfig::from_file(&config_file)
+        && let Some(existing) = parsed.agents.get(&preset_name).cloned()
+    {
+        return Ok((
+            preset_name,
+            existing,
+            PersistOutcome::LoadedExisting(config_file),
+        ));
+    }
+
     let preset = recipe.to_preset(runtime, build_cfg);
     let block = format_agent_rc(&preset_name, &preset);
 

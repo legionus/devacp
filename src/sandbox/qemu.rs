@@ -846,11 +846,14 @@ pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
         "-serial".to_string(),
         format!("file:{}", spec.console_log_path.display()),
         "-drive".to_string(),
-        format!("file={},format=qcow2,if=virtio", spec.disk_path.display()),
+        format!(
+            "file={},format=qcow2,if=virtio",
+            escape_qemu_opt_value(&spec.disk_path.to_string_lossy())
+        ),
         "-drive".to_string(),
         format!(
             "file={},media=cdrom,readonly=on,if=virtio",
-            spec.seed_iso_path.display()
+            escape_qemu_opt_value(&spec.seed_iso_path.to_string_lossy())
         ),
         "-netdev".to_string(),
         format!(
@@ -874,7 +877,10 @@ pub(crate) fn build_qemu_args(spec: &QemuLaunchSpec<'_>) -> Vec<String> {
             for (idx, (tag, sock_path)) in sockets.iter().enumerate() {
                 let id = format!("vfs{idx}");
                 args.push("-chardev".to_string());
-                args.push(format!("socket,id={id},path={}", sock_path.display()));
+                args.push(format!(
+                    "socket,id={id},path={}",
+                    escape_qemu_opt_value(&sock_path.to_string_lossy())
+                ));
                 args.push("-device".to_string());
                 args.push(format!("vhost-user-fs-pci,chardev={id},tag={tag}"));
             }
@@ -1311,18 +1317,43 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
     Ok(dest)
 }
 
-pub(crate) fn parse_qemu_img_virtual_size(json: &str) -> Result<u64> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QemuImgInfo {
+    pub virtual_size: u64,
+    pub format: String,
+}
+
+pub(crate) fn parse_qemu_img_info(json: &str) -> Result<QemuImgInfo> {
     let val: serde_json::Value =
         serde_json::from_str(json).context("Failed to parse JSON output from qemu-img info")?;
-    val.get("virtual-size")
+    let virtual_size = val
+        .get("virtual-size")
         .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| anyhow!("Missing 'virtual-size' in qemu-img info output"))
+        .ok_or_else(|| anyhow!("Missing 'virtual-size' in qemu-img info output"))?;
+    let format = match val.get("format").and_then(serde_json::Value::as_str) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('-')
+                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(anyhow!("Invalid 'format' in qemu-img info output: {raw:?}"));
+            }
+            trimmed.to_string()
+        }
+        None => "qcow2".to_string(),
+    };
+    Ok(QemuImgInfo {
+        virtual_size,
+        format,
+    })
 }
 
 pub(crate) fn build_qcow2_overlay_args(
     backing: &Path,
     overlay: &Path,
     backing_virtual_bytes: u64,
+    backing_format: &str,
     min_size_gb: u32,
 ) -> Vec<String> {
     let mut args = vec![
@@ -1332,7 +1363,7 @@ pub(crate) fn build_qcow2_overlay_args(
         "-b".to_string(),
         backing.to_string_lossy().into_owned(),
         "-F".to_string(),
-        "qcow2".to_string(),
+        backing_format.to_string(),
         overlay.to_string_lossy().into_owned(),
     ];
     let target_bytes = u64::from(min_size_gb).saturating_mul(1024 * 1024 * 1024);
@@ -1342,7 +1373,7 @@ pub(crate) fn build_qcow2_overlay_args(
     args
 }
 
-async fn query_image_virtual_size(image: &Path) -> Result<u64> {
+async fn query_image_info(image: &Path) -> Result<QemuImgInfo> {
     let mut cmd = Command::new("qemu-img");
     cmd.args(["info", "--output=json", "--", &image.to_string_lossy()]);
     let out = run_command_bounded(&mut cmd, Duration::from_secs(15), 64 * 1024)
@@ -1356,13 +1387,19 @@ async fn query_image_virtual_size(image: &Path) -> Result<u64> {
             out.stderr.trim()
         ));
     }
-    parse_qemu_img_virtual_size(&out.stdout)
+    parse_qemu_img_info(&out.stdout)
 }
 
 async fn create_qcow2_overlay(backing: &Path, overlay: &Path, min_size_gb: u32) -> Result<()> {
     let backing_abs = std::fs::canonicalize(backing).unwrap_or_else(|_| backing.to_path_buf());
-    let backing_size = query_image_virtual_size(&backing_abs).await?;
-    let args = build_qcow2_overlay_args(&backing_abs, overlay, backing_size, min_size_gb);
+    let backing_info = query_image_info(&backing_abs).await?;
+    let args = build_qcow2_overlay_args(
+        &backing_abs,
+        overlay,
+        backing_info.virtual_size,
+        &backing_info.format,
+        min_size_gb,
+    );
     let mut cmd = Command::new("qemu-img");
     cmd.args(&args);
     let out = run_command_bounded(&mut cmd, Duration::from_secs(30), 16 * 1024)

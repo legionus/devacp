@@ -274,9 +274,23 @@ pub(crate) fn build_interactive_shell_command(
     run_as: SandboxExecUser,
 ) -> Result<(String, Vec<String>)> {
     use crate::sandbox::ssh::posix_shell_quote;
-    let exec_cmd = match shell.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(cmd) => format!("exec {} -l", posix_shell_quote(cmd)),
-        None => "exec \"${SHELL:-/bin/sh}\" -l".to_string(),
+    let (exec_cmd, has_explicit_shell) = match shell.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cmd) => {
+            let words = crate::rc::lexer::split_words(cmd)
+                .with_context(|| format!("Invalid sandbox shell command '{cmd}'"))?;
+            if let Some((prog, rest)) = words.split_first() {
+                let built = if rest.is_empty() {
+                    format!("exec {} -l", posix_shell_quote(prog))
+                } else {
+                    let quoted: Vec<String> = words.iter().map(|w| posix_shell_quote(w)).collect();
+                    format!("exec {}", quoted.join(" "))
+                };
+                (built, true)
+            } else {
+                ("exec \"${SHELL:-/bin/sh}\" -l".to_string(), false)
+            }
+        }
+        None => ("exec \"${SHELL:-/bin/sh}\" -l".to_string(), false),
     };
     match endpoint {
         SandboxEndpoint::Qemu {
@@ -323,6 +337,8 @@ pub(crate) fn build_interactive_shell_command(
                     posix_shell_quote(wd),
                     exec_cmd
                 ));
+            } else if has_explicit_shell {
+                args.push(exec_cmd);
             }
             Ok(("ssh".to_string(), args))
         }
@@ -359,6 +375,8 @@ pub(crate) fn build_interactive_shell_command(
                     posix_shell_quote(wd),
                     exec_cmd
                 ));
+            } else if has_explicit_shell {
+                args.push(exec_cmd);
             }
             Ok(("ssh".to_string(), args))
         }

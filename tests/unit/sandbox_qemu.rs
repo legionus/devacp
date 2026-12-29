@@ -289,15 +289,16 @@ fn discovers_virtiofsd_from_vhost_user_descriptors() {
 
 #[test]
 fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
-    let parsed =
-        parse_qemu_img_virtual_size(r#"{"virtual-size": 2361393152, "format": "qcow2"}"#).unwrap();
-    assert_eq!(parsed, 2_361_393_152);
-    assert!(parse_qemu_img_virtual_size(r#"{"format": "qcow2"}"#).is_err());
+    let parsed = parse_qemu_img_info(r#"{"virtual-size": 2361393152, "format": "qcow2"}"#).unwrap();
+    assert_eq!(parsed.virtual_size, 2_361_393_152);
+    assert_eq!(parsed.format, "qcow2");
+    assert!(parse_qemu_img_info(r#"{"format": "qcow2"}"#).is_err());
 
     let small_args = build_qcow2_overlay_args(
         Path::new("/base.qcow2"),
         Path::new("/overlay.qcow2"),
-        parsed,
+        parsed.virtual_size,
+        &parsed.format,
         20,
     );
     assert_eq!(small_args.last().map(String::as_str), Some("20G"));
@@ -307,6 +308,7 @@ fn qcow2_overlay_args_grow_only_when_larger_than_backing() {
         Path::new("/big.qcow2"),
         Path::new("/overlay.qcow2"),
         large_backing,
+        "qcow2",
         20,
     );
     assert_eq!(

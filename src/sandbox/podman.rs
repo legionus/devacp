@@ -640,11 +640,40 @@ pub(crate) async fn start_container(
             )
         })?;
     }
+    if image_override.is_none()
+        && let Some(base_image) = cfg.image.as_deref()
+        && cfg.auto_pull
+    {
+        let platform = podman_platform_arg(cfg);
+        let exists = image_exists(base_image).await;
+        let platform_matches = if exists && platform.is_some() {
+            match inspect_image_platform(base_image).await {
+                Ok((img_os, img_arch)) => {
+                    cfg.os
+                        .as_deref()
+                        .is_none_or(|want| img_os.as_deref() == Some(want))
+                        && cfg
+                            .arch
+                            .as_deref()
+                            .is_none_or(|want| img_arch.as_deref() == Some(want))
+                }
+                Err(_) => false,
+            }
+        } else {
+            true
+        };
+        if !exists || !platform_matches {
+            let pull_timeout = cfg.bounded_infra_timeout(60, 3600, 1800);
+            pull_image(base_image, platform.as_deref(), pull_timeout).await?;
+        }
+    }
     let args = build_start_args(container_name, cfg, repo, refs, skills_dir, image_override)?;
     let mut cmd = Command::new("podman");
     cmd.args(&args);
-    let out = run_command_bounded(&mut cmd, Duration::from_secs(60), 64 * 1024).await?;
+    let start_timeout = cfg.bounded_infra_timeout(60, 600, 120);
+    let out = run_command_bounded(&mut cmd, start_timeout, 64 * 1024).await?;
     if out.timed_out {
+        stop_container(container_name).await;
         return Err(anyhow!("Timed out starting Podman environment container"));
     }
     if out.exit_code != Some(0) {
