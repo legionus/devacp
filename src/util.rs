@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use anyhow::{Result, anyhow};
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -457,6 +459,88 @@ pub(crate) fn extract_http_url(line: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// Fixed-capacity map that evicts the oldest inserted key (FIFO) when full.
+pub(crate) struct BoundedFifoMap<K, V> {
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+    cap: usize,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedFifoMap<K, V> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: K, val: V) {
+        if self.cap == 0 {
+            return;
+        }
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key.clone()) {
+            e.insert(val);
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, val);
+    }
+
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let removed = self.map.remove(key)?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        Some(removed)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
+
+/// Fixed-capacity set that evicts the oldest inserted key (FIFO) when full.
+pub(crate) struct BoundedFifoSet<K> {
+    inner: BoundedFifoMap<K, ()>,
+}
+
+impl<K: Eq + Hash + Clone> BoundedFifoSet<K> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            inner: BoundedFifoMap::new(cap),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: K) -> bool {
+        if self.inner.contains_key(&key) {
+            return false;
+        }
+        self.inner.insert(key, ());
+        true
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.inner.clear();
+    }
 }
 
 #[cfg(test)]

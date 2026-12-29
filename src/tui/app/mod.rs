@@ -54,7 +54,7 @@ use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
 use crate::tui::transcript_cache::TranscriptRenderCache;
 use crate::util::truncate_chars;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -964,16 +964,21 @@ pub(crate) struct AppState {
     thought_sanitizer: TerminalSanitizer,
     /// Tracks active `sandbox_job_status` ACP tool calls (`tool_call_id -> known job_id`)
     /// so intermediate poll noise never enters the transcript and updates target `sandbox_exec`.
-    pub(super) hidden_job_status_calls: HashMap<String, Option<String>>,
+    pub(super) hidden_job_status_calls: crate::util::BoundedFifoMap<String, Option<String>>,
     /// Unclaimed `McpToolEvent`s received from the embedded MCP server before ACP reports them.
     pub(super) pending_mcp_events: VecDeque<McpToolEvent>,
     /// Tracks `(args_hash, output_hash)` for seen ACP `tool_call_id`s to match late `McpToolEvent`s.
-    pub(super) tool_call_hashes: HashMap<String, (Option<String>, Option<String>)>,
+    pub(super) tool_call_hashes:
+        crate::util::BoundedFifoMap<String, (Option<String>, Option<String>)>,
     pub loop_guard: LoopGuardConfig,
     pub(super) loop_tracker: ReadOnlyLoopTracker,
     pub loop_warning: Option<String>,
-    pub(super) counted_loop_ids: HashSet<String>,
+    pub(super) counted_loop_ids: crate::util::BoundedFifoSet<String>,
 }
+
+const MAX_HIDDEN_JOB_STATUS_CALLS: usize = 64;
+const MAX_TRACKED_HASHES: usize = 128;
+const MAX_COUNTED_LOOP_IDS: usize = 256;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AppliedConfigOptions {
@@ -1295,13 +1300,13 @@ impl AppState {
             cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
             thought_sanitizer: TerminalSanitizer::new(),
-            hidden_job_status_calls: HashMap::new(),
+            hidden_job_status_calls: crate::util::BoundedFifoMap::new(MAX_HIDDEN_JOB_STATUS_CALLS),
             pending_mcp_events: VecDeque::new(),
-            tool_call_hashes: HashMap::new(),
+            tool_call_hashes: crate::util::BoundedFifoMap::new(MAX_TRACKED_HASHES),
             loop_guard: LoopGuardConfig::default(),
             loop_tracker: ReadOnlyLoopTracker::new(LoopGuardConfig::default()),
             loop_warning: None,
-            counted_loop_ids: HashSet::new(),
+            counted_loop_ids: crate::util::BoundedFifoSet::new(MAX_COUNTED_LOOP_IDS),
         }
     }
 
@@ -3086,6 +3091,12 @@ impl AppState {
             return 0;
         }
         self.items.splice(0..0, older);
+        if let Some(k) = self.selected_message_key
+            && k < 0
+        {
+            self.selected_message_key = Some(k.saturating_sub(n as i64));
+        }
+        self.transcript_search_matches.clear();
         self.flushed_item_count = self
             .flushed_item_count
             .saturating_add(n)

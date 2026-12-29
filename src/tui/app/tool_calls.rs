@@ -14,7 +14,6 @@ use crate::util::truncate_chars;
 use serde_json::{Value, json};
 
 const MAX_PENDING_MCP_EVENTS: usize = 64;
-const MAX_TRACKED_HASHES: usize = 128;
 
 pub(crate) struct ToolCallIncoming {
     pub id: String,
@@ -167,14 +166,22 @@ impl AppState {
                     }) = self.items.get(stray_idx)
                 {
                     if !matches!(stray_status.as_str(), "completed" | "failed" | "error") {
-                        if self.hidden_job_status_calls.len() >= 64 {
-                            self.hidden_job_status_calls.clear();
-                        }
                         self.hidden_job_status_calls
                             .insert(stray_id.clone(), ev.job_id.clone());
                     }
                     self.items.remove(stray_idx);
-                    self.transcript_cache.invalidate_all();
+                    self.transcript_cache.remove_item(stray_idx);
+                    if let Some(k) = self.selected_message_key
+                        && k < 0
+                    {
+                        let sel = (-k - 1) as usize;
+                        if sel == stray_idx {
+                            self.selected_message_key = None;
+                        } else if sel > stray_idx {
+                            self.selected_message_key = Some(-((sel - 1) as i64 + 1));
+                        }
+                    }
+                    self.transcript_search_matches.clear();
                 }
             }
             // Keep in pending_mcp_events so a subsequent ACP notification for this poll
@@ -265,29 +272,23 @@ impl AppState {
     }
 
     pub(super) fn upsert_tool_call(&mut self, inc: ToolCallIncoming) -> bool {
-        if !inc.id.is_empty() {
-            if !self.tool_call_hashes.contains_key(&inc.id)
-                && self.tool_call_hashes.len() >= MAX_TRACKED_HASHES
-            {
-                self.tool_call_hashes.clear();
-            }
-            let entry = self
+        let (merged_args, merged_out) = if !inc.id.is_empty() {
+            let mut entry = self
                 .tool_call_hashes
-                .entry(inc.id.clone())
-                .or_insert((None, None));
+                .get(&inc.id)
+                .cloned()
+                .unwrap_or((None, None));
             if inc.args_hash.is_some() {
                 entry.0 = inc.args_hash.clone();
             }
             if inc.output_hash.is_some() {
                 entry.1 = inc.output_hash.clone();
             }
-        }
-
-        let (merged_args, merged_out) = self
-            .tool_call_hashes
-            .get(&inc.id)
-            .cloned()
-            .unwrap_or_else(|| (inc.args_hash.clone(), inc.output_hash.clone()));
+            self.tool_call_hashes.insert(inc.id.clone(), entry.clone());
+            entry
+        } else {
+            (inc.args_hash.clone(), inc.output_hash.clone())
+        };
 
         let matched_ev =
             self.take_matching_pending_event(merged_args.as_deref(), merged_out.as_deref());
@@ -297,11 +298,6 @@ impl AppState {
             || self.hidden_job_status_calls.contains_key(&inc.id);
 
         if is_poll {
-            if !self.hidden_job_status_calls.contains_key(&inc.id)
-                && self.hidden_job_status_calls.len() >= 64
-            {
-                self.hidden_job_status_calls.clear();
-            }
             let discovered_job_id = matched_ev
                 .as_ref()
                 .and_then(|e| e.job_id.clone())
@@ -470,13 +466,8 @@ impl AppState {
         let Some(out_preview) = output_preview.as_deref() else {
             return;
         };
-        if !id.is_empty() {
-            if self.counted_loop_ids.len() >= 256 {
-                self.counted_loop_ids.clear();
-            }
-            if !self.counted_loop_ids.insert(id.clone()) {
-                return;
-            }
+        if !id.is_empty() && !self.counted_loop_ids.insert(id.clone()) {
+            return;
         }
         let short_owned = short_title.to_string();
         let out_owned = out_preview.to_string();

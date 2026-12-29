@@ -155,9 +155,15 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
             }
         }
 
+        let w = usize::from(self.area.width);
+        if w == 0 {
+            return None;
+        }
+
         while self.pos < len {
             let i = self.pos;
             self.pos += 1;
+            let row_end = ((i / w) + 1).saturating_mul(w).min(len);
 
             let (Some(current), Some(previous)) = (self.next.get(i), self.prev.get(i)) else {
                 break;
@@ -202,7 +208,7 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
                     if contains_vs16 {
                         // Clear reserved columns first so they cannot overwrite the uncertain-width
                         // glyph, then repaint the leading cell (PR #2686).
-                        let trailing_end = (i + cell_width).min(len);
+                        let trailing_end = (i + cell_width).min(row_end);
                         self.trailing = Some(TrailingState {
                             next_index: i + 1,
                             end: trailing_end,
@@ -222,7 +228,7 @@ impl<'next> Iterator for BufferDiff<'_, 'next> {
                         // refresh the terminal regardless of whether the buffer content changed.
                         self.trailing = Some(TrailingState {
                             next_index: i + 1,
-                            end: (i + previous_width).min(len),
+                            end: (i + previous_width).min(row_end),
                             force: true,
                             deferred_leading_cell: None,
                         });
