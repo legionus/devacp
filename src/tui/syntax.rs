@@ -261,9 +261,26 @@ impl HighlightCache {
             approx_bytes,
         });
     }
+
+    #[cfg(test)]
+    fn contains(&self, key: &CacheKey) -> bool {
+        self.entries.iter().any(|e| &e.key == key)
+    }
 }
 
 static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn highlight_cache_contains(lang: &str, code: &str) -> bool {
+    let Some(norm) = normalize_lang_token(lang) else {
+        return false;
+    };
+    let key = CacheKey::new(norm, code);
+    HIGHLIGHT_CACHE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .is_some_and(|cache| cache.contains(&key))
+}
 
 fn normalize_lang_token(raw: &str) -> Option<String> {
     let first = raw

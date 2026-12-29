@@ -72,3 +72,52 @@ fn rejects_oversized_code_blocks_without_panicking() {
     assert!(big.len() > MAX_HIGHLIGHT_BYTES);
     assert!(highlight_code_block("rust", &big).is_none());
 }
+
+#[test]
+fn cache_hit_shares_arc_and_uncached_call_bypasses_cache() {
+    let cached_code = "fn unique_cache_hit_check_1() { let x = 1; }";
+    let first = highlight_code_block("rust", cached_code).expect("first highlight");
+    let second = highlight_code_block("rust", cached_code).expect("cached highlight");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(highlight_cache_contains("rust", cached_code));
+
+    let streaming_code = "fn unique_uncached_streaming_check_2() { let y = 2; }";
+    let res = highlight_code_block_opt("rust", streaming_code, false).expect("streaming highlight");
+    assert!(!res.is_empty());
+    assert!(!highlight_cache_contains("rust", streaming_code));
+}
+
+#[test]
+fn highlight_cache_enforces_byte_budget_and_skips_huge_single_entry() {
+    let mut cache = HighlightCache::default();
+
+    let make_lines = |byte_len: usize| -> Arc<HighlightedLines> {
+        let mut s = String::with_capacity(byte_len);
+        s.extend(std::iter::repeat_n('x', byte_len));
+        Arc::new(vec![vec![(s, TokenKind::Plain)]])
+    };
+
+    // Single block larger than MAX_CACHE_BYTES / 2 must not be cached.
+    let huge_key = CacheKey::new("rs".into(), "huge");
+    let huge_lines = make_lines((MAX_CACHE_BYTES / 2) + 1024);
+    cache.insert(huge_key.clone(), huge_lines);
+    assert!(!cache.contains(&huge_key));
+    assert_eq!(cache.total_bytes, 0);
+
+    // Three entries of ~900 KiB each exceed 2 MiB; oldest must be evicted.
+    let chunk = 900 * 1024;
+    let k1 = CacheKey::new("rs".into(), "k1");
+    let k2 = CacheKey::new("rs".into(), "k2");
+    let k3 = CacheKey::new("rs".into(), "k3");
+    cache.insert(k1.clone(), make_lines(chunk));
+    cache.insert(k2.clone(), make_lines(chunk));
+    assert!(cache.contains(&k1));
+    assert!(cache.contains(&k2));
+    assert!(cache.total_bytes <= MAX_CACHE_BYTES);
+
+    cache.insert(k3.clone(), make_lines(chunk));
+    assert!(!cache.contains(&k1));
+    assert!(cache.contains(&k2));
+    assert!(cache.contains(&k3));
+    assert!(cache.total_bytes <= MAX_CACHE_BYTES);
+}

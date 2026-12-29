@@ -219,3 +219,53 @@ fn wrap_styled_spans_preserves_link_and_strikethrough_style_on_spaces() {
         "expected space inside strikethrough to remain crossed out: {strike_lines:?}"
     );
 }
+
+#[test]
+fn detects_closed_vs_unclosed_fenced_code_blocks_and_skips_caching_streaming() {
+    let closed_cases = [
+        "```rust\nfn a() {}\n```",
+        "```rust\nfn a() {}\n```   \t\n",
+        "~~~~rust\nfn a() {}\n~~~~~",
+        "> ```rust\n> fn a() {}\n> ```",
+        "```rust\r\nfn a() {}\r\n```\r\n",
+    ];
+    for case in closed_cases {
+        assert!(
+            is_fenced_code_block_closed(case, 0..case.len()),
+            "expected closed: {case:?}"
+        );
+    }
+
+    let unclosed_cases = [
+        "```rust\nfn a() {}",
+        "```rust",
+        "````rust\nfn a() {}\n```",
+        "```rust\nfn a() {}\n``` extra",
+        "> ```rust\n> fn a() {}",
+    ];
+    for case in unclosed_cases {
+        assert!(
+            !is_fenced_code_block_closed(case, 0..case.len()),
+            "expected unclosed: {case:?}"
+        );
+    }
+
+    let theme = Theme::default();
+    let streaming_body = "fn unique_md_streaming_block_xyz() {}";
+    let streaming_md = format!("```rust\n{streaming_body}");
+    let mut out = Vec::new();
+    render_markdown_lines(&streaming_md, 80, &theme, &mut out);
+    assert!(!crate::tui::syntax::highlight_cache_contains(
+        "rust",
+        streaming_body
+    ));
+
+    let closed_body = "fn unique_md_closed_block_xyz() {}";
+    let closed_md = format!("```rust\n{closed_body}\n```");
+    out.clear();
+    render_markdown_lines(&closed_md, 80, &theme, &mut out);
+    assert!(crate::tui::syntax::highlight_cache_contains(
+        "rust",
+        closed_body
+    ));
+}
