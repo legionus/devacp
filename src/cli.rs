@@ -1358,16 +1358,13 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             let cfg = AppConfig::load(config.as_deref())?;
             let store = SessionStore::from_config(&cfg.sessions)?;
             let repo_ctx = resolve_optional_repo(repo.as_deref(), all)?;
-            let mut filter_parts = Vec::new();
-            if let Some(t) = tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                filter_parts.push(format!("~t {t}"));
-            }
-            if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                filter_parts.push(q.to_string());
-            }
-            let list = store.list_memories(
+            let list = store.list_memories_filtered(
                 repo_ctx.as_ref().map(|r| r.root.as_path()),
-                &filter_parts.join(" "),
+                &crate::sessions::MemoryFilter {
+                    filter_query: query.as_deref(),
+                    tag: tag.as_deref(),
+                    body: None,
+                },
             )?;
             print_memory_table(&list, repo_ctx.as_ref(), format.as_deref())?;
             Ok(())
@@ -1383,13 +1380,13 @@ fn run_memory_cli(action: MemoryCommands) -> Result<()> {
             let cfg = AppConfig::load(config.as_deref())?;
             let store = SessionStore::from_config(&cfg.sessions)?;
             let repo_ctx = resolve_optional_repo(repo.as_deref(), all)?;
-            let mut filter_parts = vec![format!("~b {query}")];
-            if let Some(t) = tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                filter_parts.push(format!("~t {t}"));
-            }
-            let list = store.list_memories(
+            let list = store.list_memories_filtered(
                 repo_ctx.as_ref().map(|r| r.root.as_path()),
-                &filter_parts.join(" "),
+                &crate::sessions::MemoryFilter {
+                    filter_query: None,
+                    tag: tag.as_deref(),
+                    body: Some(&query),
+                },
             )?;
             print_memory_table(&list, repo_ctx.as_ref(), format.as_deref())?;
             Ok(())

@@ -116,6 +116,13 @@ pub(crate) struct MemorySaveParams {
     pub max_memory_bytes: usize,
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct MemoryFilter<'a> {
+    pub filter_query: Option<&'a str>,
+    pub tag: Option<&'a str>,
+    pub body: Option<&'a str>,
+}
+
 impl SessionStore {
     pub(crate) fn save_memory(&self, p: &MemorySaveParams) -> Result<MemoryEntry> {
         let key = validate_memory_key(&p.key)?;
@@ -250,6 +257,20 @@ impl SessionStore {
         repo_root: Option<&Path>,
         filter_query: &str,
     ) -> Result<Vec<MemorySummary>> {
+        self.list_memories_filtered(
+            repo_root,
+            &MemoryFilter {
+                filter_query: Some(filter_query),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn list_memories_filtered(
+        &self,
+        repo_root: Option<&Path>,
+        filter: &MemoryFilter<'_>,
+    ) -> Result<Vec<MemorySummary>> {
         let mut clauses: Vec<String> = Vec::new();
         let mut sql_params: Vec<SqlValue> = Vec::new();
 
@@ -259,7 +280,13 @@ impl SessionStore {
             sql_params.push(SqlValue::Text(repo.to_string_lossy().into_owned()));
         }
 
-        let parsed = parse_filter_query(filter_query);
+        let mut parsed = parse_filter_query(filter.filter_query.unwrap_or(""));
+        if let Some(tag) = filter.tag.map(str::trim).filter(|s| !s.is_empty()) {
+            parsed.tag_terms.push(tag.to_string());
+        }
+        if let Some(body) = filter.body.map(str::trim).filter(|s| !s.is_empty()) {
+            parsed.body_terms.push(body.to_string());
+        }
         for repo_tok in parsed.repo_terms {
             let pat = format!("%{}%", escape_like(&repo_tok));
             let idx = sql_params.len() + 1;

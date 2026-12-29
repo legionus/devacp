@@ -809,6 +809,21 @@ fn extract_diff_git_dest(line: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let (header, _) = rest.split_once(" @@")?;
+    let mut parts = header.split_ascii_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let parse_count = |spec: &str| -> Option<usize> {
+        match spec.split_once(',') {
+            Some((_, cnt)) => cnt.parse::<usize>().ok(),
+            None => Some(1),
+        }
+    };
+    Some((parse_count(old_part)?, parse_count(new_part)?))
+}
+
 pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
     let mut files: Vec<String> = Vec::new();
     let mut stanza_dst: Option<&str> = None;
@@ -816,8 +831,54 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
     let mut pending_old: Option<&str> = None;
     let mut added = 0usize;
     let mut removed = 0usize;
+    let mut in_hunk = false;
+    let mut remaining_old = 0usize;
+    let mut remaining_new = 0usize;
 
     for line in raw.lines() {
+        if in_hunk {
+            if line.starts_with("diff --git ") {
+                if let Some(dst) = stanza_dst
+                    && !stanza_recorded
+                {
+                    push_unique_file(&mut files, dst);
+                }
+                stanza_dst = extract_diff_git_dest(line);
+                stanza_recorded = false;
+                pending_old = None;
+                in_hunk = false;
+                remaining_old = 0;
+                remaining_new = 0;
+                continue;
+            }
+            if line.starts_with("@@") {
+                (remaining_old, remaining_new) =
+                    parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
+                continue;
+            }
+            if line.starts_with("Binary files ")
+                || (line.starts_with("... (") && line.contains("truncated at "))
+            {
+                in_hunk = false;
+                remaining_old = 0;
+                remaining_new = 0;
+                continue;
+            }
+            if line.starts_with('+') {
+                added += 1;
+                remaining_new = remaining_new.saturating_sub(1);
+            } else if line.starts_with('-') {
+                removed += 1;
+                remaining_old = remaining_old.saturating_sub(1);
+            } else if line.starts_with(' ') || line.is_empty() {
+                remaining_old = remaining_old.saturating_sub(1);
+                remaining_new = remaining_new.saturating_sub(1);
+            }
+            if remaining_old == 0 && remaining_new == 0 {
+                in_hunk = false;
+            }
+            continue;
+        }
         if line.starts_with("diff --git ") {
             if let Some(dst) = stanza_dst
                 && !stanza_recorded
@@ -827,6 +888,15 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
             stanza_dst = extract_diff_git_dest(line);
             stanza_recorded = false;
             pending_old = None;
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_hunk = true;
+            (remaining_old, remaining_new) =
+                parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
+            if remaining_old == 0 && remaining_new == 0 {
+                in_hunk = false;
+            }
             continue;
         }
         if let Some(rest) = line.strip_prefix("--- ") {
@@ -849,11 +919,6 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
             }
             continue;
         }
-        if line.starts_with('+') {
-            added += 1;
-        } else if line.starts_with('-') {
-            removed += 1;
-        }
     }
     if let Some(dst) = stanza_dst
         && !stanza_recorded
@@ -864,8 +929,71 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
     let file_count = files.len();
     let multi_file = file_count > 1;
     let mut diff_lines = Vec::new();
+    in_hunk = false;
+    remaining_old = 0;
+    remaining_new = 0;
 
     for line in raw.lines() {
+        if in_hunk {
+            if line.starts_with("diff --git ") {
+                if multi_file && let Some(dst) = extract_diff_git_dest(line) {
+                    diff_lines.push(DiffPreviewLine::Hunk(format!(
+                        "── {} ──",
+                        sanitize_single_line(dst)
+                    )));
+                }
+                in_hunk = false;
+                remaining_old = 0;
+                remaining_new = 0;
+                continue;
+            }
+            if line.starts_with("@@") {
+                (remaining_old, remaining_new) =
+                    parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
+                diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+                if remaining_old == 0 && remaining_new == 0 {
+                    in_hunk = false;
+                }
+                continue;
+            }
+            if line.starts_with("Binary files ") {
+                in_hunk = false;
+                remaining_old = 0;
+                remaining_new = 0;
+                diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+                continue;
+            }
+            if line.starts_with("... (") && line.contains("truncated at ") {
+                in_hunk = false;
+                remaining_old = 0;
+                remaining_new = 0;
+                let clean = line.trim_start_matches("... ");
+                diff_lines.push(DiffPreviewLine::Hunk(format!(
+                    "… {}",
+                    sanitize_terminal_text(clean)
+                )));
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('+') {
+                remaining_new = remaining_new.saturating_sub(1);
+                diff_lines.push(DiffPreviewLine::Added(sanitize_terminal_text(rest)));
+            } else if let Some(rest) = line.strip_prefix('-') {
+                remaining_old = remaining_old.saturating_sub(1);
+                diff_lines.push(DiffPreviewLine::Removed(sanitize_terminal_text(rest)));
+            } else {
+                if line.starts_with(' ') || line.is_empty() {
+                    remaining_old = remaining_old.saturating_sub(1);
+                    remaining_new = remaining_new.saturating_sub(1);
+                }
+                let clean = line.strip_prefix(' ').unwrap_or(line);
+                diff_lines.push(DiffPreviewLine::Context(sanitize_terminal_text(clean)));
+            }
+            if remaining_old == 0 && remaining_new == 0 {
+                in_hunk = false;
+            }
+            continue;
+        }
+
         if line.starts_with("diff --git ") {
             if multi_file && let Some(dst) = extract_diff_git_dest(line) {
                 diff_lines.push(DiffPreviewLine::Hunk(format!(
@@ -896,7 +1024,15 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
             continue;
         }
 
-        if line.starts_with("Binary files ") || line.starts_with("@@") {
+        if line.starts_with("Binary files ") {
+            diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+            (remaining_old, remaining_new) =
+                parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
+            if remaining_old == 0 && remaining_new == 0 {
+                in_hunk = false;
+            }
             diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
         } else if line.starts_with("... (") && line.contains("truncated at ") {
             let clean = line.trim_start_matches("... ");

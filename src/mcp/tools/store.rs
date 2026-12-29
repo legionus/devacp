@@ -260,13 +260,15 @@ impl ToolRegistry {
             .memory_ctx_enabled()
             .ok_or_else(|| ToolError::UnknownTool("memory".to_string()))?;
         let cap = limit.clamp(1, 200);
-        let filter = match tag {
-            Some(t) if !t.trim().is_empty() => format!("~t {}", t.trim()),
-            _ => String::new(),
-        };
         let list = ctx
             .store
-            .list_memories(Some(&self.repo.root), &filter)
+            .list_memories_filtered(
+                Some(&self.repo.root),
+                &crate::sessions::MemoryFilter {
+                    tag,
+                    ..Default::default()
+                },
+            )
             .map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if list.is_empty() {
             return Ok(EMPTY_OUTPUT.to_string());
