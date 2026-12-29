@@ -233,3 +233,28 @@ async fn mcp_exposes_annotations_and_dynamic_instructions() {
         true
     );
 }
+
+#[tokio::test]
+async fn process_jsonrpc_message_distinguishes_null_id_from_notification() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let reg = Arc::new(ToolRegistry::new(repo));
+
+    // Omitted `id` is a notification -> no response.
+    let notif = process_jsonrpc_message(
+        Arc::clone(&reg),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    )
+    .await;
+    assert!(notif.is_none());
+
+    // Explicit `"id": null` is an invalid request -> JSON-RPC -32600 error.
+    let null_id = process_jsonrpc_message(
+        Arc::clone(&reg),
+        r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+    )
+    .await
+    .expect("explicit null id must return error response");
+    assert_eq!(null_id["error"]["code"], -32600);
+    assert_eq!(null_id["id"], Value::Null);
+}

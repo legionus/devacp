@@ -256,3 +256,21 @@ int *make_ptr(int x);
     );
     assert_eq!(rb_syms.len(), 3);
 }
+
+#[test]
+fn find_symbols_matches_deep_dot_qualified_names() {
+    let cpp = r#"
+namespace outer {
+class Engine {
+    void start() {}
+};
+}
+"#;
+    let exact = find_symbols_in_file(Path::new("deep.cpp"), cpp, "outer.Engine.start");
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].0, "outer::Engine::start");
+
+    let partial = find_symbols_in_file(Path::new("deep.cpp"), cpp, "Engine.start");
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].0, "outer::Engine::start");
+}

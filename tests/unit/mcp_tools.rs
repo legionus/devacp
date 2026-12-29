@@ -1701,6 +1701,18 @@ async fn skill_mcp_tools_hidden_when_empty_and_work_with_sandbox_info() {
         .await
         .unwrap();
     assert!(local_info.contains("skills_mount: /skills"), "{local_info}");
+
+    // Without an active sandbox, skill list must omit sandbox_path=.
+    let no_sb_reg = ToolRegistry::with_tool_context(
+        Arc::new(setup_sample_git_repo().1),
+        McpToolContext {
+            skills: Arc::new(SkillRegistry::discover(Some(skills_tmp.path())).unwrap()),
+            ..Default::default()
+        },
+    );
+    let no_sb_list = no_sb_reg.call_tool("skill", json!({})).unwrap();
+    assert!(no_sb_list.contains("check-style"), "{no_sb_list}");
+    assert!(!no_sb_list.contains("sandbox_path="), "{no_sb_list}");
 }
 
 #[test]
