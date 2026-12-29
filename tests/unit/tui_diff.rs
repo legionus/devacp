@@ -78,3 +78,36 @@ fn buffer_diff_panics_on_mismatched_width() {
     let b = Buffer::empty(Rect::new(0, 0, 6, 1));
     let _ = BufferDiff::new(&a, &b);
 }
+
+#[test]
+fn buffer_diff_clamps_trailing_cells_to_row_end() {
+    let area = Rect::new(0, 0, 5, 2);
+
+    // VS16 wide glyph placed at the last column of row 0 must not force-emit (0, 1).
+    let prev_vs16 = Buffer::empty(area);
+    let mut next_vs16 = Buffer::empty(area);
+    if let Some(cell) = next_vs16.cell_mut((4, 0)) {
+        cell.set_symbol("⚠️");
+    }
+    let coords_vs16: Vec<(u16, u16)> = BufferDiff::new(&prev_vs16, &next_vs16)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(!coords_vs16.contains(&(0, 1)));
+    assert!(coords_vs16.contains(&(4, 0)));
+
+    // Replacing a styled wide char at the last column of row 0 must not force-emit (0, 1).
+    let mut prev_wide = Buffer::empty(area);
+    if let Some(cell) = prev_wide.cell_mut((4, 0)) {
+        cell.set_symbol("中");
+        cell.set_bg(Color::Blue);
+    }
+    let mut next_narrow = Buffer::empty(area);
+    if let Some(cell) = next_narrow.cell_mut((4, 0)) {
+        cell.set_symbol("a");
+    }
+    let coords_wide: Vec<(u16, u16)> = BufferDiff::new(&prev_wide, &next_narrow)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(!coords_wide.contains(&(0, 1)));
+    assert!(coords_wide.contains(&(4, 0)));
+}

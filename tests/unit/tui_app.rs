@@ -3984,3 +3984,132 @@ fn sandbox_job_status_collapses_while_output_renders_as_read_block() {
         other => panic!("expected ToolCallBlock for job output, got {other:?}"),
     }
 }
+
+#[test]
+fn prepend_window_items_shifts_negative_selection_and_clears_search_matches() {
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+    app.items.push(ChatItem::user("existing".into()));
+    app.transcript_search_matches = vec![0];
+    app.selected_message_key = Some(-1);
+
+    let prepended = vec![ChatItem::user("old1".into()), ChatItem::user("old2".into())];
+    assert_eq!(app.prepend_window_items(prepended), 2);
+    assert_eq!(app.selected_message_key, Some(-3));
+    assert!(app.transcript_search_matches.is_empty());
+
+    // Positive (seq-based) keys stay unchanged.
+    app.selected_message_key = Some(42);
+    app.transcript_search_matches = vec![1];
+    assert_eq!(
+        app.prepend_window_items(vec![ChatItem::user("old0".into())]),
+        1
+    );
+    assert_eq!(app.selected_message_key, Some(42));
+    assert!(app.transcript_search_matches.is_empty());
+}
+
+#[test]
+fn record_mcp_tool_event_removes_stray_block_preserving_earlier_cache_and_shifting_selection() {
+    use crate::tool_display::{McpToolEvent, ToolDisplay, fingerprint_json_args};
+    use crate::tui::transcript_cache::CachedBlock;
+
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+    app.items.push(ChatItem::user("intro".into()));
+    app.items.push(ChatItem::ToolCallBlock {
+        id: "exec-1".into(),
+        title: "sandbox_exec".into(),
+        kind: Some("execute".into()),
+        status: "in_progress".into(),
+        input_preview: Some("{}".into()),
+        output_preview: None,
+        display: Some(Box::new(ToolDisplay::minimal("sandbox[user]"))),
+        job_id: Some("job-1".into()),
+        location: None,
+        mime_type: None,
+        seq: None,
+    });
+    let poll_args = serde_json::json!({"op": "status", "id": "job-1"});
+    app.items.push(ChatItem::ToolCallBlock {
+        id: "poll-1".into(),
+        title: "sandbox_job".into(),
+        kind: Some("other".into()),
+        status: "in_progress".into(),
+        input_preview: Some(poll_args.to_string()),
+        output_preview: None,
+        display: None,
+        job_id: None,
+        location: None,
+        mime_type: None,
+        seq: None,
+    });
+    app.items.push(ChatItem::assistant("after".into()));
+
+    app.transcript_cache.sync_len(app.items.len());
+    for i in 0..app.items.len() {
+        app.transcript_cache.store(
+            i,
+            CachedBlock {
+                lines: Vec::new(),
+                msg_start: 0,
+                msg_end: 0,
+            },
+        );
+    }
+    app.selected_message_key = Some(-(3 + 1)); // points at "after" (index 3)
+    app.transcript_search_matches = vec![0, 3];
+
+    let poll_hash = fingerprint_json_args(&poll_args);
+    app.tool_call_hashes
+        .insert("poll-1".into(), (Some(poll_hash.clone()), None));
+    app.record_mcp_tool_event(McpToolEvent {
+        status_override: Some("in_progress".into()),
+        args_hash: poll_hash,
+        output_hash: None,
+        job_id: Some("job-1".into()),
+        is_job_status_poll: true,
+        display: ToolDisplay::minimal("sandbox[user]"),
+    });
+
+    assert_eq!(app.items.len(), 3);
+    assert!(app.transcript_cache.get(0).is_some());
+    assert_eq!(app.selected_message_key, Some(-(2 + 1)));
+    assert!(app.transcript_search_matches.is_empty());
+}
+
+#[test]
+fn correlation_maps_and_sets_evict_fifo_instead_of_clearing_all() {
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+
+    for i in 0..64 {
+        app.hidden_job_status_calls
+            .insert(format!("p-{i}"), Some(format!("j-{i}")));
+    }
+    app.hidden_job_status_calls
+        .insert("p-64".into(), Some("j-64".into()));
+    assert!(!app.hidden_job_status_calls.contains_key(&"p-0".to_string()));
+    assert!(app.hidden_job_status_calls.contains_key(&"p-1".to_string()));
+    assert!(
+        app.hidden_job_status_calls
+            .contains_key(&"p-64".to_string())
+    );
+
+    for i in 0..128 {
+        app.tool_call_hashes
+            .insert(format!("h-{i}"), (Some("a".into()), None));
+    }
+    app.tool_call_hashes
+        .insert("h-128".into(), (Some("b".into()), None));
+    assert!(!app.tool_call_hashes.contains_key(&"h-0".to_string()));
+    assert!(app.tool_call_hashes.contains_key(&"h-1".to_string()));
+    assert!(app.tool_call_hashes.contains_key(&"h-128".to_string()));
+
+    for i in 0..256 {
+        assert!(app.counted_loop_ids.insert(format!("l-{i}")));
+    }
+    assert!(app.counted_loop_ids.insert("l-256".into()));
+    // Oldest ("l-0") was evicted so inserting it again returns true,
+    // while "l-1" and "l-256" remain present (inserting returns false).
+    assert!(!app.counted_loop_ids.insert("l-1".into()));
+    assert!(!app.counted_loop_ids.insert("l-256".into()));
+    assert!(app.counted_loop_ids.insert("l-0".into()));
+}
