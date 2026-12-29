@@ -216,6 +216,7 @@ fn insert_selected_history_search(app: &mut AppState) {
     app.close_minibuffer();
     if let Some(text) = picked {
         app.input = text;
+        app.prune_unused_pasted_chunks();
         app.cursor_chars = app.input.chars().count();
         app.input_viewport.scroll = 0;
         app.input_viewport.follow_cursor = true;

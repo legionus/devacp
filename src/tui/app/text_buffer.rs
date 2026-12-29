@@ -8,6 +8,7 @@ use crate::sanitize::sanitize_single_line;
 use crate::tui::editor::MAX_CHAT_EDITOR_BYTES;
 use crate::tui::text_width::wrap_editor_text;
 use crate::util::truncate_utf8_bytes;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KillDirection {
@@ -114,14 +115,11 @@ impl TextBuffer {
     }
 
     pub(crate) fn move_left(&mut self) {
-        self.cursor_chars = self.cursor_chars.saturating_sub(1);
+        self.cursor_chars = prev_grapheme_char_pos(&self.text, self.cursor_chars);
     }
 
     pub(crate) fn move_right(&mut self) {
-        let max = self.text.chars().count();
-        if self.cursor_chars < max {
-            self.cursor_chars += 1;
-        }
+        self.cursor_chars = next_grapheme_char_pos(&self.text, self.cursor_chars);
     }
 
     fn line_bounds(&self) -> Vec<(usize, usize)> {
@@ -338,33 +336,58 @@ fn buf_clear(text: &mut String, cursor_chars: &mut usize) -> Option<String> {
 }
 
 fn buf_transpose_chars(text: &mut String, cursor_chars: &mut usize) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    let total = chars.len();
-    let cur = (*cursor_chars).min(total);
-    if total < 2 || cur == 0 {
-        return false;
-    }
-    let left = if cur == total || chars.get(cur) == Some(&'\n') {
-        if cur < 2 || chars.get(cur - 2) == Some(&'\n') || chars.get(cur - 1) == Some(&'\n') {
+    let edit = {
+        let mut bounds: Vec<(usize, usize, &str)> = Vec::new();
+        let mut byte_pos = 0usize;
+        let mut char_pos = 0usize;
+        for g in text.graphemes(true) {
+            let g_chars = g.chars().count();
+            bounds.push((byte_pos, char_pos, g));
+            byte_pos += g.len();
+            char_pos += g_chars;
+        }
+        let total_chars = char_pos;
+        if bounds.len() < 2 {
             return false;
         }
-        cur - 2
-    } else {
-        cur - 1
+        let cur = (*cursor_chars).min(total_chars);
+        if cur == 0 {
+            return false;
+        }
+        let cur_g_idx = bounds
+            .iter()
+            .position(|&(_, cp, _)| cp >= cur)
+            .unwrap_or(bounds.len());
+        let at_line_end = bounds
+            .get(cur_g_idx)
+            .is_none_or(|&(_, _, g)| g == "\n" || g == "\r\n");
+        let left_idx_opt = if at_line_end {
+            cur_g_idx.checked_sub(2)
+        } else {
+            cur_g_idx.checked_sub(1)
+        };
+        let Some(left_idx) = left_idx_opt else {
+            return false;
+        };
+        let (Some(&(b1, _, g1)), Some(&(b2, _, g2))) =
+            (bounds.get(left_idx), bounds.get(left_idx + 1))
+        else {
+            return false;
+        };
+        if g1 == "\n" || g1 == "\r\n" || g2 == "\n" || g2 == "\r\n" {
+            return false;
+        }
+        let end_byte = b2 + g2.len();
+        let mut swapped = String::with_capacity(g1.len() + g2.len());
+        swapped.push_str(g2);
+        swapped.push_str(g1);
+        let end_chars = bounds
+            .get(left_idx + 2)
+            .map_or(total_chars, |&(_, cp, _)| cp);
+        (b1, end_byte, end_chars, swapped)
     };
-    let (Some(&c1), Some(&c2)) = (chars.get(left), chars.get(left + 1)) else {
-        return false;
-    };
-    if c1 == '\n' || c2 == '\n' {
-        return false;
-    }
-    let start_byte = char_to_byte(text, left);
-    let end_byte = char_to_byte(text, left + 2);
-    let mut swapped = String::with_capacity(c1.len_utf8() + c2.len_utf8());
-    swapped.push(c2);
-    swapped.push(c1);
-    text.replace_range(start_byte..end_byte, &swapped);
-    *cursor_chars = (left + 2).min(total);
+    text.replace_range(edit.0..edit.1, &edit.3);
+    *cursor_chars = edit.2;
     true
 }
 
@@ -408,14 +431,11 @@ pub(crate) fn apply_text_edit_command(
     match id {
         CommandId::MoveLeft => {
             kill_buf.break_chain();
-            *cursor_chars = cursor_chars.saturating_sub(1);
+            *cursor_chars = prev_grapheme_char_pos(text, *cursor_chars);
         }
         CommandId::MoveRight => {
             kill_buf.break_chain();
-            let max = text.chars().count();
-            if *cursor_chars < max {
-                *cursor_chars += 1;
-            }
+            *cursor_chars = next_grapheme_char_pos(text, *cursor_chars);
         }
         CommandId::MoveWordLeft => {
             kill_buf.break_chain();
@@ -535,22 +555,49 @@ pub(super) fn buf_insert_str(text: &mut String, cursor_chars: &mut usize, s: &st
     *cursor_chars += s.chars().count();
 }
 
+pub(super) fn prev_grapheme_char_pos(text: &str, cursor_chars: usize) -> usize {
+    let mut pos = 0usize;
+    let mut prev = 0usize;
+    for g in text.graphemes(true) {
+        let next = pos + g.chars().count();
+        if next >= cursor_chars {
+            return if cursor_chars > pos { pos } else { prev };
+        }
+        prev = pos;
+        pos = next;
+    }
+    prev
+}
+
+pub(super) fn next_grapheme_char_pos(text: &str, cursor_chars: usize) -> usize {
+    let mut pos = 0usize;
+    for g in text.graphemes(true) {
+        let next = pos + g.chars().count();
+        if next > cursor_chars {
+            return next;
+        }
+        pos = next;
+    }
+    pos
+}
+
 pub(super) fn buf_backspace(text: &mut String, cursor_chars: &mut usize) {
     if *cursor_chars == 0 {
         return;
     }
+    let prev_chars = prev_grapheme_char_pos(text, *cursor_chars);
     let end_byte = char_to_byte(text, *cursor_chars);
-    let start_byte = char_to_byte(text, *cursor_chars - 1);
+    let start_byte = char_to_byte(text, prev_chars);
     text.drain(start_byte..end_byte);
-    *cursor_chars -= 1;
+    *cursor_chars = prev_chars;
 }
 
 pub(super) fn buf_delete_char(text: &mut String, cursor_chars: usize) {
-    let len_chars = text.chars().count();
-    if cursor_chars >= len_chars {
+    let next_chars = next_grapheme_char_pos(text, cursor_chars);
+    if next_chars <= cursor_chars {
         return;
     }
     let start_byte = char_to_byte(text, cursor_chars);
-    let end_byte = char_to_byte(text, cursor_chars + 1);
+    let end_byte = char_to_byte(text, next_chars);
     text.drain(start_byte..end_byte);
 }

@@ -13,7 +13,8 @@ pub(crate) use elicitation::{
 pub(crate) use text_buffer::{KillBuffer, TextBuffer, TextEditOptions, apply_text_edit_command};
 use text_buffer::{
     buf_backspace, buf_delete_char, buf_insert_char, buf_insert_str, buf_move_line_end,
-    buf_move_line_start, char_to_byte, move_wrapped_vertical,
+    buf_move_line_start, char_to_byte, move_wrapped_vertical, next_grapheme_char_pos,
+    prev_grapheme_char_pos,
 };
 pub(crate) use tool_calls::compact_json_preview;
 pub(crate) use tool_calls::{ToolCallIncoming, compact_json_preview_bounded, display_tool_title};
@@ -753,31 +754,16 @@ pub(crate) struct MouseLayoutCache {
     pub index_scroll_offset: usize,
 }
 
-/// Map a mouse click inside the chat input box to a global char index.
+/// Map a mouse click inside the wrapped chat input box to a global char index.
 pub(crate) fn cursor_char_at_click(
     text: &str,
+    width: usize,
     scroll_top: usize,
     rel_row: usize,
     rel_col: usize,
 ) -> usize {
-    let lines: Vec<&str> = text.split('\n').collect();
-    if lines.is_empty() {
-        return 0;
-    }
-    let target_line = scroll_top
-        .saturating_add(rel_row)
-        .min(lines.len().saturating_sub(1));
-    let mut offset = 0usize;
-    for line in lines.iter().take(target_line) {
-        offset = offset
-            .saturating_add(line.chars().count())
-            .saturating_add(1);
-    }
-    let line_len = lines
-        .get(target_line)
-        .map(|l| l.chars().count())
-        .unwrap_or(0);
-    offset.saturating_add(rel_col.min(line_len))
+    crate::tui::text_width::wrap_editor_text(text, width)
+        .char_at_pos(scroll_top.saturating_add(rel_row), rel_col)
 }
 
 #[derive(Debug, Clone)]
@@ -921,7 +907,7 @@ pub(crate) struct AppState {
     pub input: String,
     pub pasted_chunks: Vec<PastedChunk>,
     pub next_paste_id: usize,
-    pub stashed_prompt: Option<String>,
+    pub stashed_prompt: Option<(String, Vec<PastedChunk>)>,
     /// Cursor position measured in Unicode scalar values (chars), NOT bytes!
     pub cursor_chars: usize,
     pub kill_buffer: KillBuffer,
@@ -2090,6 +2076,7 @@ impl AppState {
         let replacement = if add_space { format!("{path} ") } else { path };
         self.input.replace_range(start_byte..end_byte, &replacement);
         self.cursor_chars = state.token_start + replacement.chars().count();
+        self.prune_unused_pasted_chunks();
         self.input_viewport.follow_cursor = true;
         true
     }
@@ -2131,6 +2118,7 @@ impl AppState {
         if let Some(cmd) = self.slash_popup_selected().cloned() {
             self.input = cmd.name;
             self.cursor_chars = self.input.chars().count();
+            self.prune_unused_pasted_chunks();
             self.input_viewport.follow_cursor = true;
         }
         self.slash_popup = None;
@@ -2211,7 +2199,7 @@ impl AppState {
         true
     }
 
-    fn prune_unused_pasted_chunks(&mut self) {
+    pub(crate) fn prune_unused_pasted_chunks(&mut self) {
         if self.pasted_chunks.is_empty() {
             return;
         }
@@ -2223,12 +2211,26 @@ impl AppState {
         }
     }
 
+    fn sync_next_paste_id(&mut self) {
+        let max_id = self
+            .pasted_chunks
+            .iter()
+            .filter_map(|c| {
+                let rest = c.token.strip_prefix("[Pasted #")?;
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<usize>().ok()
+            })
+            .max();
+        self.next_paste_id = max_id.map_or(1, |id| id.saturating_add(1));
+    }
+
     pub(crate) fn backspace(&mut self) {
         self.kill_buffer.break_chain();
         if self.try_delete_paste_chip_before_cursor() {
             return;
         }
         buf_backspace(&mut self.input, &mut self.cursor_chars);
+        self.prune_unused_pasted_chunks();
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
@@ -2236,23 +2238,21 @@ impl AppState {
     pub(crate) fn delete_char(&mut self) {
         self.kill_buffer.break_chain();
         buf_delete_char(&mut self.input, self.cursor_chars);
+        self.prune_unused_pasted_chunks();
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn move_left(&mut self) {
         self.kill_buffer.break_chain();
-        self.cursor_chars = self.cursor_chars.saturating_sub(1);
+        self.cursor_chars = prev_grapheme_char_pos(&self.input, self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
 
     pub(crate) fn move_right(&mut self) {
         self.kill_buffer.break_chain();
-        let max = self.input.chars().count();
-        if self.cursor_chars < max {
-            self.cursor_chars += 1;
-        }
+        self.cursor_chars = next_grapheme_char_pos(&self.input, self.cursor_chars);
         self.input_viewport.follow_cursor = true;
         self.refresh_slash_popup();
     }
@@ -2395,6 +2395,7 @@ impl AppState {
         };
         self.kill_buffer.break_chain();
         self.input = text;
+        self.prune_unused_pasted_chunks();
         self.cursor_chars = self.input.chars().count();
         self.input_viewport.scroll = 0;
         self.input_viewport.follow_cursor = true;
@@ -2438,13 +2439,21 @@ impl AppState {
 
     pub(crate) fn stash_or_restore_prompt(&mut self) -> bool {
         if !self.input.is_empty() {
-            let prev = self.stashed_prompt.replace(std::mem::take(&mut self.input));
-            self.input = prev.unwrap_or_default();
-        } else if let Some(prev) = self.stashed_prompt.take() {
-            self.input = prev;
+            let cur = (
+                std::mem::take(&mut self.input),
+                std::mem::take(&mut self.pasted_chunks),
+            );
+            let (next_input, next_chunks) = self.stashed_prompt.replace(cur).unwrap_or_default();
+            self.input = next_input;
+            self.pasted_chunks = next_chunks;
+        } else if let Some((prev_input, prev_chunks)) = self.stashed_prompt.take() {
+            self.input = prev_input;
+            self.pasted_chunks = prev_chunks;
         } else {
             return false;
         }
+        self.prune_unused_pasted_chunks();
+        self.sync_next_paste_id();
         self.kill_buffer.break_chain();
         self.cursor_chars = self.input.chars().count();
         self.input_viewport.scroll = 0;
@@ -2458,11 +2467,14 @@ impl AppState {
         if !self.input.is_empty() {
             return false;
         }
-        let Some(prev) = self.stashed_prompt.take() else {
+        let Some((prev_input, prev_chunks)) = self.stashed_prompt.take() else {
             return false;
         };
         self.kill_buffer.break_chain();
-        self.input = prev;
+        self.input = prev_input;
+        self.pasted_chunks = prev_chunks;
+        self.prune_unused_pasted_chunks();
+        self.sync_next_paste_id();
         self.cursor_chars = self.input.chars().count();
         self.input_viewport.scroll = 0;
         self.input_viewport.follow_cursor = true;
@@ -2489,6 +2501,7 @@ impl AppState {
         self.kill_buffer.break_chain();
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, true) {
             self.input = val;
+            self.prune_unused_pasted_chunks();
             self.cursor_chars = self.input.chars().count();
             self.input_viewport.follow_cursor = true;
         }
@@ -2499,6 +2512,7 @@ impl AppState {
         self.kill_buffer.break_chain();
         if let Some(val) = step_history(&self.input_history, &mut self.history_idx, false) {
             self.input = val;
+            self.prune_unused_pasted_chunks();
             self.cursor_chars = self.input.chars().count();
             self.input_viewport.follow_cursor = true;
         }

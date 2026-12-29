@@ -4606,8 +4606,8 @@ fn mouse_left_clicks_navigate_chat_and_index_and_respect_option() {
     };
 
     // Pure cursor mapping across lines with scroll offset and clamping.
-    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 0, 1, 2), 5);
-    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 1, 0, 99), 7);
+    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 80, 0, 1, 2), 5);
+    assert_eq!(cursor_char_at_click("ab\ncdef\ng", 80, 1, 0, 99), 7);
 
     app.view = AppView::Chat;
     app.plan_banner_mode = PlanBannerMode::Compact;

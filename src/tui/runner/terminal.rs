@@ -257,6 +257,7 @@ pub(crate) async fn run_external_action(
             match outcome {
                 Ok(edited) => {
                     app.input = edited;
+                    app.prune_unused_pasted_chunks();
                     app.cursor_chars = app.input.chars().count();
                     app.input_viewport.follow_cursor = true;
                     app.history_idx = None;

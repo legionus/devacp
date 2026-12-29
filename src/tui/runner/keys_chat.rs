@@ -366,6 +366,7 @@ pub(crate) async fn submit_chat_input(
 fn restore_input_if_empty(app: &mut AppState, prompt: String) {
     if app.input.is_empty() {
         app.input = prompt;
+        app.prune_unused_pasted_chunks();
         app.cursor_chars = app.input.chars().count();
         app.input_viewport.follow_cursor = true;
     }
@@ -437,6 +438,7 @@ pub(crate) async fn forward_prompt_to_agent(
         && let Err(e) = rebuild_acp_session_for_context(app, runtime_mgr, store, env.sess_cfg).await
     {
         app.input = prompt_text;
+        app.prune_unused_pasted_chunks();
         app.cursor_chars = app.input.chars().count();
         app.items.push(ChatItem::SystemNotice(format!(
             "Failed to rebuild agent context: {e}"

@@ -227,8 +227,9 @@ pub(crate) fn popup_active(input: &str, cursor_chars: usize) -> bool {
         return false;
     }
     let first_word_end = input
-        .find(char::is_whitespace)
-        .unwrap_or(input.chars().count());
+        .chars()
+        .position(char::is_whitespace)
+        .unwrap_or_else(|| input.chars().count());
     cursor_chars <= first_word_end
 }
 

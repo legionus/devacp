@@ -1221,8 +1221,14 @@ fn handle_left_click(app: &mut AppState, mouse: MouseEvent) {
                 app.exit_transcript_focus();
                 let rel_row = mouse.row.saturating_sub(input_rect.y) as usize;
                 let rel_col = mouse.column.saturating_sub(input_rect.x.saturating_add(2)) as usize;
+                let width = if app.input_viewport.text_width > 0 {
+                    app.input_viewport.text_width
+                } else {
+                    input_rect.width.saturating_sub(2).max(1) as usize
+                };
                 app.cursor_chars = crate::tui::app::cursor_char_at_click(
                     &app.input,
+                    width,
                     app.input_viewport.scroll,
                     rel_row,
                     rel_col,

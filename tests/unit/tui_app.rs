@@ -3448,7 +3448,10 @@ fn mode_cycling_and_prompt_stash_state_transitions() {
     app.cursor_chars = 4;
     assert!(app.stash_or_restore_prompt());
     assert!(app.input.is_empty());
-    assert_eq!(app.stashed_prompt.as_deref(), Some("long draft"));
+    assert_eq!(
+        app.stashed_prompt.as_ref().map(|(s, _)| s.as_str()),
+        Some("long draft")
+    );
 
     app.input = "quick q".into();
     app.cursor_chars = 7;
@@ -3456,7 +3459,10 @@ fn mode_cycling_and_prompt_stash_state_transitions() {
     assert!(app.stash_or_restore_prompt());
     assert_eq!(app.input, "long draft");
     assert_eq!(app.cursor_chars, app.input.chars().count());
-    assert_eq!(app.stashed_prompt.as_deref(), Some("quick q"));
+    assert_eq!(
+        app.stashed_prompt.as_ref().map(|(s, _)| s.as_str()),
+        Some("quick q")
+    );
 
     app.input.clear();
     app.cursor_chars = 0;

@@ -1390,7 +1390,10 @@ async fn stash_prompt_and_cycle_mode_commands() {
     )
     .await;
     assert!(app.input.is_empty());
-    assert_eq!(app.stashed_prompt.as_deref(), Some("keep"));
+    assert_eq!(
+        app.stashed_prompt.as_ref().map(|(s, _)| s.as_str()),
+        Some("keep")
+    );
 
     execute_command_seq(
         &mut app,

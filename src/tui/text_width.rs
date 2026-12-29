@@ -138,8 +138,10 @@ pub(crate) fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
         let mut cur_chars = 0usize;
         let mut cur_w = 0usize;
         // Byte length, char count, and display width of the prefix ending right
-        // after the most recent whitespace grapheme in `cur_text`.
+        // after the most recent whitespace grapheme in `cur_text` that followed
+        // at least one non-whitespace grapheme on the current visual line.
         let mut last_break: Option<(usize, usize, usize)> = None;
+        let mut has_non_ws = false;
 
         for g in raw_line.graphemes(true) {
             let g_chars = g.chars().count();
@@ -158,6 +160,7 @@ pub(crate) fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
                     cur_start += c_len;
                     cur_chars -= c_len;
                     cur_w -= b_w;
+                    has_non_ws = !cur_text.trim().is_empty();
                 }
                 if cur_w + gw > w && !cur_text.is_empty() {
                     lines.push(WrappedLine {
@@ -170,6 +173,7 @@ pub(crate) fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
                     cur_chars = 0;
                     cur_w = 0;
                     last_break = None;
+                    has_non_ws = false;
                 }
             }
 
@@ -177,7 +181,11 @@ pub(crate) fn wrap_editor_text(text: &str, width: usize) -> WrappedTextLayout {
             cur_chars += g_chars;
             cur_w += gw;
             if is_whitespace_grapheme(g) {
-                last_break = Some((cur_text.len(), cur_chars, cur_w));
+                if has_non_ws {
+                    last_break = Some((cur_text.len(), cur_chars, cur_w));
+                }
+            } else {
+                has_non_ws = true;
             }
         }
 
@@ -233,6 +241,44 @@ impl WrappedTextLayout {
         (x, row)
     }
 
+    fn col_to_char_in_row(&self, target_row: usize, target_col: usize) -> Option<usize> {
+        let target = self.lines.get(target_row)?;
+        let is_soft_wrapped = self
+            .lines
+            .get(target_row + 1)
+            .is_some_and(|next| target.char_end == next.char_start);
+
+        let mut col = 0usize;
+        let mut chars = 0usize;
+        let mut last_grapheme_start = 0usize;
+        for g in target.text.graphemes(true) {
+            let gw = editor_grapheme_width(g);
+            let gc = g.chars().count();
+            if col + gw > target_col {
+                break;
+            }
+            last_grapheme_start = chars;
+            col += gw;
+            chars += gc;
+        }
+
+        let line_len = target.char_end.saturating_sub(target.char_start);
+        if is_soft_wrapped && line_len > 0 && chars >= line_len {
+            chars = last_grapheme_start;
+        }
+        Some(target.char_start + chars)
+    }
+
+    /// Map a `(row, col)` display position inside the wrapped layout to a
+    /// global Unicode scalar index (`char_idx`), clamping `row` to the last line.
+    pub(crate) fn char_at_pos(&self, row: usize, col: usize) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        let target_row = row.min(self.lines.len().saturating_sub(1));
+        self.col_to_char_in_row(target_row, col).unwrap_or(0)
+    }
+
     /// Move `cursor_chars` vertically by `delta` visual rows while preserving
     /// the current display column as closely as possible. Returns `None` when
     /// moving past the first or last visual row.
@@ -247,32 +293,7 @@ impl WrappedTextLayout {
             }
             r
         };
-
-        let target = self.lines.get(target_row)?;
-        let is_soft_wrapped = self
-            .lines
-            .get(target_row + 1)
-            .is_some_and(|next| target.char_end == next.char_start);
-
-        let mut col = 0usize;
-        let mut chars = 0usize;
-        let mut last_grapheme_start = 0usize;
-        for g in target.text.graphemes(true) {
-            let gw = editor_grapheme_width(g);
-            let gc = g.chars().count();
-            if col + gw > cx {
-                break;
-            }
-            last_grapheme_start = chars;
-            col += gw;
-            chars += gc;
-        }
-
-        let line_len = target.char_end.saturating_sub(target.char_start);
-        if is_soft_wrapped && line_len > 0 && chars >= line_len {
-            chars = last_grapheme_start;
-        }
-        Some(target.char_start + chars)
+        self.col_to_char_in_row(target_row, cx)
     }
 }
 

@@ -538,6 +538,7 @@ pub(crate) async fn handle_runtime_boot_msg(
                 && app.input.is_empty()
             {
                 app.input = prompt;
+                app.prune_unused_pasted_chunks();
                 app.cursor_chars = app.input.chars().count();
                 app.input_viewport.follow_cursor = true;
             }

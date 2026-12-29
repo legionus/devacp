@@ -4483,7 +4483,7 @@ fn permission_modal_scrolls_long_diff_and_shows_queue_counters() {
 #[test]
 fn divider_renders_stashed_badge_when_prompt_is_stashed() {
     let (_tmp, mut app) = make_test_app();
-    app.stashed_prompt = Some("saved draft".into());
+    app.stashed_prompt = Some(("saved draft".into(), Vec::new()));
 
     let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
     term.draw(|f| render(f, &mut app)).unwrap();
