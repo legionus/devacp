@@ -880,35 +880,38 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
             .copied()
             .unwrap_or(ToolGroupSlot::Normal)
     };
-    let last_unfolded_idx = (0..app.items.len())
-        .rev()
-        .find(|&idx| !matches!(slot_at(idx), ToolGroupSlot::FoldedMember));
-
     // Pass A: ensure every item has a known line count (rendering missing
-    // blocks), compute total_lines and the selected message's absolute line
-    // range. Hidden ThoughtBlocks render to an empty block. Folded tool group
-    // members emit 0 lines and no spacer. Messages are no longer separated by
-    // `─` rules; the background color does that job.
-    let mut total_lines = 0usize;
-    let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
+    // blocks), compute `item_heights`, `total_lines`, and `item_offsets`.
+    // Hidden ThoughtBlocks (0 rendered lines) and folded tool group members
+    // emit 0 lines and no spacer. Messages are no longer separated by `─`
+    // rules; the background color does that job.
+    let mut item_heights: Vec<usize> = Vec::with_capacity(app.items.len());
     for (idx, item) in app.items.iter().enumerate() {
-        item_offsets.push(total_lines);
-        match slot_at(idx) {
-            ToolGroupSlot::FoldedMember => continue,
-            ToolGroupSlot::GroupHeader { .. } => {
-                total_lines += 1;
-            }
+        let h = match slot_at(idx) {
+            ToolGroupSlot::FoldedMember => 0,
+            ToolGroupSlot::GroupHeader { .. } => 1,
             ToolGroupSlot::Normal => {
                 if app.transcript_cache.count(idx).is_none() {
                     let block = render_item_block(item, &block_opts);
                     app.transcript_cache.store(idx, block);
                 }
-                total_lines += app.transcript_cache.count(idx).unwrap_or(0);
+                app.transcript_cache.count(idx).unwrap_or(0)
             }
+        };
+        item_heights.push(h);
+    }
+    let last_visible_idx = item_heights.iter().rposition(|&h| h > 0);
+    let mut total_lines = 0usize;
+    let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
+    for (idx, &h) in item_heights.iter().enumerate() {
+        item_offsets.push(total_lines);
+        if h == 0 {
+            continue;
         }
-        // Blank spacer line between consecutive messages so they do not run
-        // into each other (the transcript background shows through it).
-        if last_unfolded_idx.is_some_and(|last| idx < last) {
+        total_lines += h;
+        // Blank spacer line between consecutive visible messages so they do
+        // not run into each other (the transcript background shows through it).
+        if last_visible_idx.is_some_and(|last| idx < last) {
             total_lines += 1;
         }
     }
@@ -976,6 +979,10 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
     for idx in 0..app.items.len() {
         if line_cursor >= window_end {
             break;
+        }
+        let h = item_heights.get(idx).copied().unwrap_or(0);
+        if h == 0 {
+            continue;
         }
         match slot_at(idx) {
             ToolGroupSlot::FoldedMember => continue,
@@ -1055,12 +1062,8 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 line_cursor += n;
             }
         }
-        if last_unfolded_idx.is_some_and(|last| idx < last) {
-            // The spacer line after this block only belongs to the visible
-            // buffer when the block itself is (partially) on screen; blocks
-            // scrolled off above must not contribute spacers, or the content
-            // would drift down and get clipped at the bottom.
-            if line_cursor.saturating_sub(1) >= app.scroll_offset {
+        if last_visible_idx.is_some_and(|last| idx < last) {
+            if line_cursor >= app.scroll_offset && line_cursor < window_end {
                 visible.push(Line::from(""));
             }
             line_cursor += 1;
@@ -2232,6 +2235,9 @@ pub(crate) fn highlight_search_matches_in_lines(
         let mut first_cell_kept = false;
         let old_spans = std::mem::take(&mut line.spans);
         let mut new_spans: Vec<Span<'static>> = Vec::with_capacity(old_spans.len());
+        let mut body_spans: Vec<Span<'static>> = Vec::new();
+        let mut body_ranges: Vec<(usize, usize, Style)> = Vec::new();
+        let mut line_chars: Vec<char> = Vec::new();
 
         for span in old_spans {
             if !first_cell_kept && unicode_width::UnicodeWidthStr::width(span.content.as_ref()) > 0
@@ -2241,20 +2247,27 @@ pub(crate) fn highlight_search_matches_in_lines(
                 new_spans.push(span);
                 continue;
             }
-            let orig_chars: Vec<char> = span.content.as_ref().chars().collect();
-            let ranges = find_case_insensitive_matches(&orig_chars, &needle_folded);
-            if ranges.is_empty() {
-                new_spans.push(span);
-                continue;
+            let start = line_chars.len();
+            line_chars.extend(span.content.as_ref().chars());
+            let end = line_chars.len();
+            body_ranges.push((start, end, span.style));
+            body_spans.push(span);
+        }
+
+        let ranges = find_case_insensitive_matches(&line_chars, &needle_folded);
+        if ranges.is_empty() {
+            new_spans.extend(body_spans);
+        } else {
+            for (start, end, style) in body_ranges {
+                append_highlighted_char_slice(
+                    &mut new_spans,
+                    &line_chars,
+                    start..end,
+                    &ranges,
+                    style,
+                    match_style,
+                );
             }
-            append_highlighted_char_slice(
-                &mut new_spans,
-                &orig_chars,
-                0..orig_chars.len(),
-                &ranges,
-                span.style,
-                match_style,
-            );
         }
         line.spans = new_spans;
     }

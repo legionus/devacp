@@ -665,7 +665,7 @@ fn append_merged_span(target: &mut Vec<Span<'static>>, span: Span<'static>) {
 
 #[derive(Clone)]
 enum WrapToken {
-    Space,
+    Space(Style),
     Word(Vec<(String, Style)>, usize),
 }
 
@@ -694,8 +694,8 @@ fn tokenize_for_wrap(spans: &[Span<'static>]) -> Vec<WrapToken> {
                     piece_w = 0;
                 }
                 flush_word(&mut tokens, &mut cur_word, &mut cur_word_w);
-                if !matches!(tokens.last(), Some(WrapToken::Space)) {
-                    tokens.push(WrapToken::Space);
+                if !matches!(tokens.last(), Some(WrapToken::Space(_))) {
+                    tokens.push(WrapToken::Space(span.style));
                 }
             } else {
                 piece.push_str(g);
@@ -721,22 +721,22 @@ fn wrap_styled_spans(
     let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
     let mut cur_w = 0usize;
-    let mut pending_space = false;
+    let mut pending_space: Option<Style> = None;
 
     for token in tokens {
         match token {
-            WrapToken::Space => {
+            WrapToken::Space(st) => {
                 if cur_w > 0 {
-                    pending_space = true;
+                    pending_space = Some(st);
                 }
             }
             WrapToken::Word(pieces, word_w) => {
-                let space_w = usize::from(pending_space && cur_w > 0);
+                let space_w = usize::from(pending_space.is_some() && cur_w > 0);
                 if cur_w > 0 && cur_w + space_w + word_w <= max_w {
-                    if pending_space {
+                    if let Some(sp_style) = pending_space {
                         append_merged_span(
                             &mut current,
-                            Span::styled(" ".to_string(), space_style),
+                            Span::styled(" ".to_string(), space_style.patch(sp_style)),
                         );
                         cur_w += 1;
                     }
@@ -769,7 +769,7 @@ fn wrap_styled_spans(
                         }
                     }
                 }
-                pending_space = false;
+                pending_space = None;
             }
         }
     }
