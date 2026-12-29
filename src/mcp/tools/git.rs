@@ -677,8 +677,8 @@ impl ToolRegistry {
         let target = resolve_public_repo_path(repo, path)?;
         let rel = repo.relative_display(&target);
         let start = args.start_line.unwrap_or(1).max(1);
-        let raw_end = args.end_line.unwrap_or(start + 49).max(start);
-        let end = raw_end.min(start + MAX_BLAME_SPAN - 1);
+        let raw_end = args.end_line.unwrap_or(start.saturating_add(49)).max(start);
+        let end = raw_end.min(start.saturating_add(MAX_BLAME_SPAN - 1));
 
         let rev_opt = args.rev.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if let Some(rev) = rev_opt {

@@ -11,7 +11,9 @@ use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
 };
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use grep_searcher::{
+    BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
+};
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use regex::Regex;
@@ -469,31 +471,47 @@ impl ToolRegistry {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
-            if args.files_only {
-                if matched_files.len() >= max_matches {
-                    truncated = true;
-                    break;
-                }
-            } else if total_matches >= max_matches {
-                truncated = true;
-                break;
-            }
             let rel = repo.relative_display(entry.path());
-            let (file_limit, file_skip) = if args.files_only {
-                (MAX_FILES_ONLY_PER_FILE_COUNT, 0)
-            } else {
-                let remaining = max_matches - total_matches;
-                let skip_rem = args.offset.saturating_sub(skipped_matches);
-                let lim = max_per_file.map_or(remaining, |mpf| mpf.min(remaining));
-                (lim, skip_rem)
-            };
+            let (global_limit, per_file_cap, file_skip, byte_budget, must_fit_one) =
+                if args.files_only {
+                    (
+                        MAX_FILES_ONLY_PER_FILE_COUNT,
+                        None,
+                        0,
+                        MAX_TOOL_OUTPUT_BYTES,
+                        false,
+                    )
+                } else {
+                    let remaining = max_matches.saturating_sub(total_matches);
+                    let skip_rem = args.offset.saturating_sub(skipped_matches);
+                    let header = format_section_header(&rel);
+                    let sep_cost = if output_blocks.is_empty() { 0 } else { 2 };
+                    let block_overhead = header.len().saturating_add(1).saturating_add(sep_cost);
+                    let remaining_bytes = MAX_TOOL_OUTPUT_BYTES
+                        .saturating_sub(output_bytes.saturating_add(block_overhead));
+                    (
+                        remaining,
+                        max_per_file,
+                        skip_rem,
+                        remaining_bytes,
+                        output_blocks.is_empty(),
+                    )
+                };
             let mut collector = MatchCollector {
                 files_only: args.files_only,
-                limit: file_limit,
+                global_limit,
+                per_file_cap,
                 skip_remaining: file_skip,
                 skipped: 0,
                 match_count: 0,
-                hit_file_cap: false,
+                hit_global_cap: false,
+                hit_byte_cap: false,
+                last_match_kept: false,
+                pending_break: false,
+                pending_before: Vec::new(),
+                byte_budget,
+                bytes_used: 0,
+                must_fit_one,
                 lines: Vec::new(),
                 display_hits: Vec::new(),
             };
@@ -514,26 +532,34 @@ impl ToolRegistry {
                         skipped_files += 1;
                         continue;
                     }
-                    total_matches += collector.match_count;
+                    if matched_files.len() >= max_matches {
+                        truncated = true;
+                        break;
+                    }
+                    let line_cost = rel.len().saturating_add(16);
+                    if !matched_files.is_empty()
+                        && output_bytes.saturating_add(line_cost) > MAX_TOOL_OUTPUT_BYTES
+                    {
+                        truncated = true;
+                        truncated_by_bytes = true;
+                        break;
+                    }
+                    output_bytes = output_bytes.saturating_add(line_cost);
+                    total_matches = total_matches.saturating_add(collector.match_count);
                     matched_files.push((rel, collector.match_count));
                 }
                 continue;
             }
-            skipped_matches += collector.skipped;
+            skipped_matches = skipped_matches.saturating_add(collector.skipped);
             if collector.match_count > 0 {
                 let block = format!(
                     "{}\n{}",
                     format_section_header(&rel),
                     collector.lines.join("\n")
                 );
-                let block_cost = block.len() + 2;
-                if !output_blocks.is_empty() && output_bytes + block_cost > MAX_TOOL_OUTPUT_BYTES {
-                    truncated = true;
-                    truncated_by_bytes = true;
-                    break;
-                }
-                output_bytes += block_cost;
-                total_matches += collector.match_count;
+                let sep_cost = if output_blocks.is_empty() { 0 } else { 2 };
+                output_bytes = output_bytes.saturating_add(block.len().saturating_add(sep_cost));
+                total_matches = total_matches.saturating_add(collector.match_count);
                 matched_files.push((rel.clone(), collector.match_count));
                 output_blocks.push(block);
                 for (line_no, hit_text) in collector.display_hits {
@@ -545,6 +571,15 @@ impl ToolRegistry {
                         ToolDisplaySpan::new(hit_text, DisplayTone::Text),
                     ]);
                 }
+            }
+            if collector.hit_byte_cap {
+                truncated = true;
+                truncated_by_bytes = true;
+                break;
+            }
+            if collector.hit_global_cap {
+                truncated = true;
+                break;
             }
         }
 
@@ -592,7 +627,7 @@ impl ToolRegistry {
                 total_matches
             };
             let reason = if truncated_by_bytes { "bytes" } else { "lines" };
-            let next_offset = args.offset + shown;
+            let next_offset = args.offset.saturating_add(shown);
             let footer = format_truncation_footer(&[
                 ("shown", shown.to_string()),
                 ("reason", reason.to_string()),
@@ -1139,11 +1174,19 @@ impl Sink for CountSink {
 
 struct MatchCollector {
     files_only: bool,
-    limit: usize,
+    global_limit: usize,
+    per_file_cap: Option<usize>,
     skip_remaining: usize,
     skipped: usize,
     match_count: usize,
-    hit_file_cap: bool,
+    hit_global_cap: bool,
+    hit_byte_cap: bool,
+    last_match_kept: bool,
+    pending_break: bool,
+    pending_before: Vec<String>,
+    byte_budget: usize,
+    bytes_used: usize,
+    must_fit_one: bool,
     lines: Vec<String>,
     display_hits: Vec<(u64, String)>,
 }
@@ -1152,26 +1195,86 @@ impl Sink for MatchCollector {
     type Error = std::io::Error;
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
-        if !self.files_only && self.skip_remaining > 0 {
-            self.skip_remaining -= 1;
-            self.skipped += 1;
+        if self.files_only {
+            if self.match_count >= self.global_limit {
+                return Ok(false);
+            }
+            self.match_count += 1;
             return Ok(true);
         }
-        self.match_count += 1;
-        if !self.files_only {
-            let line_no = mat.line_number().unwrap_or(0);
-            let raw = String::from_utf8_lossy(mat.bytes());
-            let text = raw.trim_end_matches(&['\r', '\n'][..]);
-            let bounded = truncate_long_line(text, 400);
-            self.lines.push(format!("{line_no}:{bounded}"));
-            if self.display_hits.len() < MAX_DISPLAY_ROWS {
-                self.display_hits
-                    .push((line_no, sanitize_single_line(bounded.trim())));
-            }
-        }
-        if self.match_count >= self.limit {
-            self.hit_file_cap = true;
+        if self
+            .per_file_cap
+            .is_some_and(|cap| self.skipped.saturating_add(self.match_count) >= cap)
+        {
+            self.pending_before.clear();
+            self.last_match_kept = false;
             return Ok(false);
+        }
+        if self.skip_remaining > 0 {
+            self.skip_remaining -= 1;
+            self.skipped += 1;
+            self.pending_before.clear();
+            self.last_match_kept = false;
+            return Ok(true);
+        }
+        if self.match_count >= self.global_limit {
+            self.pending_before.clear();
+            self.last_match_kept = false;
+            self.hit_global_cap = true;
+            return Ok(false);
+        }
+        let line_no = mat.line_number().unwrap_or(0);
+        let raw = String::from_utf8_lossy(mat.bytes());
+        let text = raw.trim_end_matches(&['\r', '\n'][..]);
+        let bounded = truncate_long_line(text, 400);
+        let match_line = format!("{line_no}:{bounded}");
+
+        let need_break = self.pending_break && !self.lines.is_empty();
+        let mut cost = 0usize;
+        let mut has_prior = !self.lines.is_empty();
+        if need_break {
+            cost = cost.saturating_add(usize::from(has_prior) + 2);
+            has_prior = true;
+        }
+        for ctx in &self.pending_before {
+            cost = cost.saturating_add(usize::from(has_prior) + ctx.len());
+            has_prior = true;
+        }
+        cost = cost.saturating_add(usize::from(has_prior) + match_line.len());
+
+        if self.bytes_used.saturating_add(cost) > self.byte_budget {
+            if self.must_fit_one && self.match_count == 0 {
+                self.pending_before.clear();
+                self.pending_break = false;
+                let single_cost = usize::from(!self.lines.is_empty()) + match_line.len();
+                self.bytes_used = self.bytes_used.saturating_add(single_cost);
+                self.lines.push(match_line);
+                self.match_count += 1;
+                self.last_match_kept = true;
+                if self.display_hits.len() < MAX_DISPLAY_ROWS {
+                    self.display_hits
+                        .push((line_no, sanitize_single_line(bounded.trim())));
+                }
+                return Ok(true);
+            }
+            self.pending_before.clear();
+            self.last_match_kept = false;
+            self.hit_byte_cap = true;
+            return Ok(false);
+        }
+
+        if need_break {
+            self.lines.push("--".to_string());
+        }
+        self.pending_break = false;
+        self.lines.append(&mut self.pending_before);
+        self.lines.push(match_line);
+        self.bytes_used = self.bytes_used.saturating_add(cost);
+        self.match_count += 1;
+        self.last_match_kept = true;
+        if self.display_hits.len() < MAX_DISPLAY_ROWS {
+            self.display_hits
+                .push((line_no, sanitize_single_line(bounded.trim())));
         }
         Ok(true)
     }
@@ -1181,19 +1284,42 @@ impl Sink for MatchCollector {
         _searcher: &Searcher,
         context: &SinkContext<'_>,
     ) -> Result<bool, Self::Error> {
-        if !self.files_only && self.skip_remaining == 0 && !self.hit_file_cap {
-            let line_no = context.line_number().unwrap_or(0);
-            let raw = String::from_utf8_lossy(context.bytes());
-            let text = raw.trim_end_matches(&['\r', '\n'][..]);
-            let bounded = truncate_long_line(text, 400);
-            self.lines.push(format!("{line_no}-{bounded}"));
+        if self.files_only {
+            return Ok(true);
+        }
+        let line_no = context.line_number().unwrap_or(0);
+        let raw = String::from_utf8_lossy(context.bytes());
+        let text = raw.trim_end_matches(&['\r', '\n'][..]);
+        let bounded = truncate_long_line(text, 400);
+        let line = format!("{line_no}-{bounded}");
+        match context.kind() {
+            SinkContextKind::Before => {
+                if self.skip_remaining == 0
+                    && self.match_count < self.global_limit
+                    && self
+                        .per_file_cap
+                        .is_none_or(|cap| self.skipped.saturating_add(self.match_count) < cap)
+                {
+                    self.pending_before.push(line);
+                }
+            }
+            SinkContextKind::After | SinkContextKind::Other => {
+                if self.last_match_kept {
+                    let cost = usize::from(!self.lines.is_empty()) + line.len();
+                    if self.bytes_used.saturating_add(cost) <= self.byte_budget {
+                        self.bytes_used = self.bytes_used.saturating_add(cost);
+                        self.lines.push(line);
+                    }
+                }
+            }
         }
         Ok(true)
     }
 
     fn context_break(&mut self, _searcher: &Searcher) -> Result<bool, Self::Error> {
+        self.pending_before.clear();
         if !self.files_only && !self.lines.is_empty() {
-            self.lines.push("--".to_string());
+            self.pending_break = true;
         }
         Ok(true)
     }
