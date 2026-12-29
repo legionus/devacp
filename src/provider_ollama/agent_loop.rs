@@ -4,8 +4,8 @@
 
 use super::mcp_client::{McpCallError, McpHttpClient, McpToolDef};
 use super::ollama::{
-    OllamaChatRequest, OllamaClient, OllamaMessage, OllamaModelInfo, OllamaTagModel, StreamDelta,
-    resolve_thinking_wire_value,
+    OllamaChatRequest, OllamaClient, OllamaMessage, OllamaModelInfo, OllamaTagModel,
+    OllamaToolCall, StreamDelta, resolve_thinking_wire_value,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -164,9 +164,52 @@ fn estimate_tokens(messages: &[OllamaMessage]) -> u64 {
     (chars as u64) / 3
 }
 
+fn atomic_group_len(messages: &[OllamaMessage], start: usize) -> usize {
+    let Some(first) = messages.get(start) else {
+        return 0;
+    };
+    let mut len = 1usize;
+    match first.role.as_str() {
+        "user" => {
+            while let Some(msg) = messages.get(start + len) {
+                if msg.role == "user" {
+                    break;
+                }
+                len += 1;
+            }
+        }
+        "assistant" | "tool" => {
+            while let Some(msg) = messages.get(start + len) {
+                if msg.role != "tool" {
+                    break;
+                }
+                len += 1;
+            }
+        }
+        _ => {}
+    }
+    len
+}
+
+fn push_cancelled_tool_results(
+    messages: &mut Vec<OllamaMessage>,
+    tool_calls: &[OllamaToolCall],
+    from_idx: usize,
+) {
+    for (i, tc) in tool_calls.iter().enumerate().skip(from_idx) {
+        let call_id = tc.id.clone().unwrap_or_else(|| format!("call_{}", i + 1));
+        messages.push(OllamaMessage::tool(
+            tc.function.name.clone(),
+            Some(call_id),
+            "Tool call cancelled by user".to_string(),
+        ));
+    }
+}
+
 /// Prune old tool outputs (and, if still over budget, oldest turn groups)
-/// while always preserving the system prompt at index 0 and the most recent
-/// `PRUNE_KEEP_RECENT_MESSAGES` messages.
+/// while always preserving the system prompt at index 0, keeping
+/// `assistant(tool_calls)` / `role: "tool"` pairs intact, and retaining the
+/// most recent `PRUNE_KEEP_RECENT_MESSAGES` messages.
 pub(crate) fn prune_context_if_needed(
     messages: &mut Vec<OllamaMessage>,
     last_prompt_eval_count: u64,
@@ -196,10 +239,37 @@ pub(crate) fn prune_context_if_needed(
         }
     }
 
-    // Pass 2: if still above budget, drop oldest non-system turn entries.
+    // Pass 2: if still above budget, drop oldest non-system whole turn groups
+    // (or atomic assistant+tool step groups within a single oversized turn).
     let target = (u64::from(num_ctx) * 70) / 100;
-    while estimate_tokens(messages) > target && messages.len() > PRUNE_KEEP_RECENT_MESSAGES + 1 {
-        messages.remove(1);
+    let min_keep = PRUNE_KEEP_RECENT_MESSAGES + 1;
+    while estimate_tokens(messages) > target && messages.len() > min_keep {
+        let max_removable = messages.len() - min_keep;
+        let is_user_at_1 = messages.get(1).is_some_and(|m| m.role == "user");
+        let drain_range = if is_user_at_1 {
+            let turn_len = atomic_group_len(messages, 1);
+            if turn_len > 0 && turn_len <= max_removable {
+                Some(1..1 + turn_len)
+            } else {
+                let step_len = atomic_group_len(messages, 2);
+                if step_len > 0 && step_len <= max_removable {
+                    Some(2..2 + step_len)
+                } else {
+                    None
+                }
+            }
+        } else {
+            let step_len = atomic_group_len(messages, 1);
+            if step_len > 0 && step_len <= max_removable {
+                Some(1..1 + step_len)
+            } else {
+                None
+            }
+        };
+        let Some(range) = drain_range else {
+            break;
+        };
+        messages.drain(range);
         changed = true;
     }
 
@@ -363,6 +433,7 @@ pub(crate) async fn run_prompt_turn(
         let mcp = state.mcp.clone();
         for (idx, tc) in turn.tool_calls.iter().enumerate() {
             if *cancel_rx.borrow() {
+                push_cancelled_tool_results(&mut state.messages, &turn.tool_calls, idx);
                 return Ok(TurnOutcome {
                     stop_reason: "cancelled".to_string(),
                     input_tokens: total_input,
@@ -423,6 +494,7 @@ pub(crate) async fn run_prompt_turn(
                                 }]
                             }),
                         );
+                        push_cancelled_tool_results(&mut state.messages, &turn.tool_calls, idx);
                         return Ok(TurnOutcome {
                             stop_reason: "cancelled".to_string(),
                             input_tokens: total_input,
