@@ -1883,3 +1883,90 @@ fn recent_repo_prompts_deduplicates_filters_repo_and_limits() {
     let limited = store.recent_repo_prompts(repo_a, 1).unwrap();
     assert_eq!(limited, vec!["first prompt"]);
 }
+
+#[test]
+fn title_clear_removes_old_fts_and_stays_cleared_on_load_and_sidecars_are_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    let db_path = dir.path().join("sessions.db");
+    let store = SessionStore::open(db_path.clone()).unwrap();
+
+    store
+        .create_session(&CreateSessionParams {
+            id: "s-title-fts".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "r".into(),
+            git_branch: "main".into(),
+            agent: "mock".into(),
+            model: "m1".into(),
+            mode: "build".into(),
+            sandbox: "podman".into(),
+            acp_session_id: "acp-1".into(),
+            title: "UniqueOldTitleToken".into(),
+            ts: 1000,
+        })
+        .unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = OsString::from(db_path.as_os_str());
+            p.push(suffix);
+            let path = Path::new(&p);
+            if path.exists() {
+                let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "unexpected mode for {}", path.display());
+            }
+        }
+    }
+
+    let before = store
+        .search_sessions_for_repo(repo, "UniqueOldTitleToken", None, 10)
+        .unwrap();
+    assert_eq!(before.len(), 1);
+
+    // Replace title: old token must disappear from FTS, new token must match.
+    store.update_title("s-title-fts", "NewTitleToken").unwrap();
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "UniqueOldTitleToken", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .search_sessions_for_repo(repo, "NewTitleToken", None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Clear title: load_session must NOT resurrect earlier title from Meta/TitleChange events.
+    store.update_title("s-title-fts", "").unwrap();
+    let loaded = store.load_session("s-title-fts").unwrap();
+    assert_eq!(loaded.title, "");
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "NewTitleToken", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Atomic modify_session_tags rejects unknown session ids and updates valid ones.
+    assert!(
+        store
+            .modify_session_tags("missing-session", &["tag".into()], &[])
+            .is_err()
+    );
+    let added = store
+        .modify_session_tags("s-title-fts", &["alpha".into(), "beta".into()], &[])
+        .unwrap();
+    assert_eq!(added, vec!["alpha", "beta"]);
+    let updated = store
+        .modify_session_tags("s-title-fts", &["gamma".into()], &["alpha".into()])
+        .unwrap();
+    assert_eq!(updated, vec!["beta", "gamma"]);
+}

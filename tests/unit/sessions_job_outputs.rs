@@ -425,3 +425,118 @@ fn filters_with_regex_and_merges_context_line_groups() {
     .unwrap_err();
     assert!(bad.to_string().contains("Invalid regex"), "{bad}");
 }
+
+#[test]
+fn upsert_job_output_preserves_fork_links_and_truncates_oversized_first_utf8_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let outputs_dir = dir.path().join("job-outputs");
+    let store = SessionStore::open(dir.path().join("sessions.db")).unwrap();
+
+    make_session(&store, "parent-up", "/repo/a", 100);
+    let out_id = "550e8400-e29b-41d4-a716-446655440030";
+    let rec = SandboxJobOutputRecord {
+        output_id: out_id.to_string(),
+        repo_root: "/repo/a".to_string(),
+        job_id: "job-1-bbbb".to_string(),
+        argv_json: "[\"make\"]".to_string(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncated: false,
+        stdout_bytes: 10,
+        stderr_bytes: 0,
+        stdout_lines: 1,
+        stderr_lines: 0,
+        created_ts: 105,
+    };
+    assert!(store.record_sandbox_job_output("parent-up", &rec).unwrap());
+    let _fork = store
+        .fork_session_from_seq(&ForkSessionParams {
+            source_session_id: "parent-up".to_string(),
+            new_session_id: "child-up".to_string(),
+            up_to_seq: None,
+            agent: "opencode".to_string(),
+            model: String::new(),
+            mode: String::new(),
+            sandbox: "local".to_string(),
+            title: "fork".to_string(),
+            ts: 110,
+        })
+        .unwrap();
+
+    // Upserting the same output_id must NOT cascade-delete child-up's link.
+    let updated = SandboxJobOutputRecord {
+        exit_code: Some(2),
+        truncated: true,
+        ..rec
+    };
+    assert!(
+        store
+            .record_sandbox_job_output("parent-up", &updated)
+            .unwrap()
+    );
+    assert!(
+        store
+            .delete_session_with_outputs_dir("parent-up", &outputs_dir)
+            .unwrap()
+    );
+    let still = store
+        .get_sandbox_job_output(out_id, "/repo/a")
+        .unwrap()
+        .expect("fork link must survive parent upsert and deletion");
+    assert_eq!(still.exit_code, Some(2));
+    assert!(still.truncated);
+
+    // Oversized single line (~40 KiB of 4-byte UTF-8 chars) must truncate cleanly in all modes.
+    let big_line_id = "550e8400-e29b-41d4-a716-446655440031";
+    let mut big_line = "needle:".to_string();
+    big_line.push_str(&"é".repeat(20_500));
+    assert!(big_line.len() > MAX_JOB_OUTPUT_SLICE_BYTES);
+    write_job_output_files(&outputs_dir, big_line_id, &big_line, "").unwrap();
+
+    for params in [
+        JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: Some(1),
+            max_lines: Some(10),
+            tail_lines: None,
+            query: None,
+            is_regex: false,
+            context_lines: None,
+        },
+        JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: None,
+            tail_lines: Some(5),
+            query: None,
+            is_regex: false,
+            context_lines: None,
+        },
+        JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: Some(10),
+            tail_lines: None,
+            query: Some("needle"),
+            is_regex: false,
+            context_lines: None,
+        },
+        JobOutputReadParams {
+            stream: JobOutputStream::Stdout,
+            start_line: None,
+            max_lines: Some(10),
+            tail_lines: None,
+            query: Some("needle"),
+            is_regex: false,
+            context_lines: Some(2),
+        },
+    ] {
+        let slice = read_job_output_slice(&outputs_dir, big_line_id, &params).unwrap();
+        assert!(slice.truncated);
+        assert_eq!(slice.shown_start_line, 1);
+        assert_eq!(slice.shown_end_line, 1);
+        assert!(slice.content.len() <= MAX_JOB_OUTPUT_SLICE_BYTES);
+        assert!(slice.content.contains("...[line truncated]"));
+        assert!(slice.content.contains("needle:"));
+    }
+}
